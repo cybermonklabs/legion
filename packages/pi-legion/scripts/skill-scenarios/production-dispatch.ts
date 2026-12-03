@@ -100,9 +100,9 @@ export function backoffMs(n: number): number {
  * One GET of `url` at production Dispatch, the request every reader of it sends. One deadline
  * holds the credential and the read, 60 s, the credential waiting on all of it but the read's 1 s
  * reserve (`credentialDeadline`): a broker credential waiting on a pod's missing registration
- * stops there, and one that hands over its live token leaves the read that reserve. A redirect
- * fails the request, since Dispatch's API answers none and following one would send the
- * credential's headers to another address. The caller reads the body on the same deadline.
+ * stops there, and one that hands over its live token leaves the read that reserve. Redirects are
+ * returned without following them, which would send the credential's headers to another address.
+ * The caller reads the body on the same deadline.
  */
 export async function dispatchGet(
   credential: RequestCredential,
@@ -121,7 +121,7 @@ export async function dispatchGet(
         credentialDeadline(deadline, REQUEST_TIMEOUT_MS)
       )),
     },
-    redirect: "error",
+    redirect: "manual",
     signal: deadline,
   });
 }
@@ -203,13 +203,17 @@ export class ProductionDispatch {
     for (let attempt = 1; attempt <= READ_TRIES; attempt++) {
       if (attempt > 1) await this.#sleep(backoffMs(attempt - 1));
       let response: Response;
-      let text: string;
+      let text: string | undefined;
       try {
         response = await dispatchGet(this.#credential, this.#fetch, url.toString());
-        text = await response.text();
+        const { status } = response;
+        if (status < 300 || status >= 400 || status === 304) text = await response.text();
       } catch (error) {
         last = `failed: ${messageFor(error)}`;
         continue;
+      }
+      if (text === undefined) {
+        throw new Error(`GET ${shown} answered ${response.status}; redirects are not followed`);
       }
       if (response.ok) {
         try {
@@ -280,7 +284,7 @@ export function resolveExisting(absolute: string): string {
 }
 
 /**
- * The refusal of an `--out` inside a checkout, or undefined when `out` is outside every checkout.
+ * The refusal of an output directory inside a checkout, or undefined when it is outside every checkout.
  * Text from production Dispatch must never reach a commit, and jj records every file of its
  * working copy (the rule of rig.sh's SKILL_SCENARIOS_WORK check, extended to any checkout).
  */
@@ -288,7 +292,7 @@ export function outRefusal(out: string): string | undefined {
   const resolved = resolveExisting(path.resolve(out));
   const checkout = checkoutAbove(resolved);
   if (checkout === undefined) return undefined;
-  return `--out ${resolved} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`;
+  return `Output directory ${resolved} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`;
 }
 
 const RFC3339 =

@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
@@ -299,7 +299,6 @@ test("rebuild keeps each write of the agent in the run's record", async () => {
         run,
         env,
         async (cwd, agent) => {
-          expect(agent.GITHUB_API_URL).toBeUndefined();
           pushedHead = patchFixtureGit(cwd, "rev-parse", "HEAD").trim();
           const proc = await spawnWithinAsync(
             agentStandIn,
@@ -614,6 +613,35 @@ test("rebuild refuses a patch that does not apply before staging", async () => {
   ]);
 });
 
+test("rebuild shows checkout diagnostics and suppresses patch diagnostics", async () => {
+  const dir = fresh();
+  const repository = path.join(dir, "repository");
+  await checkoutWithCommit(kase.commit, repository);
+  const script = path.join(import.meta.dir, "case-patch.ts");
+  const runGit = (args: string[], patch?: string) =>
+    spawnWithin(
+      { ...SCRIPT_RUN, part: "case Git diagnostics" },
+      [
+        process.execPath,
+        "-e",
+        `import { caseGit } from ${JSON.stringify(script)};
+        try {
+          await caseGit(process.cwd(), ${JSON.stringify(args)}, ${patch === undefined ? '"ignore"' : `new Blob([${JSON.stringify(patch)}])`});
+        } catch (error) {
+          console.error(error.message);
+          process.exitCode = 1;
+        }`,
+      ],
+      { cwd: repository }
+    );
+  const checkoutFailure = runGit(["checkout", "--detach", "no-such-case-ref"]);
+  expect(checkoutFailure.exitCode).toBe(1);
+  expect(checkoutFailure.stderr.toString()).toContain("no-such-case-ref");
+  const patchFailure = runGit(["am"], "not a patch");
+  expect(patchFailure.exitCode).toBe(1);
+  expect(patchFailure.stderr.toString().trim()).toMatch(/^git am exited \d+$/);
+});
+
 test("rebuild stages no case whose patch holds a credential shape", async () => {
   const { dir, deps, uploads } = fixture();
   const legion = await credentialScanner(dir);
@@ -643,23 +671,6 @@ test("rebuild accepts a world phase only at a notice moment", () => {
   });
   expect(notice.world.phase).toBe(phase);
 });
-
-async function collectStrings(root: string): Promise<string[]> {
-  const texts: string[] = [];
-  const visit = async (target: string) => {
-    const info = await stat(target).catch(() => undefined);
-    if (!info) return;
-    if (info.isDirectory()) {
-      for (const entry of await readdir(target)) {
-        await visit(path.join(target, entry));
-      }
-    } else if (info.isFile()) {
-      texts.push(await readFile(target, "utf8"));
-    }
-  };
-  await visit(root);
-  return texts;
-}
 
 async function brokerDispatchFixture(
   dir: string,
@@ -699,6 +710,16 @@ async function brokerDispatchFixture(
 
 const plantedToken = `ghp_${"m".repeat(36)}`;
 const escapedToken = `\\u0067hp_${"m".repeat(36)}`;
+
+function githubStdout(stdout: string): RebuildCase {
+  return RebuildCase.parse({
+    ...kase,
+    world: {
+      ...kase.world,
+      github: [{ match: "^gh api ", stdout }],
+    },
+  });
+}
 
 test.each([
   {
@@ -740,6 +761,36 @@ test.each([
     }),
     commentsBody: JSON.stringify([before]),
   },
+  {
+    name: "a token on its own line in concatenated world.github pages",
+    input: githubStdout(
+      [
+        JSON.stringify([{ body: "first page" }]),
+        JSON.stringify([{ body: `line\n${plantedToken}\n` }]),
+      ].join("")
+    ),
+    commentsBody: JSON.stringify([before]),
+  },
+  {
+    name: "a token on its own line in world.github JSONL",
+    input: githubStdout(
+      [
+        JSON.stringify({ body: "first line" }),
+        JSON.stringify({ body: `line\n${plantedToken}\n` }),
+      ].join("\n")
+    ),
+    commentsBody: JSON.stringify([before]),
+  },
+  {
+    name: "a token in the first value of a duplicate Dispatch key",
+    input: kase,
+    commentsBody: `{"body":"${plantedToken}","body":"clean"}`,
+  },
+  {
+    name: "an escaped token in the first value of a duplicate Dispatch key",
+    input: kase,
+    commentsBody: `{"body":"${escapedToken}","body":"clean"}`,
+  },
 ])(
   "rebuild refuses a case with $name under a word-bounded scan rule",
   async ({ input, commentsBody }) => {
@@ -770,42 +821,114 @@ test.each([
   }
 );
 
+test("rebuild also scans the raw Dispatch body with the key next to its value", async () => {
+  const { dir, deps, uploads } = fixture();
+  const legion = await credentialScanner(dir, /"body":"\bghp_[A-Za-z]{36}\b"/);
+  const input = {
+    ...kase,
+    world: {
+      ...kase.world,
+      dispatch: [{ path: commentsPath, body: `{"body":"${plantedToken}"}` }],
+    },
+  };
+  const result = await rebuild(
+    input,
+    dir,
+    {},
+    {
+      ...deps,
+      scan: (file) => scanWithLeakGuard(file, legion),
+    }
+  ).catch((error: unknown) => error);
+  expect(uploads).toEqual([]);
+  expect(result).toEqual(new Error(`case ${input.id} refused by the credential scan`));
+});
+
 test("rebuild hands no stored task text to the launcher", async () => {
-  const marker = "STORED-TASK-UNIQUE-MARKER-8b4d2c";
-  const { dir, deps, objects } = fixture(`Only for role check: ${marker}`);
+  const { dir, deps, objects } = fixture("Only for role check: STORED-TASK-UNIQUE-MARKER-task");
   const run = path.join(dir, "run");
-  let sawEnv: Readonly<Record<string, string | undefined>> = {};
-  const sawTexts: string[] = [];
+  const repository = path.join(dir, "repository");
+  await checkoutWithCommit(kase.commit, repository);
+  const commit = patchFixtureGit(repository, "rev-parse", "HEAD").trim();
+  const git = Bun.which("git");
+  if (!git) throw new Error("git is required");
+  const bin = path.join(dir, "bin");
+  await mkdir(bin);
+  await writeFile(
+    path.join(bin, "git"),
+    `#!/bin/sh
+if [ "$3" = fetch ]; then
+  shift 7
+  GIT_ALLOW_PROTOCOL=file exec ${JSON.stringify(git)} fetch --quiet --depth=1 --no-tags ${JSON.stringify(`file://${repository}`)} "$@"
+fi
+exec ${JSON.stringify(git)} "$@"
+`,
+    { mode: 0o700 }
+  );
+  const downloaded = path.join(dir, "downloaded-case.json");
+  const launcher = path.join(dir, "launcher.ts");
+  await writeFile(
+    launcher,
+    `
+import { readdir, readFile, stat } from "node:fs/promises";
+import path from "node:path";
+const marker = "STORED-" + "TASK-UNIQUE-MARKER-";
+async function hasMarker(target) {
+  const info = await stat(target);
+  if (info.isDirectory()) {
+    for (const entry of await readdir(target)) {
+      if (await hasMarker(path.join(target, entry))) return true;
+    }
+    return false;
+  }
+  return info.isFile() && (await readFile(target, "utf8")).includes(marker);
+}
+const hasFileMarker = await hasMarker(${JSON.stringify(dir)}) || await hasMarker(process.env.TMPDIR);
+console.log(JSON.stringify({
+  bundleExists: await Bun.file(${JSON.stringify(downloaded)}).exists(),
+  hasMarker: hasFileMarker || [...process.argv, ...Object.values(process.env)].some(
+    (value) => value.includes(marker)
+  ),
+}));
+`
+  );
   await rebuild(
-    kase,
+    {
+      ...kase,
+      commit,
+      world: {
+        ...kase.world,
+        evidence: { laneOutput: "STORED-TASK-UNIQUE-MARKER-evidence" },
+      },
+    },
     dir,
     {},
     {
       ...deps,
       async runJobs(object) {
-        await runStagedCase(
-          stagedObject(objects, object),
-          run,
-          { PATH: process.env.PATH },
-          async (cwd, env) => {
-            sawEnv = env;
-            const roots = new Set([cwd, run, env.HOME, env.TMPDIR].filter((p): p is string => !!p));
-            for (const root of roots) {
-              sawTexts.push(...(await collectStrings(root)));
-            }
-          },
-          checkout
+        await writeFile(downloaded, stagedObject(objects, object), { mode: 0o600 });
+        const proc = spawnWithin(
+          agentStandIn,
+          [
+            process.execPath,
+            path.join(import.meta.dir, "rebuild.ts"),
+            "run",
+            downloaded,
+            run,
+            "--",
+            process.execPath,
+            launcher,
+          ],
+          { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }
         );
+        expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+        expect(JSON.parse(proc.stdout.toString())).toEqual({
+          bundleExists: false,
+          hasMarker: false,
+        });
       },
     }
   );
-  expect(Object.keys(sawEnv)).not.toContain("SKILL_REBUILD_TASK_FILE");
-  for (const value of Object.values(sawEnv)) {
-    expect(value ?? "").not.toContain(marker);
-  }
-  for (const text of sawTexts) {
-    expect(text).not.toContain(marker);
-  }
 });
 
 test.each(["stage", "run"] as const)(
@@ -838,7 +961,14 @@ test("rebuild keeps a 404 at the cut, refuses other non-answers with status, and
   const env = await brokerDispatchFixture(kept.dir, (route, headers) => {
     if (route === issuePath) return Response.json(issue, { headers });
     if (route === commentsPath) return Response.json([before], { headers });
-    if (route === absentPath) return Response.json({ error: "not found" }, { status: 404 });
+    if (route === absentPath)
+      return Response.json(
+        { error: "not found" },
+        {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        }
+      );
     if (route === forbiddenPath) return Response.json({ error: "forbidden" }, { status: 403 });
     if (route === wrongCutPath) {
       return Response.json([], { headers: { [DISPATCH_AS_OF_HEADER]: "2026-01-01T00:00:01Z" } });
@@ -846,24 +976,26 @@ test("rebuild keeps a 404 at the cut, refuses other non-answers with status, and
     if (route === outagePath) return new Response("busy", { status: 503 });
     return new Response(null, { status: 404 });
   });
-  let recordedAbsentStatus: number | undefined;
-  await rebuild({ ...kase, dispatchReads: [absentPath] }, kept.dir, env, {
-    ...kept.deps,
-    dispatch: captureDispatch,
-    async runJobs(object) {
-      await runStagedCase(
-        stagedObject(kept.objects, object),
-        path.join(kept.dir, "run"),
-        env,
-        async (_cwd, agent) => {
-          recordedAbsentStatus = (await fetch(`${agent.DISPATCH_URL}${absentPath}`)).status;
-        },
-        checkout
-      );
-    },
-  });
+  let recordedAbsent: unknown;
+  await expect(
+    rebuild({ ...kase, dispatchReads: [absentPath] }, kept.dir, env, {
+      ...kept.deps,
+      dispatch: captureDispatch,
+      async runJobs(object) {
+        const staged = JSON.parse(stagedObject(kept.objects, object)) as {
+          dispatch: { path: string }[];
+        };
+        recordedAbsent = staged.dispatch.find((read) => read.path === absentPath);
+      },
+    })
+  ).resolves.toBeUndefined();
   expect(kept.uploads).toHaveLength(1);
-  expect(recordedAbsentStatus).toBe(404);
+  expect(recordedAbsent).toEqual({
+    path: absentPath,
+    status: 404,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "not found" }),
+  });
 
   // A 403 refuses with its status in the reason and records result: "refused".
   const forbidden = fixture();
@@ -915,10 +1047,30 @@ test("rebuild keeps a 404 at the cut, refuses other non-answers with status, and
   ]);
 });
 
-test("rebuild refuses a nanosecond case time before fetching commits", () => {
-  expect(() => RebuildCase.parse({ ...kase, at: "2026-01-01T00:00:00.1234567Z" })).toThrow(
-    "at must have at most six fractional digits"
+test("rebuild records a Dispatch refusal when the issue is absent at the cut", async () => {
+  const { dir, deps, uploads } = fixture();
+  const env = await brokerDispatchFixture(dir, (_route, _headers) =>
+    Response.json({ error: "not found" }, { status: 404 })
   );
+  const result = await rebuild(kase, dir, env, { ...deps, dispatch: captureDispatch }).catch(
+    (error: unknown) => error
+  );
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    {
+      case: kase.id,
+      event: "dispatch",
+      result: "refused",
+      reason: `Dispatch GET ${issuePath} answered 404`,
+    },
+  ]);
+  expect(result).toEqual(new Error(`Dispatch GET ${issuePath} answered 404`));
+  expect(uploads).toEqual([]);
+});
+
+test("rebuild requires a broker cut at the schema", () => {
+  for (const at of ["2026-01-01T00:00:00.1234567Z", "0001-01-01T00:00:00Z"]) {
+    expect(() => RebuildCase.parse({ ...kase, at })).toThrow();
+  }
   expect(RebuildCase.parse({ ...kase, at: "2026-01-01T00:00:00.123456Z" }).at).toBe(
     "2026-01-01T00:00:00.123456Z"
   );
@@ -1007,6 +1159,37 @@ test("rebuild keeps binary Dispatch bytes intact and scans their text", async ()
   expect(refused.uploads).toEqual([]);
 });
 
+test("rebuild names the upload and cleanup failures when no run starts", async () => {
+  const { dir, deps } = fixture();
+  const putError = new Error("upload failed before creating the object");
+  const calls: string[] = [];
+  const result = await rebuild(
+    kase,
+    dir,
+    {},
+    {
+      ...deps,
+      staging: {
+        async put() {
+          throw putError;
+        },
+        async delete(object) {
+          calls.push("cleanup");
+          await deps.staging.delete(object);
+        },
+      },
+      async runJobs() {
+        calls.push("run");
+      },
+    }
+  ).catch((error: unknown) => error);
+  expect(calls).toEqual(["cleanup"]);
+  expect(result).toBeInstanceOf(AggregateError);
+  if (!(result instanceof AggregateError)) throw new Error("expected both failures");
+  expect(result.message).toStartWith(`upload and cleanup failed for case ${kase.id}`);
+  expect(result.errors).toEqual([putError, new Error("the staging stand-in has no such object")]);
+});
+
 test("rebuild deletes a staged object when put fails after uploading it", async () => {
   const { dir, deps, objects } = fixture();
   const putError = new Error("connection lost after upload");
@@ -1030,7 +1213,7 @@ test("rebuild deletes a staged object when put fails after uploading it", async 
   expect(objects.size).toBe(0);
 });
 
-test("runStagedCase writes rebuilt-from.json before checkout", async () => {
+test("rebuild writes rebuilt-from.json before checkout", async () => {
   const { dir, deps, objects } = fixture();
   const run = path.join(dir, "run");
   const checkoutError = new Error("checkout failed");

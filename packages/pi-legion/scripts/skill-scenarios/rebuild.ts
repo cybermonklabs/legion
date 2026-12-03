@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { outage } from "@legion/contracts/http-status";
+import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
 import { applyRebuildPatch, caseGit } from "./case-patch";
@@ -14,10 +15,6 @@ import { SessionEntry } from "./transcript";
 
 const REPOSITORY = "cybermonklabs/legion";
 const DISPATCH_READ = /^\/api\/v1\/[!-~]+$/;
-/** The broker's cut form, matched exactly as `CUT_FORM` of packages/envoy-client/src/
- * dispatch-config.ts, which that module does not export: at most six fractional digits. */
-const BROKER_CUT =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 const ReadPath = z
   .string()
@@ -29,18 +26,17 @@ const ReadPath = z
     );
   });
 
+function isJsonText(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Text that is one JSON value, as Dispatch's API answers. */
-const JsonText = z.string().refine(
-  (text) => {
-    try {
-      JSON.parse(text);
-      return true;
-    } catch {
-      return false;
-    }
-  },
-  { message: "must be JSON text" }
-);
+const JsonText = z.string().refine(isJsonText, { message: "must be JSON text" });
 
 export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
 export const CASE_MOMENTS = [
@@ -113,7 +109,7 @@ export const RebuildCase = z.strictObject({
   }),
   commit: commitId,
   patch: nonEmpty.optional(),
-  at: z.iso.datetime().regex(BROKER_CUT, "at must have at most six fractional digits"),
+  at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
   session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
   dispatchReads: z.array(ReadPath).default([]),
   world: CaseWorld,
@@ -195,7 +191,7 @@ const SessionMessage = SessionEntry.shape.message.unwrap();
  * writes for user task messages while `transcript.ts`'s other readers expect content parts. */
 const TranscriptEntry = SessionEntry.extend({
   message: SessionMessage.extend({
-    content: z.union([z.string(), SessionMessage.shape.content.unwrap()]).optional(),
+    content: TextContent.optional(),
   }).optional(),
 });
 const EntryPatches = z.object({
@@ -272,12 +268,21 @@ export async function rebuild(
     await deps.fetchCommits(commits, repository);
     const issue = `/api/v1/issues/${input.issue.key}`;
     let dispatch: RecordedRead[];
+    let issueBody: string;
     try {
       dispatch = await deps.dispatch(
         env,
         [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
         input.at
       );
+      const issueRead = dispatch.find((read) => read.path === issue);
+      if (issueRead === undefined)
+        throw new DispatchRefusal(`Dispatch GET ${issue} was not captured`);
+      if (issueRead.status !== 200)
+        throw new DispatchRefusal(`Dispatch GET ${issue} answered ${issueRead.status}`);
+      if (!("body" in issueRead))
+        throw new DispatchRefusal(`Dispatch GET ${issue} answered with a non-UTF-8 body`);
+      issueBody = issueRead.body;
     } catch (error) {
       await record({
         event: "dispatch",
@@ -286,12 +291,9 @@ export async function rebuild(
       });
       throw error;
     }
-    const issueRead = dispatch.find((read) => read.path === issue);
-    if (issueRead?.status !== 200 || !("body" in issueRead))
-      throw new Error("Dispatch did not serve the issue at the case's time");
     const { resolved_repo } = z
       .object({ resolved_repo: z.string().nullable() })
-      .parse(JSON.parse(issueRead.body));
+      .parse(JSON.parse(issueBody));
     checkRepository(resolved_repo ?? "(none)");
     const overrides = input.world.dispatch;
     if (overrides?.length) {
@@ -343,9 +345,11 @@ export async function rebuild(
     const object = `${input.id}-${randomUUID()}.json`;
     await record({ event: "staging", object, sha256: digest });
     const failures: unknown[] = [];
+    let phase: "upload" | "runs" = "upload";
     try {
       // A put that fails after the object exists leaves it to the delete below.
       await deps.staging.put(object, file);
+      phase = "runs";
       await record({ event: "staged", object, sha256: digest });
       await deps.runJobs(object);
     } catch (error) {
@@ -361,7 +365,7 @@ export async function rebuild(
     if (failures.length > 1) {
       throw new AggregateError(
         failures,
-        `runs and cleanup failed for case ${input.id} (${object})`
+        `${phase} and cleanup failed for case ${input.id} (${object})`
       );
     }
   } finally {
@@ -369,17 +373,12 @@ export async function rebuild(
   }
 }
 
-/**
- * The bundle's texts as the Job hands them on, each object key and string value on a line of its
- * own. A string that is JSON text of an object, an array or a string (a Dispatch answer's body, a
- * `gh` route's stdout) is read as its decoded keys and values, so its line breaks and `\u` escapes
- * reach the guard decoded, and a body kept in base64 is read also as its bytes' UTF-8 text.
- */
+/** Scan the bundle's keys and strings as written, plus the decoded strings of any JSON text.
+ * Like the leak guard's rawAndJSON, use tokens so duplicate keys do not discard values. Also
+ * read concatenated JSON and JSONL, and scan base64 bodies as UTF-8 text. */
 function* scanLines(value: unknown): Generator<string> {
   if (typeof value === "string") {
-    const decoded = jsonValue(value);
-    if (decoded === undefined) yield `${value}\n`;
-    else yield* scanLines(decoded);
+    yield* scanString(value);
   } else if (Array.isArray(value)) {
     for (const item of value) yield* scanLines(item);
   } else if (value !== null && typeof value === "object") {
@@ -393,13 +392,70 @@ function* scanLines(value: unknown): Generator<string> {
   }
 }
 
-/** The value of `text` when it is JSON text of an object, an array or a string, else undefined. */
-function jsonValue(text: string): unknown {
-  if (!/^\s*["[{]/.test(text)) return undefined;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
+function* scanString(text: string): Generator<string> {
+  yield `${text}\n`;
+  for (const document of jsonDocuments(text)) {
+    let base64At = -1;
+    for (const token of document.matchAll(/"(?:[^"\\]|\\[\s\S])*"([\t\n\r ]*:)?/g)) {
+      const isKey = token[1] !== undefined;
+      const decoded: string = JSON.parse(isKey ? token[0].slice(0, -1) : token[0]);
+      if (isKey) {
+        yield `${decoded}\n`;
+        if (decoded === "bodyBase64") {
+          base64At = skipJsonSpace(document, token.index + token[0].length);
+        }
+      } else {
+        yield* scanString(decoded);
+        if (token.index === base64At) {
+          yield* scanString(Buffer.from(decoded, "base64").toString("utf8"));
+        }
+      }
+    }
+  }
+}
+
+function skipJsonSpace(text: string, start: number): number {
+  let at = start;
+  while (at < text.length && " \t\n\r".includes(text.charAt(at))) at++;
+  return at;
+}
+
+/** Find each top-level value's boundary without splitting inside strings or nested values.
+ * JSON.parse validates each candidate, but we walk the original tokens to keep duplicate keys. */
+function* jsonDocuments(text: string): Generator<string> {
+  const delimiter = /"(?:[^"\\]|\\[\s\S])*"|[[\]{}]/g;
+  const scalar =
+    /"(?:[^"\\]|\\[\s\S])*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+  let start = skipJsonSpace(text, 0);
+  while (start < text.length) {
+    let end: number | undefined;
+    if (text[start] === "[" || text[start] === "{") {
+      let depth = 1;
+      delimiter.lastIndex = start + 1;
+      for (let match = delimiter.exec(text); match !== null; match = delimiter.exec(text)) {
+        if (match[0] === "[" || match[0] === "{") depth++;
+        if ((match[0] === "]" || match[0] === "}") && --depth === 0) {
+          end = delimiter.lastIndex;
+          break;
+        }
+      }
+    } else {
+      scalar.lastIndex = start;
+      if (scalar.test(text)) end = scalar.lastIndex;
+    }
+    if (end !== undefined) {
+      const document = text.slice(start, end);
+      if (isJsonText(document)) {
+        yield document;
+        start = skipJsonSpace(text, end);
+        continue;
+      }
+    }
+    // Once the stream cannot be read, a later JSONL line can still be a complete document.
+    for (const line of text.slice(start).split("\n")) {
+      if (/^[\t\r ]*["[{]/.test(line) && isJsonText(line)) yield line;
+    }
+    return;
   }
 }
 
@@ -448,7 +504,8 @@ function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: strin
  * Each path read at production Dispatch on the broker's read-only token cut at `at`, which is the
  * one input naming the cut. Dispatch writes `Dispatch-As-Of` on a 2xx or a 304 only
  * (packages/envoy/internal/dispatch/api/as_of_answer.go), so such an answer must name the cut; a
- * 404 is kept, since a path can be absent at the cut, and any other status is refused.
+ * 404 is kept because a path can be absent at the cut, an outage is recorded as unavailable,
+ * and any other status is refused.
  */
 export async function captureDispatch(
   env: Environment,
@@ -661,15 +718,7 @@ function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/**
- * Job side. The caller provides a new record directory per scored run, not an earlier verdict.
- * The launcher runs in the detached checkout, whose `origin` keeps each push in the record
- * directory, and gets only this environment: PATH with the `gh` stand-in first, a new HOME and
- * TMPDIR, TERM, OMP_SESSION_STORAGE, the Dispatch, Envoy and daemon stand-ins' URLs and
- * placeholder tokens, LEGION_ISSUE, git settings that skip the machine's configuration and allow
- * only local remotes, and SKILL_SCENARIO_RUN, the record directory. No stored task, bundle,
- * credential or production URL reaches it.
- */
+/** No stored task, bundle, credential or production URL reaches the launcher. */
 export async function runStagedCase(
   bundle: string,
   directory: string,
@@ -778,6 +827,7 @@ async function main(): Promise<void> {
   const input = await readFile(inputFile, "utf8");
   const directory = path.resolve(out);
   if (mode === "run") {
+    await unlink(inputFile);
     await runStagedCase(input, directory, process.env, (cwd, env) =>
       checked(command, { cwd, env })
     );

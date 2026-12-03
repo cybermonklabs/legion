@@ -16,16 +16,17 @@ export async function caseGit(
   stdin: Blob | "ignore",
   env: Readonly<Record<string, string | undefined>> = gitEnvironment
 ): Promise<string> {
+  const command = args[0];
   const proc = Bun.spawn(["git", "-c", "core.hooksPath=/dev/null", ...args], {
     cwd,
     env,
     stdin,
     stdout: "pipe",
-    stderr: "ignore",
+    // These commands can echo patch text; report only the command and status for them.
+    stderr: command === "am" || command === "mailinfo" ? "ignore" : "inherit",
   });
-  // Git can echo the patch's text on refusal; report the command and its status only.
   const [status, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-  if (status !== 0) throw new Error(`git ${args[0]} exited ${status}`);
+  if (status !== 0) throw new Error(`git ${command} exited ${status}`);
   return stdout;
 }
 
