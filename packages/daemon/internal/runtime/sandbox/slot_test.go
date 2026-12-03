@@ -103,20 +103,7 @@ func TestAVolumeOfADeploymentRolesNumberedAgentIsWarnedOfWhileTheRoleExists(t *t
 // and its observation reads the address record for its slot alone.
 func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 	t.Parallel()
-	issue, _, ok := workerToken.Cut()
-	if !ok {
-		t.Fatalf("Cut(%s) names no issue", workerToken)
-	}
-	agent := claim.Token(issue + "-implementer-2")
-	for token, want := range map[claim.Token]claim.Agent{
-		agent:           "implementer-2",
-		workerToken:     claim.Agent(claim.RoleTester),
-		controllerToken: claim.Agent(claim.RoleController),
-	} {
-		if got, ok := token.Slot(); !ok || got != want {
-			t.Errorf("%s.Slot() = %q, %t; want %q", token, got, ok, want)
-		}
-	}
+	agent := claim.Token("legion-legion-legion-208-implementer-2")
 	slot, _ := agent.Slot()
 	if kind := podKindFor(launcherOf(slot)); kind != (issuePod{}) {
 		t.Errorf("podKindFor(launcherOf(%s)) = %T, want the issue pod", slot, kind)

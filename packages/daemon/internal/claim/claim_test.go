@@ -506,10 +506,8 @@ func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {
 
 // NewToken is the token of a role's agent, and it still refuses a name that is no role: its callers
 // read that refusal as "no claim of this key". A deployment's role can be any name of the role
-// grammar, an agent's name such as `implementer-2` among them, so the controller's name and the
-// sub-owner's are the names of the grammar that are no role (IsRole). AgentToken takes any name of
-// the agent grammar but those two, which no agent of an issue has.
-// The controller's token is told apart from an issue's by IsController, which reads no role.
+// grammar, an agent's name such as `implementer-2` among them. Both builders refuse reserved
+// names. IsController recognises the controller's token without reading a role.
 func TestNewTokenKeepsItsRefusalOfANameThatIsNoRole(t *testing.T) {
 	t.Parallel()
 	if token, err := NewToken("legion", "INFRA-12", RoleController); err == nil || err.Error() != `claim token: "controller" is not a role` {
@@ -558,5 +556,19 @@ func TestAgentTokenRefusesANameOutsideTheAgentGrammar(t *testing.T) {
 	}
 	if token, err := AgentToken("legion", "INFRA-12", Agent("a"+strings.Repeat("b", 31))); err != nil {
 		t.Errorf("AgentToken of a name of 32 bytes = %q, %v; want it taken", token, err)
+	}
+}
+
+func TestIssueAgentTokensRefuseEveryNameReservedForThePod(t *testing.T) {
+	t.Parallel()
+	for _, name := range PodNames {
+		t.Run(string(name), func(t *testing.T) {
+			if token, err := AgentToken("legion", "INFRA-12", Agent(name)); err == nil {
+				t.Errorf("AgentToken(%q) = %q, want a refusal", name, token)
+			}
+			if _, agent, ok := Token("legion-legion-infra-12-" + name).Cut(); ok {
+				t.Errorf("Cut of a token ending in %q names %q, want no agent", name, agent)
+			}
+		})
 	}
 }

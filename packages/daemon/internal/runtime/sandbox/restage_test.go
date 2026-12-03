@@ -1085,7 +1085,7 @@ func TestAClaimMidLaunchWithAStaleStreamIsReported(t *testing.T) {
 // A first start in a running pod patches only its address record on the Sandbox and adds its
 // launch record to the slot's Secret. A later start of the same role writes only the patch.
 // When the credential is current, both launches leave the Secret's data unchanged.
-func TestARoleStartedInARunningPodWritesOnlyItsAddressRecord(t *testing.T) {
+func TestAFirstStartWritesItsAddressAndLaunchRecordsAndALaterStartWritesOnlyItsAddress(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(rootSpec(t))
@@ -1111,6 +1111,7 @@ func TestARoleStartedInARunningPodWritesOnlyItsAddressRecord(t *testing.T) {
 	if !maps.Equal(after.Annotations, before.Annotations) {
 		t.Errorf("other annotations = %v, want %v", after.Annotations, before.Annotations)
 	}
+	first := writes
 	g.clearActions()
 	spec.Generation++
 	g.spawn(spec)
@@ -1118,5 +1119,6 @@ func TestARoleStartedInARunningPodWritesOnlyItsAddressRecord(t *testing.T) {
 	if len(writes) != 1 || writes[0].verb != "patch" || writes[0].resource != "sandboxes" || writes[0].name != SandboxName(workerToken) {
 		t.Fatalf("a later start wrote %v, want only its Sandbox patch", writes)
 	}
-	t.Logf("one role start: %d write, %d bytes of patch body", len(writes), len(writes[0].patch))
+	t.Logf("first start: %d writes (address patch of %d bytes and slot launch record); later start: %d write (address patch of %d bytes)",
+		len(first), len(first[0].patch), len(writes), len(writes[0].patch))
 }

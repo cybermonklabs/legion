@@ -499,7 +499,8 @@ func claudeTranscript(role claim.Role) string {
 // recorded, the session a Claude claim records (packages/claude-envoy's legion-claim.ts).
 func claudeResumeSpec(t *testing.T) runtime.SpawnSpec {
 	spec := claudeWorkerSpec(t)
-	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", claudeTranscript(spec.Role)
+	slot, _ := spec.Claim.Slot()
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", claudeTranscript(claim.Role(slot))
 	return spec
 }
 
@@ -588,7 +589,7 @@ type rig struct {
 	commandsMu sync.Mutex
 	commands   map[claim.Token][]shimwire.Frame
 	wanted     map[claim.Token]bool
-	// holdStart delays the next start answer while a test refreshes the slot. commandsMu guards it.
+	// holdStart holds every start answer until the channel closes. commandsMu guards it.
 	holdStart <-chan struct{}
 	// legacyCredentialHello omits CredentialWait for a launcher built before the wait.
 	legacyCredentialHello bool

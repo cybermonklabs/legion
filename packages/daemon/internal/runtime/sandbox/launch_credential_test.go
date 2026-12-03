@@ -37,6 +37,18 @@ func namedAppBundle(lease string) appauth.RoleCredential {
 	}
 }
 
+func checkCredentialStart(t *testing.T, g *rig, name string, token claim.Token, generation uint64, hostsToken string) {
+	t.Helper()
+	start := lastStart(t, g, token)
+	got := start.GitHubCredential
+	if start.Generation != generation || got == nil || got.HostsFile != "sjawhar/hosts.yml" || got.TokenDigest != shimwire.GitHubTokenDigest(hostsToken) {
+		t.Fatalf("generation %d names %+v, want generation %d and the slot token's digest", start.Generation, got, generation)
+	}
+	if wait := time.Duration(got.WaitMs) * time.Millisecond; wait <= 0 || wait > g.r.startBound(g.sandbox(name)) {
+		t.Errorf("credential wait = %s, want a positive wait within the launch bound", wait)
+	}
+}
+
 // A same-role launch into the kept pod updates the slot before it sends the start. A start with
 // the same token and role does not rewrite the Secret or log a second wait.
 func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
@@ -70,18 +82,7 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	if got := g.secret(slot).Annotations[launchedRoleAnnotation]; got != launchedRecord(spec.Generation, spec.Role) {
 		t.Errorf("launch record = %q, want generation %d and role %s", got, spec.Generation, spec.Role)
 	}
-	checkStart := func(generation uint64) {
-		t.Helper()
-		start := lastStart(t, g, spec.Claim)
-		got := start.GitHubCredential
-		if start.Generation != generation || got == nil || got.HostsFile != "sjawhar/hosts.yml" || got.TokenDigest != shimwire.GitHubTokenDigest(token) {
-			t.Fatalf("generation %d names %+v, want generation %d and the new slot token's digest", start.Generation, got, generation)
-		}
-		if wait := time.Duration(got.WaitMs) * time.Millisecond; wait <= 0 || wait > g.r.startBound(g.sandbox(name)) {
-			t.Errorf("credential wait = %s, want a positive wait within the launch bound", wait)
-		}
-	}
-	checkStart(spec.Generation)
+	checkCredentialStart(t, g, name, spec.Claim, spec.Generation, token)
 	if lines := linesHolding(logs.String(), waitLine); len(lines) != 1 || !strings.Contains(lines[0], "slot=tester") || !strings.Contains(lines[0], "app=review") {
 		t.Fatalf("wait lines = %q, want one naming the tester slot and review App", lines)
 	}
@@ -91,9 +92,19 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	if updates := secretUpdates(g.writes()); len(updates) != 0 {
 		t.Errorf("the unchanged credential caused Secret updates: %v", updates)
 	}
-	checkStart(spec.Generation)
+	checkCredentialStart(t, g, name, spec.Claim, spec.Generation, token)
 	if lines := linesHolding(logs.String(), waitLine); len(lines) != 1 {
 		t.Errorf("the unchanged credential caused a second wait log: %q", lines)
+	}
+
+	editSecret(g, slot, func(s *corev1.Secret) {
+		s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_review_previous"))
+	})
+	spec.Generation++
+	g.spawn(spec)
+	checkCredentialStart(t, g, name, spec.Claim, spec.Generation, token)
+	if lines := linesHolding(logs.String(), waitLine); len(lines) != 2 || !strings.Contains(lines[1], "app=review") {
+		t.Errorf("the changed token of the same App logged %q, want a second wait for review", lines)
 	}
 }
 
@@ -125,19 +136,8 @@ func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	if updates := secretUpdates(g.writes()); !slices.Equal(updates, []string{slot}) {
 		t.Fatalf("the launch updated %v, want only %s", updates, slot)
 	}
-	checkStart := func(tokenOfClaim claim.Token, generation uint64) {
-		t.Helper()
-		start := lastStart(t, g, tokenOfClaim)
-		got := start.GitHubCredential
-		if start.Generation != generation || got == nil || got.HostsFile != "sjawhar/hosts.yml" || got.TokenDigest != shimwire.GitHubTokenDigest(token) {
-			t.Fatalf("generation %d names %+v, want generation %d and the slot token's digest", start.Generation, got, generation)
-		}
-		if wait := time.Duration(got.WaitMs) * time.Millisecond; wait <= 0 || wait > g.r.startBound(g.sandbox(name)) {
-			t.Errorf("credential wait = %s, want a positive wait within the launch bound", wait)
-		}
-	}
 	waits := func() []string { return linesHolding(logs.String(), waitLine) }
-	checkStart(spec.Claim, spec.Generation)
+	checkCredentialStart(t, g, name, spec.Claim, spec.Generation, token)
 	if lines := waits(); len(lines) != 1 || !strings.Contains(lines[0], "slot=implementer") || !strings.Contains(lines[0], "app=review") {
 		t.Fatalf("wait lines = %q, want one naming the implementer slot and review App", lines)
 	}
@@ -148,7 +148,7 @@ func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	if updates := secretUpdates(g.writes()); len(updates) != 0 {
 		t.Errorf("the unchanged credential caused Secret updates: %v", updates)
 	}
-	checkStart(spec.Claim, spec.Generation)
+	checkCredentialStart(t, g, name, spec.Claim, spec.Generation, token)
 	if lines := waits(); len(lines) != 1 {
 		t.Fatalf("the unchanged credential caused a second wait log: %q", lines)
 	}
@@ -165,9 +165,9 @@ func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 		t.Fatalf("the planner slot holds %q after the refresh, want %q", got, token)
 	}
 	g.spawn(refreshed)
-	checkStart(refreshed.Claim, refreshed.Generation)
-	if lines := waits(); len(lines) != 2 || !strings.Contains(lines[1], "slot=planner") || !strings.Contains(lines[1], "app=review") {
-		t.Fatalf("wait lines after the refresher's write = %q, want a second line naming the planner slot and review App", lines)
+	checkCredentialStart(t, g, name, refreshed.Claim, refreshed.Generation, token)
+	if lines := waits(); len(lines) != 1 {
+		t.Fatalf("wait lines after the refresher's write = %q, want no additional wait log", lines)
 	}
 }
 

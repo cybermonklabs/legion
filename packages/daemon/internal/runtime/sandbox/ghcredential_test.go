@@ -200,29 +200,24 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	logs := &lockedLog{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		credential := func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			app, err := appauth.AppRoleFor(role, nil)
-			if err != nil {
-				return ghconfig.Bundle{}, err
+		credential := func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			if refuse.Load() {
+				app, err := appauth.AppRoleFor(role, nil)
+				if err != nil {
+					return ghconfig.Bundle{}, err
+				}
+				if app == appauth.Implement {
+					return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
+				}
 			}
-			if refuse.Load() && app == appauth.Implement {
-				return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
-			}
-			owner := strings.ToLower(repo.Owner())
-			if owner == "" {
-				owner = "sjawhar"
-			}
-			return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{
-				"acme": ghconfig.Render("ghs_"+string(app)+"_"+*lease.Load()+"_read", string(app), staticCredentialExpiry),
-				owner:  ghconfig.Render("ghs_"+string(app)+"_"+*lease.Load(), string(app), staticCredentialExpiry),
-			}}, nil
+			return namedAppBundle(*lease.Load())(ctx, role, repo)
 		}
 		o.GitHubBundles = appauth.BundlesOf(credential)
 		// The controller's bundle comes from the one function that answers by owner, over the same
 		// lease: its launch asks for no owner and its refresh for the one its Secret records.
 		// Once refuse holds, its bundle holds no directory for the owner the pod was fixed at.
 		o.ControllerCredential = func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-			bundle, err := credential(ctx, claim.RoleController, ghrepo.Repository{})
+			bundle, err := credential(ctx, claim.RoleController, ghrepo.MustParse("sjawhar/legion"))
 			if err != nil || defaultOwner == "" {
 				return bundle, err
 			}
@@ -1555,6 +1550,16 @@ func hostsTokens(t *testing.T, secret *corev1.Secret, dirs ...string) map[string
 		tokens[dir] = token
 	}
 	return tokens
+}
+
+func slotHostsToken(t *testing.T, g *rig, name string, slot claim.Role) string {
+	t.Helper()
+	secret := g.secret(roleSecretName(name, slot))
+	if secret == nil {
+		t.Fatalf("no Secret for slot %s of %s", slot, name)
+	}
+	dir := string(secret.Data[GitHubDefaultKey])
+	return hostsTokens(t, secret, dir)[dir]
 }
 
 // A pod a launch of this daemon made projects the pairs file, and its refresh writes the bundle as

@@ -59,12 +59,14 @@ func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesToken(t *testing.T) {
 func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesApp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		during claim.Role
+		name     string
+		during   claim.Role
+		noHolder bool
 	}{
-		{"the launch comes before the tick reads the stored claims", ""},
-		{"the launch follows the tick's claim read but precedes its slot read", claim.RoleArchitect},
-		{"the launch follows the tick's slot read but precedes its write", claim.RoleImplementer},
+		{name: "the launch comes before the tick reads the stored claims"},
+		{name: "the launch follows the tick's claim read but precedes its slot read", during: claim.RoleArchitect},
+		{name: "the launch follows the tick's slot read but precedes its write", during: claim.RoleImplementer},
+		{name: "the claim is stored and launched after the tick's claim read", during: claim.RoleArchitect, noHolder: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := reroledSpec(t)
@@ -75,6 +77,11 @@ func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesApp(t *testing.T) {
 					if g.store.claims[i].Token == spec.Claim {
 						g.store.claims[i].Role = spec.Role
 					}
+				}
+				if tc.noHolder {
+					g.store.claims = append(g.store.claims, supervise.Claim{
+						Token: spec.Claim, Project: testProject, Tree: testTree, Issue: testTree, Role: spec.Role, Generation: spec.Generation,
+					})
 				}
 				g.store.mu.Unlock()
 				g.spawn(spec)
@@ -98,9 +105,11 @@ func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesApp(t *testing.T) {
 			editSecret(g, slot, func(s *corev1.Secret) {
 				s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale_lease"))
 			})
-			g.store.mu.Lock()
-			g.store.claims = append(g.store.claims, supervise.Claim{Token: spec.Claim, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleImplementer})
-			g.store.mu.Unlock()
+			if !tc.noHolder {
+				g.store.mu.Lock()
+				g.store.claims = append(g.store.claims, supervise.Claim{Token: spec.Claim, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleImplementer})
+				g.store.mu.Unlock()
+			}
 			if tc.during == "" {
 				launch()
 			}
@@ -142,16 +151,14 @@ func TestARefreshReadsTheLaunchRecordOnlyOfTheClaimsLatestGeneration(t *testing.
 				o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
 			}))
 			name := g.spawn(rootSpec(t)).Sandbox.Name
-			token := deploymentImplementer
 			if tc.spawn {
 				spec := reroledSpec(t)
 				spec.Generation = 2
 				g.spawn(spec)
-				token = spec.Claim
 			}
 			g.store.mu.Lock()
 			g.store.claims = append(g.store.claims, supervise.Claim{
-				Token: token, Issue: testTree, Role: claim.RoleImplementer, Generation: tc.generation,
+				Token: implementerToken, Issue: testTree, Role: claim.RoleImplementer, Generation: tc.generation,
 			})
 			g.store.mu.Unlock()
 			editSecret(g, roleSecretName(name, claim.RoleImplementer), func(s *corev1.Secret) {
@@ -165,5 +172,30 @@ func TestARefreshReadsTheLaunchRecordOnlyOfTheClaimsLatestGeneration(t *testing.
 				t.Errorf("with stored generation %d and launch record at 2 the slot holds %q, want %q", tc.generation, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestForgettingASandboxDuringASlotLaunchDropsTheFenceAtRelease(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(rootSpec(t))
+	key := slotKey{sandbox: loc.Sandbox.Name, slot: claim.Agent(claim.RoleTester)}
+	release, err := g.r.markSlotLaunch(g.ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.r.forgetLauncherCredentials(g.sandbox(key.sandbox))
+	g.r.launchedMu.Lock()
+	fence := g.r.slotFences[key]
+	g.r.launchedMu.Unlock()
+	if fence == nil {
+		t.Fatal("forget dropped the fence before the launch released it")
+	}
+	release()
+	g.r.launchedMu.Lock()
+	_, kept := g.r.slotFences[key]
+	g.r.launchedMu.Unlock()
+	if kept {
+		t.Fatal("the deleted Sandbox still has a slot fence after the launch released it")
 	}
 }

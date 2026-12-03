@@ -29,9 +29,9 @@
 // --pod-safety`) and for the image probe (`legion probe-image --pod-safety`), which certifies the
 // baseline a worker's Oh My Pi starts on. The directories are the shim's alone: every agent the
 // shim starts is told its slot's state home (sandbox.roleStateHome), which in an issue pod keeps
-// its browser broker lock apart from its siblings'. The issue's volume holds the shared scratch
-// and the two Go caches beside it. The probe pod runs one container, on the image's own directories,
-// and is told neither.
+// its browser broker lock apart from its siblings'. The issue's volume holds the shared scratch,
+// which every agent uses, and the two Go caches beside it. The probe pod runs one container on
+// the image's own directories and is told neither a state home nor the shared scratch.
 //
 // Legion writes no settings overlay of its own. A role's PI_CONFIG_FILES is the operator's own
 // overlays with the role's own after them, composed by the runtime that starts the role
