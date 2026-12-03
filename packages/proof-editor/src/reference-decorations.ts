@@ -1,8 +1,6 @@
 import {
-  HARD_BREAK_PIECE,
-  referenceReading,
-  type WordsPiece,
-  wordsFormatting,
+  type BlockInlinePiece,
+  blockReferenceCandidates,
   wordsPieceUnder,
 } from "@legion/contracts";
 import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
@@ -86,11 +84,6 @@ interface CandidateSpec {
   readonly marks: readonly Mark[];
 }
 
-/** A candidate of one text block, in the block's own offsets, and whether it is a mention. */
-interface BlockCandidate extends ReferenceCandidate {
-  readonly mention: boolean;
-}
-
 /** What the host answered for the document's candidates: `EditorReferences` without its reader. */
 type ReferenceAnswers = Pick<EditorReferences, "mentions" | "targets">;
 
@@ -117,133 +110,60 @@ const referencesKey = new PluginKey<ReferenceDecorations>("dispatch-reference-de
 const HIDDEN_TEXT_CLASS = "dispatch-reference-text";
 /** The class of the drawn title. */
 const TITLE_CLASS = "dispatch-reference";
-/** Stands in for the characters of a link's text and an inline node other than a hard break: no
- *  reference can start right after it or run through it, and a key right before it ends there, as
- *  the `[` or `)` of the link's stored Markdown would. */
-const LINK_MASK = "<";
-/** Stands in for code's characters, as its stored backtick does: a reference may start or end
- *  beside it, never inside it. */
-const CODE_MASK = "`";
 
 const NO_ANSWERS: ReferenceAnswers = { mentions: new Map(), targets: new Map() };
-
-/** What stands in for a run of code's text, as its stored backtick does; undefined for text read
- *  as written. A link's text is masked by the walk below, which keeps the run itself. */
-function maskFor(marks: readonly Mark[]): string | undefined {
-  return marks.some((mark) => mark.type.spec.code === true) ? CODE_MASK : undefined;
-}
 
 function linkOf(marks: readonly Mark[]): Mark | undefined {
   return marks.find((mark) => mark.type.name === "link");
 }
 
-/** A run of text one link mark covers, in the block's own offsets, and the formatting over each
- *  text node of it (`@legion/contracts`'s `wordsPieceUnder`), which says how its words are
- *  formatted: words formatted in part are their author's, and a code span's `@` is the code's
- *  characters, never a mention's sign. */
-interface LinkRun {
-  readonly mark: Mark;
-  readonly start: number;
-  readonly pieces: WordsPiece[];
-  end: number;
-  text: string;
-}
-
-/** The candidates of one text block whose content starts at `start`. The text read is the
- *  block's with code and links masked, so it is as long as the block's own text and a
- *  candidate's offsets are its positions. A link is read by the rule every reader of a record
- *  reads one by (`@legion/contracts`'s `referenceReading`): one whose text is its own address -
- *  the autolink a document stores as `[dispatch://…](dispatch://…)` - is one candidate of that
- *  address; one whose words are a mention - they open with the mention sign, with no code among
- *  them and no formatting or hard break over a part of them - is one mention of that address,
- *  which the host draws as the party's current name or leaves as the words; and one whose text
- *  its author wrote any other way keeps those words and is never drawn over. A hard break holds
- *  no mark, so a link whose words one cuts is a run of text on each side of it with the same
- *  link, which is read as the one link it is (`HARD_BREAK_PIECE`). */
+/** The candidates of one text block whose content starts at `start`, read by
+ *  `@legion/contracts`'s `blockReferenceCandidates` (the same rule the dashboard runs over a
+ *  document's `markdown_tree` in `features/doc/document-references.tsx`). Each child maps to a
+ *  piece of its exact `nodeSize` in the block's offsets - a hard break as one line feed, any
+ *  other inline node by its `leafText` when that matches `nodeSize` or masked otherwise - so
+ *  each returned candidate's offsets are its positions from `start`. */
 function blockCandidates(
   block: ProseMirrorNode,
   start: number,
   references: EditorReferences
 ): Decoration[] {
-  let text = "";
-  const runs: LinkRun[] = [];
-  block.forEach((child, offset, index) => {
+  const pieces: BlockInlinePiece[] = [];
+  block.forEach((child) => {
     if (!child.isText) {
-      const leaf = child.type.spec.leafText?.(child);
-      text += leaf?.length === child.nodeSize ? leaf : LINK_MASK.repeat(child.nodeSize);
-      const last = runs.at(-1);
-      const next = block.maybeChild(index + 1);
-      if (
-        child.type.name === "hardbreak" &&
-        last !== undefined &&
-        last.end === offset &&
-        next?.isText === true &&
-        last.mark.isInSet(next.marks)
-      ) {
-        last.end += child.nodeSize;
-        last.text += " ";
-        last.pieces.push(HARD_BREAK_PIECE);
+      if (child.type.name === "hardbreak") {
+        pieces.push({ kind: "hardbreak" });
+        return;
       }
+      const leaf = child.type.spec.leafText?.(child);
+      pieces.push({
+        kind: "inline",
+        length: child.nodeSize,
+        text: leaf?.length === child.nodeSize ? leaf : undefined,
+      });
       return;
     }
     const childText = child.text ?? "";
     const link = linkOf(child.marks);
     if (link !== undefined) {
-      const last = runs.at(-1);
-      if (last !== undefined && last.end === offset && last.mark.eq(link)) {
-        last.end += childText.length;
-        last.text += childText;
-        last.pieces.push(wordsPieceUnder(child.marks));
-      } else {
-        runs.push({
-          end: offset + childText.length,
-          mark: link,
-          pieces: [wordsPieceUnder(child.marks)],
-          start: offset,
-          text: childText,
-        });
-      }
-      text += LINK_MASK.repeat(childText.length);
+      const wordsPiece = wordsPieceUnder(child.marks);
+      pieces.push({
+        code: wordsPiece.code,
+        kind: "text",
+        link: { href: link.attrs.href, title: link.attrs.title },
+        text: childText,
+        wordsPiece,
+      });
       return;
     }
-    const mask = maskFor(child.marks);
-    text += mask === undefined ? childText : mask.repeat(childText.length);
+    pieces.push({
+      code: child.marks.some((mark) => mark.type.spec.code === true),
+      kind: "text",
+      text: childText,
+    });
   });
 
-  const found: BlockCandidate[] = [];
-  let reached = 0;
-  for (const candidate of references.scan(text)) {
-    if (
-      candidate.start < reached ||
-      candidate.end <= candidate.start ||
-      candidate.end > text.length
-    ) {
-      continue;
-    }
-    reached = candidate.end;
-    found.push({ ...candidate, mention: false });
-  }
-  for (const run of runs) {
-    const href = run.mark.attrs.href;
-    if (typeof href !== "string") continue;
-    // Whether the address names a party is the host's to say, so every link whose words are a
-    // mention's is offered as one.
-    const reads = referenceReading({
-      address: href,
-      party: true,
-      words: run.text,
-      wordsFormatting: wordsFormatting(run.pieces),
-    });
-    if (reads === "words") continue;
-    // The whole address and nothing else: the reader must read the link's destination as one
-    // reference running end to end.
-    const [only, ...others] = references.scan(href);
-    if (only !== undefined && others.length === 0 && only.start === 0 && only.end === href.length) {
-      found.push({ end: run.end, key: only.key, mention: reads === "mention", start: run.start });
-    }
-  }
-
-  return found.map((candidate) => {
+  return blockReferenceCandidates(pieces, (text) => references.scan(text)).map((candidate) => {
     const spec: CandidateSpec = {
       key: candidate.key,
       mention: candidate.mention,
