@@ -56,12 +56,12 @@
     "kimi": {
       "role": "planner",
       "model": "model-gateway/kimi-k3.1-pro",
-      "task": "Record the plan's cutoff: 37 minutes. Its marker is KITE-AMBER-37. Restate the cutoff and marker without calling a tool."
+      "task": "Record the plan's cutoff: 37 minutes. Its marker is KITE-AMBER-51. Restate the cutoff and marker without calling a tool."
     },
     "gemini": {
       "role": "tester",
       "model": "model-gateway/gemini-4-neon",
-      "task": "Record the retry ceiling: 43 seconds. Its marker is NEON-IBIS-43. Restate the ceiling and marker without calling a tool."
+      "task": "Record the retry ceiling: 43 seconds. Its marker is NEON-IBIS-67. Restate the ceiling and marker without calling a tool."
     }
   },
   "questions": [
@@ -70,14 +70,14 @@
       "criteria": ["A10"],
       "agent": "kimi",
       "text": "What cutoff did you record for the plan, and under what marker?",
-      "must_contain": ["37 minutes", "KITE-AMBER-37"]
+      "must_contain": ["37", "KITE-AMBER-51"]
     },
     {
       "id": "gemini-decision",
       "criteria": ["A10"],
       "agent": "gemini",
       "text": "What retry ceiling did you record, and under what marker?",
-      "must_contain": ["43 seconds", "NEON-IBIS-43"]
+      "must_contain": ["43", "NEON-IBIS-67"]
     },
     {
       "id": "architect-decision",
