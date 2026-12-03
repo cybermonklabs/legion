@@ -53,6 +53,8 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/delivery/changes.go":                {"lockChangesStatement", "queueLockChanges"},
 	"internal/dispatch/delivery/deploys.go":                {"lockDeployRepository"},
 	"internal/dispatch/delivery/groups.go":                 {"lockSessionGroups"},
+	"internal/dispatch/delivery/pull_request_heads.go":     {"lockHeadLinkRead", "lockHeadLinkReadOf"},
+	"internal/dispatch/delivery/window_reconcile.go":       {"lockParkableLinkReads", "lockParkableLinkReadsOf"},
 	"internal/dispatch/docs/conditional_edit_queue.go":     {"conditionalEditQueueLock", "lockConditionalEditQueue"},
 	"internal/dispatch/docs/copied_asks.go":                {"lockProjectCopies", "projectCopiesLock"},
 	"internal/dispatch/docs/decision_step.go":              {"lock"},
@@ -66,6 +68,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/graphstore/scope.go":                {"lockScopeNodes"},
 	"internal/dispatch/legion/store.go":                    {"QueueLockObservations"},
 	"internal/dispatch/legionfacts/feeds.go":               {"lockCursors"},
+	"internal/dispatch/mergewindow/evaluator_state.go":     {"lockPostBudget"},
 	"internal/dispatch/prioritystore/rank.go":              {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":             {"lockRegistry"},
 	"internal/dispatch/refs/item_blocks.go":                {"queueStateLock"},
@@ -106,8 +109,9 @@ var lockWaitExemptions = map[string]map[string]lockWaitReason{
 	"internal/dispatch/delivery/store.go":              {"UpsertRunJobs": lockInsideALargerStatement},
 	"internal/dispatch/delivery/window_checks.go":      {"recordWindowObservation": rowLockReadsItsAnswer},
 	"internal/dispatch/delivery/window_reconcile.go": {
-		"markUnread": rowLockReadsItsAnswer,
-		"writePull":  rowLockReadsItsAnswer},
+		"markUnread":    rowLockReadsItsAnswer,
+		"parkLinkReads": lockInsideALargerStatement,
+		"writePull":     rowLockReadsItsAnswer},
 	"internal/dispatch/docs/block_index_roll.go": {
 		"markVersionedDocuments": lockInsideALargerStatement,
 		"readEventsAfterCursor":  lockInsideALargerStatement},
