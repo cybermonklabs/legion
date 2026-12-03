@@ -809,4 +809,41 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		}
 		assertNothingStarted(t, pool, root.Key, "a", stepPlace(1))
 	})
+
+	t.Run("a's held start shares k", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine, _ := waitEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedKeyed(t, pool, root.Key, root.Generation,
+			keyedTask{id: "a", steps: []string{"tester", "reviewer:k"}, state: record.TaskWaiting},
+			keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+			keyedTask{id: "c", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		firstStep(t, pool, engine, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
+		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
+			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
+		}
+		before := tasksOf(t, pool, engine, root.Key)
+		assertWaits(t, before, "a", stepPlace(2), record.StepWaitNone)
+		if before["a"].HeldStart.Start != phase.Reviewing {
+			t.Fatalf("task a's held start before b finishes = %+v, want reviewing", before["a"].HeldStart)
+		}
+
+		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
+		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "c")
+		assertWaits(t, tasks, "a", stepPlace(2), record.StepWaitNone)
+		if tasks["a"].HeldStart.Start != phase.Reviewing {
+			t.Fatalf("task a's held start after b finishes = %+v, want reviewing", tasks["a"].HeldStart)
+		}
+		assertNothingStarted(t, pool, root.Key, "a", stepPlace(2))
+	})
 }

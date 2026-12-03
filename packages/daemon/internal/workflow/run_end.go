@@ -188,8 +188,10 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // (record.Store.RunningSteps, as waitForAgent reads them), not on the stored issue: while the
 // stored issue stands in awaiting_children holding another task's start, record.RunningOf answers
 // no steps for it, whereas s.issue stands at its task's step and reads every running step of the
-// issue. A waiting step whose own start the children wait holds stands in awaiting_children on its
-// copy (record.StandingOfTask) and is skipped here, so its wait settles at the return. The step
+// issue. A running step whose own start the children wait holds (record.StartHeldByChildren, on the
+// stored issue and s.plan) never started, so it does not hold its agent busy. A waiting step whose
+// own start the children wait holds stands in awaiting_children on its copy (record.StandingOfTask)
+// and is skipped here, so its wait settles at the return. The step
 // starts through Engine.start, the start of every step, which ends its wait where it waited longest
 // for its agent (waitForAgent) and starts it under that agent's claim, raising the entry and
 // telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
@@ -217,7 +219,9 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(running, func(step record.RunningStep) bool { return step.Agent == agent }) {
+	if slices.ContainsFunc(running, func(step record.RunningStep) bool {
+		return step.Agent == agent && !record.StartHeldByChildren(*issue, s.plan, step.Task, step.Phase)
+	}) {
 		return nil
 	}
 	row, ok := s.plan.TaskOf(id)

@@ -572,11 +572,12 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 // the step that works that place (Walk.stepAt, record.PlanStep.AgentName): none for a run with no
 // plan rows, for the merge and for a step of the key owner, whose start waits for nothing. The agent
 // is busy where the issue's running steps, read from the store in this transaction, since each
-// start before this one in it can have changed them, give it a step of another task, or where a step
-// of another task has waited for it since earlier, so a freed agent goes to the step that waited
+// start before this one in it can have changed them, give it a step of another task whose own start
+// is not held by a wait on open children (record.StartHeldByChildren, on the stored issue read
+// fresh in tx and s.plan, which every caller of Engine.start read fresh in tx), or where a step of
+// another task has waited for it since earlier, so a freed agent goes to the step that waited
 // longest among those that can start, by scanning record.Store.AgentWaiters and skipping any
-// waiting step whose own start the children wait holds (record.StartHeldByChildren, on the stored
-// issue read fresh in tx and s.plan, which every caller of Engine.start read fresh in tx). The step
+// waiting step whose own start the children wait holds by the same rule. The step
 // a move just put at s's task's place is a running step until this start (moveTask), and it is of
 // s's task, so it is no busy step. A step
 // that waits keeps the moment its wait began, so its place in the line holds, and the log names the
@@ -603,7 +604,9 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	if err != nil {
 		return false, err
 	}
-	runs := slices.IndexFunc(running, func(step record.RunningStep) bool { return step.Agent == agent && step.Task != w.Task })
+	runs := slices.IndexFunc(running, func(step record.RunningStep) bool {
+		return step.Agent == agent && step.Task != w.Task && !record.StartHeldByChildren(on, s.plan, step.Task, step.Phase)
+	})
 	behind := ""
 	if runs < 0 {
 		waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
