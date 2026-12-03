@@ -88,7 +88,11 @@
 #      same directory; where its workflow carries the tool line, it passes when a required job
 #      runs each test it runs in the same mode (a Bun file with the same `--preload`s, a Go test
 #      under the same -race, a harness or another script read as a test), so a repeat count
-#      passes and a preload no required job passes fails;
+#      passes and a preload no required job passes fails; and the go test step that runs the
+#      program checks of a spec directory (`spec-check … checks --dir <dir> --job <job>` fills the
+#      `$names` its `go … test -run "^($names)\$"` runs) passes when each test a go check names
+#      (`<import path> <test>`) runs in a required job, in the same package and under the step's
+#      -tags and -race, a name this search cannot read as a package and a test reported;
 #   8. release: a step of a release workflow (.github/workflows/release*.yaml) that runs a test
 #      command and that .github/release-checks.yaml does not list with the artifact it checks,
 #      a `go test` over the tree's source above all; an entry of that list that names no step of
@@ -1469,6 +1473,7 @@ class HelperGate:
     param: int
     prerequisite: bool
     fails_on_actions: bool
+    field: str = ""  # the struct-literal field a caller sets to the variable name, for a gate on `<param>.<field>`
 
 
 class GoGates:
@@ -1587,9 +1592,14 @@ class GoGates:
             return None
         close = match_close(tokens, index + 3)
         argument = self.spelled(tokens[index + 4:close])
-        # A parameter shadows a name of the package: the read is of what each caller hands it.
+        # A parameter shadows a name of the package: the read is of what each caller hands it,
+        # a field of a parameter (`os.Getenv(proof.keyFileEnv)`) the value each caller's struct
+        # literal sets that field to.
         if argument in function.params:
             return {("param", function.params.index(argument))}, close + 1
+        root, dot, field = argument.partition(".")
+        if dot and "." not in field and root in function.params:
+            return {("param-field", function.params.index(root), field)}, close + 1
         name = self.constant(function.file.directory, function.file.path, argument)
         if name is not None:
             return {name}, close + 1
@@ -1866,9 +1876,9 @@ class GoGates:
         for function in everything:
             for variables, _, prerequisite, fails, _ in self.function_gates(function):
                 for value in variables:
-                    if isinstance(value, tuple):
+                    if isinstance(value, tuple) and value[0] in ("param", "param-field"):
                         self.helpers[(function.file.directory, function.name)].append(
-                            HelperGate(value[1], prerequisite, fails))
+                            HelperGate(value[1], prerequisite, fails, value[2] if value[0] == "param-field" else ""))
         # The files that can call such a function: those of its own package that name it, and
         # those that import its package and name it.
         targets = {f.path: f for f in readers}
@@ -1988,7 +1998,12 @@ class GoGates:
             for helper in self.helpers.get(key, ()):
                 if helper.param >= len(arguments):
                     continue
-                name = self.constant(function.file.directory, function.file.path, self.spelled(arguments[helper.param]))
+                argument = arguments[helper.param]
+                if helper.field:
+                    argument = struct_field_value(argument, helper.field)
+                    if argument is None:
+                        continue
+                name = self.constant(function.file.directory, function.file.path, self.spelled(argument))
                 if name is not None:
                     found.append(({name}, token.line, helper.prerequisite, helper.fails_on_actions))
             held = [self.reads_in(function, argument, tainted) for argument in arguments]
@@ -2586,6 +2601,20 @@ def held_at(tainted: dict, tokens: list[Tok], index: int, fields: list[str] | No
 
 def split_commas(tokens: list[Tok]) -> list[list[Tok]]:
     return split_tokens(tokens, ",")
+
+
+def struct_field_value(tokens: list[Tok], field: str) -> list[Tok] | None:
+    """The value tokens a composite literal's `field:` entry holds, `sessionsProof{keyFileEnv: X,
+    …}` the tokens of X, or None where it names no such field: a positional literal, a value this
+    search cannot read through, or a field the literal sets to a value the caller cannot read."""
+    tokens = [t for t in tokens if t.kind != "nl"]
+    open_at = next((i for i, t in enumerate(tokens) if t.text == "{"), None)
+    if open_at is None:
+        return None
+    for element in split_commas(tokens[open_at + 1:match_close(tokens, open_at)]):
+        if len(element) > 2 and element[0].kind == "ident" and element[0].text == field and element[1].text == ":":
+            return element[2:]
+    return None
 
 
 def split_tokens(tokens: list[Tok], operator: str) -> list[list[Tok]]:
@@ -4481,6 +4510,112 @@ def uncovered(step: RunStep, reader: BunReader, tree: GoTree, go: list[GoRun], b
     return missing
 
 
+# The go test step of ci-results.yaml runs the program checks of .dispatch/spec that name its job,
+# each a `<import path> <test>` selector of a spec document (a file directly in the directory whose
+# name ends .yaml; a document with `type: check`, `procedure: program` and a test mapping with a
+# job and the runner go), as check-ci-filters.sh's rule 27 (m) reads them. Its
+# `go -C "$dir" test -run "^($names)\$" .` names the shell variable the checks fill, in a job that
+# runs `spec-check … checks --dir <dir> --job <job>`. The step reads as reached (rule 7) when each
+# named test runs in a job ci-ok needs, in the same package and under the step's -tags and -race,
+# applying R3 part 5 test by test; a selector this search cannot read as a package and a test is
+# reported.
+SPEC_NAMES_RUN = re.compile(r"-run\s+[\"']?\^\(\$\{?names\}?\)")
+SPEC_CHECK_DIR = re.compile(r"--dir(?:=|\s+)(\S+)")
+SPEC_CHECK_JOB = re.compile(r"--job(?:=|\s+)(\S+)")
+
+
+def spec_report(entry: Outside) -> tuple[str, str, str, bool] | None:
+    """If the step runs the program checks of a spec directory - a `go test` whose -run names the
+    `$names` the checks fill, in a job that runs `spec-check … checks --dir <dir> --job <job>` -
+    the spec directory, the job its checks name, and the step's go test -tags and -race; else
+    None."""
+    mode = None
+    for line in script_lines(entry.step.script):
+        if GO_TEST_COMMAND.search(line) and SPEC_NAMES_RUN.search(line):
+            mode = spec_test_mode(line)
+            break
+    if mode is None:
+        return None
+    for sibling in run_steps(entry.step.part):
+        for line in script_lines(sibling.script):
+            if "spec-check" not in line or "checks" not in line:
+                continue
+            directory, job = SPEC_CHECK_DIR.search(line), SPEC_CHECK_JOB.search(line)
+            if directory and job:
+                return directory.group(1), job.group(1), mode[0], mode[1]
+    return None
+
+
+def spec_test_mode(line: str) -> tuple[str, bool]:
+    """The -tags and whether -race one go test line runs under."""
+    tags, race, words = "", False, words_of(line)
+    for index, word in enumerate(words):
+        if word in ("-race", "--race"):
+            race = True
+        elif word in ("-tags", "--tags") and index + 1 < len(words):
+            tags = words[index + 1].strip("'\"")
+        elif word.startswith(("-tags=", "--tags=")):
+            tags = word.split("=", 1)[1].strip("'\"")
+    return tags, race
+
+
+def spec_go_checks(spec_dir: str, job: str) -> list[str]:
+    """The selector each program check of the spec files names, `<import path> <test>`: a document
+    of a `.yaml` file directly in spec_dir with `type: check`, `procedure: program` and a test
+    mapping whose job is this one and whose runner is go, as the step's jq keeps (`select(.runner
+    == "go")`). check-ci-filters.sh's rule 27 (m) refuses a spec file this cannot parse, so one is
+    skipped here."""
+    directory = ROOT / spec_dir
+    found = []
+    if not directory.is_dir():
+        return found
+    for path in sorted(directory.iterdir()):
+        if path.is_symlink() or not path.is_file() or not path.name.endswith(".yaml"):
+            continue
+        try:
+            documents = list(yaml.safe_load_all(path.read_text(encoding="utf-8", errors="replace")))
+        except yaml.YAMLError:
+            continue
+        for document in documents:
+            test = document.get("test") if isinstance(document, dict) else None
+            if (isinstance(test, dict) and document.get("type") == "check"
+                    and document.get("procedure") == "program"
+                    and str(test.get("job")) == job and str(test.get("runner")) == "go"):
+                found.append(str(test.get("selector") or ""))
+    return found
+
+
+def spec_findings(entry: Outside, spec_dir: str, job: str, tags: str, race: bool,
+                  tree: GoTree, go: list[GoRun]) -> list[Finding]:
+    """A finding for each named test of the spec directory's go checks that no required job runs in
+    its package under the step's -tags and -race (rule 7, test by test), and for each selector this
+    search cannot read as a package and a test of this tree."""
+    step = entry.step
+    found = []
+    for selector in spec_go_checks(spec_dir, job):
+        parts = selector.split()
+        if len(parts) != 2:
+            found.append(Finding(entry.kind, step.part.workflow, step.line, step.name,
+                                 f"it runs the go checks of {spec_dir}, one of whose selectors, `{selector}`, "
+                                 "this search cannot read as a package and a test"))
+            continue
+        import_path, test = parts
+        directory = tree.directory_of(import_path)
+        if directory is None:
+            found.append(Finding(entry.kind, step.part.workflow, step.line, step.name,
+                                 f"it runs the go check {test} of {import_path}, which names no package of this "
+                                 "tree's modules, so this search cannot read it"))
+            continue
+        files = [f for f in tree.by_directory.get(directory, [])
+                 if f.is_test and any(name == test for name, _ in f.tests)]
+        if not any(other.race == race and other.builds(go_file) and other.runs(test)
+                   for go_file in files for other in go):
+            found.append(Finding(entry.kind, step.part.workflow, step.line, step.name,
+                                 f"it runs the go check {test} of {import_path}" + (" under -race" if race else "")
+                                 + f", which no required job runs in {import_path} with the same build tags and -race"))
+    return found
+
+
 def outside_findings(outside: list[Outside], flows: Workflows, reader: BunReader, tree: GoTree,
                      go: list[GoRun], bun: list[BunRun], listed: set[tuple[str, str, str]]) -> list[Finding]:
     """Rules 5, 7 and 8: each step no merge waits for that runs a test command (`go test`, `bun
@@ -4509,6 +4644,10 @@ def outside_findings(outside: list[Outside], flows: Workflows, reader: BunReader
                       f"it runs `{squash(line)}` in a release workflow")
             found.append(Finding("release", step.part.workflow, step.line, step.name,
                                  f"{reason}, and {RELEASE_CHECKS} lists no such step with the artifact it checks"))
+            continue
+        spec = spec_report(entry)
+        if spec is not None:
+            found += spec_findings(entry, *spec, tree, go)
             continue
         lines = [line for line in tests if (step.workdir, squash(line)) not in required_lines]
         if not lines:
