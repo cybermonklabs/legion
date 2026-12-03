@@ -749,12 +749,13 @@ func oneAgent(workers stepWorkers, a, b claim.Role) (bool, error) {
 }
 
 // clearMergeForward drops the merge forward the record holds for the pull request of each task of
-// issue (record.PullRequest.MergeForward, record.Store.TaskPullRequests), when the issue leaves
-// the workflow (leave), which ends the work of every task: the ask and its landing are of a
-// stretch of work that is over, and a later conflict is asked about afresh. A record that holds
-// none is not written. It answers each pull request it cleared as the record held it before the
-// clear, in task order, none where it held no merge forward, so a reader of the dropped asks reads
-// them by the one rule every reader of the record's ask reads (record.OpenMergeForward).
+// issue (record.PullRequest.MergeForward, record.Store.TaskPullRequests), on a move into
+// awaiting_children (awaitChildren), where the issue waits on its open children, and when the
+// issue leaves the workflow (leave), which ends the work of every task: the ask and its landing
+// are of a stretch of work that is over, and a later conflict is asked about afresh. A record that
+// holds none is not written. It answers each pull request it cleared as the record held it before
+// the clear, in task order, none where it held no merge forward, so a reader of the dropped asks
+// reads them by the one rule every reader of the record's ask reads (record.OpenMergeForward).
 func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {
 	prs, err := e.store.TaskPullRequests(ctx, tx, issue)
 	if err != nil {
