@@ -73,7 +73,8 @@ const computeClassKey = "cloud.google.com/compute-class"
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
 // safeToEvictAnnotation is the Cluster Autoscaler key; GKE Autopilot honours it set to "false" as a
-// request for extended-duration protection.
+// request for extended-duration protection. A pod that carries it not at all gets no node of its
+// own from Autopilot: it shares a node and bursts.
 const (
 	doNotDisruptAnnotation = "karpenter.sh/do-not-disrupt"
 	safeToEvictAnnotation  = "cluster-autoscaler.kubernetes.io/safe-to-evict"
@@ -756,9 +757,12 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // rebuilt for every relaunch.
 //
 // The shape annotation is written here alone, so that a later sweep can read what a pod was built
-// from without rebuilding the launch that built it. The settings overlays record is written here
-// alone too, and no launch that keeps a pod writes it. A microVM pod's labels carry labelSandbox
-// on the template alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do.
+// from without rebuilding the launch that built it. Neither stop-eviction annotation is in the
+// shape: the only thing that moves the conditional one is a request, which the shape already holds,
+// and putting it in the shape would change the shape string of every pod and open a fleet-wide
+// update round for a value that did not change. The settings overlays record is written here alone
+// too, and no launch that keeps a pod writes it. A microVM pod's labels carry labelSandbox on the
+// template alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -789,12 +793,15 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	for i := range spec.Containers {
 		kubeletLiteral(&spec.Containers[i])
 	}
-	labels := r.labels(l)
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
-		podShapeAnnotation: r.podShapes[l.shapeKey()],
-		contractAnnotation: strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation: "true",
+		podShapeAnnotation:     r.podShapes[l.shapeKey()],
+		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
 	}
+	if l.kind.asksExtendedRunTime(r) {
+		annotations[safeToEvictAnnotation] = "false"
+	}
+	labels := r.labels(l)
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)

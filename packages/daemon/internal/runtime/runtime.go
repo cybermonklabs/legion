@@ -93,10 +93,12 @@ type Runtime interface {
 	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
 	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
-	// AdoptWorkingCopy hands the agent's working copy the git identity its commits are authored
-	// with, in the place the working copy actually lives (which under a sandbox is not a
-	// directory the daemon can see).
-	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity) error
+	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
+	// issue's own) the git identity its commits are authored with, in the place the working copy
+	// actually lives (which under a sandbox is not a directory the daemon can see). This release's
+	// shim adopts the issue's own working copy alone and refuses a task's branch, and its daemon
+	// sends none (shimwire.AdoptWorkingCopy).
+	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
 	// refusal of the shim's own is ErrStartAtRefused.
@@ -131,13 +133,15 @@ type Runtime interface {
 	// one: it answers nothing for a claim with no process, which records no place at all, and
 	// nothing for the project controller's own pod, which has no issue workspace and nothing to
 	// push. The daemon opens an update round only where a reason is of a kind that breaks
-	// (DriftReasons.Breaks): the round asks each role of that place to do the steps of its update
-	// message (supervise.UpdateTask) and answer (api's claims/ready-for-update), and replaces the
+	// (DriftReasons.Breaks), or of the kind a start waits on, a role the place was built without
+	// whose start or claim needs it (DriftKind.StartWaits, DriftReasons.OpensRound): the round asks
+	// each role of that place to do the steps of its update message (supervise.UpdateTask) and
+	// answer (api's claims/ready-for-update), and replaces the
 	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
 	// report holds it (internal/daemon's roundEnd.holding), or at the round's bound
 	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
-	// suspension excepted. A place whose drift is only of kinds that drain keeps working as it is,
-	// however long, until a release of it.
+	// suspension excepted. A place whose drift is only of kinds that drain, and that no start waits
+	// on, keeps working as it is, however long, until a release of it.
 	//
 	// ErrPodGone is the place the locator records not being there, or being ended for something
 	// other than this round's own replacement, which is neither drift nor a failure to ask:
@@ -202,16 +206,17 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 // started.
 var ErrSessionStore = errors.New("the session store could not be asked")
 
-// ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot give its role a
-// Dispatch credential: under dispatch_token_broker a launch carries no Dispatch token, and its role
-// trades its pod's exchange identity for one of its own, but this pod was built before that
-// identity and dispatch_token_transition_file, the shared token such a pod's launch carries
-// instead, is not set. Only the pod's update round, which replaces it with a pod that carries the
-// identity, cures it, and a launch never replaces a pod a round covers (the sandbox runtime's
-// relaunch). It is not the claim's own failure: the caller charges nothing and starts again every
-// minute until the pod it finds carries the identity (supervise's startWaitsForPodRound). Nothing
-// of the pod was touched and nothing was started. The Sandbox runtime refuses with an
-// AwaitingPodRound, which names the pod the launch waits on.
+// ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
+// until the pod's update round replaces it, and a launch never replaces a pod a round covers (the
+// sandbox runtime's relaunch). There are two such pods. Under dispatch_token_broker a launch
+// carries no Dispatch token, and its role trades its pod's exchange identity for one of its own,
+// but this pod was built before that identity and dispatch_token_transition_file, the shared token
+// such a pod's launch carries instead, is not set. Or the pod was built before the deployment
+// defined the launch's role (AwaitsPodUpdate, ErrAwaitsPodUpdate). It is not the claim's own
+// failure: the caller charges nothing and starts again every minute until the pod it finds can run
+// the role (supervise's startWaitsForPodRound). Nothing of the pod was touched and nothing was
+// started. The Sandbox runtime refuses with an AwaitingPodRound, which names the pod the launch
+// waits on.
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 
 // AwaitingPodRound is ErrAwaitingPodRound with the pod it is about: Pod is the live pod the
@@ -261,14 +266,17 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // the enrollment, the session store, the two gh layouts from before contract 152, a recorded shape
 // that cannot be read, a pod below the floor, and a pod built from a repository the issue's record
 // has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
-// R3 of #3712). The daemon opens an update round over a pod only for such a kind, at once. A round
+// R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for the
+// one kind a start waits on, a role the pod was built without whose start or claim waits for the
+// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
-// supervise.Claim.UpdateReasons), with every marked reason first, so the string opens on the mark
-// exactly where one of its reasons does (Breaks). Such a round replaces its pod whatever the read
-// of its workspace finds, and tells the issue's architect what it took. Every other round — the
-// project's controller's request, or a round an older daemon opened that a sweep has not read yet
-// — is one the pod's roles can keep working under, and a read that finds work, or that cannot be
-// made, keeps that pod.
+// supervise.Claim.UpdateReasons), with every marked reason
+// first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
+// whose reasons open on the mark replaces its pod whatever the read of its workspace finds, and
+// tells the issue's architect what it took. Every other round — the project's controller's
+// request, a round only a waiting start opened, or a round an older daemon opened that a sweep has
+// not read yet — is one the pod's roles can keep working under, and a read that finds work, or that
+// cannot be made, keeps that pod.
 const BreakingDrift = "[breaks the pod] "
 
 // Breaks is whether reason is of a drift that breaks the pod: it opens on BreakingDrift. It reads
@@ -445,14 +453,52 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// ErrAwaitsPodUpdate is a launch of a role into its issue's live pod that was built before the
+// deployment defined that role: the pod has no launcher, Secret or volume of the role, and a
+// launch that replaced it would end every role in it and delete the issue's disk with everything
+// a role did not push. The launch writes nothing and answers this; the pod's update round, which
+// asks each role in it to push first and replaces the pod only once its read of the workspace finds
+// nothing that origin does not hold, or its release replaces it, and the role starts in the new
+// pod (IssuePodRoles). A runtime refuses such a launch with AwaitsPodUpdate, which is also an
+// AwaitingPodRound naming the pod.
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built before this role, and only its update round or its release replaces it")
+
+// AwaitsPodUpdate is a runtime's refusal of a launch of role into the issue's live pod, which was
+// built before the deployment defined role: an error that is ErrAwaitsPodUpdate, and also an
+// AwaitingPodRound whose Pod is pod, the locator a process of the launch's claim in that pod would
+// have had. The AwaitingPodRound's Reason names the pod, the issue and the role alone, since
+// ErrAwaitsPodUpdate's sentence before it says why the launch waits. A launch with no start row
+// to wait on reaches the runtime this way — a resume, a retry, the boot's launch of an unfinished
+// claim — and the supervisor then charges nothing, tries again every minute and keeps the pod on
+// the claim (supervise's startWaitsForPodRound), so the daemon reads the pod's drift through that
+// claim for its own role, a reason of DriftRoles, and opens the pod's update round as it does for
+// a start that waits on its row. Charged as a launch failure, the claim would spend its launch
+// budget on a pod a round can repair, record no pod, and open no round.
+func AwaitsPodUpdate(pod Locator, issue string, role claim.Role) error {
+	uid := ""
+	if pod.Sandbox != nil {
+		uid = pod.Sandbox.PodUID
+	}
+	return fmt.Errorf("%w: %w", ErrAwaitsPodUpdate, &AwaitingPodRound{
+		Pod:    pod,
+		Reason: fmt.Sprintf("the pod %s of %s, for the role %s", uid, issue, role),
+	})
+}
+
+// IssuePodRoles answers whether the issue's Sandbox holds a live pod whose launcher was built
+// without role, and that pod's uid. A runtime with no pods (tmux) does not implement it.
+type IssuePodRoles interface {
+	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
+}
+
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
 // as PodDrift reads it of a claim's pod: one reason per facet with its kind, nil when nothing
 // differs, and ErrPodGone where the Sandbox holds no pod podUID or none at all. roles are the
-// roles whose own facets are read (a role's overlays and its gh directories are its own). It
-// exists beside PodDrift for an update round whose claims record no pod (internal/daemon's
-// podlessRound): a round still open at a daemon's boot ends with no replacement where its pod's
-// drift only drains, and such a round has no claim to ask PodDrift through. A runtime whose
-// processes run in no pod implements nothing here.
+// roles the pod is read for, and a role the pod was built without adds a reason of the kind
+// DriftRoles. It exists beside PodDrift for an update round whose claims record no pod
+// (internal/daemon's podlessRound): a round still open at a daemon's boot ends with no replacement
+// where its pod's drift only drains, and such a round has no claim to ask PodDrift through. A
+// runtime whose processes run in no pod implements nothing here.
 type IssuePodDriftReader interface {
 	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
 }
@@ -1087,12 +1133,13 @@ const (
 
 // PodEndReading is what a runtime read about the cause of the end of the pod a process ran in:
 // that something outside the pod ended it, or that an act of the daemon's own did. A runtime that
-// read neither carries the empty value. No reading changes what an end is charged: the supervisor
-// reads none of them and relaunches and charges every end of a pod, of either reading or of none,
-// as it does any stop of a role's process.
+// read neither carries the empty value, and an end of neither reading is charged exactly as it
+// was before this reading existed.
 //
 // It is one value with three states rather than a pair of bools because an end is read in one
-// place, and each consumer of the reading chooses by this one value.
+// place, and each consumer of the reading chooses by this one value. Its members are named for
+// the reading itself and never for what the daemon does about it — a name like "uncharged" or
+// "waived" would have to be renamed the first time such an end is charged differently.
 type PodEndReading string
 
 const (
@@ -1103,9 +1150,11 @@ const (
 	// evictedOverRequest, DeathMemoryRequest, DeathDiskRequest), or the pod, not yet terminal, was
 	// deleted under a deletion timestamp that no intent of the daemon's accounts for; a pod
 	// already terminal is read from its status alone. The process did nothing the daemon can see
-	// wrong. The supervisor does not read the reading, so such an end is relaunched and charged as
-	// any other. It covers every claim the runtime observes, the project controller's included: the
-	// reading is of the cause of the end, not of the kind of pod.
+	// wrong, so the supervisor continues each role of that pod in its own session, charging
+	// neither a death nor a launch failure however often such ends come, and sends each the task it
+	// owed again (supervise's judge, endedFromOutside, displaced). It covers every claim the
+	// runtime observes, the project controller's included: the reading is of the cause of the end,
+	// not of the kind of pod.
 	PodEndNotOurs PodEndReading = "pod_end_not_ours"
 	// PodEndOurs: an act of the daemon's own ended the pod — an issue's close or an idle release's
 	// teardown, a tree's cleanup or the orphan sweep, an update round's replacement or a
@@ -1115,9 +1164,10 @@ const (
 	PodEndOurs PodEndReading = "pod_end_ours"
 )
 
-// DeathCauseKind is which cause of a death of the pod's own memory or disk use a runtime read of
-// the end of a process carries (DeathCause), each one the role's own work can cause and can stop
-// causing, so it is charged as every death is. The supervisor does not read the cause.
+// DeathCauseKind is which of the causes the daemon tells a role in plain words a runtime read of
+// the end of a process (DeathCause). Each is a death the role's own work can cause and can stop
+// causing, so the supervisor charges it and says what it was, with its numbers, in the role's next
+// task and in the notices of a claim it fails (supervise's deathCause, dispatch://INFRA-1117 R9).
 type DeathCauseKind string
 
 const (
@@ -1134,6 +1184,7 @@ const (
 	// a disk limit of its own: the pod's ephemeral-storage limit, a container's or an emptyDir's
 	// sizeLimit. DeathCause.Limit is that limit, from the kubelet's message or, where the message
 	// holds one of the kubelet's limit sentences and its limit does not parse, from the pod's spec.
+	// DeathCause.TestDatabaseCounted says whether the limit counted the pod's test database.
 	DeathDiskLimit DeathCauseKind = "disk_limit"
 	// DeathDiskRequest: the kubelet evicted the pod for node disk pressure, and its message named
 	// a container of the pod using more ephemeral storage than the container requested. What the
@@ -1146,9 +1197,10 @@ const (
 )
 
 // DeathCause is what a runtime read of the cause of a process's end where it is one of the
-// DeathCauseKind causes, with the quantities that kind names, in bytes; the zero value, Kind "",
-// is every other end. The quantities are the runtime's parse of what the cluster wrote, never its
-// text.
+// DeathCauseKind causes, with the quantities that kind names, in bytes, and for a disk limit
+// whether it counted the pod's test database; the zero value, Kind "", is every other end. The
+// quantities are the runtime's parse of what the cluster wrote, never its text, so the words the
+// daemon builds from them are the daemon's own.
 type DeathCause struct {
 	Kind DeathCauseKind
 	// Limit is the memory limit of DeathMemoryLimit and the disk limit of DeathDiskLimit.
@@ -1158,6 +1210,14 @@ type DeathCause struct {
 	// gave as its use and its request of the resource the node was short of.
 	Container    string
 	Use, Request int64
+	// TestDatabaseCounted is DeathDiskLimit's: the pod kept its own test database on a volume the
+	// kubelet's ephemeral-storage limit counts, an emptyDir. It is false for a pod whose test
+	// database is on a disk of its own (runtime.kubernetes.test_postgres_disk), which the limit
+	// does not count, and for a pod that runs none. Where it is true, the role's next task names
+	// the test database among what the limit counts (supervise's endDied). It is read from the
+	// ended pod's own spec and not from the deployment's setting, since a pod made before the
+	// setting changed keeps the volume it was made with.
+	TestDatabaseCounted bool
 }
 
 // Observation is one runtime fact about one process, with the moment it was observed and, for a
@@ -1191,17 +1251,15 @@ type Observation struct {
 	// observation, and on an end the runtime read neither way. Only the Sandbox runtime reports
 	// it, since a pod is the only thing either reading is of. The words the reading was made from
 	// and the reason the cluster gave for it, where it gave one, are in Detail and in the one line
-	// the runtime logs for the pod's end. The supervisor does not read this field: the reading
-	// reaches a role only as those words in Detail, and every end is relaunched and charged as any
-	// stop of a role's process, whatever its reading. It is a field rather than a shape of Detail
-	// for the reason Displaced is.
+	// the runtime logs for the pod's end; this field is what the supervisor decides on, a field
+	// rather than a shape of Detail for the reason Displaced is.
 	EndReading PodEndReading
 	// Cause is what the runtime read of the cause of the end, on a Gone or a NotRecordedProcess,
-	// where that end is one of the DeathCauseKind causes (DeathCause), and the zero value on every
-	// other observation. Only the Sandbox runtime reports it, and the supervisor does not read it.
-	// It is read where the end is (the container's terminated state, and the pod's end as the
-	// informer delivered it), so it is carried when the pod has left the store before the claim is
-	// checked, and it is a field rather than a shape of Detail for the reason Displaced is.
+	// where that end is one the daemon tells a role in plain words (DeathCause), and the zero
+	// value on every other observation. Only the Sandbox runtime reports it. It is read where the
+	// end is (the container's terminated state, and the pod's end as the informer delivered it),
+	// so it is carried when the pod has left the store before the claim is checked, and it is a
+	// field rather than a shape of Detail for the reason Displaced is.
 	Cause DeathCause
 	// PodEnd is the pod's own reason for the end and the kubelet's message with it, as
 	// `<reason>: <message>`, the reason alone where there is no message, and empty where the pod

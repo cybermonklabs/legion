@@ -313,8 +313,9 @@ func checkGolden(t *testing.T, name string, manifest any) {
 }
 
 // GKE ignores Karpenter's annotation, so a pod on Autopilot without the Cluster Autoscaler's can be
-// evicted mid-turn by consolidation or a node upgrade.
-func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.T) {
+// evicted mid-turn by consolidation or a node upgrade. At the daemon's defaults every reservation
+// is Guaranteed, so every launch kind here carries both.
+func TestEveryGuaranteedIssueAndControllerPodCarriesBothStopEvictionAnnotations(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -327,23 +328,168 @@ func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := map[string]string{
-				doNotDisruptAnnotation:     "true",
-				safeToEvictAnnotation:      "false",
-				podShapeAnnotation:         podShape(r, l.kind, l.microVM),
-				contractAnnotation:         strconv.Itoa(testContracts.Daemon),
-				leakCheckerAnnotation:      testLeakCheck.ManifestSHA256,
-				settingsOverlaysAnnotation: noOverlaysRecord(l.kind.roles(r.issueRoles)),
-			}
-			if l.microVM != nil {
-				// testMicroVM's 256 MiB.
-				want[kataDefaultMemoryAnnotation] = "256"
-			}
+			want := stopEvictionAnnotations(r, l.kind, l.microVM, true)
 			if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 				t.Errorf("pod annotations = %v, want exactly %v", got, want)
 			}
 		})
 	}
+}
+
+// An issue pod whose cpu or memory request is below its limit asks GKE Autopilot for no extended
+// run time. The rule is about whether the pod can be ended cheaply, which its request decides and
+// its runtime class does not, so each reservation is read in a gVisor project and in a microVM one.
+func TestABurstableIssuePodCarriesNoSafeToEvictAnnotation(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		issue    config.Reservation
+		extended bool
+	}{
+		"a memory request below its limit": {config.Reservation{
+			CPU: "3", CPURequest: "3", Memory: "32Gi", MemoryRequest: "8Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, false},
+		"a cpu request below its limit": {config.Reservation{
+			CPU: "3", CPURequest: "500m", Memory: "19Gi", MemoryRequest: "19Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, false},
+		"its ephemeral-storage request alone below its limit": {config.Reservation{
+			CPU: "3", CPURequest: "3", Memory: "19Gi", MemoryRequest: "19Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, true},
+		"an equal request and limit spelled apart": {config.Reservation{
+			CPU: "3", CPURequest: "3000m", Memory: "19Gi", MemoryRequest: "19456Mi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, true},
+	} {
+		for sandboxName, sandbox := range map[string]SandboxConfig{
+			"gVisor":  {},
+			"microVM": {Type: SandboxMicroVM, MicroVM: testMicroVM()},
+		} {
+			t.Run(name+"/"+sandboxName, func(t *testing.T) {
+				opts := goldenOptions()
+				opts.Resources.Issue = requirementsOf(tc.issue)
+				opts.Sandbox = sandbox
+				r, err := configure(opts)
+				if err != nil {
+					t.Fatalf("configure with the issue pod reserving %+v: %v", tc.issue, err)
+				}
+				for role, spec := range map[string]runtime.SpawnSpec{"root": rootSpec(t), "implementer": childSpec(t)} {
+					l := launchOf(t, r, spec)
+					if (l.microVM != nil) != (sandbox.Type == SandboxMicroVM) {
+						t.Fatalf("the %s's launch in a %s project runs in a microVM: %v", role, sandboxName, l.microVM != nil)
+					}
+					want := stopEvictionAnnotations(r, l.kind, l.microVM, tc.extended)
+					if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
+						t.Errorf("the issue pod of the %s's launch carries %v, want exactly %v", role, got, want)
+					}
+				}
+				// The controller's pod runs where the project's sandbox puts it, a microVM one's in a
+				// microVM, so its shape is its own launch's.
+				cl := launchOf(t, r, controllerSpec(t))
+				controller := stopEvictionAnnotations(r, cl.kind, cl.microVM, true)
+				if got := r.podTemplate(cl).Metadata.Annotations; !maps.Equal(got, controller) {
+					t.Errorf("the controller's pod carries %v, want exactly %v", got, controller)
+				}
+			})
+		}
+	}
+}
+
+// The Guaranteed rule is written twice, once on each side of the package boundary, and the two
+// must agree: an operator who reads "Guaranteed" in `legion config check`'s `resources:` line must
+// find the safe-to-evict annotation on the pod, and one who reads "Burstable" must find it gone. It
+// is not one function because this package takes resolved requirements and reads no configuration,
+// and the configuration depends on no runtime implementation. The rows are chosen where the two
+// readings could part: one quantity spelled two ways, a request a hair below its limit, and
+// ephemeral storage, which neither reads.
+func TestTheSafeToEvictAnnotationsGuaranteedRuleAgreesWithTheConfigurations(t *testing.T) {
+	t.Parallel()
+	reservation := func(cpu, cpuRequest, memory, memoryRequest string) config.Reservation {
+		return config.Reservation{CPU: cpu, CPURequest: cpuRequest, Memory: memory, MemoryRequest: memoryRequest,
+			EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"}
+	}
+	for name, tc := range map[string]struct {
+		reservation config.Reservation
+		guaranteed  bool
+	}{
+		"equal, spelled alike":               {reservation("3", "3", "19Gi", "19Gi"), true},
+		"1 cpu against 1000m":                {reservation("1", "1000m", "4Gi", "4Gi"), true},
+		"1000m cpu against 1":                {reservation("1000m", "1", "4Gi", "4Gi"), true},
+		"1Gi memory against 1024Mi":          {reservation("1", "1", "1Gi", "1024Mi"), true},
+		"1024Mi memory against 1Gi":          {reservation("1", "1", "1024Mi", "1Gi"), true},
+		"both spelled apart":                 {reservation("3", "3000m", "19Gi", "19456Mi"), true},
+		"a cpu request below its limit":      {reservation("3", "500m", "19Gi", "19Gi"), false},
+		"a cpu request a millicore below":    {reservation("1", "999m", "4Gi", "4Gi"), false},
+		"a memory request below its limit":   {reservation("3", "3", "32Gi", "8Gi"), false},
+		"a memory request a mebibyte below":  {reservation("1", "1", "1Gi", "1023Mi"), false},
+		"both requests below their limits":   {reservation("2", "1", "8Gi", "2Gi"), false},
+		"the issue pod's default":            {config.DefaultResources().Issue, true},
+		"the controller's pod's default":     {config.DefaultResources().Controller, true},
+		"ephemeral storage alone below, too": {config.Reservation{CPU: "1", CPURequest: "1", Memory: "1Gi", MemoryRequest: "1Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			here := guaranteedReservation(requirementsOf(tc.reservation))
+			there := !tc.reservation.Burstable()
+			if here != tc.guaranteed || there != tc.guaranteed {
+				t.Fatalf("%+v reads Guaranteed %t to the annotation's rule and %t to the configuration's, want both %t",
+					tc.reservation, here, there, tc.guaranteed)
+			}
+		})
+	}
+}
+
+// One pod runs the project's controller and nothing else takes over the turn it is in, so a
+// controller's pod with a request below its limit bursts and keeps its protection from a repacking
+// autoscaler. A controller's reservation decides the controller's pod alone.
+func TestABurstableControllerPodKeepsBothStopEvictionAnnotations(t *testing.T) {
+	t.Parallel()
+	for name, controller := range map[string]config.Reservation{
+		"a cpu request below its limit": {
+			CPU: "2", CPURequest: "500m", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi",
+		},
+		"a memory request below its limit": {
+			CPU: "1", CPURequest: "1", Memory: "8Gi", MemoryRequest: "2Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := goldenOptions()
+			opts.Resources.Controller = requirementsOf(controller)
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatalf("configure with the controller's pod reserving %+v: %v", controller, err)
+			}
+			want := stopEvictionAnnotations(r, controllerPod{}, nil, true)
+			if got := podAnnotations(t, r, controllerSpec(t)); !maps.Equal(got, want) {
+				t.Errorf("the controller's pod carries %v, want exactly %v", got, want)
+			}
+			issue := stopEvictionAnnotations(r, issuePod{}, nil, true)
+			if got := podAnnotations(t, r, rootSpec(t)); !maps.Equal(got, issue) {
+				t.Errorf("the issue pod carries %v, want exactly %v", got, issue)
+			}
+		})
+	}
+}
+
+func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extended bool) map[string]string {
+	want := map[string]string{
+		doNotDisruptAnnotation:     "true",
+		podShapeAnnotation:         podShape(r, kind, microVM),
+		contractAnnotation:         strconv.Itoa(testContracts.Daemon),
+		settingsOverlaysAnnotation: noOverlaysRecord(kind.roles(r.issueRoles)),
+	}
+	if extended {
+		want[safeToEvictAnnotation] = "false"
+	}
+	if r.leakCheck.Configured() {
+		want[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
+	}
+	if microVM != nil {
+		// testMicroVM's 256 MiB.
+		want[kataDefaultMemoryAnnotation] = "256"
+	}
+	return want
+}
+
+func podAnnotations(t *testing.T, r *Runtime, spec runtime.SpawnSpec) map[string]string {
+	t.Helper()
+	return r.podTemplate(launchOf(t, r, spec)).Metadata.Annotations
 }
 
 func noOverlaysRecord(roles []claim.Role) string {

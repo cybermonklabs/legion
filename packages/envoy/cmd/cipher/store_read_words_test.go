@@ -19,6 +19,7 @@ func (b binaryValue) GetSecretValue(context.Context, *secretsmanager.GetSecretVa
 }
 
 func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
+	// Not parallel: t.Setenv through startSecretBrokerWith, gcptest.UseIdentity and awstest.Use
 	const gcpUsing = "the well-known credentials file (application_default_credentials.json in the directory CLOUDSDK_CONFIG names): principal unknown"
 	tags := map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}
 	startGCP := func(t *testing.T) (*gcptest.FakeSecretManager, *testStores) {
