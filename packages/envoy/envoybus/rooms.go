@@ -172,8 +172,10 @@ func (r *Rooms) Close() error { return r.rooms.Close() }
 // channel. Connection events can lose messages that neither count includes.
 func (s *RoomSubscription) Dropped() RoomDrops { return RoomDrops(s.sub.Dropped()) }
 
-// Lost signals possible loss after a channel drop or a connection event. One
-// signal can cover several losses, or it can arrive when no message was lost.
+// Lost signals possible loss after a channel drop or a connection event the
+// subscription lived through; a subscription made after an event takes no
+// signal for it. One signal can cover several losses, or it can arrive when no
+// message was lost.
 func (s *RoomSubscription) Lost() <-chan struct{} { return s.sub.Lost() }
 
 // Retained reports the messages now in the receive channel and the messages

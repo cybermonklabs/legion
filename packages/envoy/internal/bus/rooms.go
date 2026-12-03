@@ -433,29 +433,44 @@ func (r *Rooms) subscribe(pattern string, bound RoomQueueBound, conn *nats.Conn,
 	return sub, nil
 }
 
-// rebind runs after the client's other reconnect hooks. It signals only after
-// every bind succeeds; a failed or superseded run leaves the hooks due.
+// rebind runs after the client's other reconnect hooks. It binds each open subscription to
+// conn, and signals Lost for each one that lived through a connection event: one bound again to
+// a replacement, or one whose connection was down or has reconnected since it was bound or last
+// signalled (livedThrough). A subscription made after the event, while this run was due, lived
+// through none and takes no signal. It signals only after every bind succeeds; a failed or
+// superseded run leaves the hooks due, and the subscriptions' marks as they were.
 func (r *Rooms) rebind(ctx context.Context, conn *nats.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	type lived struct {
+		sub        *RoomSubscription
+		reconnects uint64
+	}
+	var signal []lived
 	for sub := range r.subs {
 		if !sub.persistent {
 			continue
 		}
 		sub.mu.Lock()
+		rebound := sub.conn != conn
 		err := sub.bind(conn)
+		through, reconnects := sub.livedThrough(conn)
 		sub.mu.Unlock()
 		if err != nil {
 			return err
+		}
+		if rebound || through {
+			signal = append(signal, lived{sub, reconnects})
 		}
 	}
 	if err := runSuperseded(ctx, conn); err != nil {
 		return err
 	}
-	for sub := range r.subs {
-		if sub.persistent {
-			signalRoom(sub.lost)
-		}
+	for _, each := range signal {
+		each.sub.mu.Lock()
+		each.sub.reconnects, each.sub.up = each.reconnects, true
+		each.sub.mu.Unlock()
+		signalRoom(each.sub.lost)
 	}
 	return nil
 }

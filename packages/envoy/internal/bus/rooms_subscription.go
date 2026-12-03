@@ -25,12 +25,17 @@ type RoomSubscription struct {
 	active      *nats.Subscription
 	closed      bool
 	lastDropped int
-	drops       RoomDrops
-	queue       []*nats.Msg // Ring, with the head at first and length count.
-	first       int
-	count       int
-	bytes       int
-	peak        RoomRetained
+	// reconnects and up are conn's reconnect count and whether it was connected when the
+	// subscription was bound to it, or when the reconnect hook last signalled it: a connection
+	// event after them is one the subscription lived through (livedThrough).
+	reconnects uint64
+	up         bool
+	drops      RoomDrops
+	queue      []*nats.Msg // Ring, with the head at first and length count.
+	first      int
+	count      int
+	bytes      int
+	peak       RoomRetained
 }
 
 // Dropped returns the cumulative drops counted at the queue and the receive channel.
@@ -41,9 +46,10 @@ func (s *RoomSubscription) Dropped() RoomDrops {
 	return s.drops
 }
 
-// Lost signals possible loss on a channel drop or after a connection event is
-// covered by the reconnect hook. A signal can cover multiple losses, or none
-// (for example, if no message was sent during an outage).
+// Lost signals possible loss on a channel drop, or once the reconnect hook covers a
+// connection event the subscription lived through. A subscription made after an event takes no
+// signal for it. A signal can cover multiple losses, or none (for example, if no message was
+// sent during an outage).
 func (s *RoomSubscription) Lost() <-chan struct{} { return s.lost }
 
 // Retained reports the messages in the receive channel and the messages and
@@ -114,12 +120,26 @@ func (s *RoomSubscription) bind(conn *nats.Conn) error {
 	if s.conn == conn {
 		return nil
 	}
+	// The count is read before the subscribe, so a reconnect after it raises the count past it;
+	// nats.go raises it under the connection's lock before the connection reads connected
+	// (v1.55.0, doReconnect), so one read as connected after it has already counted that reconnect.
+	reconnects := conn.Stats().Reconnects
 	active, err := conn.ChanSubscribe(s.pattern, s.incoming)
 	if err != nil {
 		return err
 	}
 	s.conn, s.active, s.lastDropped = conn, active, 0
+	s.reconnects, s.up = reconnects, conn.IsConnected()
 	return nil
+}
+
+// livedThrough reports whether a connection event reached conn, the connection the subscription
+// is bound to, since the subscription was bound to it or last signalled: conn was not connected
+// then, or has reconnected since. It also returns conn's reconnect count now. The caller holds
+// s.mu.
+func (s *RoomSubscription) livedThrough(conn *nats.Conn) (bool, uint64) {
+	now := conn.Stats().Reconnects
+	return !s.up || now != s.reconnects, now
 }
 
 func (s *RoomSubscription) forward(dropped func(RoomMessage)) {

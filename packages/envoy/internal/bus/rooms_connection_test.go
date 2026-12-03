@@ -324,6 +324,38 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		require.Equal(t, "P1", testwait.Receive(t, "probe P1", got))
 		expectRoomLoss(t, sub)
 	})
+
+	t.Run("C5", func(t *testing.T) {
+		entered := make(chan struct{}, 2)
+		release := make(chan struct{})
+		rig := roomConnection(t, func(ctx context.Context, _ *nats.Conn) error {
+			entered <- struct{}{}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+				return nil
+			}
+		})
+		oldGot, newGot := make(chan string, 1), make(chan string, 1)
+		old := rig.subscribe(t, roomRelay, 8, func(msg bus.RoomMessage) { oldGot <- string(msg.Data) }, nil)
+		before := settledRoomEvents(t, rig.client)
+		rig.cut(t)
+		rig.proxy.Restore()
+		// The run that covers the reconnect is held at the test's hook, before the room hook, and
+		// the connection reads connected: a subscription made now is made after the event.
+		testwait.Receive(t, "the reconnect run to enter the held hook", entered)
+		require.True(t, rig.rooms.Connected())
+		made := rig.subscribe(t, "dispatch.rooms.doc-1.*", 8, func(msg bus.RoomMessage) { newGot <- string(msg.Data) }, nil)
+		close(release)
+		require.Equal(t, before+1, waitRoomCoverage(t, rig.client, before))
+		flushRoomConnection(t, rig.client.Connection())
+		rig.publish(t, roomRelay, "P1")
+		require.Equal(t, "P1", testwait.Receive(t, "probe P1 on the subscription that lived through the event", oldGot))
+		require.Equal(t, "P1", testwait.Receive(t, "probe P1 on the subscription made after it", newGot))
+		expectRoomLoss(t, old)
+		expectNoRoomLoss(t, made)
+	})
 }
 
 func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
