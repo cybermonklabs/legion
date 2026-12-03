@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -165,8 +167,8 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 		return fmt.Errorf("begin the conditional edit queue's admission: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
-		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
+	if err := lockConditionalEditQueue(ctx, tx, artifactID); err != nil {
+		return err
 	}
 	// write is taken before the sum, whose deletion takes this process's own row when it is no
 	// member: a release writes that row holding write, so taking write after the row would leave
@@ -202,6 +204,17 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 	gate.mu.Lock()
 	gate.queued++
 	gate.mu.Unlock()
+	return nil
+}
+
+// lockConditionalEditQueue takes artifactID's conditional edit queue lock for the rest of tx, the
+// lock every process's admissions of the document take in turn (admitConditionalEdit). The wait
+// runs with no statement_timeout, and tx's later statements under the bound in force before
+// (store.ExecLockWait): the admission ahead holds the lock to its commit.
+func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	if err := store.ExecLockWait(ctx, tx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
+		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
+	}
 	return nil
 }
 

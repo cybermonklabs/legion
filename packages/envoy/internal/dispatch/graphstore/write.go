@@ -605,6 +605,12 @@ type appending struct {
 // for the arguments it already holds: one statement over a version's 150,001 block nodes and
 // their 150,001 tuples bound some 81 MB of arguments and held 377 MB of encoding at the heap's
 // peak.
+//
+// The statements run under appendStatementTimeout, set by a statement queued before the first of
+// them and given back by one queued after the last (store.WriteBatch.QueueStatementTimeout), so
+// an append of several statements costs the two settings once and the write's other statements
+// keep the bound they had. Every writer of the store appends here (QueueWrite, QueueCaused), and
+// none queues an append between another bound's setting and its giving back.
 func queueAppend(b *store.WriteBatch, write appending) {
 	if write.tuples == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes) > 0) {
 		return
@@ -615,11 +621,17 @@ func queueAppend(b *store.WriteBatch, write appending) {
 		nodes = nil
 	}
 	own := statedAttributes(write.tuples, write.tuple)
+	restore := b.QueueStatementTimeout(appendStatementTimeout)
 	for _, segment := range appendSegments(len(order), before, len(nodes), appendCut) {
 		queueAppendStatement(b, order[segment.tuplesFrom:segment.tuplesTo], majors[segment.tuplesFrom:segment.tuplesTo],
 			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
 	}
+	restore()
 }
+
+// appendStatementTimeout is the statement_timeout of each statement of a tuple append
+// (queueAppend), past the role's default.
+const appendStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
 
 // appendRows is the most tuples and nodes one statement of an append binds together: a write
 // of a few thousand rows, which is every write a request makes, is one statement, and a version

@@ -54,9 +54,11 @@ const machineLoginApprovalsLockSQL = `select %s(hashtextextended('machine_login_
 // of the person from an access list that may owe the revocation of their machine logins takes it
 // before the project's owner lock (access.LockForAccessWrite, the person it removes), so its wait
 // for an approve the broker has not answered holds up no other write of the project; the runbook's
-// block for a broker restored alone takes it too. Taking it again in tx returns at once.
+// block for a broker restored alone takes it too. Taking it again in tx returns at once. The wait
+// runs with no statement_timeout (ExecLockWait): an approve the broker is slow to answer holds the
+// lock past the role's default.
 func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	if _, err := tx.Exec(ctx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_advisory_xact_lock"), email); err != nil {
+	if err := ExecLockWait(ctx, tx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_advisory_xact_lock"), email); err != nil {
 		return fmt.Errorf("wait for a person's machine-login approvals in flight: %w", err)
 	}
 	return nil

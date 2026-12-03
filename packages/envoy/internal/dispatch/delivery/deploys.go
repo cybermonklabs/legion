@@ -63,9 +63,11 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
+// lockDeployRepository takes, for the rest of tx, the lock that orders every deploy write of repo.
+// The wait runs with no statement_timeout (store.ExecLockWait), since the deploy ahead holds the
+// lock through its whole transaction.
 func lockDeployRepository(ctx context.Context, tx pgx.Tx, repo string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`, repo)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`, repo)
 }
 
 // liveCheckIssues reads stored result attributes, never a document. Both an open recording

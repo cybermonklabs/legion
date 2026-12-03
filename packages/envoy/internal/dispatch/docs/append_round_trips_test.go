@@ -196,17 +196,21 @@ func takesRoomLock(trip roundTrip) bool {
 	})
 }
 
-// connOf waits for a round trip naming room whose SQL holds statement, and returns the connection
-// it went on: the one the call that made it runs on, whose backend a lock wait watches
-// (storetest.WaitForQueuedBehind). pgx reports a query as it starts, before the server answers,
-// so the connection is named while the call still waits on its lock. The caller resets the
-// recorder first, so the trip found is the call's own. A result on answered, the call's, before
-// that trip is found fails the wait at once: a call that answered makes no more trips.
+// connOf waits for a round trip naming room, a statement or a pipeline, one of whose statements
+// holds statement, and returns the connection it went on: the one the call that made it runs on,
+// whose backend a lock wait watches (storetest.WaitForQueuedBehind). A lock that waits goes in a
+// pipeline with the statements that lift its statement_timeout around it (store.ExecLockWait),
+// so the statement can stand anywhere in the trip. pgx reports a query or a pipeline as it
+// starts, before the server answers, so the connection is named while the call still waits on
+// its lock. The caller resets the recorder first, so the trip found is the call's own. A result
+// on answered, the call's, before that trip is found fails the wait at once: a call that answered
+// makes no more trips.
 func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, answered <-chan error) *pgx.Conn {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("a round trip running %q for document %s", statement, room), func() (*pgx.Conn, bool) {
 		for _, trip := range r.recorded() {
-			if !trip.batch && !trip.prepare && trip.names(room) && strings.Contains(trip.sql[0], statement) {
+			holds := slices.ContainsFunc(trip.sql, func(sql string) bool { return strings.Contains(sql, statement) })
+			if !trip.prepare && trip.names(room) && holds {
 				return trip.conn, true
 			}
 		}

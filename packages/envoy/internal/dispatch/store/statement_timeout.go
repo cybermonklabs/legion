@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strconv"
 	"time"
 
@@ -100,6 +101,39 @@ func QueueNoStatementTimeout(b *pgx.Batch) (restore func()) {
 	return queueAround(func(sql string) { b.Queue(sql) }, NoStatementTimeout)
 }
 
+// LockWaiter is what ExecLockWait runs on: a transaction, a savepoint of one, or a connection.
+type LockWaiter interface {
+	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+}
+
+// ExecLockWait runs sql with args on q, a statement whose only work is to take a lock, with no
+// statement_timeout for that statement alone (QueueNoStatementTimeout), the three in one round
+// trip. The lock's holder may rightly hold it past the role's default (RoleStatementTimeout) - a
+// block-index pass over a large document holds its owner's lock for tens of seconds - and a wait
+// that default cut would fail a write that succeeds once the holder lets go. A wait spends no
+// database time, and the holder's own statements keep their bounds. The wait still ends with ctx,
+// whose end cancels the statement, and under any lock_timeout in force. The statements after it
+// in q's transaction run under the statement_timeout in force before it.
+func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) error {
+	batch := &pgx.Batch{}
+	QueueLockWait(batch, "", sql, args...)
+	return q.SendBatch(ctx, batch).Close()
+}
+
+// QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
+// take a lock, with no statement_timeout for that statement alone (ExecLockWait): the statements b
+// queues after it run under the bound in force before it. what names the statement in its
+// failure, which an empty what leaves as Postgres answered it.
+func QueueLockWait(b *pgx.Batch, what, sql string, args ...any) {
+	restore := QueueNoStatementTimeout(b)
+	if what == "" {
+		b.Queue(sql, args...)
+	} else {
+		QueueExec(b, what, sql, args...)
+	}
+	restore()
+}
+
 // QueueStatementTimeout is QueueStatementTimeout for a write phase's batch: the statement the
 // write phase queues next runs under a statement_timeout of d, and the restore gives the
 // statements after it the one in force before.
@@ -114,4 +148,16 @@ func queueAround(queue func(sql string), set string) (restore func()) {
 	queue(SaveStatementTimeout)
 	queue(set)
 	return func() { queue(RestoreStatementTimeout) }
+}
+
+// readBeforeBound reads, from results, the answers of the two statements queueAround queues ahead
+// of the statement it holds to a bound, the save and the setting, for a caller that reads a
+// batch's answers in order.
+func readBeforeBound(results pgx.BatchResults) error {
+	for range 2 {
+		if _, err := results.Exec(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

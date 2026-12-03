@@ -664,13 +664,15 @@ const personMarksLockNamespace int32 = 0x4D41524B
 // prune; a write of several marks takes each item's rows in item order. A write that holds the
 // lock alone therefore runs before or after every other of the same person's, waiting here
 // holding nothing; two people's never share such a row. It is held to the commit, as every
-// transaction-scoped advisory lock is.
+// transaction-scoped advisory lock is. The wait runs with no statement_timeout, and the
+// transaction's later statements under the bound in force before (store.ExecLockWait): the other
+// write of the person's marks holds the lock through its whole transaction.
 func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
 	var err error
 	if mode == marksBesideTheInbox {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, personMarksLockNamespace, login)
+		err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, personMarksLockNamespace, login)
 	} else {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, personMarksLockNamespace, login)
+		err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, personMarksLockNamespace, login)
 	}
 	if err != nil {
 		return fmt.Errorf("take the person's marks lock: %w", err)

@@ -327,8 +327,12 @@ func isUnowedAppend(ctx context.Context) bool {
 // both, such as an upload appending its event after writing the document, still deadlocks
 // against a settlement if it takes them the other way round: two exclusive holds of one owner's
 // advisory lock conflict with each other.
+//
+// The wait runs with no statement_timeout, and the transaction's later statements under the bound
+// in force before (store.ExecLockWait): the room's holder - a settlement, a live write, a room's
+// batch - may rightly hold it past the role's default.
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	return nil

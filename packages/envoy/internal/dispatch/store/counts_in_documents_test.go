@@ -115,7 +115,7 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: registryPoolSize, Says: "the registry pool's row of the pool table"},
 		{File: site, Pattern: `and ` + number + ` for its entry in the list of running servers`,
 			Number: registryPoolSize, Says: "the connection for its entry in the registry"},
-		{File: readme, Pattern: `\| Listeners \(` + "`listenerConnections`" + `\) \| ` + number + ` \|`,
+		{File: readme, Pattern: `\| Listeners \(` + "`ListenerConnections`" + `\) \| ` + number + ` \|`,
 			Number: ListenerConnections, Says: "the listeners' row of the pool table"},
 		{File: readme, Pattern: `up to ` + number + ` Postgres connections per process outside the shared pool`,
 			Number: ListenerConnections, Says: "the listeners a process holds outside the shared pool"},

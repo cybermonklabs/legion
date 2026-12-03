@@ -174,9 +174,10 @@ func normalizeIssueBlockers(targets []string) ([]string, error) {
 // lock. The two-key namespace is separate from Dispatch's one-key rank, document and event locks.
 // It is the one statement of a project's dependency lock: lockIssueDependencyWrite takes each
 // project's lock through it, and its id is hashtext of the project key, so a caller holding
-// several takes them in docs.ProjectsInLockOrder's order.
+// several takes them in docs.ProjectsInLockOrder's order. Every dependency lock waits with no
+// statement_timeout (store.ExecLockWait), since another dependency write holds it through its walk.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `
+	if err := store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`, project); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
@@ -212,7 +213,7 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 // The key is its own name rather than lockProjectIssueDependencies' namespace with a literal
 // second key, so a project whose key happens to hash to that literal cannot collide with it.
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `
+	if err := store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`); err != nil {
 		return fmt.Errorf("lock deployment issue dependencies: %w", err)

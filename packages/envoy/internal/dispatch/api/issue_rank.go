@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type rankInput struct {
@@ -16,8 +17,11 @@ type rankInput struct {
 	After  *string `json:"after"`
 }
 
+// lockProjectRankAllocation serialises the ranks project's issues take, for the rest of tx. The
+// wait runs with no statement_timeout (store.ExecLockWait), since another write of the project
+// holds the lock through its own transaction.
 func lockProjectRankAllocation(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
 		return fmt.Errorf("lock project rank allocation: %w", err)
 	}
 	return nil

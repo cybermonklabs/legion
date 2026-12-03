@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The order a priority holds is a fractional key, written as the issue board's rank is
@@ -94,9 +95,10 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 
 // lockRankAllocation serialises the whole order, as lockProjectRankAllocation serialises one
 // project's board. There is one lock and not one per project, because a priority is in no
-// project: every move reads the same neighbourhood.
+// project: every move reads the same neighbourhood. The wait runs with no statement_timeout
+// (store.ExecLockWait), since the move ahead holds the lock through its whole transaction.
 func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('priority-rank'))`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('priority-rank'))`); err != nil {
 		return fmt.Errorf("lock priority rank allocation: %w", err)
 	}
 	return nil

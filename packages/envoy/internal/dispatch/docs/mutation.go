@@ -2911,8 +2911,8 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 //
 // The insert runs under versionInsertStatementTimeout, set by a statement the step queues before
 // it and given back by one it queues after it (store.WriteBatch.QueueStatementTimeout), so the
-// transaction's other statements - a request's write among them, whose lock waits fail it at the
-// role's default - keep the bound they had. Every version write passes here (queueVersionInsert).
+// transaction's other statements keep the bound they had. Every version write passes here
+// (queueVersionInsert).
 func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SessionGroup is one of the Delivery page's session groups (LEGION-682, migration 0093): a
@@ -144,9 +145,11 @@ func getSessionGroup(ctx context.Context, q Querier, id string) (SessionGroup, e
 //
 // It is the first thing each group write does in its transaction, before its reads; the change
 // log's lock comes after every read, with the writes (writeSessionGroup). No other transaction
-// takes this lock, so none can hold the change log's lock and wait for it.
+// takes this lock, so none can hold the change log's lock and wait for it. The wait runs with no
+// statement_timeout (store.ExecLockWait), since the group write ahead holds the lock to its
+// commit.
 func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
 		return fmt.Errorf("lock session groups: %w", err)
 	}
 	return nil
