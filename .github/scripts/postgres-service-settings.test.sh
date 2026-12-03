@@ -29,8 +29,9 @@
 # The revision cases run on real git repositories in the test's scratch directory, with git's
 # global and system config left out. A bare repository at server/cybermonklabs/legion stands for
 # GitHub, the script's GITHUB_SERVER_URL being file://<scratch>/server: its main holds commit A,
-# whose .github/scripts/postgres-service-settings.sh is the script beside this file verbatim, and
-# then B, whose copy adds log_error_verbosity=verbose to the settings array; C, an empty commit
+# whose .github/scripts/postgres-service-settings.sh and .github/scripts/fetch-depth-if-shallow.sh,
+# which the script fetches through, are the files beside this file verbatim, and then B, whose
+# copy of the script adds log_error_verbosity=verbose to the settings array; C, an empty commit
 # on A, is on another branch. checkout is a `git clone --depth=1` of main, at B and without A, as
 # actions/checkout leaves a job's checkout, and full is a full clone of main alone, without C;
 # each revision case runs B's copy from one of them. loose holds the script beside this file in
@@ -233,7 +234,8 @@ copy_in_source=$source_repo/.github/scripts/postgres-service-settings.sh
 mkdir -p "$source_repo/.github/scripts"
 fixture_git init -q "$source_repo"
 cp "$script" "$copy_in_source"
-fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh
+cp "$script_dir/fetch-depth-if-shallow.sh" "$source_repo/.github/scripts/fetch-depth-if-shallow.sh"
+fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh .github/scripts/fetch-depth-if-shallow.sh
 fixture_git -C "$source_repo" commit -q -m A
 rev_a=$(fixture_git -C "$source_repo" rev-parse HEAD)
 sed 's/^settings=(\(.*\))$/settings=(\1 log_error_verbosity=verbose)/' "$script" > "$copy_in_source"

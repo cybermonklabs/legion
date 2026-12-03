@@ -734,17 +734,18 @@ def expression_argument(expression: str) -> str:
     return r"[\"']?\$\{\{\s*" + re.escape(expression) + r"\s*\}\}[\"']?(?=\s|$)"
 
 
-def reads_back(run: str, container: str, revision: bool) -> bool:
+def reads_back(run: str, container: str, *after: str) -> bool:
     """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with
-    `${{ <container> }}` as the script's first argument and, where `revision` is set, REVISION's
-    two expressions as its third and fourth, the second any one word or quoted string. The
-    container's id elsewhere in the step (a comment, an echo, another command) is no read-back,
-    and neither is the `--command` form; the revision elsewhere on the line names none."""
+    `${{ <container> }}` as the script's first argument and, where `after` names expressions,
+    those in order as its arguments from the third on, the second any one word or quoted string.
+    The container's id elsewhere in the step (a comment, an echo, another command) is no
+    read-back, and neither is the `--command` form; an expression of `after` elsewhere on the line
+    names none."""
     pattern = re.escape(SETTINGS) + r"[\"']?\s+" + expression_argument(container)
-    if revision:
-        pattern += r"\s+(?:\"[^\"]*\"|'[^']*'|\S+)" + "".join(r"\s+" + expression_argument(name) for name in REVISION)
+    if after:
+        pattern += r"\s+(?:\"[^\"]*\"|'[^']*'|\S+)" + "".join(r"\s+" + expression_argument(name) for name in after)
     found = re.compile(pattern)
-    return any(runs_any(line, {SETTINGS}) and found.search(line) for line in run.splitlines())
+    return any(found.search(line) and runs_any(line, {SETTINGS}) for line in run.splitlines())
 
 
 def check_postgres_services(path: Path, root: object, command: str | None) -> None:
@@ -787,7 +788,7 @@ def check_postgres_services(path: Path, root: object, command: str | None) -> No
                 f"run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id} "
                 + " ".join(f"\"${{{{ {expression} }}}}\"" for expression in REVISION)
             )
-            if not any(reads_back(run, container, revision=False) for run in runs):
+            if not any(reads_back(run, container) for run in runs):
                 problem(
                     path,
                     f"{where} and no step of it runs .github/scripts/{SETTINGS} with that service's "
@@ -797,7 +798,7 @@ def check_postgres_services(path: Path, root: object, command: str | None) -> No
                     f"before its tests: `{wanted}`.",
                     line=line,
                 )
-            elif not any(reads_back(run, container, revision=True) for run in runs):
+            elif not any(reads_back(run, container, *REVISION) for run in runs):
                 problem(
                     path,
                     f"{where}, and its step that runs .github/scripts/{SETTINGS} with that service's "

@@ -109,12 +109,12 @@
 # path. With no revision it reads only that checkout's commit, to name it, and outside a git
 # checkout it names this copy of the script instead. With one it reads the checkout's commit, and
 # for another commit that the checkout lacks it fetches that one commit by its sha from
-# ${GITHUB_SERVER_URL:-https://github.com}/<repository> into the checkout's repository: with
-# --depth=1 into a shallow checkout, as actions/checkout leaves one, and whole into a full one,
-# which --depth would make shallow. The fetch moves no ref, writes no FETCH_HEAD and leaves the
-# checkout's HEAD and files as they were, and this repository is public, so the job's checkout
-# needs no credential for it. Its test is .github/scripts/postgres-service-settings.test.sh, which
-# ci.yaml's test job runs.
+# ${GITHUB_SERVER_URL:-https://github.com}/<repository> into the checkout's repository, through
+# the checkout's fetch-depth-if-shallow.sh: shallow into a shallow checkout, as actions/checkout
+# leaves one, and whole into a full one (that script's header says why). The fetch moves no ref,
+# writes no FETCH_HEAD and leaves the checkout's HEAD and files as they were, and this repository
+# is public, so the job's checkout needs no credential for it. Its test is
+# .github/scripts/postgres-service-settings.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -143,8 +143,9 @@ refuse() {
   exit 1
 }
 
-# list_from <line>: the settings of a line `postgres -c <name>=<value> ...` into the array list,
-# in order; status 1 for a line of any other shape. A name is a Postgres setting's, letters,
+# list_from <line>: the settings of a line `postgres -c <name>=<value> ...` into the array
+# settings, in order, in place of this copy's list; status 1 for a line of any other shape, and
+# its caller then exits before anything reads settings. A name is a Postgres setting's, letters,
 # digits, `_` and `.`, so no line can put anything but a setting into a `show`.
 list_from() {
   local -a words
@@ -152,10 +153,10 @@ list_from() {
   [[ $1 != *$'\n'* ]] || return 1
   read -ra words <<<"$1"
   [ "${#words[@]}" -ge 3 ] && [ "$((${#words[@]} % 2))" -eq 1 ] && [ "${words[0]}" = postgres ] || return 1
-  list=()
+  settings=()
   for ((index = 1; index < ${#words[@]}; index += 2)); do
     [ "${words[index]}" = -c ] && [[ ${words[index + 1]} =~ ^[A-Za-z_][A-Za-z0-9_.]*=.+$ ]] || return 1
-    list+=("${words[index + 1]}")
+    settings+=("${words[index + 1]}")
   done
 }
 
@@ -181,6 +182,8 @@ fi
 
 # The checkout: the git repository this file is in, wherever the step runs it from.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# This file's path in the repository, where each revision holds its copy.
+self=.github/scripts/postgres-service-settings.sh
 if [ "$#" -eq 2 ]; then
   if head=$(git -C "$here" rev-parse HEAD 2>/dev/null); then
     origin="the checked-out commit $head"
@@ -190,31 +193,26 @@ if [ "$#" -eq 2 ]; then
   echo "$label: no workflow revision given, so the settings list of $origin"
 else
   repository=$3
-  revision=$4
+  sha=$4
   [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
     refuse "workflow repository" "$repository" "<owner>/<repository>" job.workflow_repository
-  [[ $revision =~ ^[0-9a-f]{40}$ ]] ||
-    refuse "workflow sha" "$revision" "a commit's sha, 40 lowercase hex digits" job.workflow_sha
-  at=$repository@$revision
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] ||
+    refuse "workflow sha" "$sha" "a commit's sha, 40 lowercase hex digits" job.workflow_sha
+  at=$repository@$sha
   if ! head=$(git -C "$here" rev-parse HEAD); then
     echo "::error::$label: git could not read the checked-out commit at $here, which the" \
       "workflow revision $at is compared with"
     exit 1
   fi
-  if [ "$revision" = "$head" ]; then
-    echo "$label: the settings list of $at, the workflow revision that defined the service," \
-      "which is the checked-out commit"
+  if [ "$sha" = "$head" ]; then
+    relation="which is the checked-out commit"
   else
     # The revision's list is the line its own copy of this file prints with --command. A
     # checkout lacks the revision when it is shallow, as actions/checkout leaves it, so the one
     # commit is fetched by its sha first, shallow only into a shallow checkout.
-    if ! git -C "$here" cat-file -e "$revision^{commit}" 2>/dev/null; then
+    if ! git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
-      depth=()
-      if [ "$(git -C "$here" rev-parse --is-shallow-repository)" = true ]; then
-        depth=(--depth=1)
-      fi
-      if ! git -C "$here" fetch --quiet --no-tags --no-write-fetch-head "${depth[@]}" "$url" "$revision"; then
+      if ! (cd "$here" && ./fetch-depth-if-shallow.sh --depth=1 --quiet --no-tags --no-write-fetch-head "$url" "$sha"); then
         echo "::error::$label: git could not fetch the workflow revision $at from $url into the" \
           "checkout at $here"
         exit 1
@@ -222,27 +220,26 @@ else
     fi
     copy=$(mktemp)
     trap 'rm -f "$copy"' EXIT
-    if ! git -C "$here" show "$revision:.github/scripts/postgres-service-settings.sh" >"$copy"; then
-      echo "::error::$label: git could not read .github/scripts/postgres-service-settings.sh at the" \
-        "workflow revision $at"
+    if ! git -C "$here" show "$sha:$self" >"$copy"; then
+      echo "::error::$label: git could not read $self at the workflow revision $at"
       exit 1
     fi
     status=0
     line=$(bash "$copy" --command </dev/null) || status=$?
     if [ "$status" -ne 0 ]; then
-      echo "::error::$label: .github/scripts/postgres-service-settings.sh --command at the workflow" \
-        "revision $at exited $status, so it gives no settings list"
+      echo "::error::$label: $self --command at the workflow revision $at exited $status, so it" \
+        "gives no settings list"
       exit 1
     fi
     if ! list_from "$line"; then
-      echo "::error::$label: .github/scripts/postgres-service-settings.sh --command at the workflow" \
-        "revision $at printed '$line', not postgres and one or more -c <name>=<value>"
+      echo "::error::$label: $self --command at the workflow revision $at printed '$line', not" \
+        "postgres and one or more -c <name>=<value>"
       exit 1
     fi
-    settings=("${list[@]}")
-    echo "$label: the settings list of $at, the workflow revision that defined the service," \
-      "beside the checked-out commit $head"
+    relation="beside the checked-out commit $head"
   fi
+  echo "$label: the settings list of $at, the workflow revision that defined the service," \
+    "$relation"
 fi
 
 # One docker exec for every setting: psql prints one line per -c, in order.
