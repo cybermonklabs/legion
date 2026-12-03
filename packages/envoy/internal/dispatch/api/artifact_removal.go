@@ -17,8 +17,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// removeArtifact removes a document of an issue that is still untouched: one made by typing a
-// title and never written in. It answers 204 and no body.
+// removeArtifact is DELETE /api/v1/artifacts/{id} and DELETE /api/v2/artifacts/{id}: it removes a
+// document of an issue that is still untouched, one made by typing a title and never written in,
+// through the one removal of an artifact (runArtifactRemoval, with the untouched tests). It
+// answers 204 and no body.
+func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
+	s.runArtifactRemoval(w, r, true)
+}
+
+// runArtifactRemoval removes an artifact of an issue and answers 204 and no body. With untouched
+// it removes only a document that is still untouched, which is the removal DELETE runs
+// (removeArtifact). Without it, it is the test hook's removal of an artifact its own test made
+// (removeTestArtifact): a document written in or a file or picture uploaded, which reads none of
+// the untouched tests - the kind and what the document holds - and runs everything else below
+// as DELETE runs it.
 //
 // It needs the person scope (its route's OAuthScopes) and takes two locks: the owner's lock (store.LockOwner,
 // which beginArtifactWrite takes), as the title correction does (renameArtifact), so a correction
@@ -28,7 +40,8 @@ import (
 // settlement takes them, and a room's own writers take no owner lock, so this joins no lock cycle.
 //
 // Four refusals read the artifact row alone: the kind, the role, the issue's spec and a
-// project's document (artifactRowIsUntouched). The removal answers them from the row
+// project's document (artifactRowIsUntouched); the test hook's removal reads them but the kind
+// (artifactRowIsRemovable). The removal answers them from the row
 // beginArtifactWrite re-read, before the room's lock. A DELETE of the spec, of a role document
 // or of a picture then waits for no room lock that a room's batch, a compaction or a snapshot
 // holds, and it frees the issue's owner lock at once for every comment, ask and upload of that
@@ -40,6 +53,8 @@ import (
 // between the request and the lock refuses the removal rather than being deleted with the
 // document. An append of another process either committed before the room's lock was taken,
 // which refuses the removal, or waits for this transaction and then meets the row that has gone.
+// The test hook's removal reads none of it and takes the room's lock all the same, so an append
+// in flight commits before its delete or meets the row that has gone.
 //
 // The rows go in one transaction: first the rows the artifact's own delete would leave behind or
 // be refused by (artifactRemovalClears) and the reference rows package refs keeps for the
@@ -78,7 +93,7 @@ import (
 // commit - queued behind this transaction for the owner's lock, or started before the eviction
 // ended what the room had armed - reads the row gone and ends without a word
 // (docs.Service.settleRoomWithin).
-func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
+func (s *server) runArtifactRemoval(w http.ResponseWriter, r *http.Request, untouched bool) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
@@ -90,8 +105,12 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(r.Context())
 	// The refusals the artifact row alone answers, judged before the room's lock: the removal of
 	// the spec, of a role document or of anything that is no document waits for no lock a room's
-	// own writers hold.
-	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
+	// own writers hold. The test hook's removal reads them but the kind.
+	refusal := artifactRowIsRemovable(artifact)
+	if untouched {
+		refusal = artifactRowIsUntouched(artifact)
+	}
+	if refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
@@ -104,10 +123,12 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The refusals that need the lock: the versions, the edits that have not settled, what
-	// points at the document and what links to it.
-	if refusal := artifactIsUntouched(r.Context(), tx, artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+	// points at the document and what links to it. The test hook's removal reads none of them.
+	if untouched {
+		if refusal := artifactIsUntouched(r.Context(), tx, artifact); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
 	}
 	// What the document's node write reads - whether the store holds the node, and the time its
 	// gone statement takes - is read here, under the locks and before the first write, so no read
@@ -201,19 +222,35 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 // is a document of an issue. These are the four tests R10 names first - the kind, the role, the
 // issue's spec and the owner - and each reads a column of the row beginArtifactWrite re-read
 // under the owner's lock, so the removal answers them before it takes the room's lock
-// (removeArtifact). A project's document reads a refusal of its own, because a project
-// document's events are its own (events.artifact_id under events_one_owner) and its removal
-// event would need the row the removal deletes. An artifact of an agent's conversation names
-// neither an issue nor a project and is never a document, so the kind test here is the one it
-// reads.
+// (runArtifactRemoval). The kind is read here, and the other three, in R10's order, by
+// artifactRowIsRemovable. An artifact of an agent's conversation names neither an issue nor a
+// project and is never a document, so the kind test here is the one it reads.
 func artifactRowIsUntouched(artifact model.Artifact) error {
-	switch {
-	case artifact.Kind != "doc":
+	if artifact.Kind != "doc" {
 		return artifactNotUntouched(artifact, fmt.Sprintf("it is a %s and not a document", artifact.Kind))
+	}
+	return artifactRowIsRemovable(artifact)
+}
+
+// artifactRowIsRemovable answers the refusal the artifact's own row reads whatever kind it is and
+// whatever it holds, or nil when that row is an artifact of an issue that is neither the issue's
+// spec nor a document that plays a role. DELETE reads these after the kind
+// (artifactRowIsUntouched), and the test hook's removal reads them alone (removeTestArtifact). A
+// project's document reads a refusal of its own, because a project document's events are its own
+// (events.artifact_id under events_one_owner) and its removal event would need the row the
+// removal deletes. An artifact of an agent's conversation, which only the test hook's removal
+// brings here, is refused for the same reason: it names no issue either, so its event would be
+// its own (ownerForArtifact).
+func artifactRowIsRemovable(artifact model.Artifact) error {
+	switch {
 	case artifact.Role != "":
 		return artifactNotUntouched(artifact, fmt.Sprintf("it plays the %s role", artifact.Role))
 	case isSpecDocument(artifact):
 		return artifactNotUntouched(artifact, "it is the issue's spec")
+	case artifact.SessionID != nil:
+		return errorf(apicode.ArtifactAgentOwned,
+			"artifact %s (%s) belongs to agent %s's conversation; an artifact of a conversation is not removed",
+			artifact.Slug, artifact.Name, *artifact.SessionID)
 	case artifact.IssueKey == nil:
 		return projectDocumentRemovalRefusal(artifact)
 	}
@@ -226,7 +263,7 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 // tests of the row alone ran before this one (artifactRowIsUntouched).
 //
 // Each test is read inside tx, the removal's own transaction, and under the document's room
-// lock, which removeArtifact takes before it calls this. The versions and the unsettled edits
+// lock, which runArtifactRemoval takes before it calls this. The versions and the unsettled edits
 // are what need that lock: a room's own writer takes no owner lock, so the issue's owner lock this
 // transaction holds does not order it. The writers of a comment, an ask, a review, an approval
 // request and a check result do take the issue's owner lock, so one that arrives meanwhile waits
@@ -361,14 +398,17 @@ type artifactClear struct {
 	args      []any
 }
 
-// artifactRemovalClears is every row the artifact's own delete leaves behind that this route can
-// meet, in key order.
+// artifactRemovalClears is every row the artifact's own delete leaves behind that the removal can
+// meet, DELETE's and the test hook's alike (runArtifactRemoval), in key order.
 //
 // The first four are the foreign keys to artifacts(id) that carry no `on delete cascade` and
 // that an untouched document still holds, so the delete of the artifact row would be refused
-// while any of them stood. The rest are the artifact-keyed rows no foreign key reaches at all: a
-// `references` on them would make the pre-deploy census size the table it points at, which those
-// tables say in their own migrations (20261101182447_document_search.up.sql,
+// while any of them stood. Each statement takes every row of the artifact, so they clear as well
+// what the test hook's removal meets and DELETE never does: a written document's later versions,
+// the edits settled into them, its snapshots and its checkpoint, and the versions of a file or a
+// picture, which hold its uploaded bytes. The rest are the artifact-keyed rows no foreign key
+// reaches at all: a `references` on them would make the pre-deploy census size the table it
+// points at, which those tables say in their own migrations (20261101182447_document_search.up.sql,
 // 20261028195714_doc_compaction_owed.up.sql), and artifact_versions was 27.5 GB in production
 // against a census limit of one GiB. The keys that do cascade are left to the artifact row's own
 // delete, and the reference rows, which carry no key either, to package refs
@@ -388,7 +428,10 @@ type artifactClear struct {
 // is refused outright. A delete written for them would take a person's comment, ask or review
 // the day a gap in that test let one through, where the foreign key refuses the removal instead,
 // and it would make "nothing deletes an ask" false where two `for no key update` levels rest on
-// it (lockAskForTransition, docs' loadAskBlocks).
+// it (lockAskForTransition, docs' loadAskBlocks). The test hook's removal reads no untouched test
+// and clears none of them either: it removes what its own test made, and a question block or a
+// review its test left on that artifact makes the foreign key refuse the hook's delete, rather
+// than the hook taking an ask or a review with it.
 func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}
 	return []artifactClear{

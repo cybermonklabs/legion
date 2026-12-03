@@ -14,6 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { Request, Response } from "@playwright/test";
 
+import type { LiveServerFrame } from "../web/src/api/types";
 import { ASK_FORM_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -29,9 +30,11 @@ import {
   createIssueArtifact,
   createProject,
   getIssue,
+  type IssueUpload,
   listIssues,
   markInsertSuggestion,
   patchIssue,
+  removeTestArtifact,
   requestApproval,
   userHeaders,
 } from "./api";
@@ -77,12 +80,12 @@ import {
   SEND,
   threadsList,
 } from "./issue-page-threads";
-import { watchLiveSockets } from "./live-socket-watch";
+import { type LiveSockets, watchLiveSockets } from "./live-socket-watch";
 import { sql } from "./psql";
 import { navigateInApp, pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
 const PRIMARY_ISSUE = CORPUS_ISSUES[0] ?? "SHAPEA-1";
 const PRIMARY_HOST = corpusHostOf(PRIMARY_ISSUE);
@@ -923,6 +926,10 @@ interface AwaitedRun {
   readonly phone: boolean;
   /** Names what this run writes, so no earlier run's item is found in its place. */
   readonly tag: string;
+  /** The page's live sockets since the case began (`watchLiveSockets`). */
+  readonly liveSockets: LiveSockets;
+  /** What the page has had in flight since the case began (`watchApiRequests`). */
+  readonly traffic: ApiRequests;
 }
 
 /** The three limits of 200 ms each that hold an act whose result needs reads the page does not
@@ -978,6 +985,9 @@ interface PreparedAct {
   readonly moves: ArmMoves;
   /** Puts back what the next run must find as the case began, once the act is read. */
   readonly after?: () => Promise<void>;
+  /** What `after` moves on the large issue, where it moves anything: held to it, and recorded,
+   *  from the arms the act's own record read. */
+  readonly afterMoves?: ArmMoves;
 }
 
 interface AwaitedAct {
@@ -1107,6 +1117,85 @@ async function recordMoves(
   expect(named, `${step} moved ${PRIMARY_ISSUE}'s arms otherwise than it names`).toEqual(expected);
   corpus.recordDelta(PRIMARY_ISSUE, moved);
   return after;
+}
+
+/** Watches, from before the save, for the page's own upload to `issue`
+ *  (`POST /api/v1/issues/{key}/artifacts`), so the run reads the artifact its own upload stored
+ *  from that upload's answer and never looks one up by name or in a list. Answers the read of
+ *  that artifact, which ends the watch and fails unless the run sent exactly one such upload and
+ *  the server stored it. */
+function watchUpload(page: Page, issue: string): () => Promise<IssueUpload["artifact"]> {
+  const path = `/api/v1/issues/${issue}/artifacts`;
+  const answers: Response[] = [];
+  const answered = (response: Response) => {
+    if (response.request().method() === "POST" && new URL(response.url()).pathname === path) {
+      answers.push(response);
+    }
+  };
+  page.on("response", answered);
+  return async () => {
+    page.off("response", answered);
+    const [answer, ...more] = answers;
+    if (answer === undefined || more.length > 0) {
+      throw new Error(`the run sent ${answers.length} uploads to ${issue}, want its act's one`);
+    }
+    expect(answer.status(), `the run's upload to ${issue}`).toBe(201);
+    return ((await answer.json()) as IssueUpload).artifact;
+  };
+}
+
+/** How long the page must have had nothing in flight once it has taken a removal in, before the
+ *  run goes on (`removeUpload`). */
+const REMOVAL_QUIET_MS = 500;
+
+/** Resolves once one of the page's open live sockets receives the `artifact.removed` event of the
+ *  artifact `id` (`LiveEventFrame`), which is the page taking the removal in. Called before the
+ *  removal, so the frame cannot come first. */
+function removalFrame(liveSockets: LiveSockets, id: string): Promise<unknown> {
+  const sockets = [...liveSockets.open];
+  if (sockets.length === 0) {
+    throw new Error(`the page holds no open live socket to take the removal of ${id} from`);
+  }
+  return Promise.any(
+    sockets.map((socket) =>
+      socket.waitForEvent("framereceived", {
+        predicate: ({ payload }) => {
+          const frame = JSON.parse(String(payload)) as LiveServerFrame;
+          return (
+            frame.type === "event" &&
+            frame.event.type === "artifact.removed" &&
+            frame.event.payload.artifact.id === id
+          );
+        },
+        timeout: 30_000,
+      })
+    )
+  );
+}
+
+/**
+ * Removes `artifact`, which the run's own upload stored (`watchUpload`), once the act is read,
+ * through the test hook (`removeTestArtifact`): `DELETE` removes only a document that is still
+ * untouched, and each run must find the page as the first run found it, or the act's time grows
+ * with run order on both servers. Then waits until the page has taken the removal in - its live
+ * socket's `artifact.removed` frame, and `gone` drawn gone where the page draws the artifact - and
+ * has had nothing in flight for `REMOVAL_QUIET_MS`, so the reads that frame sends land before the
+ * next run's timed window.
+ */
+async function removeUpload(
+  { liveSockets, traffic }: AwaitedRun,
+  artifact: IssueUpload["artifact"],
+  gone?: Locator
+): Promise<void> {
+  await Promise.all([removalFrame(liveSockets, artifact.id), removeTestArtifact(artifact.id)]);
+  if (gone !== undefined) await expect(gone).toHaveCount(0);
+  await expect
+    .poll(() => traffic.quietFor(REMOVAL_QUIET_MS), {
+      intervals: [100],
+      message: `the page never went quiet after it took in the removal of ${artifact.slug}`,
+      timeout: 30_000,
+    })
+    .toBe(true);
 }
 
 /**
@@ -1357,9 +1446,12 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
   // A picture pasted into the draft of the large issue's own box, which uploads it to the issue
   // and writes its reference into the draft: today's Conversation composer, the new page's box
   // at the foot (`pictures.e2e.ts`'s paste rows, `sends.ts`'s `pastePicture`,
-  // `ArtifactUpload.tsx`). The draft is emptied after the act, so no kept draft holds it.
+  // `ArtifactUpload.tsx`). The draft is emptied after the act, so no kept draft holds it, and the
+  // picture the paste uploaded is removed (`removeUpload`), which takes the large issue's
+  // artifacts and versions back down by the one each that the act moved.
   "paste-or-drop-file": {
-    prepare: async ({ page, pageKind, tag }) => {
+    prepare: async (run) => {
+      const { page, pageKind, tag } = run;
       await loadIssue(page, pageKind, PRIMARY_ISSUE);
       const field =
         pageKind === "today"
@@ -1373,8 +1465,13 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       const reference = new RegExp(
         `^!\\[${name.replaceAll(".", "\\.")}\\]\\(dispatch://${PRIMARY_ISSUE}/artifact/[^)]+\\)$`
       );
+      const uploaded = watchUpload(page, PRIMARY_ISSUE);
       return {
-        after: () => field.fill(""),
+        after: async () => {
+          await field.fill("");
+          await removeUpload(run, await uploaded());
+        },
+        afterMoves: { alone: true, arms: { issue_artifacts: -1, issue_versions: -1 } },
         drawn: () => expect(field).toHaveValue(reference),
         moves: { alone: true, arms: { issue_artifacts: 1, issue_versions: 1 } },
         save: () => pastePicture(field, name),
@@ -1386,8 +1483,11 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
   // A document uploaded on a small corpus issue's Artifacts tab, whose count its documents arm
   // holds: the picked file is staged, and its Upload stores it (`artifacts.e2e.ts`'s "Upload
   // artifact", `confirmUpload` and its `artifact-<slug>` row, with the margin cleared off it).
+  // The document the upload stored is removed after the act, and the tab draws its row gone
+  // (`removeUpload`); the large issue's arms move with neither.
   "new-document-or-upload": {
-    prepare: async ({ page, phone, tag }) => {
+    prepare: async (run) => {
+      const { page, phone, tag } = run;
       const target = await smallCorpusIssue();
       await loadIssue(page, "today", target, "artifacts");
       await clearMargin(page, phone);
@@ -1399,7 +1499,13 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       });
       const upload = page.getByRole("button", { exact: true, name: "Upload" });
       await expect(upload).toBeVisible();
+      const uploaded = watchUpload(page, target);
       return {
+        after: async () => {
+          const stored = await uploaded();
+          await removeUpload(run, stored, page.getByTestId(`artifact-${stored.slug}`));
+        },
+        afterMoves: NOTHING,
         drawn: () =>
           expect(page.getByTestId(`artifact-${name.replace(".", "-")}`)).toContainText(name),
         moves: NOTHING,
@@ -2083,6 +2189,9 @@ test.describe("awaited saves", () => {
         // Count the live socket's notices inside each timed window (R6): today's page may read
         // its issue once more for each notice.
         const liveSockets = watchLiveSockets(page);
+        // What the page has in flight, from before it loads anything, so an act's `after` can wait
+        // for the page to go quiet (`removeUpload`).
+        const traffic = watchApiRequests(page);
         const width = await assertProjectViewport(page, testInfo);
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
@@ -2105,7 +2214,14 @@ test.describe("awaited saves", () => {
           }
           const tag = `${row.id}-${pageKind}-${width}-run-${String(run).padStart(2, "0")}`;
           const atStart = await largeIssueArms();
-          const prepared = await act.prepare({ page, pageKind, phone: width === 390, tag });
+          const prepared = await act.prepare({
+            liveSockets,
+            page,
+            pageKind,
+            phone: width === 390,
+            tag,
+            traffic,
+          });
           const before = await recordMoves(corpus, `run ${run}'s setup`, atStart, prepared.setup);
           const target = prepared.target ?? PRIMARY_ISSUE;
           const beforeQ = await corpus.queryQNull(target);
@@ -2179,8 +2295,11 @@ test.describe("awaited saves", () => {
             })
             .not.toBe(beforeQ);
           const afterQ = await corpus.queryQNull(target);
-          await recordMoves(corpus, `run ${run}'s act`, before, prepared.moves);
+          const acted = await recordMoves(corpus, `run ${run}'s act`, before, prepared.moves);
           await prepared.after?.();
+          if (prepared.afterMoves !== undefined) {
+            await recordMoves(corpus, `run ${run}'s after`, acted, prepared.afterMoves);
+          }
           // The turn passes once the head's count work for this run is done, so none of it slows
           // the other side's save.
           if (!AWAITED_ON_MAIN) await countWorkQuiet(`${name} after the run`);

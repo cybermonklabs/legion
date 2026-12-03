@@ -743,10 +743,25 @@ async function postFile<P extends PathsOf<"post">>(
   return (await response.json()) as Result<P, "post">;
 }
 
+/** The answer of an upload to an issue, `POST /api/v1/issues/{key}/artifacts`: the artifact it
+ *  stored and the version it wrote, whether `uploadIssueFile` or the page sent it. */
+export type IssueUpload = Result<"/api/v1/issues/{key}/artifacts", "post">;
+
 /** Uploads bytes as an issue artifact through the multipart form the file picker posts. The JSON
  *  body `createIssueArtifact` sends carries text only, so an image can only be seeded this way. */
 export function uploadIssueFile(issue: string, input: FileUpload, login = "alice") {
   return postFile("/api/v1/issues/{key}/artifacts", { key: issue }, input, login);
+}
+
+/**
+ * Removes the artifact `id` of an issue, one the test itself made - a document it wrote in, or a
+ * file or picture it uploaded - through the removal `DELETE /api/v1/artifacts/{id}` runs, without
+ * its untouched checks: the artifact goes whole, its graph node is stated gone, and the issue
+ * appends `artifact.removed`. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see
+ * run-server.sh), called as a person: the removal needs the person scope.
+ */
+export function removeTestArtifact(id: string, options: ApiOptions = {}) {
+  return post("/api/v1/artifacts/{id}/_test/remove", { params: { id } }, options);
 }
 
 /** Uploads bytes to an agent session's conversation through the multipart form a paste on the

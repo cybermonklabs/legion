@@ -6460,6 +6460,12 @@ Each item below names a path with its method and identity, then its purpose.
   `204` once the mark is stored, `400 INVALID_JSON` for an empty `mark_id` or `quote` or a quote the document does not hold exactly once, `400 NOT_DOCUMENT` for a file or an image, `404 ARTIFACT_NOT_FOUND` for no such artifact.
   Not mounted otherwise.
 
+- `/api/v1/artifacts/{id}/_test/remove` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`; the `person` scope)
+
+  Remove an artifact of an issue that the test itself made, a document it wrote in or a file or picture it uploaded, through the removal `DELETE /api/v1/artifacts/{id}` runs without its untouched checks: the same locks, the rows cleared, the document's graph node stated gone, `artifact.removed` appended on the issue and the editor rooms closed on every process, so a browser test whose timed act uploads in every run finds the page as its first run did;
+  `204` once the removal commits, `409 ARTIFACT_NOT_UNTOUCHED` for the issue's spec or a document that plays a role, `400 ARTIFACT_PROJECT_DOCUMENT` for a project's document, `400 ARTIFACT_AGENT_OWNED` for an artifact of an agent's conversation, `404 ARTIFACT_NOT_FOUND` for no such artifact.
+  Not mounted otherwise.
+
 - `/api/v1/artifacts/{id}/_test/room-counters` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
   What this process did with the document since the process started, and what its room holds now:
