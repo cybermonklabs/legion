@@ -308,7 +308,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	return intake.Result{}, e.heldImplementationReady(ctx, tx, *issue, &pr)
+	return intake.Result{}, e.heldImplementationReady(ctx, tx, *issue, &pr, true)
 }
 
 // pullRequestSynchronized records the pull request's new head and what the move leaves standing
@@ -329,8 +329,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 // run is open (classify.NameMove): an arrival whose synchronize said it moved from a head the
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
 // implementing a head that arrives at the commit the implementer's held completion reports is the
-// pull request that completion waited for, and a head at any other commit moves nothing
-// (heldImplementationReady).
+// pull request that completion waited for, and a head it moves to at any other commit moves
+// nothing and is told to the architect (heldImplementationReady).
 //
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
@@ -390,7 +390,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byPush)
 	case phase.Implementing:
-		return intake.Result{}, e.heldImplementationReady(ctx, tx, *issue, pr)
+		return intake.Result{}, e.heldImplementationReady(ctx, tx, *issue, pr, moved)
 	}
 	return intake.Result{}, nil
 }
@@ -1043,11 +1043,12 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, num
 // nothing else tells anybody it is missing - the implementer's completion was applied with GitHub
 // unread, or the pull request it read was closed without merging since. The notice names the
 // issue, the repository, the branch and the handoff commit, and the topic of the implementer to
-// tell: the claim that works the implementer's step (record.WorkerClaim over the implementer's
-// row, read here), not a topic spelled from the role. It says what to do. It tells nothing
+// tell (implementerWorker). It says what to do. It tells nothing
 // when the issue has left implementing, its implementer's handoff is another commit, or an open or
 // merged pull request is recorded: the read asked GitHub before the record changed, or the merge
-// told the architect (merged) and a completion moves the issue on it.
+// told the architect (merged) and a completion moves the issue on it. A pull request recorded open
+// at another head than the handoff commit is told where the workflow records it
+// (tellCompletionAside).
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Phase != phase.Implementing {
@@ -1061,17 +1062,43 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	worker, err := record.WorkerClaim(project, issue.Key, claim.RoleImplementer, []record.PhaseRow{row})
+	worker, err := implementerWorker(*issue, row)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
-			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. "+
+			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, issue.Key)})
+			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
+}
+
+// tellCompletionAside tells issue's architect, under pullRequestMissing's kind, that the
+// completion its implementer's row holds waits on a pull request at its own commit while pr, the
+// pull request the record holds open for the issue, stands at another head: the issue stays in
+// implementing (heldImplementationReady, and handoff's hold of a completion applied with GitHub
+// unread). The reason names both heads and the topic of the implementer to tell
+// (implementerWorker), and says what moves the issue on: the implementer's completion at the pull
+// request's head, or the push of its commit to the branch.
+func (e *Engine) tellCompletionAside(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr record.PullRequest) error {
+	worker, err := implementerWorker(issue, row)
+	if err != nil {
+		return err
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("%s's implementer completed at %s, and its pull request #%d on %s %s is open at %s as the daemon records it, so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. "+
+			"Tell its implementer (envoy_publish to `%s%s`) to complete again at %s, with a handoff record that names that head, or to push %s to %s; the daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. "+
+			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
+			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, issue.Key, notify.RoleTopicPrefix, worker, pr.HeadSHA, row.HandoffCommit, pr.Branch, issue.Key, issue.Key)})
+}
+
+// implementerWorker is the claim that works issue's implementer step, whose phases row is row
+// (record.WorkerClaim): the topic a notice tells the architect to reach the implementer on, not a
+// topic spelled from the role.
+func implementerWorker(issue record.Issue, row record.PhaseRow) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.WorkerClaim(project, issue.Key, claim.RoleImplementer, []record.PhaseRow{row})
 }

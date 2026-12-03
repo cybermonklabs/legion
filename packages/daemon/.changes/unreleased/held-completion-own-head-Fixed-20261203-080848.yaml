@@ -9,6 +9,9 @@ body: |-
     completion is taken once the pull request's head is its commit. A completion the daemon takes
     while it cannot read GitHub, with the pull request recorded open at another head, now waits
     too, where it moved the issue at once; the push of its commit to the pull request moves it.
+    While such a completion waits on a pull request at another head, its architect is told
+    `pull-request-missing`, naming both heads: the implementer completes again at the pull
+    request's head, or pushes the completion's commit to the branch.
 time: 2026-12-03T08:08:48Z
 custom:
     Issue: held-completion-own-head

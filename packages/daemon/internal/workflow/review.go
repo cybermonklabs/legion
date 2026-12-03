@@ -1529,13 +1529,22 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue recor
 // closed without merging, or, for a completion the route applied with GitHub unread (api's
 // implementationPullRequest), one open at another head (handoff). A pull request opened, reopened
 // or moved to another head moves nothing: the completion waits for one at its own commit, or for
-// the implementer's next completion.
-func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+// the implementer's next completion. arrived is whether the event brought pr's head to the record,
+// an opened, a reopen or a synchronize that moved the head: an arrival at another head is told to
+// the architect (tellCompletionAside), once for each head it brings, since a synchronize that moves
+// nothing tells nothing again.
+func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, arrived bool) error {
 	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
-	if err != nil || !row.Completed() || row.HandoffCommit != pr.HeadSHA {
+	if err != nil || !row.Completed() {
 		return err
 	}
-	return e.implementationReady(ctx, tx, issue, row, pr)
+	if row.HandoffCommit == pr.HeadSHA {
+		return e.implementationReady(ctx, tx, issue, row, pr)
+	}
+	if arrived && pr.State == record.PullRequestOpen {
+		return e.tellCompletionAside(ctx, tx, issue, row, *pr)
+	}
+	return nil
 }
 
 // settleRound acts on what issue's review round comes to (reviewRound, with row its reviewer's and
