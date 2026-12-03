@@ -4905,6 +4905,7 @@ A rollback moves each project's worker image back with its daemon image.
 **The upgrade path.**
 A project upgrades to this release only from a release that carries dispatch://INFRA-4728, dispatch://INFRA-4729 and dispatch://INFRA-4731.
 Its Dispatch runs dispatch://INFRA-4731's status-change route before the daemon upgrades, since this release sends each status write that carries an option there.
+On roll forward, the store restores this release's outbox kind list, regardless of which list the rollback left.
 A roll forward after a rollback converts again from the state the earlier release left, its rows included.
 That conversion also marks each claim the earlier release wrote whose issue holds its own gate, before the daemon builds any claim's machine, so an architect an operator started on a root while the rollback held is that tree's root again, and the operator's close of the tree is accepted.
 It opens the lifecycle of each issue whose claims the earlier release started, and binds those claims to it, before the daemon builds any claim's machine, so each of them launches again.
