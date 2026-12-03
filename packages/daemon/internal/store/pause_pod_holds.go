@@ -126,9 +126,9 @@ type PausePodHold struct {
 	// records a process (pausePodNeededOnlyByRoles), and at least one role still needs the pod by
 	// a claim that may run without a recorded process or a launch a pause still owes
 	// (pausePodRolesNeeded); zero otherwise. RolesOnly lists those roles in order.
-	// PausePodHoldsSince and PausePodHoldOf fill both fields, so every reader of a standing hold
-	// can read it as unused from RolesOnlySince where the issue's live pod was built without every
-	// role in RolesOnly (runtime.IssuePodRoles.PodLacksRole).
+	// PausePodHoldsSince and PausePodHoldOf fill both fields, and every other read of a hold
+	// leaves them zero; where the issue's live pod was built without every role in RolesOnly
+	// (runtime.IssuePodRoles.PodLacksRole), the hold reads as unused from RolesOnlySince.
 	RolesOnlySince time.Time
 	RolesOnly      []claim.Role
 }
@@ -309,12 +309,10 @@ const owedRolesOfHold = `coalesce((select array_agg(distinct r.role order by r.r
 //     by both;
 //   - no resume of any pause still owes a role of the issue a launch (pauseOwesLaunch).
 //
-// The unowned release reads it (pods.IdleView.PauseUnused, readIdleView), and so do the update
-// round's clock (PausePodHold.UnusedSince, PausePodHoldsSince) and the start's fence
-// (PausePodHoldOf). Each of those three reads also reports the roles that still need the pod
-// where nothing else does (pausePodNeededOnlyByRoles, pausePodRolesNeeded), so the daemon reads a
-// standing hold as unused from the latest pause's end where the pod was built without every such
-// role (runtime.IssuePodRoles.PodLacksRole), while the hold still stands for the all-heads read.
+// Where nothing else needs the pod, pausePodNeededOnlyByRoles and pausePodRolesNeeded report the
+// roles that still need it, so the daemon reads a standing hold as unused from the latest pause's
+// end where the pod was built without every such role (runtime.IssuePodRoles.PodLacksRole),
+// while the hold still stands for the all-heads read.
 func unusedPausePod(project, issue string) string {
 	return pausePodNeededOnlyByClaims(project, issue, "false") + `
 		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and ` + claimMayRun + `)

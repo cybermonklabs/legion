@@ -265,12 +265,10 @@ type IdleDecision struct {
 
 // TurnsOnKeptVolume is whether a decision UnownedPodRelease made with pods.IdleView.KeptVolume
 // false is one the kept volume changes, so the daemon asks the runtime whether the issue's Sandbox
-// keeps one and decides again (internal/daemon's releaseUnownedPod, and the start's fence that
-// reads the decline's hold, internal/daemon's podlessWaitNotice): a release that reads the disk it
-// deletes (Read), and a pod held because the read of that disk failed
-// (IdleHoldUnownedWorkspaceUnread). A kept volume the issue's next pod mounts is not deleted, so
-// the release owes it no read and a failed read holds nothing (NoRoleDiskHold). No other decision
-// turns on it.
+// keeps one and decides again: a release that reads the disk it deletes (Read), and a pod held
+// because the read of that disk failed (IdleHoldUnownedWorkspaceUnread). A kept volume the
+// issue's next pod mounts is not deleted, so the release owes it no read and a failed read holds
+// nothing (NoRoleDiskHold). No other decision turns on it.
 func (d IdleDecision) TurnsOnKeptVolume() bool {
 	return d.Read || d.Hold == IdleHoldUnownedWorkspaceUnread
 }
@@ -564,9 +562,7 @@ func LeftPodClose(view pods.IdleView, now time.Time, idle time.Duration) IdleDec
 
 // NoRoleDiskHold is the hold the decline on record puts on a pod in which no role process runs,
 // and IdleHoldNone where it puts none: the release of a pod no claim owns and the close of a left
-// pod with no live claim read it before they ask the pod's launcher for a read of their own, and
-// the fence of a start that waits for a pod no claim records reads it to tell the controller only
-// of a decline that holds the pod against that release (internal/daemon's podlessWaitNotice). A
+// pod with no live claim read it before they ask the pod's launcher for a read of their own. A
 // decline that says this pod's disk holds work keeps the pod (pods.IdleDecline.HoldsUnpushedWork,
 // IdleHoldUnownedUnpushedWork), whether or not the act deletes the disk. Where it does, a decline
 // whose read failed keeps it while that decline stands (pods.IdleDecline.Stands,

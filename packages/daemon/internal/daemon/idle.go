@@ -49,18 +49,23 @@ type issuePods interface {
 var _ issuePods = (*sandbox.Runtime)(nil)
 var _ runtime.IssuePodRoles = (*sandbox.Runtime)(nil)
 
-// podLacksAllRoles is whether rt reads issue's live pod as built without every role in roles
-// (runtime.IssuePodRoles.PodLacksRole). It answers false for no roles or a runtime that does not
-// read a pod's roles. The unowned release (releaseUnownedPod), the update round (podHolds.lacked),
-// and the start's fence (outbox.podlessWaitNotice) all read a standing hold needed only by roles
-// without a recorded process through it, so all three agree on when that hold reads as unused.
+// podLacksAllRoles is whether rt reads one live pod of issue as built without every role in roles
+// (runtime.IssuePodRoles.PodLacksRole). It answers false for no roles, for a runtime that does
+// not read a pod's roles, or where two calls name different pods.
 func podLacksAllRoles(rt any, issue string, roles []claim.Role) bool {
 	podRoles, ok := rt.(runtime.IssuePodRoles)
 	if !ok || len(roles) == 0 {
 		return false
 	}
-	for _, role := range roles {
-		if _, lacks := podRoles.PodLacksRole(issue, role); !lacks {
+	var first string
+	for i, role := range roles {
+		pod, lacks := podRoles.PodLacksRole(issue, role)
+		if !lacks {
+			return false
+		}
+		if i == 0 {
+			first = pod
+		} else if pod != first {
 			return false
 		}
 	}

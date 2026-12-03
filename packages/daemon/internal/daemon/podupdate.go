@@ -383,8 +383,6 @@ func (h podHolds) awaited(group []supervise.Claim) podHolds {
 // (runtime.IssuePodRoles): a standing hold that only roles without a recorded process still need
 // (store.PausePodHold.RolesOnly) reads as unused from the end of the hold's latest pause
 // (RolesOnlySince) where the issue's live pod lacks every one of those roles (podLacksAllRoles).
-// podPauseHolds and outbox.podlessWaitNotice read standing holds through it, agreeing with
-// releaseUnownedPod.
 func (h podHolds) lacked(issue string, rt any) podHolds {
 	if _, ok := rt.(runtime.IssuePodRoles); !ok {
 		return h
