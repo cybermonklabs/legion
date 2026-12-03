@@ -22,6 +22,7 @@ go_library(
         "handovers.go",
         "held.go",
         "intake_failures.go",
+        "issue_roles.go",
         "launches.go",
         "merge_history.go",
         "observed.go",

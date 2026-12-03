@@ -67,6 +67,7 @@ go_library(
         "shaping.go",
         "state.go",
         "state_route.go",
+        "stepworker.go",
         "storable_text.go",
         "update.go",
         "updatestate.go",
@@ -268,6 +269,7 @@ go_test(
         "wave_release_todo_test.go",
         "why_and_line_fields_test.go",
         "why_state_test.go",
+        "worker_claim_test.go",
     ],
     # Every test but the census (PLAN_ROUTE_CENSUS), which api_census_test runs.
     args = [

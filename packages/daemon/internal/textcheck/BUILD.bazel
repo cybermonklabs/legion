@@ -21,6 +21,7 @@ go_test(
         "intake_give_up_way_back_doc_test.go",
         "kubernetes_doc_extracts_test.go",
         "look_id_way_back_doc_test.go",
+        "merged_into_issue_base_way_back_doc_test.go",
         "merged_new_work_way_back_doc_test.go",
         "migration_entry_link_test.go",
         "news_ledger_test.go",

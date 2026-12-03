@@ -151,6 +151,7 @@ go_test(
         "waiting_slot_return_test.go",
         "waiting_slot_test.go",
         "waiting_slot_work_test.go",
+        "worker_claim_test.go",
     ],
     data = [
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
