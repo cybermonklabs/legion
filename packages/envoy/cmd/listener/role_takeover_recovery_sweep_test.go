@@ -52,6 +52,11 @@ func TestTakeoverRecoveryScanRotatesAtTwoBatches(t *testing.T) {
 	if len(third) != takeoverRecoveryScanBatchesPerPass || !slices.Equal(third[0], subjects[:takeoverRecoveryScanBatchLimit]) {
 		t.Fatalf("the recovery scan after every subject had a turn is %v, want the first batch again", third)
 	}
+	oneMore := &takeoverRecoverySweepState{}
+	batches := oneMore.nextBatches(subjects[:takeoverRecoveryScanBatchLimit+1])
+	if len(batches) != 2 || len(batches[0]) != 1024 || len(batches[1]) != 1 {
+		t.Fatalf("the 1,025-subject scan batches are %d batches of %d and %d subjects, want 2 batches of 1,024 and 1", len(batches), len(batches[0]), len(batches[1]))
+	}
 }
 
 func TestTakeoverRecoveryScanUsesOnlyReservedNames(t *testing.T) {
@@ -87,8 +92,10 @@ func TestTakeoverRecoverySubjectScanReadsStableHeadersOnThreeServers(t *testing.
 	t.Cleanup(publisher.Close)
 	const present, absent = "ses_recovery_scan_present", "ses_recovery_scan_absent"
 	subject := contracts.LegacyAgentSubject(present)
-	if err := publisher.Publish(subject, []byte(`{"event_id":"evt_recovery_scan"}`)); err != nil {
-		t.Fatalf("publish the recovery scan frame: %v", err)
+	for i := range 1100 {
+		if err := publisher.Publish(subject, []byte(fmt.Sprintf(`{"event_id":"evt_recovery_scan_%d"}`, i))); err != nil {
+			t.Fatalf("publish recovery scan frame %d: %v", i, err)
+		}
 	}
 	if err := publisher.FlushTimeout(5 * time.Second); err != nil {
 		t.Fatalf("flush the recovery scan frame: %v", err)
