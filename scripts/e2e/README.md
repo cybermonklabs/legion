@@ -358,12 +358,45 @@ Each item below names a script, then what it proves.
 
 - `hook-prompt-two-builds.sh`
 
-  the daemon that keeps a hook prompt's row waiting while no live session holds its role ships before the listener that refuses to keep a role publish naming no source session, driven through `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` (a real daemon, a real listener binary, a `nats-server` container and a loopback PostgreSQL the caller names) from two trees — the tree of the commit `--base-commit` names, taken with `git archive` into the run's own work directory, which for this proof is `legion-v23.21.0`, the daemon release before that change, and this checkout — with the listener of either tree (`LEGION_E2E_REPO_ROOT`):
-  the base tree's test passes with the base tree's listener, which is the negative control;
-  with this checkout's listener the base tree's test fails on the line that says no message reached the released role's woken session, since that daemon ends each prompt's row at the listener's 404;
-  and this checkout's test passes with this checkout's listener, each prompt reaching the woken session once.
-  Run by hand from a full checkout with go, git, tar and docker.
-  Each case reads its subtest's own result: PASS only with the subtest's `--- PASS` line and `go test` exiting 0, FAIL only with its `--- FAIL` line and a non-zero exit, and SKIP or UNKNOWN, which no case takes, for a skip or anything else; [`lib/hook-prompt-two-builds.test.ts`](lib/hook-prompt-two-builds.test.ts) (`bun test scripts/e2e/lib`) drives that reader over a stand-in `go`
+  Runs `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` with a real daemon, listener, JetStream and loopback PostgreSQL.
+  Without `--legacy-case`, use `legion-v23.21.0` as `--base-commit`.
+  The base daemon delivers both prompts with the base listener but loses them at this checkout's default 404 refusal.
+  This checkout's daemon waits and delivers each prompt once with this checkout's listener.
+
+  For `--legacy-case`, use `--base-commit 2326c5d65772d3fbd040d91e70b8c8c314f32a88`.
+  The script patches only the archived tests and builds the listener from this checkout.
+
+  - `keep` enables `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`.
+    Both publishes get 202 before the next holder receives both prompts.
+
+  - `keep-with-stopped-agent` also verifies a matching stopped agent and an answering project before either publish.
+
+  - `refuse` turns the setting off.
+    The script reports `EXPECTED REFUSAL` only if both replies are 404 and the subtest fails on the delivery timeout.
+
+  Run from a full checkout with `go`, `git`, `tar` and `jj`.
+  Set `LEGION_TEST_PG_DSN` to dedicated loopback PostgreSQL where the test can create and drop databases.
+  Never use a sessions database.
+  Leave both NATS URLs unset to use Docker, or start your own loopback JetStream server:
+
+  ```bash
+  nats_store=$(mktemp -d "${TMPDIR:-/tmp}/hook-prompt-nats.XXXXXXXX")
+  go run github.com/nats-io/nats-server/v2@v2.15.1 -a 127.0.0.1 -js -p 4222 -m 8222 -sd "$nats_store"
+  ```
+
+  The test empties that server's streams.
+  Never use a shared server or a local port forward to one.
+  Both URLs must use `127.0.0.1` or `[::1]` with explicit ports and no credentials, paths, queries or fragments.
+
+  ```bash
+  LEGION_TEST_PG_DSN='postgres://test@127.0.0.1:5432/legion_test?sslmode=disable' \
+    LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222 \
+    bash scripts/e2e/hook-prompt-two-builds.sh --base-commit 2326c5d65772d3fbd040d91e70b8c8c314f32a88 --legacy-case keep
+  ```
+
+  Stop NATS and remove `$nats_store` when the proof ends.
+  The legacy log prints the Go verdict and HTTP replies.
+  A build failure, skip or missing verdict cannot pass.
 
 - `verification-results.sh`
 
@@ -803,7 +836,74 @@ gh run download <run id>    # every evidence directory the run uploaded
 ```
 
 Each job writes its evidence to one directory and uploads it as `e2e-<script>-<run id>-<run attempt>`, on a pass and on a failure.
-The job sets the evidence variable of the script it runs (`BEHIND_ENTRY_FENCE_EVIDENCE_DIR`, `CHILD_ADOPTION_EVIDENCE_DIR`, `CLAIM_COMPACTION_EVIDENCE_DIR`, `CONFLICT_ACCEPTING_EVIDENCE_DIR`, `CONFLICT_MERGER_EVIDENCE_DIR`, `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`, `CONFLICT_RETRO_EVIDENCE_DIR`, `EXPERIMENT_EVIDENCE_DIR`, `HANDOFF_RECORDS_EVIDENCE_DIR`, `ISSUE_POD_START_EVIDENCE_DIR`, `ISSUE_POD_START_SMALL_EVIDENCE_DIR`, `LATE_COMPLETION_EVIDENCE_DIR`, `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`, `LIVE_RIG_SMOKE_EVIDENCE_DIR`, `LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR`, `MERGE_WAIT_READABLE_EVIDENCE_DIR`, `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`, `OWNER_STEPS_CLIENT_EVIDENCE_DIR`, `OWNER_STEPS_EVIDENCE_DIR`, `PARENT_WAITS_EVIDENCE_DIR`, `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`, `PLAN_RATINGS_EVIDENCE_DIR`, `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`, `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`, `REFUSAL_FALLBACK_EVIDENCE_DIR`, `REGISTER_GATE_BASIS_EVIDENCE_DIR`, `RETRO_AFTER_CLOSE_EVIDENCE_DIR`, `REVIEW_RANGE_EVIDENCE_DIR`, `ROLE_PROMPT_RULE_EVIDENCE_DIR`, `SHARED_CLONE_EVIDENCE_DIR`, `STEP_RECORDS_EVIDENCE_DIR`, `SUB_ARCHITECT_EVIDENCE_DIR`, `TAR_PIN_EVIDENCE_DIR`), as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there.
+The job sets the evidence variable of the script it runs, as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there:
+
+- `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`
+
+- `CHILD_ADOPTION_EVIDENCE_DIR`
+
+- `CLAIM_COMPACTION_EVIDENCE_DIR`
+
+- `CONFLICT_ACCEPTING_EVIDENCE_DIR`
+
+- `CONFLICT_MERGER_EVIDENCE_DIR`
+
+- `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`
+
+- `CONFLICT_RETRO_EVIDENCE_DIR`
+
+- `EXPERIMENT_EVIDENCE_DIR`
+
+- `HANDOFF_RECORDS_EVIDENCE_DIR`
+
+- `ISSUE_POD_START_EVIDENCE_DIR`
+
+- `ISSUE_POD_START_SMALL_EVIDENCE_DIR`
+
+- `LATE_COMPLETION_EVIDENCE_DIR`
+
+- `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`
+
+- `LIVE_RIG_SMOKE_EVIDENCE_DIR`
+
+- `LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR`
+
+- `MERGE_WAIT_READABLE_EVIDENCE_DIR`
+
+- `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`
+
+- `OWNER_STEPS_CLIENT_EVIDENCE_DIR`
+
+- `OWNER_STEPS_EVIDENCE_DIR`
+
+- `PARENT_WAITS_EVIDENCE_DIR`
+
+- `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`
+
+- `PLAN_RATINGS_EVIDENCE_DIR`
+
+- `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
+
+- `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
+
+- `REFUSAL_FALLBACK_EVIDENCE_DIR`
+
+- `REGISTER_GATE_BASIS_EVIDENCE_DIR`
+
+- `RETRO_AFTER_CLOSE_EVIDENCE_DIR`
+
+- `REVIEW_RANGE_EVIDENCE_DIR`
+
+- `ROLE_PROMPT_RULE_EVIDENCE_DIR`
+
+- `SHARED_CLONE_EVIDENCE_DIR`
+
+- `STEP_RECORDS_EVIDENCE_DIR`
+
+- `SUB_ARCHITECT_EVIDENCE_DIR`
+
+- `TAR_PIN_EVIDENCE_DIR`
+
 It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh` and `verification-results.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
 
@@ -1318,9 +1418,7 @@ It creates no Docker container: the daemon and Dispatch take their own databases
 It runs `admission_cap: 5`, which is Stage 3's configuration's one difference beside the merge queue, and the number is the peak the lane's own narrative needs: the cap counts the issues the daemon has started, roots and children alike, and each of the three roots keeps the slot it took at its admission while it waits on the person at its closed gate, so the three hold three of the five while their work stands short of its review and root 1's two children take the rest at `rerun-a-closed-child`.
 At the cap of 3 this lane ran before, those three roots would have held every slot and the child could never have reached planning.
 Real agents drive the task's surfaces through it:
-a Go prompt part a restart rewrites, the refused root stops, the phase reminder (a planner whose turn ends with its phase open is reminded, and the tool's `handoff_complete` closes the phase, after which no reminder comes), the architect's own `backlog` in Dispatch (set back on the root, standing on a child) and `rerun_child` with its refusal, the phase-finished notice's summary and verdict, each root's `accepting` after its reviewer's approval and the architect's `sign_off` there (`reviewers`), the merger's own merge of the pull request under the squash message it writes itself (`merger-merges-with-its-own-squash-message`, which reads the merge commit back and refuses one carrying the branch's own commit messages), a design gate re-closed in `merging` holding that merge until the proof human approves the new version (`a-reclosed-gate-holds-the-merge`, where the merger, told to merge once the closed message has reached it, ends its turn on a `WAITING` line that names the opening, the pull request is still open with nothing armed or queued a minute later, and the merge follows the approval once the opening reaches the merger), and that the merger's pane carries no grant file and ran no `legion` from bash (`merger-pane-mints-no-grant`).
-When the proof human merges a pull request into the scratch base, the issue stays in `merging` and its owning architect gets one `pr-merged-into-base` notice and no `pr-closed-unmerged` notice.
-The merger's two merges into their own scratch bases also leave the issues in `merging`, with one `pr-merged-into-base` notice to each owning architect.
+a Go prompt part a restart rewrites, the refused root stops, the phase reminder (a planner whose turn ends with its phase open is reminded, and the tool's `handoff_complete` closes the phase, after which no reminder comes), the architect's own `backlog` in Dispatch (set back on the root, standing on a child) and `rerun_child` with its refusal, the phase-finished notice's summary and verdict, each root's `accepting` after its reviewer's approval and the architect's `sign_off` there (`reviewers`), the merger's own merge of the pull request under the squash message it writes itself (`merger-merges-with-its-own-squash-message`, which reads the merge commit back and refuses one carrying the branch's own commit messages), a design gate re-closed in `merging` holding that merge until the proof human approves the new version (`a-reclosed-gate-holds-the-merge`, where the merger, told to merge once the closed message has reached it, ends its turn on a `WAITING` line that names the opening, the pull request is still open with nothing armed or queued a minute later, and the merge follows the approval once the opening reaches the merger), that the merger's pane carries no grant file and ran no `legion` from bash (`merger-pane-mints-no-grant`), and the early-merge and closed-unmerged notices, where a merge the merger did not make still closes the issue (`done`).
 Every proof pull request is retargeted to a scratch base before any merge (the two the merger merges to bases of their own, cut from the same main commit), so the smoke main is never merged into, and both bases are deleted at the end.
 The evidence is kept in `ACCEPT_EVIDENCE_DIR` (default the kept scratch work directory's `evidence/`), `transcript.log` (the whole run) among it.
 A run that ends on its soft failures gets [notes](#libmodel-gateway-unservedsh) for its first soft-failing check, from that check's own start.
@@ -1927,7 +2025,8 @@ Here:
 
 1. **`begin bridge`**, right after `begin snapshot` (so a leaked bridge object shows up in `namespace-clean`'s before/after diff even if its own teardown fails) and before `begin session-db`:
    the operator context creates one pod and one ClusterIP Service, both named `bridge-<project>` and labelled `legion.dev/project=<project>`, running `mirror.gcr.io/jpillora/chisel` (pinned by digest) as a reverse-tunnel server
-   — non-root, read-only root filesystem, every capability dropped, and carrying the same eviction-protection annotation pair every Legion issue pod does (`cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, `karpenter.sh/do-not-disrupt: "true"`)
+   — non-root, read-only root filesystem, every capability dropped, and carrying the same eviction-protection annotation pair a `Guaranteed` Legion issue pod does (`cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, `karpenter.sh/do-not-disrupt: "true"`;
+   an issue pod carries the first only while its cpu and memory requests each equal their limit, as the rig's own issue reservation does)
    — without them the bridge pod, alone on its own node, is fair game for GKE's node consolidation mid-run.
    Only the chisel server's *data* ports, the ones the caller names, are on the Service, each a Service port named `p<port>` (here the worker stream's and the session database's);
    its control port is never exposed by the Service or the cluster network, reachable only through `kubectl port-forward` under the operator context.
@@ -2508,9 +2607,9 @@ What the run had to learn about GKE (`LEGION_E2E_RUNTIME_IDENTITY_KIND=kubernete
   With every role in one `roles` container, that cap is the issue pod's one reservation itself:
   `runtime.kubernetes.resources.issue.ephemeral_storage` and its request, at most 10Gi on GKE Autopilot, shared by all its roles.
 
-- **GKE Autopilot adds its own NodeAffinity to every issue pod.**
-  Any pod carrying `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` (every issue pod's annotation;
-  the image probe omits it) is given a `cloud.google.com/extended-duration-pods` NodeAffinity on admission, protecting it from disruption for up to seven days.
+- **GKE Autopilot adds its own NodeAffinity to every `Guaranteed` issue pod.**
+  Any pod carrying `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` (an issue pod's annotation while its reservation is `Guaranteed`, as the rig's `liveIssueOverride` is;
+  a `Burstable` issue pod omits it, and so does the image probe) is given a `cloud.google.com/extended-duration-pods` NodeAffinity on admission, protecting it from disruption for up to seven days.
   It is GKE's own addition, not a pod or anti-affinity the pod spec asks for, and still admits the pod to any node whose pool carries that label
   — the reservation rule tolerates exactly this one shape, never any other affinity (`isGKEExtendedDurationAffinity`).
 
@@ -2550,11 +2649,11 @@ What the run had to learn about GKE (`LEGION_E2E_RUNTIME_IDENTITY_KIND=kubernete
   The run fails only if a restart can't land within 60s, or the chisel client's own bounded reconnect (`--max-retry-count 30 --max-retry-interval 2s`, not chisel's default of forever) gives up first.
 
 - **A lone pod on its own node is fair game for node consolidation.**
-  A bridge pod without the eviction-protection annotations every issue pod carries ran fine for ten minutes, then vanished outright mid-run (not a graceful shutdown:
+  A bridge pod without the eviction-protection annotations a `Guaranteed` issue pod carries ran fine for ten minutes, then vanished outright mid-run (not a graceful shutdown:
   its chisel client's log shows the connection refused, not closed)
   — consistent with GKE reclaiming the underutilized Node-Auto-Provisioned node it was alone on.
   The watchdog's port-forward recovery is the right answer to a dropped connection, never to the pod itself being gone (every restart attempt correctly failed `NotFound` once it was);
-  the actual fix is the same `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` and `karpenter.sh/do-not-disrupt: "true"` pair every issue pod already carries, now on the bridge pod too.
+  the actual fix is the same `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` and `karpenter.sh/do-not-disrupt: "true"` pair a `Guaranteed` issue pod already carries, now on the bridge pod too.
 
 - **This cluster's `autopilot-default-resources-mutator` admission webhook adjusts the bridge pod's cpu on create**, and bringing up the fresh Node-Auto-Provisioned node it needs can take close to the original 120s `Ready` wait budget; raised to 240s.
 
@@ -6670,14 +6769,14 @@ The four of the library name themselves in their `FAIL` line; a step of the proo
 
 This change of the daemon makes the second step fail while the first passes, which shows the proof can see the fault it is for.
 In `packages/daemon/internal/workflow/plan.go`, in `planRatingRefusal`, delete the `case endsRetro && fact.PlanRating == nil && fact.MustRate:` case and its return, so the workflow takes a completion that ends the retro and carries no rating from any plugin, as it does from one of the release before.
-Run on 2026-11-19 on a loaded host, it failed after 46 s with these lines, the project's key, the times and the line of the driver's call aside:
+Run on 2026-11-19 on a loaded host, it failed after 46 s with these lines, the project's key, the times, the line of the driver's call and the plugin contract aside (the claim's contract is the daemon's own, `DaemonAPIVersion`):
 
 ```sh
 LEGION_TEST_PG_DSN=… bash scripts/e2e/plan-ratings.sh
 # → ok three-finished-issues-each-rated (<n>s)
 #   == a-retro-with-no-rating-is-refused
 #      planning, implementing, testing, an approving review and the architect's sign-off walked SR<6 hex>-4 to its retro
-#       plan_ratings_live_test.go:<line of l.unratedRetroRefused(c)>: the retro's completion of SR<6 hex>-4 with no rating from the implementer at plugin contract 168 = 200 {}
+#       plan_ratings_live_test.go:<line of l.unratedRetroRefused(c)>: the retro's completion of SR<6 hex>-4 with no rating from the implementer at plugin contract <DaemonAPIVersion> = 200 {}
 #           , want 400 PLAN_RATING_REQUIRED
 #   --- FAIL: TestPlanRatingsLive (<n>s)
 #   FAIL proof: the proof's driver failed; see <evidence>/proof.log and <evidence>/daemon.log

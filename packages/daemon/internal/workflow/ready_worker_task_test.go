@@ -81,6 +81,44 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 	}
 }
 
+// A ready of a role is answered from the run of the claim that works the role's step
+// (record.WorkerClaim: the claim the step's phases row names). Here the tester's row names
+// `…-reviewer` on the tester's step, beside the tester's own claim: the step's worker is given the
+// phase's resume task where it holds nothing, whatever the tester's own claim holds, and nothing
+// where it holds a task, though the tester's own claim holds none.
+func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// worker and own are the task the step's worker and the tester's own claim hold, "" for none.
+		worker, own string
+		want        map[string]int
+	}{
+		{name: "the step's worker holds nothing", own: "test the branch", want: map[string]int{"LEGION-209/tester": 1}},
+		{name: "the step's worker holds its task", worker: "test the branch", want: map[string]int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
+			agent := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleReviewer, tc.worker)
+			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, tc.own)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+
+			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+
+			if got := superviseRequests(t, pool, "start"); !sameCounts(got, tc.want) {
+				t.Fatalf("the ready queued starts %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A start of the worker's phase already queued for its claim, and not yet run, covers the claim's
 // ready: the outbox will deliver that start's task, so a second ready before it runs queues
 // nothing more (queuedRowCovers). Without it a worker whose process comes up twice before its
