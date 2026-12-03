@@ -526,8 +526,8 @@ jobs:
       - uses: ./.github/actions/install-omp
 
       # internal/daemon's and internal/intake's NATS tests start testnats.Image, internal/intake's
-      # refusal test SkippingImage (nats:2.10), and internal/daemon's grant test Envoy's HubImage
-      # (packages/envoy/testnatsimages), pulled first for the reason the action gives.
+      # refusal test SkippingImage (nats:2.10), and internal/daemon's grant test Envoy's Image and
+      # HubImage (packages/envoy/testnatsimages), pulled first for the reason the action gives.
       - name: Pull the NATS test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -535,6 +535,7 @@ jobs:
             packages/daemon/internal/testnats/nats.go Image
             packages/daemon/internal/testnats/nats.go SkippingImage
             packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go Image
 
       # internal/launcher's role-namespace tests start each role generation in unprivileged user,
       # mount, PID and IPC namespaces, as an issue pod's launcher does, and t.Fatal rather than
