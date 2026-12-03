@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -20,10 +23,14 @@ import (
 )
 
 // hiddenSession is the session of TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing that
-// acted in the private project HIDE, and hiddenSessionTitle the title it stamped there.
+// acted in the private project HIDE, and hiddenSessionTitle the title it stamped there;
+// unlistedSession is the session that acted in the public project HIDU, whose list names nobody,
+// and unlistedSessionTitle the title it stamped there.
 const (
-	hiddenSession      = "ses_hidden_actor"
-	hiddenSessionTitle = "The hidden work in HIDE"
+	hiddenSession        = "ses_hidden_actor"
+	hiddenSessionTitle   = "The hidden work in HIDE"
+	unlistedSession      = "ses_unlisted_actor"
+	unlistedSessionTitle = "The unlisted work in HIDU"
 )
 
 // hiddenRow is one write of TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing: a route's
@@ -38,34 +45,64 @@ type hiddenRow struct {
 	missing string
 }
 
+// hiddenSide is one hidden session of TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing:
+// the session, the title it stamped in project, the project its session_projects pair names,
+// which no viewer of its callers sees, and whether that project is made private before they run;
+// pullOn is the project whose issue the session's pull request names, empty for a pull request of
+// a repository of no project; held is the group that holds the session alone, and rows the writes
+// each of its callers makes.
+type hiddenSide struct {
+	session, title, project string
+	private                 bool
+	pullOn                  string
+	held                    string
+	rows                    []hiddenRow
+}
+
 // TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing (INFRA-6168 R2 and R3; INFRA-3862
 // r-visibility-rule): a caller whose credential proves no session of its own names in its body a
-// session tied to a private project it does not see, and changes no answer and no row of that
-// session's own. The callers are bob's personal token, a full member HIDE's list does not name,
-// and the shared token. The session, ses_hidden_actor, holds what a session that acted in HIDE
-// holds, written while HIDE was public: its node and a title it stamped, from its comment on a
-// HIDE issue; a group that holds it alone; a pull request of the Delivery page's population that
-// names it; and its session_projects pair with HIDE. Then HIDE is made private, and neither
-// caller's viewer admits the session (dispatch_session_visible).
+// session tied to a project it does not see, and changes no answer and no row of that session's
+// own. The callers are bob's personal token, a full member HIDE's list does not name, and the
+// shared token, each naming ses_hidden_actor, tied to the private project HIDE; and liam's
+// personal token, a limited member whose list names HIDA alone, naming ses_unlisted_actor, tied to
+// the public project HIDU, while no project is private: a limited member sees only the projects
+// his list names, public ones included, and no session that acted in another. Each session holds
+// what a session that acted in its project holds, written while every project was public: its
+// node and a title it stamped, from its comment on an issue there; a group that holds it alone; a
+// pull request of the Delivery page's population that names it, which for ses_unlisted_actor names
+// an issue of HIDA, since a limited member's population holds no pull request of a repository of
+// no project (dispatch_repo_visible); and its session_projects pair with that project. liam's
+// writes are made first; then HIDE is made private, and bob's and the shared token's writes are
+// made. No caller's viewer admits the session it names (dispatch_session_visible).
+//
+// A write a row's setup makes as the hidden session, such as the comment a route's write edits,
+// is the shared token's; while no project is private the shared token sees ses_unlisted_actor,
+// and its write would stamp that session's title as a write of a caller who sees it does, so
+// while liam writes each such setup write is sent under his token instead (sentUnder): every write
+// the run makes as a hidden session is made by a caller whose viewer does not see it.
 //
 // The routes are the session sweep's (TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic):
 // every write route of the server's registered table whose body takes a session actor, each with
 // its write in sessionActorWrites, so a route added later, or one this test leaves out, fails it
 // by name. Each is made by each caller on the public project HIDA, first as a session no row
-// holds and then as ses_hidden_actor, and its two answers must be one (rule 2): the write records
-// the session as its actor, writes its node with `do nothing` and the facts of what it makes, and
-// leaves its title as it is. The sweep's delivery cases are made the same way. The writes whose
-// answer depends on the session's own rows (rule 3, hiddenSessionRefusals) answer 404 NOT_FOUND
-// as the hidden session, as a hidden object does, and leave every session group as it was: a
-// create that names the session as a member, every edit by it (each reads whether the group holds
-// it), and the title rule's read of its title, each named with its reason.
+// holds and then as the hidden session that caller names, and its two answers must be one (rule
+// 2): the write records the session as its actor, writes its node with `do nothing` and the facts
+// of what it makes, and leaves its title as it is. The sweep's delivery cases are made the same
+// way. The writes whose answer depends on the session's own rows (rule 3, hiddenSessionRefusals)
+// answer 404 NOT_FOUND as the hidden session, as a hidden object does, and leave every session
+// group as it was: a create that names the session as a member, every edit by it (each reads
+// whether the group holds it), and the title rule's read of its title, each named with its reason.
 //
-// After the run, the session's node, its title and its group membership are as they were, and its
-// only new facts are those of the items the run's writes and their setups made, such as the
-// authored_by of a new comment, which neither caller reads.
+// After the run, each hidden session's node, its title and its group membership are as they
+// were, and its only new facts are those of the items the run's writes and their setups made,
+// such as the authored_by of a new comment, which none of its callers reads.
 //
 // Control: store.ClaimedSessionHidden answering false for every session (the test taken out), and
 // the create that names the session answers 409 SESSION_IN_GROUP with the group that holds it.
+// For liam's writes, store.ClaimedSessionHiddenSQL answering false for every viewer while no
+// project is private (the open viewer's fast path taken for a limited member too): each of his
+// rule-3 writes fails, his create that names ses_unlisted_actor answering 409 SESSION_IN_GROUP
+// with the group that holds it, and every write of bob and the shared token passes.
 func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 	t.Parallel()
 	refused := &refusedStatements{}
@@ -73,75 +110,87 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 	ctx := t.Context()
 	database := sweep.database
 	if _, err := database.Pool.Exec(ctx, `
-		insert into people (email, member_kind) values ('`+rlsMember+`', 'full')
+		insert into people (email, member_kind) values ('`+rlsMember+`', 'full'), ('`+rlsListed+`', 'restricted')
 		on conflict (email) do update set member_kind = excluded.member_kind;
 		insert into session_projects_filled default values`); err != nil {
-		t.Fatalf("seed bob and the filled ties: %v", err)
+		t.Fatalf("seed bob, liam and the filled ties: %v", err)
 	}
-	const private, public = "HIDE", "HIDA"
-	for _, key := range []string{private, public} {
+	const private, unlisted, public = "HIDE", "HIDU", "HIDA"
+	for _, key := range []string{private, unlisted, public} {
 		if created := dispatchRequest(t, sweep.handler, http.MethodPost, "/api/v1/projects", map[string]any{
 			"key": key, "name": "The " + key + " project",
 		}, "alice"); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: %d %s", key, created.Code, created.Body.String())
 		}
 	}
+	listOnProject(t, database, public, access.PrincipalPerson, rlsListed)
 	sweep.tie(t, tourRecipient, public)
 
-	// The hidden session's rows, written while HIDE is public, as a session that acted there
-	// holds them.
-	hiddenActor := map[string]any{"kind": "session", "id": hiddenSession, "origin": map[string]any{
-		"host": "hidden-host", "cwd": "/work/hidden", "session_title": hiddenSessionTitle,
-	}}
-	sweep.project = private
-	privateIssue := sweep.issue(t)
-	if response := sessionRequest(t, sweep.handler, http.MethodPost, "/api/v1/issues/"+privateIssue.Key+"/comments", map[string]any{
-		"body": "The hidden session's remark in HIDE.", "actor": hiddenActor,
-	}); response.Code != http.StatusCreated {
-		t.Fatalf("the hidden session comments on %s: %d %s", privateIssue.Key, response.Code, response.Body.String())
+	// The hidden sessions' rows, written while every project is public, as a session that acted
+	// in its project holds them. ses_unlisted_actor's caller writes first, while no project is
+	// private; HIDE is made private before ses_hidden_actor's callers write.
+	sides := []*hiddenSide{
+		{session: unlistedSession, title: unlistedSessionTitle, project: unlisted, pullOn: public},
+		{session: hiddenSession, title: hiddenSessionTitle, project: private, private: true},
 	}
-	held := idOf(t, "the hidden session's group", sessionRequest(t, sweep.handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
-		"name": "the hidden session's group", "sessions": []string{hiddenSession}, "actor": hiddenActor,
-	}))
 	merged := time.Now()
-	if err := delivery.UpsertPullRequest(ctx, database.Pool, delivery.DeliveryPullRequest{
-		Repo: "acme/hidden-titles", Number: 1, Title: "work by " + hiddenSession,
-		URL: "https://github.com/acme/hidden-titles/pull/1", Author: "octocat",
-		MergedAt: &merged, CreatedAt: &merged, Sessions: []string{hiddenSession},
-	}); err != nil {
-		t.Fatalf("record a pull request naming %s: %v", hiddenSession, err)
+	for index, side := range sides {
+		actor := map[string]any{"kind": "session", "id": side.session, "origin": map[string]any{
+			"host": "hidden-host", "cwd": "/work/hidden", "session_title": side.title,
+		}}
+		sweep.project = side.project
+		issue := sweep.issue(t)
+		pull := delivery.DeliveryPullRequest{
+			Repo: "acme/hidden-titles", Number: index + 1, Title: "work by " + side.session,
+			URL: fmt.Sprintf("https://github.com/acme/hidden-titles/pull/%d", index+1), Author: "octocat",
+			MergedAt: &merged, CreatedAt: &merged, Sessions: []string{side.session},
+		}
+		if side.pullOn != "" {
+			sweep.project = side.pullOn
+			pulled := sweep.issue(t).Key
+			pull.IssueKey = &pulled
+		}
+		if response := sessionRequest(t, sweep.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "The hidden session's remark in " + side.project + ".", "actor": actor,
+		}); response.Code != http.StatusCreated {
+			t.Fatalf("%s comments on %s: %d %s", side.session, issue.Key, response.Code, response.Body.String())
+		}
+		side.held = idOf(t, side.session+"'s group", sessionRequest(t, sweep.handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
+			"name": side.session + "'s group", "sessions": []string{side.session}, "actor": actor,
+		}))
+		if err := delivery.UpsertPullRequest(ctx, database.Pool, pull); err != nil {
+			t.Fatalf("record a pull request naming %s: %v", side.session, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into session_projects (session_id, project_key, first_at) values ($1, $2, now())
+		`, side.session, side.project); err != nil {
+			t.Fatalf("tie %s to %s: %v", side.session, side.project, err)
+		}
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects (session_id, project_key, first_at) values ($1, $2, now())
-	`, hiddenSession, private); err != nil {
-		t.Fatalf("tie %s to %s: %v", hiddenSession, private, err)
-	}
-	makeRLSPrivate(t, database, sweep.served.deps.Events, private)
 	sweep.project = public
 
-	bob := rlsMember
+	// callers are the test's callers, each with the hidden side whose session it names, in the
+	// order they write.
+	liam, bob := rlsListed, rlsMember
 	callers := []struct {
 		name, token string
 		actor       model.Actor
+		side        int
 	}{
+		{"liam's personal token", personalTokenOwnedBy(t, database, rlsListed, model.ScopePerson),
+			model.Actor{Kind: "session", Owner: &liam, Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "liam's", Projects: []string{}}}, 0},
 		{"bob's personal token", personalTokenOwnedBy(t, database, rlsMember, model.ScopePerson),
-			model.Actor{Kind: "session", Owner: &bob, Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "bob's", Projects: []string{}}}},
-		{"the shared token", "agent-token", model.Actor{Credential: &model.Credential{}}},
+			model.Actor{Kind: "session", Owner: &bob, Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "bob's", Projects: []string{}}}, 1},
+		{"the shared token", "agent-token", model.Actor{Credential: &model.Credential{}}, 1},
 	}
-	viewers := make([]model.Viewer, len(callers))
-	for index, caller := range callers {
-		viewer, err := access.Resolve(ctx, database.Pool, caller.actor)
+	// viewerOf is the viewer of the caller at index, as the deployment stands when it is read.
+	viewerOf := func(t *testing.T, index int) model.Viewer {
+		t.Helper()
+		viewer, err := access.Resolve(ctx, database.Pool, callers[index].actor)
 		if err != nil {
-			t.Fatalf("resolve the viewer of %s: %v", caller.name, err)
+			t.Fatalf("resolve the viewer of %s: %v", callers[index].name, err)
 		}
-		viewers[index] = viewer
-		var admits bool
-		if err := sweep.served.deps.Store.Pool.QueryRow(store.WithViewer(ctx, viewer), `select dispatch_session_visible($1)`, hiddenSession).Scan(&admits); err != nil {
-			t.Fatalf("read whether %s's viewer admits %s: %v", caller.name, hiddenSession, err)
-		}
-		if admits {
-			t.Fatalf("%s's viewer admits %s, which a session_projects pair ties to the private %s: the test reads nothing hidden", caller.name, hiddenSession, private)
-		}
+		return viewer
 	}
 
 	routes := map[string]apiRoute{}
@@ -179,13 +228,17 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 		}
 		rows = append(rows, hiddenRow{name: written.route + ", " + written.name, route: routes[written.route], write: written.write})
 	}
-	for _, written := range hiddenGroupCases(held) {
-		if _, routed := routes[written.route]; !routed {
-			unrouted = append(unrouted, written.route+" ("+written.name+")")
+	for _, side := range sides {
+		side.rows = slices.Clone(rows)
+		for _, written := range hiddenGroupCases(side.held, side.title) {
+			if _, routed := routes[written.route]; !routed {
+				unrouted = append(unrouted, written.route+" ("+written.name+")")
+			}
+			side.rows = append(side.rows, hiddenRow{name: written.route + ", " + written.name, route: routes[written.route], write: written.write, missing: written.write.why})
 		}
-		rows = append(rows, hiddenRow{name: written.route + ", " + written.name, route: routes[written.route], write: written.write, missing: written.write.why})
 	}
-	if len(unrouted) > 0 {
+	slices.Sort(unrouted)
+	if unrouted = slices.Compact(unrouted); len(unrouted) > 0 {
 		t.Errorf("this test names %d routes the server registers no write taking a session actor for:\n\t%s", len(unrouted), strings.Join(unrouted, "\n\t"))
 	}
 	if t.Failed() {
@@ -205,22 +258,26 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 		return held
 	}
 	type sessionRows struct{ node, title, memberships string }
-	rowsOf := func(t *testing.T) sessionRows {
+	rowsOf := func(t *testing.T, session string) sessionRows {
 		t.Helper()
 		var held sessionRows
 		if err := database.Pool.QueryRow(ctx, `
 			select coalesce((select to_jsonb(n)::text from graph_nodes n where n.kind = 'session' and n.id = $1), ''),
 				coalesce((select to_jsonb(s)::text from session_titles s where s.session_id = $1), ''),
 				(select coalesce(jsonb_agg(m.group_id::text order by m.group_id), '[]'::jsonb)::text
-					from delivery_session_group_members m where m.session_id = $1)`, hiddenSession).Scan(&held.node, &held.title, &held.memberships); err != nil {
-			t.Fatalf("read %s's node, title and memberships: %v", hiddenSession, err)
+					from delivery_session_group_members m where m.session_id = $1)`, session).Scan(&held.node, &held.title, &held.memberships); err != nil {
+			t.Fatalf("read %s's node, title and memberships: %v", session, err)
 		}
 		return held
 	}
-	before := rowsOf(t)
-	if before.node == "" || !strings.Contains(before.title, hiddenSessionTitle) || before.memberships != `["`+held+`"]` {
-		t.Fatalf("before the run %s holds node %q, title %q and memberships %s, want its node, the title %q and group %s", hiddenSession,
-			before.node, before.title, before.memberships, hiddenSessionTitle, held)
+	befores := make([]sessionRows, len(sides))
+	for index, side := range sides {
+		before := rowsOf(t, side.session)
+		if before.node == "" || !strings.Contains(before.title, side.title) || before.memberships != `["`+side.held+`"]` {
+			t.Fatalf("before the run %s holds node %q, title %q and memberships %s, want its node, the title %q and group %s", side.session,
+				before.node, before.title, before.memberships, side.title, side.held)
+		}
+		befores[index] = before
 	}
 	var lastFact int64
 	if err := database.Pool.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&lastFact); err != nil {
@@ -229,121 +286,173 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 	runStart := time.Now()
 
 	answers := make([][][2]int, len(callers))
-	for callerIndex, caller := range callers {
-		answers[callerIndex] = make([][2]int, len(rows))
-		for index, row := range rows {
-			t.Run(caller.name+" "+row.name, func(t *testing.T) {
-				// send makes the row's write as session, after its setup; between the two, where
-				// between is set, it runs between.
-				send := func(session string, between func()) (actorRequest, *httptest.ResponseRecorder) {
-					request := row.write.setup(t, sweep, session)
-					if request.session != "" {
-						session = request.session
+	handler := sweep.handler
+	for sideIndex, side := range sides {
+		if side.private {
+			makeRLSPrivate(t, database, sweep.served.deps.Events, side.project)
+		}
+		for callerIndex, caller := range callers {
+			if caller.side != sideIndex {
+				continue
+			}
+			var admits bool
+			if err := sweep.served.deps.Store.Pool.QueryRow(store.WithViewer(ctx, viewerOf(t, callerIndex)), `select dispatch_session_visible($1)`, side.session).Scan(&admits); err != nil {
+				t.Fatalf("read whether %s's viewer admits %s: %v", caller.name, side.session, err)
+			}
+			if admits {
+				t.Fatalf("%s's viewer admits %s, which a session_projects pair ties to %s: the test reads nothing hidden", caller.name, side.session, side.project)
+			}
+			answers[callerIndex] = make([][2]int, len(side.rows))
+			if !side.private {
+				sweep.handler = sentUnder(handler, side.session, caller.token)
+			}
+			for index, row := range side.rows {
+				t.Run(caller.name+" "+row.name, func(t *testing.T) {
+					// send makes the row's write as session, after its setup; between the two, where
+					// between is set, it runs between.
+					send := func(session string, between func()) (actorRequest, *httptest.ResponseRecorder) {
+						request := row.write.setup(t, sweep, session)
+						if request.session != "" {
+							session = request.session
+						}
+						if between != nil {
+							between()
+						}
+						return request, sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Body: request.sent(t, session), As: tourBearer(caller.token)}, "")
 					}
-					if between != nil {
-						between()
+					if row.missing != "" {
+						var groupsBefore string
+						before := refused.count()
+						_, response := send(side.session, func() { groupsBefore = groups(t) })
+						answers[callerIndex][index] = [2]int{0, response.Code}
+						if response.Code != http.StatusNotFound || refusalCode(response.Body.Bytes()) != "NOT_FOUND" {
+							t.Errorf("as %s answered %d %s, want 404 NOT_FOUND (%s); refused:\n\t%s", side.session, response.Code,
+								cutBody(response.Body.String()), row.missing, refused.since(before))
+						}
+						if after := groups(t); after != groupsBefore {
+							t.Errorf("as %s the write changed the session groups from %s to %s, want none changed", side.session, groupsBefore, after)
+						}
+						return
 					}
-					return request, sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Body: request.sent(t, session), As: tourBearer(caller.token)}, "")
-				}
-				if row.missing != "" {
-					var groupsBefore string
+					fresh := fmt.Sprintf("ses_hiddenfresh%d_%03d", callerIndex, index)
+					request, response := send(fresh, nil)
+					answers[callerIndex][index][0] = response.Code
+					if row.write.stored != nil {
+						row.write.stored(t, sweep, sweepSent{request: request, session: cmp.Or(request.session, fresh), response: response})
+					}
 					before := refused.count()
-					_, response := send(hiddenSession, func() { groupsBefore = groups(t) })
-					answers[callerIndex][index] = [2]int{0, response.Code}
-					if response.Code != http.StatusNotFound || refusalCode(response.Body.Bytes()) != "NOT_FOUND" {
-						t.Errorf("as %s answered %d %s, want 404 NOT_FOUND (%s); refused:\n\t%s", hiddenSession, response.Code,
-							cutBody(response.Body.String()), row.missing, refused.since(before))
+					request, response = send(side.session, nil)
+					answers[callerIndex][index][1] = response.Code
+					if response.Code != answers[callerIndex][index][0] {
+						t.Errorf("as %s answered %d %s, and as %s, which no row held, %d; refused:\n\t%s", side.session, response.Code,
+							cutBody(response.Body.String()), fresh, answers[callerIndex][index][0], refused.since(before))
+						return
 					}
-					if after := groups(t); after != groupsBefore {
-						t.Errorf("as %s the write changed the session groups from %s to %s, want none changed", hiddenSession, groupsBefore, after)
+					if row.write.stored != nil {
+						row.write.stored(t, sweep, sweepSent{request: request, session: cmp.Or(request.session, side.session), response: response})
 					}
-					return
-				}
-				fresh := fmt.Sprintf("ses_hiddenfresh%d_%03d", callerIndex, index)
-				request, response := send(fresh, nil)
-				answers[callerIndex][index][0] = response.Code
-				if row.write.stored != nil {
-					row.write.stored(t, sweep, sweepSent{request: request, session: cmp.Or(request.session, fresh), response: response})
-				}
-				before := refused.count()
-				request, response = send(hiddenSession, nil)
-				answers[callerIndex][index][1] = response.Code
-				if response.Code != answers[callerIndex][index][0] {
-					t.Errorf("as %s answered %d %s, and as %s, which no row held, %d; refused:\n\t%s", hiddenSession, response.Code,
-						cutBody(response.Body.String()), fresh, answers[callerIndex][index][0], refused.since(before))
-					return
-				}
-				if row.write.stored != nil {
-					row.write.stored(t, sweep, sweepSent{request: request, session: cmp.Or(request.session, hiddenSession), response: response})
-				}
-			})
+				})
+			}
+			sweep.handler = handler
 		}
 	}
 	for callerIndex, caller := range callers {
-		for index, row := range rows {
+		side := sides[caller.side]
+		for index, row := range side.rows {
 			fresh, hidden := answers[callerIndex][index][0], answers[callerIndex][index][1]
 			if row.missing != "" {
-				t.Logf("%s by %s: %d as %s (%s)", row.name, caller.name, hidden, hiddenSession, row.missing)
+				t.Logf("%s by %s: %d as %s (%s)", row.name, caller.name, hidden, side.session, row.missing)
 				continue
 			}
-			t.Logf("%s by %s: %d as a session no row holds, %d as %s", row.name, caller.name, fresh, hidden, hiddenSession)
+			t.Logf("%s by %s: %d as a session no row holds, %d as %s", row.name, caller.name, fresh, hidden, side.session)
 		}
 	}
 
-	after := rowsOf(t)
-	for _, compared := range []struct{ what, before, after string }{
-		{"node", before.node, after.node},
-		{"title", before.title, after.title},
-		{"group memberships", before.memberships, after.memberships},
-	} {
-		if compared.before != compared.after {
-			t.Errorf("%s's %s moved over the run:\n\tbefore: %s\n\tafter:  %s", hiddenSession, compared.what, compared.before, compared.after)
+	for sideIndex, side := range sides {
+		before, after := befores[sideIndex], rowsOf(t, side.session)
+		for _, compared := range []struct{ what, before, after string }{
+			{"node", before.node, after.node},
+			{"title", before.title, after.title},
+			{"group memberships", before.memberships, after.memberships},
+		} {
+			if compared.before != compared.after {
+				t.Errorf("%s's %s moved over the run:\n\tbefore: %s\n\tafter:  %s", side.session, compared.what, compared.before, compared.after)
+			}
 		}
-	}
-	var stated int
-	var strays []string
-	facts, err := database.Pool.Query(ctx, `
-		select t.from_kind || ':' || t.from_id || ' ' || t.kind || ' ' || t.to_kind || ':' || t.to_id,
-			(t.from_kind = 'session' and t.from_id = $2)
-				or not exists (select 1 from graph_nodes n where n.kind = t.from_kind and n.id = t.from_id and n.made_at >= $3)
-		from graph_tuples t
-		where t.seq > $1 and ((t.to_kind = 'session' and t.to_id = $2) or (t.from_kind = 'session' and t.from_id = $2))
-		order by t.seq`, lastFact, hiddenSession, runStart)
-	if err != nil {
-		t.Fatalf("read the facts the run stated of %s: %v", hiddenSession, err)
-	}
-	for facts.Next() {
-		var fact string
-		var stray bool
-		if err := facts.Scan(&fact, &stray); err != nil {
-			t.Fatalf("read a fact the run stated of %s: %v", hiddenSession, err)
-		}
-		stated++
-		if stray {
-			strays = append(strays, fact)
-		}
-	}
-	if err := facts.Err(); err != nil {
-		t.Fatalf("read the facts the run stated of %s: %v", hiddenSession, err)
-	}
-	if stated == 0 {
-		t.Errorf("the run stated no fact of %s: its writes as the session record nothing, and the check below reads nothing", hiddenSession)
-	}
-	if len(strays) > 0 {
-		t.Errorf("the run stated %d facts of %s that are no fact of an item the run made:\n\t%s", len(strays), hiddenSession, strings.Join(strays, "\n\t"))
-	}
-	for index, caller := range callers {
-		var read int
-		if err := sweep.served.deps.Store.Pool.QueryRow(store.WithViewer(ctx, viewers[index]), `
-			select count(*) from graph_tuples t
+		var stated int
+		var strays []string
+		facts, err := database.Pool.Query(ctx, `
+			select t.from_kind || ':' || t.from_id || ' ' || t.kind || ' ' || t.to_kind || ':' || t.to_id,
+				(t.from_kind = 'session' and t.from_id = $2)
+					or not exists (select 1 from graph_nodes n where n.kind = t.from_kind and n.id = t.from_id and n.made_at >= $3)
+			from graph_tuples t
 			where t.seq > $1 and ((t.to_kind = 'session' and t.to_id = $2) or (t.from_kind = 'session' and t.from_id = $2))
-		`, lastFact, hiddenSession).Scan(&read); err != nil {
-			t.Fatalf("read %s's new facts as %s: %v", hiddenSession, caller.name, err)
+			order by t.seq`, lastFact, side.session, runStart)
+		if err != nil {
+			t.Fatalf("read the facts the run stated of %s: %v", side.session, err)
 		}
-		if read != 0 {
-			t.Errorf("%s reads %d of the %d facts the run stated of %s, want none", caller.name, read, stated, hiddenSession)
+		for facts.Next() {
+			var fact string
+			var stray bool
+			if err := facts.Scan(&fact, &stray); err != nil {
+				t.Fatalf("read a fact the run stated of %s: %v", side.session, err)
+			}
+			stated++
+			if stray {
+				strays = append(strays, fact)
+			}
+		}
+		if err := facts.Err(); err != nil {
+			t.Fatalf("read the facts the run stated of %s: %v", side.session, err)
+		}
+		if stated == 0 {
+			t.Errorf("the run stated no fact of %s: its writes as the session record nothing, and the check below reads nothing", side.session)
+		}
+		if len(strays) > 0 {
+			t.Errorf("the run stated %d facts of %s that are no fact of an item the run made:\n\t%s", len(strays), side.session, strings.Join(strays, "\n\t"))
+		}
+		for callerIndex, caller := range callers {
+			if caller.side != sideIndex {
+				continue
+			}
+			var read int
+			if err := sweep.served.deps.Store.Pool.QueryRow(store.WithViewer(ctx, viewerOf(t, callerIndex)), `
+				select count(*) from graph_tuples t
+				where t.seq > $1 and ((t.to_kind = 'session' and t.to_id = $2) or (t.from_kind = 'session' and t.from_id = $2))
+			`, lastFact, side.session).Scan(&read); err != nil {
+				t.Fatalf("read %s's new facts as %s: %v", side.session, caller.name, err)
+			}
+			if read != 0 {
+				t.Errorf("%s reads %d of the %d facts the run stated of %s, want none", caller.name, read, stated, side.session)
+			}
 		}
 	}
+}
+
+// sentUnder is handler with each request under the shared token whose JSON body names session as
+// its actor sent under token instead, and every other request as it came: the server
+// TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing's setups write through while a caller
+// whose viewer does not see session writes, where the shared token sees it.
+func sentUnder(handler http.Handler, session, token string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer agent-token" && r.Body != nil {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "read the setup's body: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var named struct {
+				Actor struct {
+					ID string `json:"id"`
+				} `json:"actor"`
+			}
+			if json.Unmarshal(body, &named) == nil && named.Actor.ID == session {
+				r.Header.Set("Authorization", "Bearer "+token)
+			}
+		}
+		handler.ServeHTTP(w, r)
+	})
 }
 
 // hiddenSessionRefusals are the routes of TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing
@@ -365,8 +474,9 @@ func hiddenSessionRefusals() map[string]string {
 // session (rule 3) with the reason its write's why gives: its changes of the group that holds it,
 // held, which the sweep's group cases make of a group the session made; its add to alice's group
 // while held holds it, which answered 409 SESSION_IN_GROUP naming held; and the title rule's reads
-// of its title, the name of a new group outside which it is, and alice's group renamed to it.
-func hiddenGroupCases(held string) []sessionActorCase {
+// of its title, title, the name of a new group outside which it is, and alice's group renamed to
+// it.
+func hiddenGroupCases(held, title string) []sessionActorCase {
 	var cases []sessionActorCase
 	add := func(name, method, v1, v2 string, why string, setup func(t *testing.T, sweep *actorSweep, session string) actorRequest) {
 		write := sessionActorWrite{setup: setup, refused: http.StatusNotFound, why: why}
@@ -397,11 +507,11 @@ func hiddenGroupCases(held string) []sessionActorCase {
 		})
 	add("the hidden session names a new group its own title, outside it", http.MethodPost, "/delivery/session-groups", "/session-groups", titled,
 		func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
-			return actorRequest{body: map[string]any{"name": hiddenSessionTitle, "sessions": []string{sweep.seenSession(t)}}}
+			return actorRequest{body: map[string]any{"name": title, "sessions": []string{sweep.seenSession(t)}}}
 		})
 	add("the hidden session renames alice's group to its own title", http.MethodPatch, groups, groupsV2, tests+"; "+titled,
 		func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
-			return actorRequest{path: map[string]string{"id": sweep.group(t)}, body: map[string]any{"name": hiddenSessionTitle}}
+			return actorRequest{path: map[string]string{"id": sweep.group(t)}, body: map[string]any{"name": title}}
 		})
 	return cases
 }
