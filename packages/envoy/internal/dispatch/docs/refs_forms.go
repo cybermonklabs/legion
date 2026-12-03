@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -161,9 +160,9 @@ func (s *Service) refsDrainsPass(ctx context.Context, forms, oneSource *refsForm
 // pass that ran a batch asks for the loop's short step, so the walk goes on at that pace while
 // it has sources to read.
 //
-// A walk already done reads only the cursor row. A batch that times out waiting on a writer
-// gives way (55P03) so the writer can continue. The next pass retries that batch after the
-// short step. Other batch errors are logged and retried after the reconcile interval.
+// A walk already done reads only the cursor row. A batch that gives way on a lock timeout
+// (55P03) or statement timeout (57014) is retried after the short step. Other batch errors
+// are logged and retried after the reconcile interval.
 func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedState) time.Duration {
 	kind, done, err := store.RefsOneSourceSeedProgress(ctx, s.store.Pool)
 	switch {
@@ -181,8 +180,7 @@ func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedSta
 	case ctx.Err() != nil:
 		return BlockIndexReconcileInterval
 	case err != nil:
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if store.IsRefsOneSourceSeedGiveWay(err) {
 			s.log().Info("dispatch: refs one-source seed gave way to a writer", "kind", kind, "error", err)
 			return blockIndexStep
 		}
@@ -196,10 +194,10 @@ func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedSta
 	return blockIndexStep
 }
 
-// refsFormsTick runs one pass of drain from the cursor it holds, logs what it did unless it
-// drained nothing and left the counts and the seed state drain.logged and drain.loggedSeed
-// hold, and returns how long to wait before the next pass. It moves drain's cursor to the row
-// the next pass starts from.
+// refsFormsTick runs one pass from the drain's cursor. On success it advances the cursor and
+// logs counts if it drained anything or the counts or seed state changed since the last log.
+// On error it logs the failure, leaves the cursor and last logged state as they were, and
+// returns the reconcile interval.
 func (s *Service) refsFormsTick(ctx context.Context, drain *refsFormsDrain) time.Duration {
 	name := drain.queue.Name()
 	tick, err := s.ReconcileRefsForms(ctx, drain.queue, drain.cursor, drain.liveAhead)
@@ -208,6 +206,7 @@ func (s *Service) refsFormsTick(ctx context.Context, drain *refsFormsDrain) time
 	}
 	if err != nil {
 		s.log().Error("dispatch: "+name+" reconciliation", "error", err)
+		return BlockIndexReconcileInterval
 	}
 	if tick.Texts > 0 || tick.Documents > 0 || tick.Gone > 0 || tick.LiveAhead != drain.logged.LiveAhead ||
 		tick.Unindexed != drain.logged.Unindexed || tick.OwedTexts != drain.logged.OwedTexts ||

@@ -2,24 +2,19 @@ package store
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// beforeRefsOneSource is the last migration before 20261203001000_refs_one_source_owed.
-// The migrations from 20261201075933 through it stand between the previous queue's
-// migrations and this release's own.
 // lastRefsOneSourceTrigger is the last of the triggers (20261203001001-20261203001009), which
 // are live before the walk that seeds the queue takes its first batch.
-const (
-	beforeRefsOneSource      = 20261202061244
-	lastRefsOneSourceTrigger = 20261203001009
-)
+const lastRefsOneSourceTrigger = 20261203001009
 
 // readOwedOneSource is every row of refs_one_source_owed, with the enqueued_at it holds.
 func readOwedOneSource(t *testing.T, store *Store) map[owedSource]time.Time {
@@ -227,7 +222,7 @@ func restartTheOneSourceSeed(t *testing.T, store *Store) {
 func TestTheOneSourceSeedOwesTheSourcesThisRuleChanges(t *testing.T) {
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	migrateThrough(t, store, beforeRefsOneSource)
+	migrateThrough(t, store, migrationBefore(t, 20261203001000))
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsOneSourceFixture(t, store)
 
@@ -314,7 +309,7 @@ func TestTheOneSourceSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 func TestTheOneSourceSeedLeavesASourceWrittenAfterItToItsTrigger(t *testing.T) {
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	migrateThrough(t, store, beforeRefsOneSource)
+	migrateThrough(t, store, migrationBefore(t, 20261203001000))
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsOneSourceFixture(t, store)
 	if err := store.Migrate(ctx); err != nil {
@@ -366,13 +361,11 @@ func TestTheOneSourceSeedHoldsASeededSourceForOneBatch(t *testing.T) {
 	}
 	source := owedSource{"comment", first}
 	if _, owed := readOwedOneSource(t, store)[source]; !owed {
-		t.Error("the returned batch did not commit the first comment's owed row")
+		t.Fatal("the returned batch did not commit the first comment's owed row")
 	}
 
-	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if _, err := store.Pool.Exec(writeCtx, `update comments set body = body || ' Again.' where id = $1::uuid`, first); err != nil {
-		t.Fatalf("commit a write of the seeded comment within 2 s after the batch returned: %v", err)
+	if _, err := store.Pool.Exec(testwait.Context(t), `update comments set body = body || ' Again.' where id = $1::uuid`, first); err != nil {
+		t.Fatalf("commit a write of the seeded comment after the batch returned: %v", err)
 	}
 	assertOwedOneSource(t, store, source)
 }
@@ -380,8 +373,8 @@ func TestTheOneSourceSeedHoldsASeededSourceForOneBatch(t *testing.T) {
 // A batch waits on the writer's pending trigger row, not on the comment itself. The batch
 // times out before the writer commits, leaving the cursor and queue unchanged for the retry.
 //
-// Negative control: without SET LOCAL lock_timeout, the batch waits for the writer's full
-// 10 s hold and exceeds the test's 2 s bound.
+// Negative control: without the batch's timeouts it waits for the writer to commit and
+// returns no error, so the give-way check fails.
 func TestTheOneSourceSeedGivesWayToAWriter(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
@@ -396,9 +389,10 @@ func TestTheOneSourceSeedGivesWayToAWriter(t *testing.T) {
 		t.Fatalf("clear what the comments' own triggers owed: %v", err)
 	}
 	restartTheOneSourceSeed(t, store)
-	before, _, err := scanRefsOneSourceSeedCursor(store.Pool.QueryRow(ctx, refsOneSourceSeedCursorQuery))
-	if err != nil {
-		t.Fatal(err)
+	const cursor = `select s::text from refs_one_source_seed s`
+	var before string
+	if err := store.Pool.QueryRow(ctx, cursor).Scan(&before); err != nil {
+		t.Fatalf("read the seed cursor: %v", err)
 	}
 
 	writer, err := store.Pool.Begin(ctx)
@@ -426,20 +420,16 @@ func TestTheOneSourceSeedGivesWayToAWriter(t *testing.T) {
 	start := time.Now()
 	done, err := WalkRefsOneSourceSeed(ctx, store.Pool, 2)
 	elapsed := time.Since(start)
-	if elapsed >= 2*time.Second {
-		t.Fatalf("seed batch returned after %v, want under 2 s (done = %v, error = %v)", elapsed, done, err)
-	}
-	var pgErr *pgconn.PgError
-	if done || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-		t.Fatalf("seed batch returned done = %v, error = %v, want not done and SQLSTATE 55P03", done, err)
+	if done || !IsRefsOneSourceSeedGiveWay(err) {
+		t.Fatalf("seed batch returned done = %v, error = %v, want not done and a give-way timeout", done, err)
 	}
 	t.Logf("seed batch gave way to the writer after %v: %v", elapsed, err)
-	after, done, err := scanRefsOneSourceSeedCursor(store.Pool.QueryRow(ctx, refsOneSourceSeedCursorQuery))
-	if err != nil {
-		t.Fatal(err)
+	var after string
+	if err := store.Pool.QueryRow(ctx, cursor).Scan(&after); err != nil {
+		t.Fatalf("read the seed cursor after the failed batch: %v", err)
 	}
-	if done || !reflect.DeepEqual(after, before) {
-		t.Fatal("the failed batch moved the cursor")
+	if after != before {
+		t.Fatalf("the failed batch moved the cursor from %s to %s", before, after)
 	}
 	assertOwedOneSource(t, store)
 
@@ -453,6 +443,122 @@ func TestTheOneSourceSeedGivesWayToAWriter(t *testing.T) {
 		t.Fatalf("retry the same batch: done = %v, error = %v, want not done and no error", done, err)
 	}
 	assertOwedOneSource(t, store, owedSource{"comment", blocked}, owedSource{"comment", other})
+}
+
+// W2 waits for the seed's first key before the seed moves from waiting on W1 to waiting on
+// W2. The write statement's timeout counts both waits and breaks the cycle before W2's
+// deadlock check. Without the seed's timeouts, W2's update fails with 40P01.
+func TestTheOneSourceSeedGivesWayInATwoWriterDeadlock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openMigratedTestStore(t, latestVersion)
+	seedCoreWithADefaultAssignee(t, store)
+	seedBlockIndexIssue(t, store)
+	const (
+		c1 = "00000000-0000-0000-0000-000000000001"
+		c2 = "00000000-0000-0000-0000-000000000002"
+		c3 = "00000000-0000-0000-0000-000000000003"
+	)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into comments (id, issue_key, author, body)
+		select id, 'CORE-1', '{"kind":"user","id":"alice"}', $1
+		  from unnest(array[$2::uuid, $3::uuid, $4::uuid]) as ids(id)
+	`, "One key in `CORE-1` code.", c1, c2, c3); err != nil {
+		t.Fatalf("insert the three comments in the seed's key order: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `delete from refs_one_source_owed`); err != nil {
+		t.Fatalf("clear what the comments' own triggers owed: %v", err)
+	}
+	restartTheOneSourceSeed(t, store)
+
+	const edit = `update comments set body = body || ' Again.' where id = $1::uuid`
+	beginWriter := func(name, id string) pgx.Tx {
+		t.Helper()
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin %s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+		if _, err := tx.Exec(ctx, edit, id); err != nil {
+			t.Fatalf("%s owes comment %s through its trigger: %v", name, id, err)
+		}
+		return tx
+	}
+	w1, w2 := beginWriter("W1", c2), beginWriter("W2", c3)
+	w1PID, w2PID := w1.Conn().PgConn().PID(), w2.Conn().PgConn().PID()
+
+	// Use an observer connection separate from the writers and the seed. A zero waiter PID
+	// finds the seed by its wait on W1.
+	observer, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a lock wait observer: %v", err)
+	}
+	defer observer.Release()
+	type batchResult struct {
+		done bool
+		err  error
+	}
+	batch := make(chan batchResult, 1)
+	w2Update := make(chan error, 1)
+	waitForBlocker := func(what string, waiter, blocker uint32) uint32 {
+		t.Helper()
+		return testwait.Until(t, what, func() (uint32, bool) {
+			select {
+			case result := <-batch:
+				t.Fatalf("%s: seed returned done = %v, error = %v before the wait was seen", what, result.done, result.err)
+			case err := <-w2Update:
+				t.Fatalf("%s: W2 returned %v before the wait was seen", what, err)
+			default:
+			}
+			var pid uint32
+			if err := observer.QueryRow(ctx, `
+				select coalesce((select pid from pg_stat_activity
+				 where ($1::int = 0 or pid = $1) and `+lockwaittest.Waiting+`
+				   and $2 = any(pg_blocking_pids(pid)) limit 1), 0)
+			`, waiter, blocker).Scan(&pid); err != nil {
+				t.Fatalf("read the lock wait for %s: %v", what, err)
+			}
+			return pid, pid != 0
+		})
+	}
+
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		done, err := WalkRefsOneSourceSeed(callCtx, store.Pool, 3)
+		batch <- batchResult{done, err}
+	}()
+	batchPID := waitForBlocker("the seed waiting on W1 for c2", 0, w1PID)
+
+	go func() {
+		defer close(w2Update)
+		_, err := w2.Exec(callCtx, edit, c1)
+		w2Update <- err
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "W2's update to return before cleanup", w2Update)
+	}()
+	waitForBlocker("W2 waiting on the seed for c1", w2PID, batchPID)
+	if err := w1.Commit(ctx); err != nil {
+		t.Fatalf("commit W1: %v", err)
+	}
+	waitForBlocker("the seed waiting on W2 for c3", batchPID, w2PID)
+
+	result := testwait.Receive(t, "the seed batch to return", batch)
+	if err := testwait.Receive(t, "W2 to update c1", w2Update); err != nil {
+		t.Errorf("W2 update of c1: %v, want no error", err)
+	}
+	if err := w2.Commit(ctx); err != nil {
+		t.Errorf("commit W2: %v, want no error", err)
+	}
+	if result.done || !IsRefsOneSourceSeedGiveWay(result.err) {
+		t.Fatalf("seed batch returned done = %v, error = %v, want not done and a give-way timeout", result.done, result.err)
+	}
+	t.Logf("seed batch gave way to W2: %v", result.err)
+
+	walkTheOneSourceSeed(t, store, 3)
+	assertOwedOneSource(t, store, owedSource{"comment", c1}, owedSource{"comment", c2}, owedSource{"comment", c3})
 }
 
 // What a build that predates the one-source rule writes during the roll is owed a re-index by the

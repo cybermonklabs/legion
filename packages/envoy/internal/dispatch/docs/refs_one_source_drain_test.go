@@ -10,14 +10,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The loop's pass walks the seed before it drains the one-source queue, so a source the walk
-// owed is drained by the pass that owed it: a comment stored as a build before this release left
-// it, with that build's edge from a key written in a code span, converges with no write of its
-// own and no command run. A pass that ran a batch of the walk asks for the loop's short step,
-// the pass that finds the walk done reads the cursor's one row and asks for the loop's interval,
-// and the one-source drain's line carries the kind the walk is on and whether it is done.
+// The loop's pass walks the seed before it drains the one-source queue. This batch owes one
+// comment, which fits in the same drain pass. The pass removes the older build's edge from a
+// key written in a code span with no edit or command. A pass that runs a batch asks for the
+// loop's short step; the pass that finds the walk done reads the cursor's one row and asks
+// for the loop's interval. The one-source drain logs the current kind and whether it is done.
 func TestTheRefsDrainsPassWalksTheSeedAndDrainsWhatItOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,6 +77,47 @@ func TestTheRefsDrainsPassWalksTheSeedAndDrainsWhatItOwed(t *testing.T) {
 	}
 	if lines := linesHolding(logs.String(), "refs one-source index"); !strings.Contains(lines, "seed_done=true") {
 		t.Errorf("the one-source drain logged\n%s\nwant a line saying the walk is done", lines)
+	}
+}
+
+func TestTheOneSourceDrainDoesNotLogCountsOnFailure(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, _ := blockIndexService(t)
+	logs, logger := testLogger(slog.LevelInfo)
+	service := newTestServiceOnTo(t, database, logger)
+	comment := createRawComment(t, database, "Blocked on CORE-2.\n")
+
+	_, drain := newRefsDrains()
+	drain.seed.done = true
+	drain.cursor = refs.Owed{Queue: drain.queue, Kind: "comment", ID: comment, EnqueuedAt: refsGrammarWritten}
+	cursor, logged, loggedSeed := drain.cursor, drain.logged, drain.loggedSeed
+	if _, err := database.Pool.Exec(ctx, `alter table refs_one_source_owed rename to refs_one_source_owed_unavailable`); err != nil {
+		t.Fatalf("hide the one-source queue: %v", err)
+	}
+
+	if wait := service.refsFormsTick(ctx, drain); wait != BlockIndexReconcileInterval {
+		t.Errorf("failed pass waits %s, want %s", wait, BlockIndexReconcileInterval)
+	}
+	failedLog := logs.String()
+	if lines := linesHolding(failedLog, "dispatch: refs one-source reconciliation"); !strings.Contains(lines, "level=ERROR") ||
+		!strings.Contains(lines, "42P01") {
+		t.Errorf("failed pass logged\n%s\nwant an error for the missing queue", failedLog)
+	}
+	if lines := linesHolding(failedLog, "dispatch: refs one-source index"); lines != "" {
+		t.Errorf("failed pass logged counts:\n%s", lines)
+	}
+	if drain.cursor != cursor || drain.logged != logged || drain.loggedSeed != loggedSeed {
+		t.Error("the failed pass changed the cursor or last logged state")
+	}
+
+	if _, err := database.Pool.Exec(ctx, `alter table refs_one_source_owed_unavailable rename to refs_one_source_owed`); err != nil {
+		t.Fatalf("restore the one-source queue: %v", err)
+	}
+	service.refsFormsTick(ctx, drain)
+	lines := linesHolding(logs.String()[len(failedLog):], "dispatch: refs one-source index")
+	if !strings.Contains(lines, "texts=1 ") || !strings.Contains(lines, "owed_texts=0") || !strings.Contains(lines, "seed_done=true") {
+		t.Errorf("the next pass logged\n%s\nwant one drained text, none still owed and the seed done", lines)
 	}
 }
 

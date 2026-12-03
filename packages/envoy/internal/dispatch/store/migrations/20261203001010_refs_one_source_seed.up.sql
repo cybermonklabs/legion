@@ -7,11 +7,11 @@
 --
 -- The walk is store.WalkRefsOneSourceSeed, which the reference drains' loop calls once a pass
 -- while this row says it is not done (docs.Service.RunRefsFormsReconciliation, lease
--- docs.RefsDrainsLease): each call is one short transaction that takes the next batch of the
--- kind the walk is on, owes the queue those of that batch whose edges this release's rule for a
--- mention's one source can change, and advances that kind's cursor, moves to the next kind, or
--- records the walk done. So the boot waits for none of it, one process walks at a time, and a
--- write of a source the walk owes waits for one batch.
+-- docs.RefsDrainsLease). Its first statement locks the cursor and reads the next batch
+-- of that kind, including which sources to owe. Its second statement inserts those ids
+-- in order and advances the cursor, moves to the next kind, or records the walk done.
+-- Boot waits for none of it, one process walks at a time, and a write of a source the
+-- walk owes can wait only after the second statement inserts its key.
 --
 -- The walk is no migration because a migration is one transaction (store/store.go
 -- applyMigrationOnce), and one statement over the whole corpus reads every comment body, every
@@ -25,9 +25,11 @@
 -- while it waits, every other write on that owner queues behind it, and an API writer sets no
 -- lock_timeout. A writer that touches two stored sources in the reverse of the statement's order
 -- deadlocks with it (40P01), which the migration runner does not retry, so the migration and the
--- boot behind it fail. A seed batch holds its keys only until its transaction ends. If the
--- batch waits on a writer, its 500 ms lock_timeout gives way with 55P03 before Postgres can
--- cancel the writer to break a deadlock. The batch rolls back and the next pass retries it.
+-- boot behind it fail. A seed batch's reads hold no owed key. Its 500 ms lock_timeout
+-- limits each lock wait; the statement that inserts the keys also has a 400 ms
+-- statement_timeout that counts all waits together. On either timeout (55P03 or 57014)
+-- the batch rolls back before a writer waiting on a key it inserted reaches its
+-- deadlock check, and the next pass retries the batch.
 --
 -- One row, as 20261101182501's cursor is one row, and the same singleton primary key keeps it
 -- one. Each kind carries a keyset cursor of its own, because each kind walks its own table in

@@ -3784,19 +3784,20 @@ The walk itself is `store.WalkRefsOneSourceSeed`, which the reference drains' lo
 A migration is one transaction, and one statement over the whole corpus reads every comment body, every ask's parts and every document's latest markdown, the last of them from `artifact_versions`, 5.2 GiB on production: that same read, written as the `document_search` fill's one statement, measured 35.5 s on a production-shaped database (`artifact_versions` 3337 MB, 200,000 versions, 40,000 documents).
 Every row such a statement owes stays uncommitted for its whole length, and `20261203001001`-`20261203001009`'s triggers are live before it, so a write of a source it had owed would wait for the whole statement — its trigger meets the `(kind, id)` key the statement holds — while that writer holds its source's owner lock and every other write on that owner queues behind it;
 and a writer touching two stored sources in the reverse of the statement's order could deadlock with it (`40P01`), which the migration runner does not retry, failing the migration and the boot behind it.
-Each call is instead one short transaction that reads the cursor row `for update`, takes the next `store.RefsOneSourceSeedBatch` ids of the kind the walk is on by keyset above that kind's cursor, owes the queue those of them the predicate below selects (`insert … on conflict (kind, id) do nothing`, so a row a trigger wrote keeps its `enqueued_at`), and moves that kind's cursor, moves to the next kind, or records the walk done.
-The batch is 1,000 sources.
-At about 0.9 ms per document in the measurement above, a document batch takes about a second.
-A writer waits only for the batch that owes its source.
-If the batch waits on a writer, its 500 ms `lock_timeout` makes the batch give way (`55P03`) before Postgres can cancel the writer to break a deadlock.
-The batch rolls back and the next pass retries it after the loop's short step (two seconds).
+Each call runs one transaction with two statements.
+The first locks the cursor row `for update` and reads up to `store.RefsOneSourceSeedBatch` (1,000) sources of the current kind by keyset, returning the ids the predicate selects and the last id it read.
+At about 0.9 ms per document in the measurement above, reading a document batch takes about a second and holds no owed key.
+The second inserts the selected ids in order (`on conflict (kind, id) do nothing`, so a row a trigger wrote keeps its `enqueued_at`) and advances the cursor, moves to the next kind, or records the walk done.
+The 500 ms `lock_timeout` bounds each lock wait, and the write statement's 400 ms `statement_timeout` counts all of its waits together.
+If the batch times out (`55P03` or `57014`), it rolls back before a writer waiting on a key it inserted reaches PostgreSQL's deadlock check.
+The loop retries the batch after its short step (two seconds).
 Boot does not wait for the walk.
 One process walks at a time under the loop's lease.
 A pass that finds the cursor done reads that one row and no source table.
 The drain works through the owed sources at its own batch size, up to 200 rows listed and 20 documents indexed per pass.
 It can continue after the walk is done.
 The one-source drain's line shows `seed_kind` alongside the queue counts.
-The queue has converged when the line reports `seed_done=true` and `owed_texts=0`.
+Only successful drain passes report counts, and the queue has converged when the line reports `seed_done=true` and `owed_texts=0`.
 
 The predicate can hold more sources than those whose edges this rule changes and never fewer:
 each ask a document block holds (`block_id` is set);
