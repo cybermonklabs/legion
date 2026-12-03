@@ -221,18 +221,20 @@ var readsWithoutAViewer = map[string]string{
 	"OwedItemBlocks": serverWork,
 	"PendingDocument.Scope": serverWork + " - the document a source whose row is only queued belongs to, which the index-time " +
 		"resolver reads for no person",
-	"PlanBlocks":         serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
-	"PlanItemIfOwed":     serverWork + " - a write's read phase plans the index an item it writes beside is owed",
-	"PlanReplace":        serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
-	"QueueAskPartIDs":    nodeDetail,
-	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
-	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
-	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
-	"RecordExcerpts":     serverWork,
-	"RemovedBlockNode":   nodeDetail,
-	"ScopeSources":       serverWork,
-	"SourceText":         serverWork,
-	"StillOwed":          serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"PlanBlocks":                serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
+	"PlanItemIfOwed":            serverWork + " - a write's read phase plans the index an item it writes beside is owed",
+	"PlanReplace":               serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
+	"QueueAskPartIDs":           nodeDetail,
+	"QueueAskPartRows":          nodeDetail,
+	"QueueBlockEmbeddingStates": nodeDetail,
+	"ReadBlockIndex":            serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"ReadIndexedVersion":        serverWork + " - a version write's read phase reads the document's address and the version's writer",
+	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
+	"RecordExcerpts":            serverWork,
+	"RemovedBlockNode":          nodeDetail,
+	"ScopeSources":              serverWork,
+	"SourceText":                serverWork,
+	"StillOwed":                 serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as
@@ -396,6 +398,12 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
 	}
+	sendQueued := func(recorder *recordingQueryer, batch *pgx.Batch) error {
+		for _, queued := range batch.QueuedQueries {
+			recorder.statements = append(recorder.statements, queued.SQL)
+		}
+		return database.Pool.SendBatchInOneTrip(ctx, batch).Close()
+	}
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
 			{Direction: "in", Kind: "issue", ID: "CORE-1"},
@@ -450,6 +458,19 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		})
 	}
+	family("QueueCommentNode", func(recorder *recordingQueryer, record recordCall) {
+		record("QueueCommentNode", "QueueCommentNode of a missing comment", func() error {
+			var batch pgx.Batch
+			var node model.GraphNode
+			var readErr error
+			QueueCommentNode(&batch, who, "00000000-0000-4000-8000-000000000002", &node, &readErr)
+			err := sendQueued(recorder, &batch)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+	})
 	family("ReferencedBy", func(recorder *recordingQueryer, record recordCall) {
 		record("ReferencedBy", "ReferencedBy of CORE-1/spec", func() error {
 			_, err := ReferencedBy(ctx, recorder, who, "CORE-1/spec", text.Origins{})
@@ -565,6 +586,18 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
 				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"})
 				return err
+			})
+		}
+	})
+	family("QueueReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+			record("QueueReplyBlocks", "QueueReplyBlocks of kind "+string(kind), func() error {
+				var batch pgx.Batch
+				var blocks map[string]*model.ReplyBlock
+				if err := QueueReplyBlocks(&batch, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, &blocks); err != nil {
+					return err
+				}
+				return sendQueued(recorder, &batch)
 			})
 		}
 	})

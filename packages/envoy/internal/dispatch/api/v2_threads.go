@@ -333,13 +333,31 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
+// queueHeldV2 lets a read refuse a missing root before applying any later result.
+// The caller has already checked that the path names a UUID.
+func queueHeldV2(b *pgx.Batch, id, what, exists string, missing error) {
+	b.Queue(exists, id).QueryRow(func(row pgx.Row) error {
+		var held bool
+		if err := row.Scan(&held); err != nil {
+			return fmt.Errorf("read whether the %s exists: %w", what, err)
+		}
+		if !held {
+			return missing
+		}
+		return nil
+	})
+}
+
 const commentHeldV2Query = `select exists (select 1 from comments where id = $1)`
 
 // requireCommentV2 answers whether the comment id names exists, and where it does not writes 404
 // COMMENT_NOT_FOUND (requireHeldV2).
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", commentHeldV2Query,
-		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
+	return s.requireHeldV2(w, r, id, "comment", commentHeldV2Query, commentNotFoundV2(id))
+}
+
+func commentNotFoundV2(id string) error {
+	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
 }
 
 // requireMessageV2 answers whether the message id names exists, and where it does not writes 404
@@ -368,23 +386,17 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if _, err := uuid.Parse(id); err != nil {
+		s.writeHandlerError(w, r, commentNotFoundV2(id))
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r))
+	includeBlocks := slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks")
+	read, blocks, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r), true, includeBlocks)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
-	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemComment, id)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		answer.Blocks = &blocks
-	}
+	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks}
 	WriteJSON(w, http.StatusOK, answer)
 }
 

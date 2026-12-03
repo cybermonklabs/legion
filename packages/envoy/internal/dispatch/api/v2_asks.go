@@ -284,6 +284,10 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
 	defer rows.Close()
+	return scanAskV2Rows(rows, read.markOf)
+}
+
+func scanAskV2Rows(rows pgx.Rows, markOf string) ([]askV2, error) {
 	listed := []askV2{}
 	for rows.Next() {
 		var row askV2
@@ -301,7 +305,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		if documentProject != nil {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
-		if read.markOf != "" {
+		if markOf != "" {
 			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}
 			if snoozedUntil != nil {
 				stamp := timestampValue(*snoozedUntil)
@@ -445,8 +449,7 @@ func askV2Ref(row askV2) string {
 // askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
 // one, or 404 ASK_NOT_FOUND.
 func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	read := askV2Read{order: "a.id", markOf: markOf}
-	read.where("a.id = " + read.argument(id))
+	read := askV2ReadByID(id, markOf)
 	rows, err := s.askV2Rows(ctx, q, read, nil)
 	if err != nil {
 		return nil, err
@@ -457,21 +460,64 @@ func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([
 	return rows, nil
 }
 
+func askV2ReadByID(id, markOf string) askV2Read {
+	read := askV2Read{order: "a.id", markOf: markOf}
+	read.where("a.id = " + read.argument(id))
+	return read
+}
+
 // askNotFoundV2 is the 404 ASK_NOT_FOUND a /api/v2 route answers for an id no ask has.
 func askNotFoundV2(id string) *apiError {
 	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
 }
 
 // readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members.
-func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, include askV2Include) (askV2, error) {
-	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
-	if err != nil {
+func (s *server) readAskV2(r *http.Request, id string, include askV2Include, heldChecked bool) (askV2, error) {
+	ctx, who := r.Context(), s.requestReader(r)
+	ids := []string{id}
+	var first pgx.Batch
+	if !heldChecked {
+		queueHeldV2(&first, id, "ask", askHeldV2Query, askNotFoundV2(id))
+	}
+	statement, args := askV2RowsQuery(askV2ReadByID(id, include.markOf), nil)
+	var rows []askV2
+	first.Queue(statement, args...).Query(func(result pgx.Rows) error {
+		var err error
+		rows, err = scanAskV2Rows(result, include.markOf)
+		if err == nil && len(rows) == 0 {
+			return askNotFoundV2(id)
+		}
+		return err
+	})
+	applyDetails := queueAskDetailsByID(ctx, &first, who, ids)
+	var thread singleAskThreadRows
+	if include.thread {
+		queueSingleAskThread(&first, id, ids, &thread)
+	}
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
 		return askV2{}, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, include.thread, true); err != nil {
+	row := &rows[0]
+	if err := applyDetails([]*model.Ask{&row.Ask}); err != nil {
 		return askV2{}, err
 	}
-	return rows[0], nil
+	if err := s.anchorAsksV2(ctx, rows); err != nil {
+		return askV2{}, err
+	}
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(ctx, trees)
+	if include.thread {
+		if err := s.completeSingleAskThread(ctx, who, row.ID, &thread, trees); err != nil {
+			return askV2{}, err
+		}
+		shaped := thread.shape(row.ID, reader)
+		row.Thread = &shaped
+	}
+	if err := finishAsksV2(rows, reader); err != nil {
+		return askV2{}, err
+	}
+	reader.resolve()
+	return *row, nil
 }
 
 // writtenAskRowsV2 reads on q what the answer of a write of the ask id names reads from the
@@ -781,14 +827,21 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if _, err := uuid.Parse(id); err != nil {
+		s.writeHandlerError(w, r, askNotFoundV2(id))
 		return
 	}
-	include, ok := s.askIncludeOf(w, r, v2Query[askReadV2Query](r).Include)
+	includes := v2Query[askReadV2Query](r).Include
+	// The mark form checks the root before resolving the person whose mark it reads.
+	heldChecked := slices.Contains(includes, "mark")
+	if heldChecked && !s.requireAskV2(w, r, id) {
+		return
+	}
+	include, ok := s.askIncludeOf(w, r, includes)
 	if !ok {
 		return
 	}
-	row, err := s.readAskV2(r.Context(), r, id, include)
+	row, err := s.readAskV2(r, id, include, heldChecked)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

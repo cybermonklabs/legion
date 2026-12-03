@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -16,6 +18,23 @@ import (
 // roster at a cut), of each reply of an ask's thread what commentsAtTheCut names, and of an
 // agent's answers the question of each ask whose wording no record gives (sessionAnswersAtTheCut).
 // A request at no cut leaves out nothing.
+
+// queueSingleAskAtTheCut uses the path's id: the anchor statement itself selects
+// only an anchor with no recorded block at the cut.
+func queueSingleAskAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func(*model.Ask) bool {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return func(*model.Ask) bool { return false }
+	}
+	var wording, blocks map[string]bool
+	queueIDsAtTheCut(b, asof.AsksWordingUnknownStatement, ids, cut, &wording)
+	queueIDsAtTheCut(b, asof.AskAnchorBlocksNotGivenStatement, ids, cut, &blocks)
+	return func(ask *model.Ask) bool {
+		undatedBlock := anchorNamesNoBlock(ask.Anchor) && blocks[ask.ID]
+		applyAskFieldsAtTheCut(ctx, ask, "/ask", trees, wording[ask.ID], undatedBlock)
+		return undatedBlock
+	}
+}
 
 // leaveOutAskWording names the wording of the ask at place, which no record gives at the cut
 // where a write with no event changed it at a time no record gives (reason E,

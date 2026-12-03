@@ -222,6 +222,10 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	if err != nil {
 		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
 	}
+	return s.finishRouteRoster(ctx, roster, fresh, now, seen)
+}
+
+func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fresh bool, now, seen time.Time) (routeRoster, error) {
 	if fresh {
 		return roster, nil
 	}
@@ -261,6 +265,10 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 // there.
 func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
 	roster, err := s.readRouteRoster(ctx)
+	return routeRosterOrUnknown(ctx, roster, err)
+}
+
+func routeRosterOrUnknown(ctx context.Context, roster routeRoster, err error) routeRoster {
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: routes read unknown", "error", err)
@@ -289,21 +297,55 @@ const routeRosterQuery = `
 // storedRouteRoster reads the route_roster row on the pool, outside any transaction, and answers
 // the roster it holds, whether that is still fresh by the database's clock, that clock's now(),
 // and the row's sent_at, zero for no row. No row reads as not fresh.
-func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, fresh bool, now, sent time.Time, err error) {
-	cache := &s.rosters
+func (s *server) storedRouteRoster(ctx context.Context) (routeRoster, bool, time.Time, time.Time, error) {
+	built, known := s.rosters.storedBasis()
+	return s.rosters.scanStored(s.deps.Store.Pool.QueryRow(ctx, routeRosterQuery, known), built)
+}
+
+type queuedRouteRoster struct {
+	roster routeRoster
+	fresh  bool
+	now    time.Time
+	sent   time.Time
+	err    error
+}
+
+// queueRouteRoster must be called last in the stage: this read's failure does not
+// fail the side-table reads. A stale result can start a listener call after Close.
+func (s *server) queueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
+	read := new(queuedRouteRoster)
+	built, known := s.rosters.storedBasis()
+	b.Queue(routeRosterQuery, known).QueryRow(func(row pgx.Row) error {
+		read.roster, read.fresh, read.now, read.sent, read.err = s.rosters.scanStored(row, built)
+		return read.err
+	})
+	return read
+}
+
+func (s *server) finishQueuedRouteRoster(ctx context.Context, read *queuedRouteRoster) routeRoster {
+	if read.err != nil {
+		return routeRosterOrUnknown(ctx, routeRoster{}, fmt.Errorf("read the stored listener answer: %w", read.err))
+	}
+	roster, err := s.finishRouteRoster(ctx, read.roster, read.fresh, read.now, read.sent)
+	return routeRosterOrUnknown(ctx, roster, err)
+}
+
+func (cache *rosterCache) storedBasis() (routeRoster, *time.Time) {
 	cache.mu.Lock()
 	built, builtSent := cache.built, cache.builtSent
 	cache.mu.Unlock()
-	var known *time.Time
-	if !builtSent.IsZero() {
-		known = &builtSent
+	if builtSent.IsZero() {
+		return built, nil
 	}
+	return built, &builtSent
+}
+
+func (cache *rosterCache) scanStored(row pgx.Row, built routeRoster) (roster routeRoster, fresh bool, now, sent time.Time, err error) {
 	var answered bool
 	var reason, retryAfter string
 	var sentAt, expiresAt *time.Time
 	var sessions []byte
-	if err := s.deps.Store.Pool.QueryRow(ctx, routeRosterQuery, known).
-		Scan(&now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &sessions); err != nil {
+	if err := row.Scan(&now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &sessions); err != nil {
 		return routeRoster{}, false, time.Time{}, time.Time{}, err
 	}
 	if sentAt == nil {

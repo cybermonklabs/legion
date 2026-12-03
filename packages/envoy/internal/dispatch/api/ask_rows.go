@@ -501,17 +501,21 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 // no record gives an ask's parts at a cut (reason P, leaveOutAskParts), and a past-time answer
 // leaves out the count and the parts (askFieldsAtTheCut, eventPageAtTheCut).
 func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
-	askIDs := distinctAskIDs(asks)
+	apply := queueAskDetailsByID(ctx, b, who, distinctAskIDs(asks))
+	return func() error { return apply(asks) }
+}
+
+// queueAskDetailsByID lets a single read queue its details beside its root row.
+func queueAskDetailsByID(ctx context.Context, b *pgx.Batch, who model.Actor, askIDs []string) func([]*model.Ask) error {
 	openedEventIDs := make(map[string]int64, len(askIDs))
 	events.QueueOpenedEventIDs(b, askIDs, openedEventIDs)
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
+		return func(asks []*model.Ask) error { return applyOpenedEventIDs(asks, openedEventIDs) }
 	}
 	counts := map[string]int{}
-	partIDs := make([]refs.AskIDs, len(asks))
 	countsErr := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
-	refs.QueueAskPartIDs(b, asks, partIDs)
-	return func() error {
+	applyParts := refs.QueueAskPartRows(b, askIDs)
+	return func(asks []*model.Ask) error {
 		if countsErr != nil {
 			return countsErr
 		}
@@ -519,6 +523,8 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 			return err
 		}
 		applyAskBacklinkCounts(asks, counts)
+		partIDs := make([]refs.AskIDs, len(asks))
+		applyParts(asks, partIDs)
 		applyAskPartIDs(asks, partIDs)
 		return nil
 	}
@@ -539,32 +545,8 @@ func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*mod
 	return apply()
 }
 
-// attachAskPartIDs reads, in one query over `ask_blocks`, the part id of every listed ask's
-// options and answer and the ask's current part revision (`refs.AskPartIDs`), so every read
-// that shows an ask's options shows the reference of each: `dispatch://<key>/ask/<id>#b-<part
-// id>`, pinned to the ask's `revision` with `@v<N>`. It is read beside attachAskBacklinkCounts,
-// which every list and detail read of an ask already pays for, and never by a write, whose
-// answer carries no id. A list of asks reads the same ids in its own batch instead
-// (queueAskDetails, over refs.QueueAskPartIDs).
-//
-// Which option or answer each stored part stands for, and what an ask the index has not reached
-// or an option no part stands for carries, is refs.AskPartIDs'.
-func attachAskPartIDs(ctx context.Context, q queryer, asks []*model.Ask) error {
-	if len(asks) == 0 {
-		return nil
-	}
-	partIDs, err := refs.AskPartIDs(ctx, q, asks)
-	if err != nil {
-		return err
-	}
-	applyAskPartIDs(asks, partIDs)
-	return nil
-}
-
 // applyAskPartIDs stamps each ask with the ids read for it, in the asks' own order: the part id
-// of each of its options and of its answer, and the revision its parts have reached. Both halves
-// of the read end here - attachAskPartIDs for one ask or a read of its own, queueAskDetails for
-// a list read in a batch.
+// of each of its options and of its answer, and the revision its parts have reached.
 func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 	for index, ask := range asks {
 		ask.Revision = partIDs[index].Revision
@@ -575,21 +557,6 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 			ask.Answer.ID = partIDs[index].Answer
 		}
 	}
-}
-
-// attachAskReadFields is what the read of one ask (getAsk) attaches beyond its row: its inbound
-// graph-edge count (attachAskBacklinkCounts), then the part ids of its options and of its answer
-// with its part revision (attachAskPartIDs). A write attaches neither. A list of asks reads the
-// same fields, with their identity events, in one batch instead (queueAskDetails, loadAskDetails).
-// A read at a cut reads neither, as queueAskDetails reads neither.
-func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return nil
-	}
-	if err := attachAskBacklinkCounts(ctx, q, who, asks); err != nil {
-		return err
-	}
-	return attachAskPartIDs(ctx, q, asks)
 }
 
 func (s *server) loadAskAnchorArtifact(

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1131,10 +1132,39 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 //
 // Its joins to issues and artifacts are lateral probes by key (resolveNodes).
 func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	rows, err := q.Query(ctx, `
+	rows, err := q.Query(ctx, commentNodesStatement(), ids, VisibilityArg(who))
+	if err != nil {
+		return fmt.Errorf("load comment nodes: %w", err)
+	}
+	defer rows.Close()
+	return scanCommentNodes(rows, func(id string, node resolvedNode) {
+		nodes[[2]string{"comment", id}] = node
+	})
+}
+
+// QueueCommentNode resolves one comment as Node does, beside the other reads of its item blocks.
+func QueueCommentNode(b *pgx.Batch, who model.Actor, id string, node *model.GraphNode, readErr *error) {
+	b.Queue(commentNodesStatement(), []string{id}, VisibilityArg(who)).Fn = func(results pgx.BatchResults) error {
+		rows, err := results.Query()
+		if err != nil {
+			*readErr = fmt.Errorf("load comment nodes: %w", err)
+			return *readErr
+		}
+		defer rows.Close()
+		*readErr = scanCommentNodes(rows, func(_ string, resolved resolvedNode) { *node = resolved.GraphNode })
+		if *readErr == nil && node.ID == "" {
+			*readErr = pgx.ErrNoRows
+		}
+		return *readErr
+	}
+}
+
+// Render after init has installed the visibility registry (as linksOutQuery does).
+var commentNodesStatement = sync.OnceValue(func() string {
+	return `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
-		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
-		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end
+		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, ` + documentColumns("doc") + `,
+		       case when c.anchor->>'artifact_id' is not null then ` + anchorVersion("c") + ` else c.written_version end
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
@@ -1142,11 +1172,10 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
-	if err != nil {
-		return fmt.Errorf("load comment nodes: %w", err)
-	}
-	defer rows.Close()
+		where c.id::text = any($1) and ` + VisibleKind("comment", "c.id::text", "$2")
+})
+
+func scanCommentNodes(rows pgx.Rows, apply func(string, resolvedNode)) error {
 	for rows.Next() {
 		var id, project, slug, name, body string
 		var issueKey, replyTo, replyBlock, askID *string
@@ -1163,6 +1192,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, storedActor); err != nil {
 			return err
 		}
+		var err error
 		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return fmt.Errorf("comment node %s: %w", id, err)
 		}
@@ -1178,7 +1208,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 		default:
 			node.Parent = issueParent(issueKey)
 		}
-		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
+		apply(id, resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)})
 	}
 	return rows.Err()
 }

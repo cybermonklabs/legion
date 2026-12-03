@@ -253,9 +253,8 @@ func ReplyBlocksQuery(kind ItemKind) (string, error) {
 // that names it reads as one that names none, and neither the block's id nor its text nor its
 // post's marks are answered. That test is of the item's own node, as CurrentItemBlock's is.
 func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, replyIDs []string) (map[string]*model.ReplyBlock, error) {
-	blocks := make(map[string]*model.ReplyBlock)
 	if len(replyIDs) == 0 {
-		return blocks, nil
+		return map[string]*model.ReplyBlock{}, nil
 	}
 	query, err := ReplyBlocksQuery(kind)
 	if err != nil {
@@ -266,6 +265,28 @@ func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind,
 		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 	}
 	defer rows.Close()
+	return scanReplyBlocks(rows, kind)
+}
+
+// QueueReplyBlocks reads a kind's reply blocks beside the other reply side tables.
+func QueueReplyBlocks(b *pgx.Batch, who model.Actor, kind ItemKind, replyIDs []string, blocks *map[string]*model.ReplyBlock) error {
+	query, err := ReplyBlocksQuery(kind)
+	if err != nil {
+		return err
+	}
+	if replyIDs == nil {
+		replyIDs = []string{}
+	}
+	b.Queue(query, replyIDs, VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+		var err error
+		*blocks, err = scanReplyBlocks(rows, kind)
+		return err
+	})
+	return nil
+}
+
+func scanReplyBlocks(rows pgx.Rows, kind ItemKind) (map[string]*model.ReplyBlock, error) {
+	blocks := make(map[string]*model.ReplyBlock)
 	for rows.Next() {
 		var replyID, itemID, project, slug string
 		var issueKey, quote *string
@@ -275,6 +296,7 @@ func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind,
 		if err := rows.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence}, marks.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 		}
+		var err error
 		if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
 			return nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
 		}

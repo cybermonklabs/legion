@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -68,6 +70,21 @@ func (s *server) idsReadAtTheCut(ctx context.Context, statement string, ids []st
 		return nil, err
 	}
 	defer rows.Close()
+	return scanIDsAtTheCut(rows)
+}
+
+func queueIDsAtTheCut(b *pgx.Batch, statement string, ids []string, cut asof.Cut, result *map[string]bool) {
+	if ids == nil {
+		ids = []string{}
+	}
+	b.Queue(statement, ids, cut.Time()).Query(func(rows pgx.Rows) error {
+		var err error
+		*result, err = scanIDsAtTheCut(rows)
+		return err
+	})
+}
+
+func scanIDsAtTheCut(rows pgx.Rows) (map[string]bool, error) {
 	read := map[string]bool{}
 	for rows.Next() {
 		var id string
@@ -103,39 +120,13 @@ func (s *server) commentsAtTheCut(ctx context.Context, comments []model.Comment,
 	if !atCut || len(comments) == 0 {
 		return nil, nil
 	}
-	var emptied, anchored, unpinned []string
-	blocks := make([]*model.ReplyBlock, len(comments))
-	for index, comment := range comments {
-		place := at(index)
-		switch {
-		case deletedSinceTheCut(comment.DeletedAt, cut):
-			leaveOut(ctx, place+"/body")
-		case comment.DeletedAt == nil && comment.Body == "":
-			// An empty body at the cut is the body then (a suggestion's comment can hold none),
-			// or a body that no record holds. Only such a comment is read again.
-			emptied = append(emptied, comment.ID)
-		}
-		// Only an anchor that the shadow gives as not orphaned can be one that a write with no
-		// event orphaned before the cut: no write sets the flag false with no event.
-		if comment.Anchor != nil && !comment.Anchor.Orphaned {
-			anchored = append(anchored, comment.ID)
-		}
-		if anchorNamesNoBlock(comment.Anchor) {
-			unpinned = append(unpinned, comment.ID)
-		}
-		blocks[index] = comment.ReplyBlock
-		leaveOutUndatedAttempts(ctx, place, comment.Deliveries, func(attempt model.CommentDelivery) string { return attempt.State }, undatedCommentAttempt)
-	}
-	replyBlocksAtTheCut(ctx, blocks, at, trees)
+	emptied, anchored, unpinned := commentCutIDs(comments)
+	var undated map[string]bool
 	if len(anchored) > 0 {
-		undated, err := s.idsReadAtTheCut(ctx, asof.CommentAnchorsOrphanedNotGivenStatement, anchored, cut)
+		var err error
+		undated, err = s.idsReadAtTheCut(ctx, asof.CommentAnchorsOrphanedNotGivenStatement, anchored, cut)
 		if err != nil {
 			return nil, fmt.Errorf("read which comments' anchors no record dates at the cut: %w", err)
-		}
-		for index, comment := range comments {
-			if undated[comment.ID] {
-				leaveOut(ctx, at(index)+"/anchor/orphaned")
-			}
 		}
 	}
 	var undatedBlocks map[string]bool
@@ -144,25 +135,69 @@ func (s *server) commentsAtTheCut(ctx context.Context, comments []model.Comment,
 		if undatedBlocks, err = s.idsReadAtTheCut(ctx, asof.CommentAnchorBlocksNotGivenStatement, unpinned, cut); err != nil {
 			return nil, fmt.Errorf("read which comments' anchor blocks no record gives at the cut: %w", err)
 		}
-		for index, comment := range comments {
-			if undatedBlocks[comment.ID] {
-				leaveOut(ctx, at(index)+"/anchor/block_id")
-			}
+	}
+	var unknown map[string]bool
+	if len(emptied) > 0 {
+		var err error
+		unknown, err = s.idsReadAtTheCut(ctx, asof.CommentBodiesNotGivenStatement, emptied, cut)
+		if err != nil {
+			return nil, fmt.Errorf("read which comments have no body at the cut: %w", err)
 		}
 	}
-	if len(emptied) == 0 {
-		return undatedBlocks, nil
-	}
-	unknown, err := s.idsReadAtTheCut(ctx, asof.CommentBodiesNotGivenStatement, emptied, cut)
-	if err != nil {
-		return nil, fmt.Errorf("read which comments have no body at the cut: %w", err)
-	}
-	for index, comment := range comments {
-		if unknown[comment.ID] {
-			leaveOut(ctx, at(index)+"/body")
-		}
-	}
+	applyCommentsAtTheCut(ctx, cut, comments, at, trees, unknown, undated, undatedBlocks)
 	return undatedBlocks, nil
+}
+
+// queueCommentsAtTheCut queues all three absence reads with the comment side tables.
+// The caller applies the result after the side tables have filled deliveries and reply blocks.
+func queueCommentsAtTheCut(ctx context.Context, b *pgx.Batch, comments []model.Comment, at func(int) string, trees bool) func() map[string]bool {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return func() map[string]bool { return nil }
+	}
+	emptied, anchored, unpinned := commentCutIDs(comments)
+	var bodies, anchors, blocks map[string]bool
+	queueIDsAtTheCut(b, asof.CommentAnchorsOrphanedNotGivenStatement, anchored, cut, &anchors)
+	queueIDsAtTheCut(b, asof.CommentAnchorBlocksNotGivenStatement, unpinned, cut, &blocks)
+	queueIDsAtTheCut(b, asof.CommentBodiesNotGivenStatement, emptied, cut, &bodies)
+	return func() map[string]bool {
+		applyCommentsAtTheCut(ctx, cut, comments, at, trees, bodies, anchors, blocks)
+		return blocks
+	}
+}
+
+func commentCutIDs(comments []model.Comment) (emptied, anchored, unpinned []string) {
+	for index := range comments {
+		comment := &comments[index]
+		if comment.DeletedAt == nil && comment.Body == "" {
+			emptied = append(emptied, comment.ID)
+		}
+		if comment.Anchor != nil && !comment.Anchor.Orphaned {
+			anchored = append(anchored, comment.ID)
+		}
+		if anchorNamesNoBlock(comment.Anchor) {
+			unpinned = append(unpinned, comment.ID)
+		}
+	}
+	return emptied, anchored, unpinned
+}
+
+func applyCommentsAtTheCut(ctx context.Context, cut asof.Cut, comments []model.Comment, at func(int) string, trees bool, bodies, anchors, blocks map[string]bool) {
+	for index := range comments {
+		comment := &comments[index]
+		place := at(index)
+		if bodies[comment.ID] || deletedSinceTheCut(comment.DeletedAt, cut) {
+			leaveOut(ctx, place+"/body")
+		}
+		if anchors[comment.ID] {
+			leaveOut(ctx, place+"/anchor/orphaned")
+		}
+		if blocks[comment.ID] {
+			leaveOut(ctx, place+"/anchor/block_id")
+		}
+		replyBlockAtTheCut(ctx, comment.ReplyBlock, place, trees)
+		leaveOutUndatedAttempts(ctx, place, comment.Deliveries, func(attempt model.CommentDelivery) string { return attempt.State }, undatedCommentAttempt)
+	}
 }
 
 // messagesAtTheCut names what a past-time answer leaves out of each of reads, the thread at the
@@ -214,14 +249,18 @@ func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index in
 // delete mark are the shadow's.
 func replyBlocksAtTheCut(ctx context.Context, blocks []*model.ReplyBlock, at func(index int) string, trees bool) {
 	for index, block := range blocks {
-		if block == nil || block.DeletedAt != nil {
-			continue
-		}
-		place := at(index) + "/reply_block"
-		leaveOut(ctx, place+"/text", place+"/removed")
-		if trees {
-			leaveOut(ctx, place+"/text_tree")
-		}
+		replyBlockAtTheCut(ctx, block, at(index), trees)
+	}
+}
+
+func replyBlockAtTheCut(ctx context.Context, block *model.ReplyBlock, place string, trees bool) {
+	if block == nil || block.DeletedAt != nil {
+		return
+	}
+	place += "/reply_block"
+	leaveOut(ctx, place+"/text", place+"/removed")
+	if trees {
+		leaveOut(ctx, place+"/text_tree")
 	}
 }
 

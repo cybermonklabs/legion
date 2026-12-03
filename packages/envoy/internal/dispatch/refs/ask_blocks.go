@@ -417,7 +417,7 @@ type AskIDs struct {
 //
 // It is the sequential half of the one read: QueueAskPartIDs queues the same statement, reads it
 // with the same scan and matches the parts the same way, for a caller that reads the ids beside
-// its other reads (api.queueAskDetails, for the issue read's batch and every list of asks), so
+// its other reads (api.queueAskDetailsByID queues the rows and matches the parts later), so
 // the two paths cannot drift.
 func AskPartIDs(ctx context.Context, q Queryer, asks []*model.Ask) ([]AskIDs, error) {
 	if len(asks) == 0 {
@@ -434,19 +434,33 @@ func AskPartIDs(ctx context.Context, q Queryer, asks []*model.Ask) ([]AskIDs, er
 
 // QueueAskPartIDs is the batched half: it queues AskPartIDs' statement in b and reads its rows
 // into ids, one entry per ask in the order they were given, for a caller that reads the part ids
-// beside its other reads instead of spending a round trip on it (api.queueAskDetails). ids holds
+// beside its other reads instead of spending a round trip on it. ids holds
 // one entry per ask and is filled once the batch is closed; no ask queues nothing and leaves ids
 // as it is, so a caller need not ask whether it has any.
 func QueueAskPartIDs(b *pgx.Batch, asks []*model.Ask, ids []AskIDs) {
-	if len(asks) == 0 {
+	queueAskPartRows(b, askRowIDs(asks), func(stored map[string]storedAskParts) {
+		askPartIDsOf(asks, stored, ids)
+	})
+}
+
+// QueueAskPartRows reads indexed parts by id before the ask rows are available.
+// Apply matches the stored parts to each supplied ask, in the caller's order.
+func QueueAskPartRows(b *pgx.Batch, askIDs []string) func([]*model.Ask, []AskIDs) {
+	var stored map[string]storedAskParts
+	queueAskPartRows(b, askIDs, func(rows map[string]storedAskParts) { stored = rows })
+	return func(asks []*model.Ask, ids []AskIDs) { askPartIDsOf(asks, stored, ids) }
+}
+
+func queueAskPartRows(b *pgx.Batch, askIDs []string, apply func(map[string]storedAskParts)) {
+	if len(askIDs) == 0 {
 		return
 	}
-	b.Queue(askPartRowsStatement, askRowIDs(asks)).Query(func(rows pgx.Rows) error {
-		stored, err := scanAskPartRows(rows, len(asks))
+	b.Queue(askPartRowsStatement, askIDs).Query(func(rows pgx.Rows) error {
+		stored, err := scanAskPartRows(rows, len(askIDs))
 		if err != nil {
 			return err
 		}
-		askPartIDsOf(asks, stored, ids)
+		apply(stored)
 		return nil
 	})
 }

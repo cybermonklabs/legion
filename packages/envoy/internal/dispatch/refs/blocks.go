@@ -735,6 +735,24 @@ func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string)
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
 	}
 	defer rows.Close()
+	return scanBlockEmbeddingStates(rows, kind, ownerKey)
+}
+
+// QueueBlockEmbeddingStates reads the states beside an item's block rows.
+func QueueBlockEmbeddingStates(b *pgx.Batch, kind, ownerKey string, states *map[string]string, readErr *error) {
+	b.Queue(BlockEmbeddingStatesQuery, kind, ownerKey).Fn = func(results pgx.BatchResults) error {
+		rows, err := results.Query()
+		if err != nil {
+			*readErr = fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
+			return *readErr
+		}
+		defer rows.Close()
+		*states, *readErr = scanBlockEmbeddingStates(rows, kind, ownerKey)
+		return *readErr
+	}
+}
+
+func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]string, error) {
 	states := map[string]string{}
 	for rows.Next() {
 		var blockID string

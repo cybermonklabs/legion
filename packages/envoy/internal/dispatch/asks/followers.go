@@ -409,6 +409,19 @@ func Followers(ctx context.Context, db Queryer, askID string) ([]model.AskFollow
 		return nil, fmt.Errorf("load followers of ask %q: %w", askID, err)
 	}
 	defer rows.Close()
+	return scanFollowers(rows, askID)
+}
+
+// QueueFollowers reads one ask's followers beside the rest of its thread.
+func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) {
+	b.Queue(FollowersQuery, askID).Query(func(rows pgx.Rows) error {
+		var err error
+		*followers, err = scanFollowers(rows, askID)
+		return err
+	})
+}
+
+func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {
 	followers := []model.AskFollower{}
 	for rows.Next() {
 		var follower model.AskFollower

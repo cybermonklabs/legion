@@ -68,6 +68,70 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 		// Deleted between the two reads.
 		return model.ItemBlocks{}, pgx.ErrNoRows
 	}
+	answer, err := buildItemBlocks(kind, id, stored, item)
+	if err != nil || !answer.Indexed {
+		return answer, err
+	}
+	embedding, err := refs.BlockEmbeddingStates(ctx, s.deps.Store.Pool, kind.WindowKind(), kind.WindowOwnerKey(id))
+	if err != nil {
+		return model.ItemBlocks{}, err
+	}
+	applyBlockEmbeddings(answer.Blocks, embedding)
+	return answer, nil
+}
+
+// queuedCommentBlocks has a separate error for each result. A comment thread
+// answers before its optional blocks, and an unindexed item needs no embedding.
+type queuedCommentBlocks struct {
+	id           string
+	stored       storedItemBlocks
+	item         model.GraphNode
+	embedding    map[string]string
+	rowsErr      error
+	nodeErr      error
+	embeddingErr error
+}
+
+func queueCommentBlocks(b *pgx.Batch, who model.Actor, id string) *queuedCommentBlocks {
+	const kind = refs.ItemComment
+	read := &queuedCommentBlocks{id: id}
+	b.Queue(itemBlockRowsQueries[kind], id).QueryRow(func(row pgx.Row) error {
+		read.stored, read.rowsErr = scanItemBlockRows(row, kind, id)
+		return read.rowsErr
+	})
+	refs.QueueCommentNode(b, who, id, &read.item, &read.nodeErr)
+	refs.QueueBlockEmbeddingStates(b, kind.WindowKind(), kind.WindowOwnerKey(id), &read.embedding, &read.embeddingErr)
+	return read
+}
+
+func (read *queuedCommentBlocks) failedWith(err error) bool {
+	return read != nil && (errors.Is(err, read.rowsErr) || errors.Is(err, read.nodeErr) || errors.Is(err, read.embeddingErr))
+}
+
+func (read *queuedCommentBlocks) answer() (*model.ItemBlocks, error) {
+	if read == nil {
+		return nil, nil
+	}
+	if read.rowsErr != nil {
+		return nil, read.rowsErr
+	}
+	if read.nodeErr != nil {
+		return nil, read.nodeErr
+	}
+	answer, err := buildItemBlocks(refs.ItemComment, read.id, read.stored, read.item)
+	if err != nil {
+		return nil, err
+	}
+	if answer.Indexed {
+		if read.embeddingErr != nil {
+			return nil, read.embeddingErr
+		}
+		applyBlockEmbeddings(answer.Blocks, read.embedding)
+	}
+	return &answer, nil
+}
+
+func buildItemBlocks(kind refs.ItemKind, id string, stored storedItemBlocks, item model.GraphNode) (model.ItemBlocks, error) {
 	answer := model.ItemBlocks{Item: item, Blocks: []model.ItemBlock{}}
 	if kind == refs.ItemComment {
 		revision := 0
@@ -118,15 +182,14 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 			ChangedAt:       row.changedAt,
 		}
 	}
-	embedding, err := refs.BlockEmbeddingStates(ctx, s.deps.Store.Pool, kind.WindowKind(), kind.WindowOwnerKey(id))
-	if err != nil {
-		return model.ItemBlocks{}, err
-	}
+	answer.Indexed, answer.Blocks = true, blocks
+	return answer, nil
+}
+
+func applyBlockEmbeddings(blocks []model.ItemBlock, embedding map[string]string) {
 	for index := range blocks {
 		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
 	}
-	answer.Indexed, answer.Blocks = true, blocks
-	return answer, nil
 }
 
 // blockEmbedding is where the states refs.BlockEmbeddingStates read put block blockID: a block
@@ -192,12 +255,16 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 // readItemBlockRows reads comment or message id's body, block state and current block rows;
 // pgx.ErrNoRows when there is no such item.
 func readItemBlockRows(ctx context.Context, q queryer, kind refs.ItemKind, id string) (storedItemBlocks, error) {
+	return scanItemBlockRows(q.QueryRow(ctx, itemBlockRowsQueries[kind], id), kind, id)
+}
+
+func scanItemBlockRows(row pgx.Row, kind refs.ItemKind, id string) (storedItemBlocks, error) {
 	var stored storedItemBlocks
 	var ids, types, sums []string
 	var positions []int
 	var revisions []*int
 	var ats []*time.Time
-	err := q.QueryRow(ctx, itemBlockRowsQueries[kind], id).Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
+	err := row.Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
 		&ids, &types, &sums, &positions, &revisions, &ats)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedItemBlocks{}, err

@@ -1073,86 +1073,45 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The ask read is the one caller that serialises the count; the write paths load the row
-	// only to check its owner and answer from their own re-read, so they do not pay for it. The
-	// same goes for the part ids of its options and of its answer, and its part revision.
-	if err := attachAskReadFields(r.Context(), s.deps.Store.Pool, who, []*model.Ask{&ask}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// At a cut the read leaves out what the records at the cut do not give of the ask
-	// (askFieldsAtTheCut), and of its thread what threadsAtTheCut names. askFieldsAtTheCut answers
-	// whether no record gives the block id of the ask's anchor at the cut, which anchorAtTheCut
-	// takes to leave out the place of the ask's block.
+	ctx, id := r.Context(), r.PathValue("id")
 	trees := wantsDisplayTrees(r)
-	_, atCut := asof.CutFrom(r.Context())
-	var undatedBlocks map[string]bool
-	if atCut {
-		undatedBlocks, err = s.askFieldsAtTheCut(r.Context(), []model.Ask{ask}, func(int) string { return "/ask" }, trees)
+	ids := []string{id}
+	var first pgx.Batch
+	var ask model.Ask
+	first.Queue(askRowQuery, id).QueryRow(func(row pgx.Row) error {
+		var err error
+		ask, _, err = scanAskRead(row)
+		return err
+	})
+	applyDetails := queueAskDetailsByID(ctx, &first, who, ids)
+	var thread singleAskThreadRows
+	queueSingleAskThread(&first, id, ids, &thread)
+	applyCut := queueSingleAskAtTheCut(ctx, &first, ids, trees)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := applyDetails([]*model.Ask{&ask}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !anchorAtTheCut(ctx, ask.Anchor, "/ask", applyCut(&ask)) {
+		position, err := s.anchorBlock(ctx, ask.Anchor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		ask.AnchorPosition = position
 	}
-	if !anchorAtTheCut(r.Context(), ask.Anchor, "/ask", undatedBlocks[ask.ID]) {
-		ask.AnchorPosition, err = s.anchorBlock(r.Context(), ask.Anchor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	replies, err := s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
-	if err != nil {
+	if err := s.completeSingleAskThread(ctx, who, ask.ID, &thread, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edits, err := s.loadAskEdits(r.Context(), s.deps.Store.Pool, ask.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	answers, err := s.loadAskAnswers(r.Context(), s.deps.Store.Pool, ask.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, ask.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reaches, err := s.loadAskReaches(r.Context(), []string{ask.ID})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The single-ask read is a thread with the ask beside it, so it and every Inbox or ask-list
-	// thread serialise through one definition and carry the same keys.
-	//
-	// The ask, its replies, the wordings it went through and every answer it was given are one
-	// read of the table: the whole page the dashboard draws from this route in one query.
-	reader := s.readDisplayTrees(r.Context(), trees)
-	read := askRead{askThread: askThread{
-		Replies:   shapedComments(replies, reader),
-		Edits:     askEditReads(edits, reader),
-		Answers:   askAnswerReads(answers, reader),
-		Followers: followers,
-		askReach:  reaches[ask.ID],
-	}}
+	reader := s.readDisplayTrees(ctx, trees)
+	read := askRead{askThread: thread.shape(ask.ID, reader)}
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
 	reader.resolve()
-	if atCut {
-		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -1163,14 +1122,16 @@ const askEditsQuery = `
 		order by id asc
 	`
 
-// loadAskEdits reads every rewording of an ask back from its ask.edited events,
-// oldest first, so a reader can see each version the question went through.
-func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
-	rows, err := q.Query(ctx, askEditsQuery, askID)
-	if err != nil {
-		return nil, fmt.Errorf("load ask edits: %w", err)
-	}
-	defer rows.Close()
+// queueAskEdits reads the ask's rewordings oldest first.
+func queueAskEdits(b *pgx.Batch, askID string, edits *[]model.AskEdit) {
+	b.Queue(askEditsQuery, askID).Query(func(rows pgx.Rows) error {
+		var err error
+		*edits, err = scanAskEdits(rows)
+		return err
+	})
+}
+
+func scanAskEdits(rows pgx.Rows) ([]model.AskEdit, error) {
 	edits := []model.AskEdit{}
 	for rows.Next() {
 		var previous, editedBy []byte
@@ -1198,7 +1159,7 @@ func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]m
 // one row per answer. A document settlement can restore an answered block and write the same
 // answer event under its editor, so only an event whose actor is the user the answer names counts,
 // and the repeats of one answer (its ask and its `at`) collapse to the earliest event. columns is
-// the select list; filter narrows the events further. loadAskAnswers and listMyAnswers share it.
+// the select list; filter narrows the events further. Ask threads and listMyAnswers share it.
 func answerEventsQuery(columns, filter string) string {
 	return `select distinct on (e.payload->>'id', e.payload->'answer'->>'at') ` + columns + `
 		from events e
@@ -1216,18 +1177,30 @@ func askAnswersQuery() string {
 // empty slice. One query for the whole list: the ask read batches one ask, an issue's ask list
 // asked for a thread a page of them.
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
-	answers := make(map[string][]model.AskAnswer, len(askIDs))
-	for _, askID := range askIDs {
-		answers[askID] = []model.AskAnswer{}
-	}
 	if len(askIDs) == 0 {
-		return answers, nil
+		return map[string][]model.AskAnswer{}, nil
 	}
 	rows, err := q.Query(ctx, askAnswersQuery(), askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask answers: %w", err)
 	}
 	defer rows.Close()
+	return scanAskAnswers(rows, askIDs)
+}
+
+func queueAskAnswersByAsk(b *pgx.Batch, askIDs []string, answers *map[string][]model.AskAnswer) {
+	b.Queue(askAnswersQuery(), askIDs).Query(func(rows pgx.Rows) error {
+		var err error
+		*answers, err = scanAskAnswers(rows, askIDs)
+		return err
+	})
+}
+
+func scanAskAnswers(rows pgx.Rows, askIDs []string) (map[string][]model.AskAnswer, error) {
+	answers := make(map[string][]model.AskAnswer, len(askIDs))
+	for _, askID := range askIDs {
+		answers[askID] = []model.AskAnswer{}
+	}
 	type answerEvent struct {
 		answer model.AskAnswer
 		id     int64
@@ -1259,15 +1232,6 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 		answers[askID] = ordered
 	}
 	return answers, nil
-}
-
-// loadAskAnswers reads every real answer to one ask, oldest first.
-func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([]model.AskAnswer, error) {
-	answers, err := s.loadAskAnswersByAsk(ctx, q, []string{askID})
-	if err != nil {
-		return nil, err
-	}
-	return answers[askID], nil
 }
 
 var askRowQuery = `

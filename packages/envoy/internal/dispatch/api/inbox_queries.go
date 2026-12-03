@@ -3,9 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -181,6 +186,76 @@ func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[strin
 	return reaches, nil
 }
 
+// singleAskThreadRows holds the data from the two stages of a single-ask thread.
+type singleAskThreadRows struct {
+	replies   []model.Comment
+	edits     []model.AskEdit
+	answers   map[string][]model.AskAnswer
+	followers []model.AskFollower
+	reaches   map[string]askReach
+}
+
+func queueSingleAskThread(b *pgx.Batch, id string, ids []string, thread *singleAskThreadRows) {
+	thread.replies = []model.Comment{}
+	queueReplyChain(b, "ask_id", id, &thread.replies)
+	queueAskEdits(b, id, &thread.edits)
+	queueAskAnswersByAsk(b, ids, &thread.answers)
+	asks.QueueFollowers(b, id, &thread.followers)
+	queueAskReaches(b, ids, &thread.reaches)
+}
+
+func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, id string, rows *singleAskThreadRows, trees bool) error {
+	reach := rows.reaches[id]
+	_, atCut := asof.CutFrom(ctx)
+	readRoster := !atCut && reach.Route != nil && s.deps.Envoy != nil && !s.deps.ListenerRosterUncached
+	var sides pgx.Batch
+	var applySides func()
+	if len(rows.replies) != 0 || readRoster || atCut {
+		var err error
+		applySides, err = queueCommentSideTables(&sides, who, rows.replies)
+		if err != nil {
+			return err
+		}
+	}
+	applyCut := queueCommentsAtTheCut(ctx, &sides, rows.replies, elementsOf("/replies"), trees)
+	var roster *queuedRouteRoster
+	if readRoster {
+		start := time.Now()
+		defer func() { accesslog.TimingOf(ctx).AddRosterWait(time.Since(start)) }()
+		roster = s.queueRouteRoster(&sides)
+	}
+	if sides.Len() != 0 {
+		err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &sides).Close()
+		if err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
+			return err
+		}
+	}
+	if applySides != nil {
+		applySides()
+	}
+	applyCut()
+	switch {
+	case atCut:
+		leaveOutRouteReach(ctx, reach.Route, "")
+	case roster != nil:
+		reach.IssueRouteReach = s.finishQueuedRouteRoster(ctx, roster).reach(reach.Route)
+	case reach.Route != nil:
+		reach.IssueRouteReach = s.routeRosterOrUnknown(ctx).reach(reach.Route)
+	}
+	rows.reaches[id] = reach
+	return nil
+}
+
+func (rows *singleAskThreadRows) shape(id string, reader *displayTreeReader) askThread {
+	return askThread{
+		Replies:   shapedComments(rows.replies, reader),
+		Edits:     askEditReads(rows.edits, reader),
+		Answers:   askAnswerReads(rows.answers[id], reader),
+		Followers: rows.followers,
+		askReach:  rows.reaches[id],
+	}
+}
+
 const askReachQuery = `
 		select a.id::text,
 			case when i.claimed_by->>'kind' = 'session' then nullif(i.claimed_by->>'id', '') end,
@@ -194,12 +269,24 @@ const askReachQuery = `
 // pooled connection released; an empty id or route is none. A project document's ask joins no
 // issue, and an ask the query does not find keeps the zero askReach, so every key is null.
 func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
-	reaches := make(map[string]askReach, len(askIDs))
 	rows, err := q.Query(ctx, askReachQuery, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask reach: %w", err)
 	}
 	defer rows.Close()
+	return readAskReaches(rows, askIDs)
+}
+
+func queueAskReaches(b *pgx.Batch, askIDs []string, reaches *map[string]askReach) {
+	b.Queue(askReachQuery, askIDs).Query(func(rows pgx.Rows) error {
+		var err error
+		*reaches, err = readAskReaches(rows, askIDs)
+		return err
+	})
+}
+
+func readAskReaches(rows pgx.Rows, askIDs []string) (map[string]askReach, error) {
+	reaches := make(map[string]askReach, len(askIDs))
 	for rows.Next() {
 		var askID string
 		var reach askReach
