@@ -5791,7 +5791,8 @@ The line names the target session, caller kind, person, acting session, register
 The line includes `cause` for a failed relay answer and reports registry and database failures with `session_plugin_error` and `record_error`.
 It carries no message body.
 Dispatch writes a separate `dispatch: late agent stop answer` Info line for a valid late reply received before the cutoff.
-It has the same correlation fields and withdrawal counts. Its `elapsed_ms` ends when Dispatch accepts the late answer.
+It has the same correlation fields and withdrawal counts.
+Its `elapsed_ms` ends when Dispatch accepts the late answer.
 
 Each item below names a field of the line, then what it holds.
 
@@ -6277,7 +6278,8 @@ A previously marked attempt still appears in the answer but receives no new writ
 `nothing_to_stop` changes nothing.
 `cannot_stop` includes the session's reason.
 No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry.
-A timeout warns that the turn may still stop. Dispatch cannot recall a publish already in progress.
+A timeout warns that the turn may still stop.
+Dispatch cannot recall a publish already in progress.
 Dispatch records withdrawals from a valid late reply for one minute after the five-second wait, without changing the HTTP reply.
 The late work outlives the request, has its own bounded write, and is logged separately from the HTTP result.
 An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.

@@ -288,12 +288,14 @@
   - TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession
   - TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage
   - TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners
+  - TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked
   - TestTheStopAnswersOnlyAfterTheWithdrawalCommits
   - TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits
   - TestTheStopRouteAnswersEachOutcomeTheSessionGives
   - TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession
   - TestTheStopRouteLogsOneLineForEachStop
   - TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply
+  - TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow
   - TestTheStopRouteRefusesABodyWithNoTurnOrAnOversizedTurn
   - TestTheStopRouteRefusesASessionIDThatIsNoUUIDBeforeAnySubject
   - TestTheStopRouteWithNoRelayIsStreamUnavailable

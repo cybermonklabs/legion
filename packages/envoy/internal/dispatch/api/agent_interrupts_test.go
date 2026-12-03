@@ -340,7 +340,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 }
 
 func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T) {
-	// The subtests capture the default logger.
+	// Not parallel: its subtests swap the default logger (logtest.SetDefault).
 	for _, expired := range []bool{false, true} {
 		name := "before cutoff"
 		if expired {
