@@ -1,0 +1,273 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestTheAccessLogReaderReadsEveryShapeOfLine reads every captured access-log fixture
+// (testdata/accesslog: production's textPayload lines, a stack step's dispatch.log lines) and
+// holds the reader to each shape a line takes: an answer, a 304, a client that left (499), a 503
+// that waited on the roster, a bearer that named a session (credential=), a search (search_key and
+// its shapes), an aborted download, a quoted caller and user agent. Lines of another message, and
+// another program's JSON, are skipped; a request line that does not read is refused by its number.
+func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
+	fixtures, err := filepath.Glob(filepath.Join("testdata", "accesslog", "*.txt"))
+	if err != nil || len(fixtures) == 0 {
+		t.Fatalf("no access-log fixture under testdata/accesslog: %v", err)
+	}
+	for _, path := range fixtures {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, err := readAccessLog(f, time.Time{}, time.Time{})
+		_ = f.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		raw, _ := os.ReadFile(path)
+		if want := strings.Count(string(raw), `msg="dispatch: request"`); len(lines) != want {
+			t.Fatalf("%s: read %d request lines of %d", path, len(lines), want)
+		}
+		for i, l := range lines {
+			if l.At.IsZero() || l.Method == "" || !strings.HasPrefix(l.Route, "/") || l.Status < 100 || l.ElapsedMs < 0 {
+				t.Errorf("%s line %d read as %+v", path, i+1, l)
+			}
+		}
+	}
+
+	lines := readFixture(t, "production.txt")
+	byShape := map[string]accessLine{}
+	for _, l := range lines {
+		switch {
+		case l.Aborted:
+			byShape["aborted"] = l
+		case l.SearchKey != "":
+			byShape["search"] = l
+		case l.Credential != "":
+			byShape["credential"] = l
+		default:
+			byShape[fmt.Sprint(l.Status)] = l
+		}
+	}
+	for _, shape := range []string{"200", "304", "499", "503", "credential", "search", "aborted"} {
+		if _, ok := byShape[shape]; !ok {
+			t.Errorf("production.txt holds no line of shape %s", shape)
+		}
+	}
+	if l := byShape["503"]; l.Route != "/api/v1/agents" || l.RosterWaitMs != 121 || l.ElapsedMs != 123 || l.DBCalls != 3 || l.CallerKind != "user" {
+		t.Errorf("the 503 line read as %+v", l)
+	}
+	if l := byShape["499"]; l.Caller != "" || l.CallerKind != "shared-token" || l.Bytes != 52 {
+		t.Errorf("the 499 line, its caller quoted empty, read as %+v", l)
+	}
+	if l := byShape["credential"]; l.Method != "POST" || l.Status != 201 || l.Credential != "person@example.com" || l.CallerKind != "session" {
+		t.Errorf("the line with credential= read as %+v", l)
+	}
+	if l := byShape["search"]; l.SearchKey != "0123456789abcdef" || l.SearchShape != "meaning-every" || l.ElapsedMs != 15337 {
+		t.Errorf("the search line read as %+v", l)
+	}
+	if l := byShape["aborted"]; l.Status != 200 || l.Bytes != 197120 || l.Route != "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}" {
+		t.Errorf("the aborted line read as %+v", l)
+	}
+	if l := byShape["304"]; l.Bytes != 0 || l.ElapsedMs != 4 || l.At != time.Date(2026, 12, 3, 8, 3, 30, 516_000_000, time.UTC) {
+		t.Errorf("the 304 line read as %+v", l)
+	}
+
+	// Other lines of Dispatch's log, and a JSON line, are no request lines; a request line that
+	// does not read is refused by its number.
+	mixed := strings.Join([]string{
+		`time=2026-12-03T08:00:00.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:10005`,
+		`{"time":"2026-12-03T08:00:00Z","level":"INFO","msg":"dispatch: rate reading"}`,
+		`time=2026-12-03T08:00:01.000Z level=WARN msg="dispatch: request served with the previous shared token" caller=x`,
+		accessText(time.Date(2026, 12, 3, 8, 0, 2, 0, time.UTC), "GET", "/api/v1/whoami", 200, 3),
+	}, "\n")
+	got, err := readAccessLog(strings.NewReader(mixed), time.Time{}, time.Time{})
+	if err != nil || len(got) != 1 || got[0].Route != "/api/v1/whoami" {
+		t.Fatalf("a log of mixed lines read as %+v, %v; want the one request line", got, err)
+	}
+	broken := mixed + "\n" + strings.Replace(accessText(time.Now(), "GET", "/api/v1/whoami", 200, 3), "elapsed_ms=3", "elapsed_ms=three", 1)
+	if _, err := readAccessLog(strings.NewReader(broken), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 5") || !strings.Contains(err.Error(), "elapsed_ms") {
+		t.Fatalf("a request line whose elapsed_ms does not read was refused with %v, want its line and field", err)
+	}
+	// The window keeps the lines whose time is in it, its bounds included.
+	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	window := strings.Join([]string{
+		accessText(at.Add(-time.Second), "GET", "/api/v1/whoami", 200, 1),
+		accessText(at, "GET", "/api/v1/whoami", 200, 2),
+		accessText(at.Add(time.Minute), "GET", "/api/v1/whoami", 200, 3),
+		accessText(at.Add(time.Minute+time.Millisecond), "GET", "/api/v1/whoami", 200, 4),
+	}, "\n")
+	got, err = readAccessLog(strings.NewReader(window), at, at.Add(time.Minute))
+	if err != nil || len(got) != 2 || got[0].ElapsedMs != 2 || got[1].ElapsedMs != 3 {
+		t.Fatalf("the window [from, to] kept %+v, %v; want the two lines inside it", got, err)
+	}
+}
+
+// readFixture reads the request lines of testdata/accesslog/name.
+func readFixture(t *testing.T, name string) []accessLine {
+	t.Helper()
+	f, err := os.Open(filepath.Join("testdata", "accesslog", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	lines, err := readAccessLog(f, time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+// accessText is one request line as Dispatch's text handler writes it, with the fields of the
+// production fixture's lines.
+func accessText(at time.Time, method, route string, status int, elapsedMs int64) string {
+	return fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=%s route=%s path=%s caller_kind=token caller=person@example.com host=<name>.<tailnet>.ts.net address=192.0.2.1 peer=192.0.2.2 user_agent="loadgen test" status=%d elapsed_ms=%d bytes=10 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0`,
+		at.UTC().Format("2006-01-02T15:04:05.000Z07:00"), method, route, strings.ReplaceAll(route, "{key}", "LGA-1"), status, elapsedMs)
+}
+
+// accessLogOf writes n lines of route, the i'th taking elapsed(i) ms and status(i), as one log.
+func accessLogOf(route string, n int, elapsed func(int) int64, status func(int) int) string {
+	var b strings.Builder
+	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	for i := range n {
+		b.WriteString(accessText(at.Add(time.Duration(i)*time.Millisecond), "GET", route, status(i), elapsed(i)))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// judged reads log and judges each of its routes with the offers given (nil: none known).
+func judged(t *testing.T, log string, mix *routeMix, offered map[string]int) map[string]routeReport {
+	t.Helper()
+	lines, err := readAccessLog(strings.NewReader(log), time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]routeReport{}
+	for _, r := range accessReport(lines, mix, offered) {
+		r.judge()
+		out[r.Route] = r
+	}
+	return out
+}
+
+func ok(int) int { return 200 }
+
+// TestTheAccessLogJudgeFailsARouteOverItsLimit holds each read limit to its bound: a route whose
+// p95 of elapsed_ms is over 300 ms, one whose p99 is over 1,000 ms, and one with two 5xx in 1,000
+// each fail, naming the limit, and each beside the route at the bound, which passes. The
+// percentiles are by nearest rank.
+func TestTheAccessLogJudgeFailsARouteOverItsLimit(t *testing.T) {
+	// 1 to 100 ms: nearest rank puts p50 at 50, p95 at 95 and p99 at 99.
+	if r := reportRoute("GET /x", judgedLines(t, accessLogOf("/x", 100, func(i int) int64 { return int64(i + 1) }, ok)), -1); r.P50Ms != 50 || r.P95Ms != 95 || r.P99Ms != 99 {
+		t.Fatalf("1 to 100 ms read p50 %d, p95 %d, p99 %d; want 50, 95, 99 by nearest rank", r.P50Ms, r.P95Ms, r.P99Ms)
+	}
+	cases := []struct {
+		name    string
+		elapsed func(int) int64
+		status  func(int) int
+		fail    string
+	}{
+		{"p95 at 300 ms", func(i int) int64 { return map[bool]int64{true: 301, false: 300}[i >= 950] }, ok, ""},
+		{"p95 over 300 ms", func(i int) int64 { return map[bool]int64{true: 301, false: 10}[i >= 940] }, ok, "p95 301 ms is over 300 ms"},
+		{"p99 at 1,000 ms", func(i int) int64 {
+			switch {
+			case i >= 990:
+				return 5000
+			case i >= 980:
+				return 1000
+			}
+			return 10
+		}, ok, ""},
+		{"p99 over 1,000 ms", func(i int) int64 { return map[bool]int64{true: 1001, false: 10}[i >= 985] }, ok, "p99 1001 ms is over 1000 ms"},
+		{"one 5xx in 1,000", func(int) int64 { return 5 }, func(i int) int { return map[bool]int{true: 503, false: 200}[i == 7] }, ""},
+		{"two 5xx in 1,000", func(int) int64 { return 5 }, func(i int) int { return map[bool]int{true: 500, false: 200}[i == 7 || i == 8] }, "2 5xx in 1000 is over 1 in 1000"},
+		{"a client that left is no 5xx", func(int) int64 { return 5 }, func(i int) int { return map[bool]int{true: 499, false: 304}[i < 10] }, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := judged(t, accessLogOf("/api/v1/agents", 1000, c.elapsed, c.status), nil, nil)["GET /api/v1/agents"]
+			failures := strings.Join(r.Failures, "; ")
+			if c.fail == "" && failures != "" {
+				t.Fatalf("the route fails with %q, want a pass (%+v)", failures, r)
+			}
+			if c.fail != "" && !strings.Contains(failures, c.fail) {
+				t.Fatalf("the route fails with %q, want %q (%+v)", failures, c.fail, r)
+			}
+		})
+	}
+	// A route of the mix that served nothing fails, and one that refused requests (a 429, a 404 a
+	// mix names) fails too, since it measured a refusal and not the read.
+	mix, err := parseRouteMix("test", "1 cli agent GET /api/v1/whoami\n1 cli agent GET /api/v2/me\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := accessLogOf("/api/v1/whoami", 100, func(int) int64 { return 2 }, func(i int) int { return map[bool]int{true: 429, false: 200}[i == 0] })
+	rows := judged(t, refused, &mix, nil)
+	if r := rows["GET /api/v1/whoami"]; len(r.Failures) != 1 || !strings.Contains(r.Failures[0], "1 requests were refused (4xx)") {
+		t.Fatalf("a route that refused one request judged %q, want the refusal named", r.Failures)
+	}
+	if r := rows["GET /api/v2/me"]; r.Completed != 0 || len(r.Failures) != 1 || !strings.Contains(r.Failures[0], "no request of the route was served") {
+		t.Fatalf("a route of the mix the log never served judged %+v", r)
+	}
+}
+
+func judgedLines(t *testing.T, log string) []accessLine {
+	t.Helper()
+	lines, err := readAccessLog(strings.NewReader(log), time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+// TestTheAccessLogJudgeFailsAnUnderDrivenRoute: a route that served under 95% of what the
+// generator offered it (summary.json's requests.routes counts) fails, at the bound it passes, and
+// the offers of every mix line that one Dispatch route serves add up on that route's row: two
+// lines of the mix (the shared token's whoami and a personal token's) are one route of the log.
+func TestTheAccessLogJudgeFailsAnUnderDrivenRoute(t *testing.T) {
+	mix, err := parseRouteMix("test", strings.Join([]string{
+		"16.65 pod agent GET /api/v1/whoami",
+		"16.65 cli token GET /api/v1/whoami",
+		"1 cli token GET /api/v2/issues/LS-1/comments?offset=0",
+		"1 cli token GET /api/v2/issues/LS-1/comments?offset=9950",
+	}, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := filepath.Join(t.TempDir(), "summary.json")
+	if err := os.WriteFile(summary, []byte(`{"requests":{"routes":{
+		"pod GET /api/v1/whoami":{"count":600},
+		"cli GET /api/v1/whoami":{"count":400},
+		"cli GET /api/v2/issues/LS-1/comments?offset=0":{"count":50},
+		"cli GET /api/v2/issues/LS-1/comments?offset=9950":{"count":50}}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	offered, err := summaryOffered(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast := func(int) int64 { return 2 }
+	log := accessLogOf("/api/v1/whoami", 949, fast, ok) + accessLogOf("/api/v2/issues/{key}/comments", 95, fast, ok)
+	rows := judged(t, log, &mix, offered)
+	whoami, comments := rows["GET /api/v1/whoami"], rows["GET /api/v2/issues/{key}/comments"]
+	if whoami.Offered != 1000 || whoami.Completed != 949 {
+		t.Fatalf("whoami read offered %d, completed %d; want the two lines' 1000 and the log's 949", whoami.Offered, whoami.Completed)
+	}
+	if len(whoami.Failures) != 1 || !strings.Contains(whoami.Failures[0], "served 949 of 1000 offered, under 95%") {
+		t.Fatalf("a route that served 949 of 1000 judged %q, want it under-driven", whoami.Failures)
+	}
+	if comments.Offered != 100 || comments.Completed != 95 || len(comments.Failures) != 0 {
+		t.Fatalf("a route that served 95 of 100 judged %+v, want a pass at the bound", comments)
+	}
+	// Without a summary no offer is known and none is judged on it.
+	if r := judged(t, log, &mix, nil)["GET /api/v1/whoami"]; r.Offered != -1 || len(r.Failures) != 0 {
+		t.Fatalf("with no summary.json whoami judged %+v, want no offer and a pass", r)
+	}
+}

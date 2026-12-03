@@ -64,7 +64,11 @@
 # the server list; auto without the server list is refused; (t) Linux's default ephemeral range
 # and a gVisor pod's (16000-65535) keep the blocks at 10000, a range that covers that block (one
 # from 11000, or from 10500) moves every default port below it, and a range with no room for 2000
-# ports above 1023 is refused naming both ranges unless every port variable is set.
+# ports above 1023 is refused naming both ranges unless every port variable is set; (u) `stack.sh
+# seed --corpus dispatch-seed` (seed_writes) starts Dispatch, whose boot migrates the database, runs
+# cmd/dispatch-seed --scale 1 --no-migrate from the Dispatch build's own tree, then loadgen seed,
+# seed-refs, seed-lists and seed-finish, in that order, and stops Dispatch, while a seed with no
+# corpus runs no dispatch-seed and no seed-lists, and a build record that names no tree is refused.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -488,6 +492,70 @@ case_prepare_stack_migration_set() {
   ((rc == 0)) || { fail "(i) prepare_stack refused a build holding the seed's whole set: $out"; return; }
   out=""
   printf 'PASS: prepare_stack compares the seed'"'"'s set of migrations with the built Dispatch'"'"'s set\n'
+}
+
+# case_seed_corpus_order: `stack.sh seed --corpus dispatch-seed` writes in the plan's order
+# (common.sh seed_writes, whose steps stack.sh's seed_step runs and this case records): Dispatch
+# starts on the database the seed builds, and its boot migrates it, then stops; then cmd/dispatch-seed
+# runs at scale 1 with --no-migrate from the tree of the Dispatch build (bin/envoy-dispatch.json's
+# dispatch_src), as that build was made (GOWORK=off and GOTOOLCHAIN=local for an export of
+# LOADTEST_DISPATCH_COMMIT under the root's dispatch-src), with no server beside it; then Dispatch
+# starts again for loadgen seed, seed-refs, seed-lists and seed-finish, the last write, and stops.
+# Without a corpus no dispatch-seed and no
+# seed-lists run. A build record with no dispatch_src is refused by name.
+case_seed_corpus_order() {
+  local dir="${temporary_dir}/seed-corpus" rc tree want
+  tree="$dir/root/dispatch-src/0123abcd/packages/envoy"
+  mkdir -p "$dir/fakebin" "$dir/root/bin" "$dir/root/logs" "$tree/cmd/dispatch-seed"
+  # The fake go records the directory it ran in, the two variables the export's build sets, and
+  # its arguments.
+  cat >"$dir/fakebin/go" <<'EOF'
+#!/usr/bin/env bash
+printf 'go cwd=%s GOWORK=%s GOTOOLCHAIN=%s %s\n' "$PWD" "${GOWORK-unset}" "${GOTOOLCHAIN-unset}" "$*" >>"$SEED_TEST_CALLS"
+EOF
+  chmod +x "$dir/fakebin/go"
+  printf '{"dispatch_commit":"0123abcd","dispatch_src":"%s"}\n' "$tree" >"$dir/root/bin/envoy-dispatch.json"
+  seed_order() {
+    : >"$dir/calls"
+    # shellcheck disable=SC2016 # $1, $2 and $* are the inner bash's own
+    out=$(env -u GOWORK -u GOTOOLCHAIN PATH="$dir/fakebin:$PATH" SEED_TEST_CALLS="$dir/calls" LOADTEST_ROOT="$dir/root" \
+      bash -c 'source "$1"; resolve_paths
+        seed_step() { printf "step %s\n" "$*" >>"$SEED_TEST_CALLS"; }
+        seed_database_url() { printf "postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable\n"; }
+        seed_writes "$2"' _ "$helper" "$1" 2>&1) && rc=0 || rc=$?
+  }
+  seed_order dispatch-seed
+  want="step start-dispatch
+step stop-dispatch
+go cwd=$tree GOWORK=off GOTOOLCHAIN=local run ./cmd/dispatch-seed --database-url postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable --scale 1 --no-migrate
+step start-dispatch
+step seed
+step seed-refs
+step seed-lists
+step seed-finish
+step stop-dispatch"
+  if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
+    fail "(u) seed --corpus dispatch-seed did not write in its order, cmd/dispatch-seed from the build's tree with --no-migrate: $(<"$dir/calls")"
+    return
+  fi
+  seed_order ""
+  want="step start-dispatch
+step seed
+step seed-refs
+step seed-finish
+step stop-dispatch"
+  if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
+    fail "(u) a seed with no corpus ran another order than start, seed, seed-refs, seed-finish, stop: $(<"$dir/calls")"
+    return
+  fi
+  printf '{"dispatch_commit":"0123abcd"}\n' >"$dir/root/bin/envoy-dispatch.json"
+  seed_order dispatch-seed
+  if ((rc == 0)) || [[ $out != *"names no dispatch_src"* || $(<"$dir/calls") != "step start-dispatch" ]]; then
+    fail "(u) a build record with no dispatch_src was not refused by name before cmd/dispatch-seed ran"
+    return
+  fi
+  out=""
+  printf 'PASS: seed --corpus dispatch-seed starts Dispatch, runs cmd/dispatch-seed --scale 1 --no-migrate from the build'"'"'s tree, then seed, seed-refs, seed-lists and seed-finish, in that order\n'
 }
 
 # ports_for ROOT [NAME=VALUE...]: ROOT's ports, "KEY PORT" a line, from common.sh, in a shell that
@@ -1189,6 +1257,7 @@ case_waiting_callers || failed=$((failed + 1))
 case_foreign_record_live_pid || failed=$((failed + 1))
 case_prepare_stack_built_migration || failed=$((failed + 1))
 case_prepare_stack_migration_set || failed=$((failed + 1))
+case_seed_corpus_order || failed=$((failed + 1))
 case_stack_ports || failed=$((failed + 1))
 case_ephemeral_ports || failed=$((failed + 1))
 case_lock_wait_tries || failed=$((failed + 1))
@@ -1202,6 +1271,6 @@ case_cpu_quota || failed=$((failed + 1))
 case_generator_cpus || failed=$((failed + 1))
 case_ports_below_ephemeral_range || failed=$((failed + 1))
 if ((failed > 0)); then
-  printf 'FAIL: %d of 21 cases failed\n' "$failed" >&2
+  printf 'FAIL: %d of 22 cases failed\n' "$failed" >&2
   exit 1
 fi

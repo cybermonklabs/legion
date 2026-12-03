@@ -28,12 +28,14 @@ const brokerEventInserts = 1
 // test database, each with how many event inserts the scan sees in it, checked for the same
 // reason as brokerEventInserts. Each is an ordinary package rather than a _test.go file only
 // because Go cannot share test-only code across packages: legiontest's one insert seeds a
-// synthetic Legion history, and issuelistseed's inserts (each issue's events, and the private
-// project's access changes) seed the issue list's corpus in one transaction of a database no
-// server serves yet, as the load stack's seed writes it before its Dispatch reads the log.
+// synthetic Legion history, issuelistseed's inserts (each issue's events, and the private
+// project's access changes) seed the issue list's corpus, and listseed's seed the lists' corpus of
+// dispatch://INFRA-7293 (its sessions', asks' and big issue's events), each in a database no
+// server serves yet or that the load stack's seed writes before its Dispatch reads the log.
 var fixtureEventInserts = map[string]int{
 	"internal/dispatch/legion/legiontest/legiontest.go":                1,
 	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": 4,
+	"internal/dispatch/store/storetest/listseed/listseed.go":           9,
 }
 
 var eventInsertStatement = regexp.MustCompile(`\binsert into events\b`)
