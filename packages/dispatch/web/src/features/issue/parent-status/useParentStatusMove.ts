@@ -21,7 +21,7 @@ import type {
 import { newSendKey } from "../../../lib/send-key";
 import { statusText } from "../../project/board-model";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
-import { useKeyedWrite } from "../../writes/useKeyedWrite";
+import { type KeyedWriteKind, useKeyedWrite } from "../../writes/useKeyedWrite";
 import { signedInLogin, useWrites } from "../../writes/write-store";
 
 /** The code of Dispatch's refusal of a write that would put a parent's status out of line with
@@ -293,8 +293,17 @@ function closedWith(landing: Promise<ChosenLanding> | undefined): StatusMoveEnd 
  * and where the rule asks nothing the surface's `PATCH` goes. A `PATCH` the surface made for an
  * issue it knew no parent or open child of, refused by the rule all the same, opens the same
  * question (`ask`).
+ *
+ * `chosen` names the kind of the chosen write and its record, made from the press
+ * (`KeyedWriteKind`): a surface whose chosen write must do more on a landing that no press of the
+ * page waits for - one a reload took up, or a Retry from Pending changes - than read the queries
+ * again names a kind of its own, as a board's drop names one that gives the card's place up
+ * (`boardDropChangeWrite`). Left out, as on the issue page, the chosen write is a plain write
+ * (`plainWrite`).
  */
-export function useParentStatusMove(): ParentStatusMove {
+export function useParentStatusMove<D = null, K = D>(
+  chosen?: KeyedWriteKind<StatusChangePress, D, K>
+): ParentStatusMove {
   const client = useQueryClient();
   const writes = useWrites();
   const [pending, setPending] = useState<StatusPick>();
@@ -322,6 +331,7 @@ export function useParentStatusMove(): ParentStatusMove {
    *  left to answer it, and a chosen write's refusal is the shell's to show. */
   const live = useRef(true);
   const change = useKeyedWrite({
+    ...chosen,
     // While the surface is drawn it shows a chosen write's refusal itself: the question while it
     // is open, else the surface outside any dialog. Once the surface has gone nobody is left to
     // show it, so the write store keeps it in the shell's Pending changes, with Retry and Discard.

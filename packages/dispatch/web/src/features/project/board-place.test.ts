@@ -2,11 +2,26 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
-import { keptTab, memoryFiles } from "../../__tests__/kept-sends-harness";
-import { api } from "../../api/client";
+import { keptTab, memoryFiles, UnloadTarget } from "../../__tests__/kept-sends-harness";
+import { api, statusChangeRequest } from "../../api/client";
+import type { StatusChangeInput } from "../../api/types";
+import {
+  answerStatusChanges,
+  fixtureAnswer,
+  never,
+} from "../issue/parent-status/status-change-fixtures";
 import "../writes/kinds";
-import { type Write, Writes, writeRetries } from "../writes/write-store";
-import { boardPlaceWrite, type GivenUpPlace, refusePlace } from "./board-place";
+import { WriteStorage } from "../writes/write-storage";
+import { type Write, Writes, writeRetries, writesOf } from "../writes/write-store";
+import {
+  boardDropChangeWrite,
+  boardPlaceWrite,
+  type DropChange,
+  type GivenUpPlace,
+  movedOnTheBoard,
+  placeNotKeptMessage,
+  refusePlace,
+} from "./board-place";
 
 /** A page's query client with the reader signed in, whose login stamps each write and lets the
  *  store keep it for a reload. */
@@ -129,6 +144,101 @@ test("a reload keeps a given-up place and takes it up again, refused, from its k
       before.clear();
       send.mockRestore();
       tab.close();
+    }
+  });
+});
+
+/** The drop of ACME-2 whose question chose `include_parent`: the card, and the change. Its answer
+ *  is the route's own as the real server wrote it (`fixtureAnswer`). */
+const drop: DropChange = { card: "ACME-2" };
+const chosen: StatusChangeInput = { include_parent: true, status: "in_progress" };
+
+/** Presses the drop's chosen change on `writes`, as the board's question makes it
+ *  (`useParentStatusMove`'s `change`): a write to the card's issue from its request alone, of the
+ *  drop's own kind, whose record is the dropped card. */
+function pressChosenChange(writes: Writes): Promise<unknown> {
+  return writes.run({
+    detail: drop,
+    kind: boardDropChangeWrite,
+    label: "ACME-2 set to In progress",
+    presentation: "indicator",
+    request: statusChangeRequest(drop.card, chosen),
+    target: `issue:${drop.card}`,
+  });
+}
+
+// The reader reloads while a drop's chosen change is out. The page the reload brings up takes the
+// change up again and it lands, but no move of the board waits for it any more, to place the card
+// or give its place up and say so (`givePlaceUp`): the change's kind reads every query again, as a
+// plain write's landing that no press waits for does, and gives the place up itself, said in the
+// shell's Pending changes as one refused write of the card's place, in the board's words, with no
+// Retry. The page the reload brings up is the app's own store (`writesOf`), where that write is
+// made, so the page before it kept the change in the tab's own sessionStorage.
+test("a chosen change a reload took up says, once it lands, that the card's place was not kept", async () => {
+  await onFakeClock(async () => {
+    const statusChanges = answerStatusChanges()
+      .mockImplementationOnce(never)
+      .mockResolvedValue(fixtureAnswer("changed"));
+    const before = new Writes(
+      signedIn(),
+      new WriteStorage(window.sessionStorage, new UnloadTarget()),
+      memoryFiles()
+    );
+    const client = signedIn();
+    const readAgain = spyOn(client, "invalidateQueries");
+    try {
+      void pressChosenChange(before).catch(() => {});
+      await settle();
+
+      // The reader reloads: the app's store takes up what the tab kept, and the change lands.
+      const after = writesOf(client);
+      after.resume("alice");
+      await settle();
+      expect(statusChanges.mock.calls.map(([key, input]) => [key, input])).toEqual([
+        [drop.card, chosen],
+        [drop.card, chosen],
+      ]);
+      expect(
+        readAgain,
+        "the landing no press waited for read nothing again"
+      ).toHaveBeenCalledWith();
+      const [said, ...more] = after.rows();
+      expect(more).toEqual([]);
+      expect([said?.kind, said?.detail, said?.label]).toEqual([
+        "board-place",
+        { key: drop.card },
+        movedOnTheBoard(drop.card),
+      ]);
+      expect(refusalOf(said)).toBe(placeNotKeptMessage(drop.card));
+      expect(said === undefined ? undefined : writeRetries(said)).toBe(false);
+    } finally {
+      writesOf(client).clear();
+      before.clear();
+    }
+  });
+});
+
+// A chosen change that lands while the board's move waits for it is that move's to finish: it
+// places the card, or gives its place up and says so itself (`givePlaceUp`), and reads what the
+// change wrote (`landStatusChange`). The change's kind says nothing of the place, and reads
+// nothing again.
+test("a chosen change that lands while its press waits says nothing of the card's place", async () => {
+  await onFakeClock(async () => {
+    const answer = fixtureAnswer("changed");
+    answerStatusChanges().mockResolvedValue(answer);
+    const client = signedIn();
+    const readAgain = spyOn(client, "invalidateQueries");
+    const writes = writesOf(client);
+    try {
+      expect(await pressChosenChange(writes)).toEqual(answer);
+      await settle();
+      expect(writes.rows(), "the landing the board's move waited for said the place").toEqual([]);
+      expect(
+        readAgain,
+        "the landing the board's move waited for read every query"
+      ).not.toHaveBeenCalledWith();
+    } finally {
+      writes.clear();
     }
   });
 });

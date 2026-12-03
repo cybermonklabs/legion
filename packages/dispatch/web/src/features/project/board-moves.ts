@@ -16,16 +16,17 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
-import { boardPlaceWrite, type GivenUpPlace, PlaceNotKept, refusePlace } from "./board-place";
+import {
+  boardDropChangeWrite,
+  boardPlaceWrite,
+  type GivenUpPlace,
+  movedOnTheBoard,
+  PlaceNotKept,
+  refusePlace,
+} from "./board-place";
 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";
-
-/** What the shell's Pending changes names a move of the card `key`, and the place that move
- *  gives up: both halves of one move of the reader's, which the line names once. */
-function movedOnTheBoard(key: string): string {
-  return `${key} moved on the board`;
-}
 
 const everyIssue = () => true;
 
@@ -147,13 +148,16 @@ function withStatusChange(
  * write goes on, and the drop's place is given up (`givePlaceUp`): once the change lands, the
  * lists are read again, so the card is drawn where Dispatch holds it, no place is written, and
  * the board says the place was not kept, so the reader can move the card again - or the shell's
- * Pending changes says it once the board has gone, with Discard and no Retry. A change that did
- * not land is said in `error`, read from the move's end (`landing`), or by the shell's Pending
- * changes once the board has gone. A move of a card the board knew no parent or open child of
- * that Dispatch refuses under the rule asks the same question, at once: the read of the list its
- * refusal starts goes on beside it (`commit`). A move tells its caller once its card stands where
- * the move puts it (`OnPlaced`): one whose question closed while its chosen change was out, once
- * the read that carries the landed change writes the card in its new cell (`tellOnceDrawn`).
+ * Pending changes says it once the board has gone, with Discard and no Retry. A change that lands
+ * with no move of this page waiting for it - one a reload took up, or a Retry from Pending
+ * changes - gives the place up the same way, and Pending changes says so (`boardDropChangeWrite`).
+ * A change that did not land is said in `error`, read from the move's end (`landing`), or by the
+ * shell's Pending changes once the board has gone. A move of a card the board knew no parent or
+ * open child of that Dispatch refuses under the rule asks the same question, at once: the read of
+ * the list its refusal starts goes on beside it (`commit`). A move tells its caller once its card
+ * stands where the move puts it (`OnPlaced`): one whose question closed while its chosen change
+ * was out, once the read that carries the landed change writes the card in its new cell
+ * (`tellOnceDrawn`).
  *
  * With filters active, `labels` names the query the board actually renders (the same key the
  * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
@@ -187,7 +191,14 @@ export function useBoardMoves(
 } {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string>();
-  const parentStatus = useParentStatusMove();
+  // A drop's chosen status change is a write of its own kind (`boardDropChangeWrite`), whose
+  // record is the dropped card: while a move of this board waits for it, the move places the card
+  // or gives its place up and says so (`givePlaceUp`); once nothing waits for it - a reload took it
+  // up, or a Retry from Pending changes made it again - its kind gives the place up and says so.
+  const parentStatus = useParentStatusMove({
+    detail: ({ key }) => ({ card: key }),
+    kind: boardDropChangeWrite,
+  });
   const { ask, move } = parentStatus;
   /** Whether the board is still drawn, as a move's refusal reads it: the reader may leave the
    *  board while a move is out, and the move goes on past that. */

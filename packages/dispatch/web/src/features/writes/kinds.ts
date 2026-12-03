@@ -4,7 +4,8 @@
  * up (`Writes.resume`) whichever page the reader reloads on: a composer's send, a broadcast, a
  * pick of an issue's priority, assignee or repository, a pin, a table epic creation, a priority's
  * title or description and a new priority, the place a board move gave up as its question
- * closed, and every plain write (`write-store.ts`).
+ * closed and a board drop's chosen status change, which gives that place up once a reload took it
+ * up, and every plain write (`write-store.ts`).
  */
 import "../agents/broadcast-queue";
 import "../conversation/held-sends";
