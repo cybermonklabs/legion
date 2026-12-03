@@ -1190,7 +1190,9 @@ func (m EventMark) ID() int64 {
 	return 0
 }
 
-// PhaseRow is the durable part of a role's work on an issue; live claim facts are joined for state.
+// PhaseRow is the durable part of a role's work on one place of an issue's task — a step, the
+// retro or the merge (StepTask, StepPlace) — or on the issue where it has no plan rows; live claim
+// facts are joined for state.
 type PhaseRow struct {
 	Issue string
 	Role  claim.Role
@@ -1387,14 +1389,17 @@ type PhaseRow struct {
 	// Given is the last task a phase worker was given for an entry, with that entry and the
 	// issue's generation it was given in (GivenTask); its one reader reads it through GivenFor.
 	Given GivenTask
-	// StepTask and StepPlace are the step this role's row runs, for an issue with plan rows: the
-	// plan's task (PlanTask.Task) and the step's place in it, from 1 for a step and 0 for the retro
-	// on the implementer's row and for the merge on the merger's row, written by the start that
-	// raises the entry (workflow's enter). A role runs at most one step of an issue, so the row's
-	// handoff, completion, entry and decision above are the facts of that step's run. An issue with
-	// no plan rows keeps "" and 0, and so does every row the release before the column wrote. A new
-	// generation clears both with the entry's task (ClearGeneration), since the task ids belong to
-	// one generation's plan; a carried hand-over keeps its rows, and the step with them.
+	// StepTask and StepPlace are the step this row runs, for an issue with plan rows: the plan's
+	// task (PlanTask.Task) and the step's place in it, from 1 for a step and 0 for the retro on the
+	// implementer's row and for the merge on the merger's row, written by the start that raises the
+	// entry (workflow's enter). With the issue and the role they are the row's key, so the run of
+	// each step a role runs keeps a row of its own, the implementer's retro one beside its step's,
+	// and each row's handoff, completion, entry and decision above are the facts of its step's run
+	// (PhaseRowAt reads the row of a step). An issue with no plan rows keeps "" and 0, one row for
+	// each role, and so does every row the release before the column wrote. A new generation folds
+	// the rows of each role into the one PhaseRowOf picks and clears both fields with the entry's
+	// task (ClearGeneration), since the task ids belong to one generation's plan; a carried
+	// hand-over keeps its rows, and the step with them.
 	StepTask  string
 	StepPlace int
 }
@@ -1446,16 +1451,17 @@ func (p PhaseRow) GivenFor(generation uint64) (string, bool) {
 	return p.Given.Task, true
 }
 
-// Completed says whether the role completed its current phase: its completion reported a commit
-// or named a handoff record, both of which clearing the handoff at the next phase's start
-// (workflow's clearHandoff) and a new generation (Store.ClearGeneration) empty.
+// Completed says whether the role completed the phase of this row's run: its completion reported a
+// commit or named a handoff record, both of which clearing the handoff when the role starts its
+// next phase on this row (workflow's clearHandoff) and a new generation (Store.ClearGeneration)
+// empty. A later step of the role starts on a row of its own, so this row keeps its step's report.
 func (p PhaseRow) Completed() bool {
 	return p.HandoffCommit != "" || p.HandoffRecord != ""
 }
 
-// PhaseRole names one row of the phases record: the issue and the role whose row it is, which
-// together are that row's key. It is how a batched read of many issues' rows answers
-// (Store.PhaseEntries).
+// PhaseRole names one role of an issue in the phases record: the row a batched read of many
+// issues' rows answers for it (Store.PhaseEntries) is the role's row now, the one PhaseRowOf
+// picks, since the run of each step a role runs keeps a row of its own.
 type PhaseRole struct {
 	Issue string
 	Role  claim.Role
@@ -3188,7 +3194,13 @@ type Store interface {
 	// row the record does not hold is absent from the answer, which reads as the zero entry: a
 	// role no transition has ever handed work on.
 	PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error)
+	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
+	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
+	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises
+	// that row rather than a second row beside it. A row of that step standing beside the row of no
+	// step fails the move on the primary key.
+	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
 	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
 	// PullRequestByBranch and PullRequestByNumber read pull requests whole, what each remembers of
 	// its settled heads with it, for a fact's handling that may write the record back or weighs a
@@ -3519,13 +3531,15 @@ type Store interface {
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
-	// (DesignTold), and each role's handoff, review rounds, verdict and summary. Each role keeps
-	// its claim and the handoff it last named, so a commit an earlier generation reported is never
-	// new again. It answers each issue whose gate rows it deleted, once, in key order, and queues
-	// nothing: the set Dispatch holds for such an issue is the one those rows recorded, so the
-	// caller queues the empty set's publication for each, in tx, through its own store, which is
-	// the one that wakes the issue's board lane on commit (workflow.Engine.ClearGeneration, the
-	// daemon's projectRecords). issue is the record as tx holds it.
+	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
+	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
+	// into its row now (PhaseRowOf). Each role keeps its claim and the handoff it last named, so a
+	// commit an earlier generation reported is never new again. It answers each issue whose gate
+	// rows it deleted, once, in key order, and queues nothing: the set Dispatch holds for such an
+	// issue is the one those rows recorded, so the caller queues the empty set's publication for
+	// each, in tx, through its own store, which is the one that wakes the issue's board lane on
+	// commit (workflow.Engine.ClearGeneration, the daemon's projectRecords). issue is the record as
+	// tx holds it.
 	//
 	// Before it clears, it runs forget over every decision the tree keeps on a cleared issue, and
 	// every changes request the outbox holds on one (QueuedChanges), while that issue's gates
@@ -4502,11 +4516,16 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 // PhaseRowOf is role's row now among rows, read with no walk: the row with the highest entry, and
 // the zero row where the record holds no row of that role: a role no transition has ever handed
 // work on, which stands on no entry, names no handoff and holds no claim. The phases table keys a
-// row by its issue and its role, so the rows the record reads hold one row of each role, and that
-// row is the one picked. Rows that hold several of one role read the same way at every reader: the
-// highest entry, and of rows level on one entry the later step, by task and then place (rowAbove).
-// The statements that pick a role's row among many issues' rows state the same order
-// (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
+// row by its issue, its role and its step (PhaseRow.StepTask, StepPlace), so a role has a row for
+// each step it ran and the implementer one for its retro beside them, and a step's start raises
+// its entry above every row of its role: the row with the highest entry is the row of the step the
+// role works now or worked last. That is the row PhaseRowAt gives where the task stands while the
+// role works there, and need not be after the task moves on: a move back out of the retro to a
+// step of another role leaves PhaseRowAt the implementer's row of its step before it, and this the
+// retro's row. Rows level on one entry, which only a release before that rule wrote, are told
+// apart by their step, the later first, by task and then place (rowAbove). The statements that
+// pick a role's row among many issues' rows, and the fold of a new generation, state the same
+// order (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
 func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 	if i := PhaseRowIndex(rows, role); i >= 0 {
 		return rows[i]
