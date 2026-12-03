@@ -17,9 +17,7 @@ import (
 
 func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 	// Not parallel: countRenders installs documentRenders
-	const lead = "# Café\n\nDelete this prefix from the target.\n\n"
-	const target = "Delete this prefix from the target."
-	prose := lead + proseFixture100KiB(t)
+	prose := residentLead + proseFixture100KiB(t)
 
 	for _, row := range []struct {
 		name string
@@ -34,7 +32,7 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			markdown := prose
 			if row.fill {
-				markdown = lead // Keep the cache fill to a few small documents.
+				markdown = residentLead // Keep the cache fill to a few small documents.
 			}
 			service, id := newResidentReadService(t, markdown)
 			var fill func()
@@ -83,12 +81,12 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 		loads bool
 	}{
 		{"browser edit", "The browser changed the target.", func(t *testing.T, peer *roomPeer, replacement string) func() {
-			peer.editTree(replaceRun(target, replacement))
+			peer.editTree(replaceRun(residentTarget, replacement))
 			return nil
 		}, false},
 		{"delete-only browser edit", "this prefix from the target.", func(t *testing.T, peer *roomPeer, _ string) func() {
 			before := peer.room().StateVector()
-			text := peer.text(target)
+			text := peer.text(residentTarget)
 			peer.send(func(tx *crdt.Transaction) { text.Delete(tx, 0, len("Delete ")) })
 			if !maps.Equal(peer.room().StateVector(), before) {
 				t.Fatal("the delete-only browser edit advanced the room's state vector")
@@ -97,21 +95,21 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 		}, false},
 		{"agent edit", "The agent changed the target.", func(t *testing.T, peer *roomPeer, replacement string) func() {
 			if err := joinedWrite(peer.service, applyOps(peer.service, peer.artifactID, reuseAgent,
-				model.EditOp{Op: "replace", Find: target, With: replacement})); err != nil {
+				model.EditOp{Op: "replace", Find: residentTarget, With: replacement})); err != nil {
 				t.Fatal(err)
 			}
 			return nil
 		}, false},
 		{"browser edit before the observer drains", "The observer has not drained this edit.", func(t *testing.T, peer *roomPeer, replacement string) func() {
-			return holdPeerEdit(t, peer.service, peer.artifactID, &peer.service.beforeObserveUpdate, replaceRun(target, replacement))
+			return holdPeerEdit(t, peer.service, peer.artifactID, &peer.service.beforeObserveUpdate, replaceRun(residentTarget, replacement))
 		}, false},
-		{"rolled-back joined agent edit", target, func(t *testing.T, peer *roomPeer, _ string) func() {
-			rollbackResidentEdit(t, peer, target)
+		{"rolled-back joined agent edit", residentTarget, func(t *testing.T, peer *roomPeer, _ string) func() {
+			rollbackResidentEdit(t, peer, residentTarget)
 			return nil
 		}, false},
 		{"reload after failure", "The reloaded room holds the stored edit.", func(t *testing.T, peer *roomPeer, replacement string) func() {
 			service, id, oldRoom := peer.service, peer.artifactID, peer.room()
-			_, update := peerEdit(t, oldRoom, replaceRun(target, replacement))
+			_, update := peerEdit(t, oldRoom, replaceRun(residentTarget, replacement))
 			service.failRoom(id, errors.New("test: force the resident room to reload"))
 			if err := service.awaitRoomRecovery(t.Context(), id); err != nil {
 				t.Fatal(err)
@@ -138,7 +136,7 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 			if blockID == "" {
 				t.Fatal("the target paragraph has no block ID")
 			}
-			want := residentReadOracle(t, strings.Replace(prose, target, row.replacement, 1), blockID)
+			want := residentReadOracle(t, strings.Replace(prose, residentTarget, row.replacement, 1), blockID)
 			builds := residentReadBuildCounter(t, service)
 			renders := countRenders(t)
 			if _, err := service.Blocks(t.Context(), id); err != nil {
@@ -187,19 +185,29 @@ func residentTextTokenBlocks(service *Service, ctx context.Context, id string) (
 	return blocks, err
 }
 
-// The reflective lookup lets the test compile before the service exposes its build counter.
 func residentReadBuildCounter(t *testing.T, service *Service) func() int64 {
 	t.Helper()
-	method := reflect.ValueOf(service).MethodByName("ResidentReadBuildsForTest")
-	if !method.IsValid() {
-		t.Error("missing ResidentReadBuildsForTest counter on *Service")
+	const name = "ResidentReadBuildsForTest"
+	read, ok := residentReadCounter(t, service, name)
+	if !ok {
+		t.Errorf("missing %s counter on *Service", name)
 		return func() int64 { return 0 } // Still check renders and read answers on the base.
+	}
+	return read
+}
+
+// Look up counters by name so the tests also compile before Service exposes them.
+func residentReadCounter(t *testing.T, service *Service, name string) (func() int64, bool) {
+	t.Helper()
+	method := reflect.ValueOf(service).MethodByName(name)
+	if !method.IsValid() {
+		return nil, false
 	}
 	read, ok := method.Interface().(func() int64)
 	if !ok {
-		t.Fatalf("ResidentReadBuildsForTest has type %v, want func() int64", method.Type())
+		t.Fatalf("%s has type %v, want func() int64", name, method.Type())
 	}
-	return read
+	return read, true
 }
 
 func prepareResidentColdCacheFill(t *testing.T, service *Service, id, markdown string) func() {
@@ -300,42 +308,58 @@ func residentReadOracle(t *testing.T, markdown, blockID string) residentReadExpe
 	return residentReadExpected{text, docToken, blockToken, offsets[index], modelBlockPath(path)}
 }
 
+// checkBlock returns the target's index if the read returned it, even if its range or token is wrong.
+func (want residentReadExpected) checkBlock(t *testing.T, read string, blocks []model.ArtifactBlock, err error) (int, bool) {
+	t.Helper()
+	if err != nil {
+		t.Errorf("%s: %v", read, err)
+		return 0, false
+	}
+	index := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.ID == want.offset.ID })
+	if index < 0 {
+		t.Errorf("%s: target block %q missing from %d blocks", read, want.offset.ID, len(blocks))
+		return 0, false
+	}
+	block := blocks[index]
+	if block.From != want.offset.From || block.To != want.offset.To || block.Token != want.blockToken {
+		t.Errorf("%s: target range [%d:%d] and token %q, want [%d:%d] and %q", read,
+			block.From, block.To, block.Token, want.offset.From, want.offset.To, want.blockToken)
+	}
+	return index, true
+}
+
+func (want residentReadExpected) checkText(t *testing.T, read, text string, err error) {
+	t.Helper()
+	if err == nil && text != want.markdown {
+		t.Errorf("%s: got %d bytes, want the expected %d-byte text", read, len(text), len(want.markdown))
+	}
+}
+
+func (want residentReadExpected) checkDocumentToken(t *testing.T, token string, err error) {
+	t.Helper()
+	if err == nil && token != want.documentToken {
+		t.Errorf("TextWithTokenAndBlocks: document token %q, want %q", token, want.documentToken)
+	}
+}
+
 func (want residentReadExpected) check(t *testing.T, service *Service, id string) {
 	t.Helper()
 	checkBlocks := func(read string, blocks []model.ArtifactBlock, err error) {
 		t.Helper()
-		if err != nil {
-			t.Errorf("%s: %v", read, err)
-			return
+		if index, ok := want.checkBlock(t, read, blocks, err); ok {
+			blocks[index].Token = "caller changed this block"
 		}
-		index := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.ID == want.offset.ID })
-		if index < 0 {
-			t.Errorf("%s: target block %q missing from %d blocks", read, want.offset.ID, len(blocks))
-			return
-		}
-		block := blocks[index]
-		if block.From != want.offset.From || block.To != want.offset.To || block.Token != want.blockToken {
-			t.Errorf("%s: target range [%d:%d] and token %q, want [%d:%d] and %q", read,
-				block.From, block.To, block.Token, want.offset.From, want.offset.To, want.blockToken)
-		}
-		blocks[index].Token = "caller changed this block"
 	}
 	ctx := t.Context()
 	blocks, err := service.Blocks(ctx, id)
 	checkBlocks("Blocks", blocks, err)
 	text, blocks, err := service.TextWithBlocks(ctx, id)
 	checkBlocks("TextWithBlocks", blocks, err)
-	if err == nil && text != want.markdown {
-		t.Errorf("TextWithBlocks: got %d bytes, want the expected %d-byte text", len(text), len(want.markdown))
-	}
+	want.checkText(t, "TextWithBlocks", text, err)
 	text, token, blocks, err := service.TextWithTokenAndBlocks(ctx, id)
 	checkBlocks("TextWithTokenAndBlocks", blocks, err)
-	if err == nil && text != want.markdown {
-		t.Errorf("TextWithTokenAndBlocks: got %d bytes, want the expected %d-byte text", len(text), len(want.markdown))
-	}
-	if err == nil && token != want.documentToken {
-		t.Errorf("TextWithTokenAndBlocks: document token %q, want %q", token, want.documentToken)
-	}
+	want.checkText(t, "TextWithTokenAndBlocks", text, err)
+	want.checkDocumentToken(t, token, err)
 	path, err := service.BlockPath(ctx, id, want.offset.ID)
 	if err != nil || !reflect.DeepEqual(path, want.path) {
 		t.Errorf("BlockPath: got %+v (%v), want %+v", path, err, want.path)

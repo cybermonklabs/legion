@@ -572,7 +572,7 @@ func (r *renderedReplica) start(room string, base []byte) {
 	doc := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(doc, base, nil); err != nil {
 		logTo(r.logger).Error("dispatch: make the document's rendered copy", "room", room, "error", err)
-		r.dropReplicaRendering()
+		r.resident.dropReplicaRendering()
 		r.doc, r.fragment, r.rendering = nil, nil, nil
 		r.verdict.Store(int32(verdictUnknown))
 		return
@@ -656,7 +656,7 @@ func (r *renderedReplica) startAt(doc *crdt.Doc) {
 func (r *renderedReplica) recover(room string, unplaced []crdt.LoggedUpdate, note func(update crdt.LoggedUpdate, changed bool, asks func() map[string]struct{})) {
 	unplaced = append(unplaced, r.log.Reset()...)
 	r.doc, r.fragment, r.rendering = nil, nil, nil
-	r.dropReplicaRendering()
+	r.resident.dropReplicaRendering()
 	r.verdict.Store(int32(verdictUnknown))
 	r.touched.reset()
 	r.epoch.Store(replicaEpochs.Add(1))
@@ -784,7 +784,7 @@ func (s *Service) keepReplica(live *crdt.Doc, log *crdt.UpdateLog, loaded *repli
 		log: log, paths: &s.renderPaths, logger: s.logger,
 		resident: residentRendering{fragment: live.GetXmlFragment(fragmentName), loaded: weak.Make(loaded)},
 	}
-	live.SetCommitNote(replica.noteFragmentCommit)
+	live.SetCommitNote(replica.resident.noteFragmentCommit)
 	replica.epoch.Store(replicaEpochs.Add(1))
 	listResident(&s.replicas, live, weak.Make(replica))
 	return replica
@@ -1012,7 +1012,9 @@ func (r *renderedReplica) spliceTouched(room string) (changed bool, asks func() 
 func (r *renderedReplica) keep(rendered *replicaRendering) bool {
 	r.recordVerdict(nil)
 	if held := r.rendering; held != nil && held.markdown == rendered.markdown {
-		r.rendering = &replicaRendering{markdown: held.markdown, layout: rendered.layout, offsets: rendered.offsets, whole: rendered.whole}
+		kept := *rendered
+		kept.markdown = held.markdown
+		r.rendering = &kept
 		return false
 	}
 	r.rendering = rendered

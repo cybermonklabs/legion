@@ -62,8 +62,7 @@ type residentReadFlight struct {
 // noteFragmentCommit runs before the live document releases its write lock. A changed
 // fragment, including a delete that leaves the state vector alone, drops the previous entry.
 // The returned generation travels with exactly this commit in the ordered update log.
-func (r *renderedReplica) noteFragmentCommit(_ *crdt.Transaction, view *crdt.ApplyView) any {
-	cache := &r.resident
+func (cache *residentRendering) noteFragmentCommit(_ *crdt.Transaction, view *crdt.ApplyView) any {
 	root := crdt.SharedType(cache.fragment)
 	changed := slices.ContainsFunc(view.ChangedTypes(), func(kind crdt.SharedType) bool {
 		block, whole := fragmentChange(root, kind)
@@ -97,8 +96,7 @@ func (r *renderedReplica) keepResidentRendering(generation uint64) {
 // dropReplicaRendering clears rendering sources when the replica loses its footing. It
 // leaves the read entry alone because that entry was built from live, not from the replica.
 // The caller holds the replica's lock.
-func (r *renderedReplica) dropReplicaRendering() {
-	cache := &r.resident
+func (cache *residentRendering) dropReplicaRendering() {
 	cache.mu.Lock()
 	cache.loaded = weak.Pointer[replicaRendering]{}
 	cache.rendering = nil
