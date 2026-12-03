@@ -73,6 +73,8 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // anything else of the start: it is where a caller puts what it may change only for a claim
 // that is being run again, since an admission the lifecycle refuses leaves the claim exactly as
 // it was (retry, whose failure record and budgets go there).
+// Admitting a suspended claim resets its run of provider errors so the next run can send
+// its notice on the sixth turn that ends in a provider error.
 //
 // The claims it starts — spawned, resumed, retried, a suspended claim given a task — record no
 // process, so its launch lets none go and records nothing of one (noEnd). Each was raised by a
@@ -91,6 +93,7 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // A revive in the window after a refused claim write's read makes no write and is made again at the
 // window's end (reviveAfterWindow).
 func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place, start StartWork, admitted func()) error {
+	wasSuspended := m.claim.State == StateSuspended
 	if until, waits := m.writesWait(); waits {
 		m.reviveAfterWindow(until, exempt, start, admitted)
 		return nil
@@ -121,6 +124,9 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 	}
 	m.recorded(ctx, nil)
 	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start
+	if wasSuspended {
+		m.claim.ProviderErrorRun = 0
+	}
 	if admitted != nil {
 		admitted()
 	}

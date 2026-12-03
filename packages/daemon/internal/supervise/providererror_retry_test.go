@@ -38,3 +38,45 @@ func TestARetriedClaimThatFailedAtItsSixthProviderErrorTellsTheRunAfterTheRetry(
 			len(after), after, h.claim().ProviderErrorRun)
 	}
 }
+
+// A claim suspended with its run of provider errors at six, and resumed in the same session, is
+// told of its next run of six: the resume's admission puts the run back to zero (revive), whoever
+// suspended it, so the notice that goes only at six is not lost to a run that counts on past it.
+// The operator's resume and a rule's resume of a released claim each take that path.
+func TestAResumedClaimTellsTheNewRunOfProviderErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		suspendedBy SuspendSource
+		resume      Event
+	}{
+		{"operator", SuspendedByOperator, RequestResume{Claim: testToken, By: SuspendedByOperator}},
+		{"rule", SuspendedByReleased, RequestRuleResume{Claim: testToken, Reason: "a wake for the released pod"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notices := 0
+			h := ladderStuck(t, &notices)
+			h.must(RequestSuspend{Claim: h.token, By: tc.suspendedBy})
+			h.wantState(StateSuspended)
+			if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+				t.Fatalf("the claim's run reads %d while suspended, want %d", got, providerErrorRunTold)
+			}
+
+			beforeResume := notices
+			h.must(tc.resume)
+			h.relaunched()
+			h.wantPrompts(ladderSends + 1)
+			h.must(StreamTurnStart{Claim: h.token})
+			for turn := range providerErrorRunTold {
+				h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+				if turn+1 < providerErrorRunTold {
+					h.climbs(ladderSends+1+turn, promptRetryMax)
+				}
+			}
+
+			if got, run := notices-beforeResume, h.claim().ProviderErrorRun; got != 1 || run != providerErrorRunTold {
+				t.Fatalf("got %d provider-errors notices over the six provider errors after the resume, want 1 (the claim's run reads %d, want %d)",
+					got, run, providerErrorRunTold)
+			}
+		})
+	}
+}

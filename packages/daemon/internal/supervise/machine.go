@@ -689,8 +689,8 @@ type Claim struct {
 	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, unless the error of the turn that reached it fails the
 	// claim, and not again until the run is back at zero: a turn with no error, a compaction that
-	// compacted the session (compactEnded), a forgotten session (forgetSession), or a retry the
-	// daemon admits (retry) puts it there.
+	// compacted the session (compactEnded), a forgotten session (forgetSession), an admitted retry
+	// (retry), or an admitted resume of a suspended claim (revive) puts it there.
 	// It bounds nothing: R2 of dispatch://INFRA-956 forbids an attempt limit here, since a limit
 	// would fail every claim of a project at once in a provider outage.
 	ProviderErrorRun int

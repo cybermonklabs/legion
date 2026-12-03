@@ -801,8 +801,8 @@ a turn says that the daemon sends no task again for it.
 A notice whose sixth turn ended in HTTP 429 ends `A compaction does not clear a rate limit. Do not compact this agent.`
 
 The controller reads the claim in `read_state` before each step and after each `compact` or `fresh_session`.
-It takes no `compact` and no `fresh_session` for a claim that reads `failed` or `retired`: such a claim is its architect's, or the controller's as `worker-died` for a tree root's architect.
-It takes nothing for a claim that reads `suspended`: the resume of whoever suspended it, or the project's resume, runs it again.
+It takes no `compact` and no `fresh_session` for a claim that reads `failed`, `retired` or `suspended`; the finding ask for HTTP 401 or 403 and the ask for the cost cap still apply.
+A failed or retired claim is its architect's, or the controller's as `worker-died` for a tree root's architect; a suspended one runs again by the resume of whoever suspended it, or the project's resume, which starts its run of provider errors again.
 For any other claim, the controller reads the cause in the notice:
 
 - `a provider error (HTTP 408)`, `a provider error (HTTP 429)`, or the same text with HTTP 500 or above: wait without compacting.
@@ -814,8 +814,8 @@ For any other claim, the controller reads the cause in the notice:
 - For `a provider error` with no HTTP status, `compact` the agent once.
   An answer `compacted: true` puts the run back at zero, so a second notice of this class takes `fresh_session`.
   An answer `compacted: false`, `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED` compacted nothing and keeps the run, and an answer `COMPACTION_FAILED` compacted nothing (the claim was not taken) or compacted and could not give the claim back, which can leave the stored run as it was or put it back at zero: note the claim's `providerErrorRun` in the `read_state` read right after that answer.
-  A run that reads zero (absent) means the compaction ran, so a second notice of this class takes `fresh_session`, as after `compacted: true`; a run above zero takes a fresh session only once a later `read_state` shows it higher, which is a new provider-error turn.
-  An answer `CLAIM_NOT_RUNNING` for a claim that reads `working` is a claim no process stands behind, and takes `fresh_session`; a claim in any other state but `failed`, `retired` or `suspended` after that answer has started again, and takes nothing.
+  A run that reads zero (absent) means the run was reset (the compaction ran, or a turn ended with no provider error), so a second notice of this class takes `fresh_session`; a run above zero takes a fresh session only once a later `read_state` shows it higher, which is a new provider-error turn.
+  An answer `CLAIM_NOT_RUNNING` whose sentence says `stored working over a process that is no longer running`, for a claim `read_state` still shows `working`, takes `fresh_session`; any other `CLAIM_NOT_RUNNING` takes nothing, since the claim started again or a state above holds it.
   An answer `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact, and takes `fresh_session` in place of the compaction.
   If this notice comes again after your `fresh_session` of the agent, open one finding ask for the operator because the provider key may be unreadable.
   Do not compact the agent or start another fresh session for it.
@@ -825,14 +825,16 @@ For any other claim, the controller reads the cause in the notice:
 
 While the project is paused, `compact` and `fresh_session` answer `PROJECT_PAUSED`: the controller takes nothing until the project resumes.
 
-The run goes back to zero four ways: at a turn of that claim that ends with no provider error, at
+The run goes back to zero five ways: at a turn of that claim that ends with no provider error, at
 a compaction of its session that ran (`legion claims compact`, or the controller's `compact`; one
 Oh My Pi refused or skipped resets nothing, since the session is as it was), when the claim's
 recorded session is forgotten (by
 `legion claims retry --fresh-session`, the controller's `fresh_session`,
 `legion claims forget-session`, or any new launch of the agent of a claim held for `cyber_policy`),
-or when the daemon admits a retry of the claim (`legion claims retry`, the controller's `retry`,
-or the workflow's retry of a held issue).
+when the daemon admits a retry of the claim (`legion claims retry`, the controller's `retry`,
+or the workflow's retry of a held issue), or when it admits the resume of a suspended claim.
+The resume can come from the controller's `resume_agent`, the operator's `legion claims resume`,
+the daemon's own rules (such as a released pod's next wake), or a task delivery.
 Only after one of those can another notice go. The notice is the claim's own — the issue and the
 role that names it — so two claims of one issue each get a notice of their own, and in a provider
 outage every claim that reaches six is told.
