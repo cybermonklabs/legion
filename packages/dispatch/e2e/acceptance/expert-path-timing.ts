@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { shellQuote } from "../local-instance-support";
 import {
   ACCEPT_WINDOW,
+  addIssueAskAttribution,
   assetPattern,
   commitPattern,
   DAY,
@@ -45,6 +46,7 @@ import {
   makeReport,
   matchDeliveryRequests,
   md,
+  type RecordFormat,
   type ReviewedCause,
   renderReport,
   type Transcript,
@@ -52,7 +54,7 @@ import {
 } from "./expert-path-record";
 
 const HELP = `Usage: bun packages/dispatch/e2e/acceptance/expert-path-timing.ts [options]
-       bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record FILE [--legacy-v1]
+       bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record FILE [--legacy-v1 | --legacy-v3]
 
 Common: --login LOGIN --issue-a KEY --issue-b KEY [--causes FILE]
 Historical: --from UTC --to UTC [--logs-from UTC]
@@ -65,7 +67,7 @@ Logs: --log-file FILE (Dispatch request and Envoy listener logs), or
 Events: --dispatch-url ORIGIN [--journal-pages N]
 Transcripts: --tq (requires --dispatch-url)
 
-Read credentials: DISPATCH_TOKEN_FILE or DISPATCH_TOKEN for the event journal.
+Read credentials: DISPATCH_TOKEN_FILE or DISPATCH_TOKEN for the event journal and historical issue ask lists.
 DATADOG_DISPATCH_RUM_READ is required only with --rum. Use --check-record - for stdin.
 See the Dispatch README for explicit environment settings and source query commands.
 `;
@@ -163,12 +165,13 @@ function args(
 ):
   | ReadOptions
   | { mode: "help" }
-  | { mode: "check"; path: string; format: "current" | "legacy-v1" } {
+  | { mode: "check"; path: string; format: RecordFormat } {
   const options = {
     ...Object.fromEntries(stringFlags.map((name) => [name, { type: "string" as const }])),
     help: { type: "boolean" as const, short: "h" },
     rum: { type: "boolean" as const },
     "legacy-v1": { type: "boolean" as const },
+    "legacy-v3": { type: "boolean" as const },
     tq: { type: "boolean" as const },
   };
   let values: Record<string, string | boolean | undefined>;
@@ -179,15 +182,18 @@ function args(
   }
   if (values.help) return { mode: "help" } as const;
   if (typeof values["check-record"] === "string") {
-    if (Object.keys(values).some((key) => key !== "check-record" && key !== "legacy-v1"))
+    if (Object.keys(values).some((key) => !["check-record", "legacy-v1", "legacy-v3"].includes(key)))
       fail("Use --check-record without read options.");
+    if (values["legacy-v1"] && values["legacy-v3"])
+      fail("Select only one archived record format.");
     return {
       mode: "check",
       path: values["check-record"],
-      format: values["legacy-v1"] ? "legacy-v1" : "current",
+      format: values["legacy-v1"] ? "legacy-v1" : values["legacy-v3"] ? "legacy-v3" : "current",
     } as const;
   }
-  if (values["legacy-v1"]) fail("Use --legacy-v1 only with --check-record.");
+  if (values["legacy-v1"] || values["legacy-v3"])
+    fail("Use --legacy-v1 or --legacy-v3 only with --check-record.");
   const get = (name: Flag): string | undefined => {
     const value = values[name];
     const env = inputEnv[name];
@@ -625,7 +631,7 @@ function journalURL(origin: string, pageSize: number, before?: number, after?: n
   return url;
 }
 
-async function readJournal(origin: string, opts: ReadOptions, queries: string[]) {
+async function dispatchReadOptions(): Promise<RequestInit & { proxy?: false }> {
   const token =
     process.env.DISPATCH_TOKEN ||
     (process.env.DISPATCH_TOKEN_FILE
@@ -635,6 +641,37 @@ async function readJournal(origin: string, opts: ReadOptions, queries: string[])
     fail(
       "Set DISPATCH_TOKEN_FILE to a readable file with a Dispatch agent bearer, or set DISPATCH_TOKEN."
     );
+  return {
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}` },
+    // The Datadog grant's airlock applies only to its service, never to this bearer.
+    ...(process.env.DATADOG_DISPATCH_RUM_READ?.startsWith("agent-secrets-placeholder-")
+      ? { proxy: false }
+      : {}),
+  };
+}
+
+async function readAskIssues(
+  origin: string,
+  issues: ReadOptions["issues"],
+  request: RequestInit & { proxy?: false },
+  queries: string[]
+): Promise<ReadonlyMap<string, string>> {
+  const askIssues = new Map<string, string>();
+  for (const issue of issues) {
+    const url = new URL(`/api/v1/issues/${issue}/asks?state=all`, origin);
+    addIssueAskAttribution(await readAPI(url, request, "Dispatch issue ask list"), issue, askIssues);
+    queries.push(`- Issue ask attribution: GET ${url.href}. Used only \`id\` and \`issue_key\`.`);
+  }
+  return askIssues;
+}
+
+async function readJournal(
+  origin: string,
+  opts: ReadOptions,
+  request: RequestInit & { proxy?: false },
+  queries: string[]
+) {
   const events: JournalEvent[] = [];
   const relevantFrom = opts.window.from - OVERLAP;
   const relevantTo = opts.window.to + ACCEPT_WINDOW + OVERLAP;
@@ -648,20 +685,7 @@ async function readJournal(origin: string, opts: ReadOptions, queries: string[])
   while (pages < opts.journalPages && oldPages < 2) {
     ++pages;
     const url = journalURL(origin, PAGE, before);
-    const body = record(
-      await readAPI(
-        url,
-        {
-          method: "GET",
-          headers: { Authorization: `Bearer ${token}` },
-          // The Datadog grant's airlock applies only to its service, never to this bearer.
-          ...(process.env.DATADOG_DISPATCH_RUM_READ?.startsWith("agent-secrets-placeholder-")
-            ? { proxy: false }
-            : {}),
-        },
-        "Dispatch event journal"
-      )
-    );
+    const body = record(await readAPI(url, request, "Dispatch event journal"));
     if (!Array.isArray(body?.items) || body.items.length > PAGE)
       fail("Dispatch did not return a supported event page.");
     let pageMax = -Infinity;
@@ -1006,8 +1030,11 @@ async function run(argv: string[]): Promise<string> {
     opts.provenance || opts.logging === undefined
       ? undefined
       : await historicalFleet(opts.logging, opts.window, queries);
+  const dispatchRequest = opts.origin === undefined ? undefined : await dispatchReadOptions();
   const journal =
-    opts.origin === undefined ? undefined : await readJournal(opts.origin, opts, queries);
+    opts.origin === undefined || dispatchRequest === undefined
+      ? undefined
+      : await readJournal(opts.origin, opts, dispatchRequest, queries);
   const events = journal?.events ?? [];
   const transcript = opts.withTq
     ? await readTranscripts(
@@ -1020,6 +1047,13 @@ async function run(argv: string[]): Promise<string> {
         queries
       )
     : undefined;
+  const askIssues =
+    opts.rum === undefined &&
+    opts.origin !== undefined &&
+    dispatchRequest !== undefined &&
+    requests.some((row) => row.askId !== undefined && inWindow(row.at, opts.requestWindow))
+      ? await readAskIssues(opts.origin, opts.issues, dispatchRequest, queries)
+      : undefined;
   const summary = makeReport(
     {
       window: opts.window,
@@ -1028,6 +1062,7 @@ async function run(argv: string[]): Promise<string> {
       issues: opts.issues,
       build: opts.rum?.build,
       requests,
+      askIssues,
       listeners,
       events,
       journalObservedThrough: journal?.through,

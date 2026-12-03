@@ -135,6 +135,26 @@ const sessionPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const envelopePattern = /^[0-9a-f]{32}$/;
 const sourceIdPattern = /^[A-Za-z0-9_.:+/=-]{1,512}$/;
 
+export function addIssueAskAttribution(
+  response: unknown,
+  issue: string,
+  askIssues: Map<string, string>
+): void {
+  if (!Array.isArray(response)) throw new TimingError("Dispatch did not return an issue ask list.");
+  for (const raw of response) {
+    const row = record(raw);
+    const id = text(row?.id, uuidPattern)?.toLowerCase();
+    if (id === undefined || row?.issue_key !== issue) {
+      throw new TimingError("A Dispatch issue ask list has invalid ID or issue evidence.");
+    }
+    const previous = askIssues.get(id);
+    if (previous !== undefined && previous !== issue) {
+      throw new TimingError("The Dispatch issue ask lists disagree on which issue owns an ask.");
+    }
+    askIssues.set(id, issue);
+  }
+}
+
 // Tokenize a whole slog field, including a quoted value. Never search for a field inside a value.
 function slogFields(line: string): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
@@ -227,6 +247,7 @@ export interface RequestRow {
   route: string;
   method: "GET" | "POST" | "PUT";
   issue: string | undefined;
+  askId: string | undefined;
   requestId: string | undefined;
   caller: string;
   build: string | undefined;
@@ -260,6 +281,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
   if (method !== "GET" && method !== "POST" && method !== "PUT") return;
   let kind: RequestRow["kind"];
   let issue: string | undefined;
+  let askId: string | undefined;
   let session: string | undefined;
   let message: string | undefined;
   if (method === "GET" && status === 200 && fields.caller_kind === "user") {
@@ -296,7 +318,8 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
     kind = "read";
   } else if (method === "POST" && fields.caller_kind === "user") {
     if (route === ROUTES.askAnswer && status === 200) {
-      if (!text(/^\/api\/v1\/asks\/([^/]+)\/answer$/.exec(path)?.[1], uuidPattern)) return;
+      askId = text(/^\/api\/v1\/asks\/([^/]+)\/answer$/.exec(path)?.[1], uuidPattern)?.toLowerCase();
+      if (askId === undefined) return;
       kind = "write";
     } else if (route === ROUTES.issueComments && status === 201) {
       issue = text(
@@ -358,6 +381,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
     kind,
     method,
     issue,
+    askId,
     requestId:
       (kind === "read" && isInboxPressRoute(route)) ||
       kind === "write" ||

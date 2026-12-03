@@ -1013,6 +1013,12 @@ accept lies between them. Ambiguous, stale and unknown matches give no time.
 For observed hosts, the reader checks the latest load timestamp in `tq`. A host that stopped
 loading later can still time an earlier row it loaded.
 Historical mode does not use Datadog.
+With a Dispatch origin and historical answer requests in the request-log window, the reader
+queries `GET /api/v1/issues/<KEY>/asks?state=all` for each of the two selected issues.
+It keeps only `id` and `issue_key` from those lists and matches the ask UUID in the logged answer
+path. The report lists both queries. The current ask lists identify an issue, not the view or
+press that sent the request. A request with no match, including one for a deleted ask, counts as
+unassigned and does not contribute to either issue's timings.
 
 For a file-only read, use the same options for the login, issue keys and dates. Do not give
 `--dispatch-url`, `--tq` or `--rum`:
@@ -1029,10 +1035,11 @@ The reader uses the same metadata and exact joins without a Cloud Logging read.
 It uses only supported request routes, successful statuses and the recorded caller kind.
 Historical timings describe the server endpoints, not a first screen or a press result.
 The Inbox rows cover ask, issue comment, issue message, artifact comment and agent message reads.
-Other views use those routes too. An ask answer's UUID does not identify its issue.
-The report limits issue comment writes to the two selected issues. An old live Send without a
-message ID can time its endpoint but cannot time delivery. The first historical report with
-these press rows uses a new document. Leave the original record unchanged.
+Other views use those routes too. Issue comment writes are timed separately by the issue
+in the request path. A file-only read has no ask lists, so it counts answer requests as
+unassigned and gives no issue-attributed answer timings.
+An old live Send without a message ID can time its endpoint but cannot time delivery.
+Leave the stored historical records unchanged.
 
 The merge can happen before the RUM seed.
 Set the seed's values in the deployment before the server rollout that the report measures.
@@ -1056,14 +1063,15 @@ agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE
 The reader widens each cohort's reading by whole UTC days, up to seven. A row with fewer
 than 20 events gives its count only. A draw upper bound stays separate from an observed draw.
 Only custom RUM actions contribute timing rows. The Inbox includes `/credentials/*`, but not
-the separate `/credentials/machine` page. The four named presses are opening an Inbox row,
-answering an issue ask, posting an issue comment and sending a message in the live view.
+the separate `/credentials/machine` page. The named presses are opening an Inbox row,
+answering an ask and posting a comment on Issue A, answering an ask and posting a comment on
+Issue B, and sending a message in the live view. Neither issue's rows include the other issue.
 The report requires one RUM mark and one successful request log line with the same timing ID.
 The browser opts in with `Dispatch-Timing: 1` and uses the UUID Dispatch sends back in
 `Dispatch-Timing-Id`. Older servers and keyed replays return no timing ID and produce no named mark.
-The route, method, login and exact browser asset must agree. Issue presses must use a selected
-issue. The comment's request must name that same issue. The server interval must fit the
-browser request duration. The timestamp check allows up to five seconds of clock skew.
+The route, method, login and exact browser asset must agree. The issue press mark names a
+selected issue. The comment's request must name that same issue. The server interval must
+fit the browser request duration. The timestamp check allows up to five seconds of clock skew.
 The report excludes missing, duplicate and mismatched evidence and counts the exclusions.
 The ranked sample links both the RUM action and the request log line when links are available.
 
@@ -1096,7 +1104,7 @@ The report counts missing and malformed accept timings, inconsistent order, and 
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
 Current reports require all five delivery parts and every named press's server parts for
 both cohorts, even when the count is zero.
-Current reports use `Timing report format: 3.` in the same Markdown table.
+Current reports use `Timing report format: 4.` in the same Markdown table.
 
 Display uses the publish and relay stamps, half the socket round trip, and time from arrival
 to draw. The skew between host and relay clocks is unknown. Missing publish stamps give no time.
@@ -1137,8 +1145,9 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record -
 ```
 
-Use `--check-record - --legacy-v1` only to validate the original formatless historical record.
-Do not pass `--legacy-v1` for a new report.
+Use `--check-record - --legacy-v1` for the original formatless historical record.
+Use `--check-record - --legacy-v3` for the archived format 3 record, whose ask answers and
+comments have no separate Issue A and Issue B rows. Validate new reports without either flag.
 
 To reproduce two source links, use the Logging query and event ID from the report. The first
 command uses the exact Logging filter from the ranked request's link and projects only IDs.

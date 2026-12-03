@@ -37,12 +37,18 @@ The Inbox includes the `/credentials/*` alias.
 
 The expert-path report measures a named press only when one mark matches one successful request.
 The timing ID, route, method, login and browser asset must agree. The two timestamps must fit
-the press interval within the clock allowance. Issue presses come from the two selected issues.
-The comment request also names its issue. The report does not infer an ask's issue from its UUID.
+the press interval within the clock allowance. Each selected issue has its own answer and
+comment rows. An ask answer uses the issue in the mark. The comment request must name that
+same issue.
 It counts missing or ambiguous evidence without assigning a time to that press.
 The browser request, server handler and Event Timing each have their own row. They can overlap.
 The historical report can time the endpoints, but it cannot attribute those requests to presses.
-Both modes use the existing Markdown table with timing report format 3.
+It reads the issue from a comment request's path. For an ask answer, it matches the UUID in the
+path to `id` and `issue_key` from `GET /api/v1/issues/<KEY>/asks?state=all` for each selected
+issue. It counts answers it cannot join and assigns them to neither issue. A file-only read
+produces no issue-attributed answer figures.
+Both modes use the existing Markdown table with timing report format 4. The archived format 3
+record keeps its pooled issue rows and needs explicit legacy validation.
 
 The separate `dispatch.send` mark carries the saved message ID and the route of the press.
 It measures press to request, even if the answer arrives on another route.

@@ -47,6 +47,9 @@ const live = LIVE_RUM_VIEW;
 const issue = ISSUE_RUM_VIEW;
 const dirs = temporaryDirectories("expert-path-timing");
 const script = fileURLToPath(new URL("../acceptance/expert-path-timing.ts", import.meta.url));
+const NO_EXTERNAL_IO = `globalThis.fetch = () => { throw new Error("Unexpected external fetch"); };
+Bun.spawn = () => { throw new Error("Unexpected external command"); };
+`;
 
 function required<T>(value: T | undefined): T {
   if (value === undefined)
@@ -148,21 +151,57 @@ const firstScreens = [
 ] as const;
 
 const namedPresses = [
-  ["inbox-open", "dispatch.inbox.open", "/", ROUTES.ask, "GET", 200, 20],
-  ["issue-answer", "dispatch.issue.answer", issue, ROUTES.askAnswer, "POST", 200, 40],
-  ["issue-comment", "dispatch.issue.comment", issue, ROUTES.issueComments, "POST", 201, 60],
-  ["live-send", "dispatch.agent-live.send", live, ROUTES.live, "POST", 201, 110],
+  ["inbox-open", "dispatch.inbox.open", "/", ROUTES.ask, "GET", 200, 20, undefined],
+  ["issue-a-answer", "dispatch.issue.answer", issue, ROUTES.askAnswer, "POST", 200, 40, issues[0]],
+  ["issue-a-comment", "dispatch.issue.comment", issue, ROUTES.issueComments, "POST", 201, 60, issues[0]],
+  ["issue-b-answer", "dispatch.issue.answer", issue, ROUTES.askAnswer, "POST", 200, 70, issues[1]],
+  ["issue-b-comment", "dispatch.issue.comment", issue, ROUTES.issueComments, "POST", 201, 95, issues[1]],
+  ["live-send", "dispatch.agent-live.send", live, ROUTES.live, "POST", 201, 110, undefined],
 ] as const;
+
+const commonPressRanks = [
+  ["configured", 20, 10.5, 18, 20],
+  ["all", 40, 20.5, 36, 40],
+] as const;
+// The last three columns are the sample numbers at the median, p90 and maximum.
+const pressRanks = {
+  "inbox-open": commonPressRanks,
+  "issue-a-answer": commonPressRanks,
+  "issue-a-comment": [
+    ["configured", 20, 10.5, 18, 20],
+    ["all", 38, 19.5, 35, 38],
+  ],
+  "issue-b-answer": [
+    ["configured", 22, 11.5, 20, 22],
+    ["all", 39, 20, 36, 39],
+  ],
+  "issue-b-comment": [
+    ["configured", 21, 12, 20, 22],
+    ["all", 37, 20, 35, 38],
+  ],
+  "live-send": commonPressRanks,
+} as const;
+
+function pressServerBase(step: (typeof namedPresses)[number][0]): number {
+  if (step === "issue-b-answer") return 35;
+  if (step === "issue-b-comment") return 45;
+  return 10;
+}
 
 function pressExamples(n: number, inboxRoute: (typeof INBOX_PRESS_ROUTES)[number] = ROUTES.ask) {
   const at = window.from + 5000 * n;
-  const user = n <= 20 ? login : other;
-  const key = issues[n % 2];
-  return namedPresses.map(([step, name, view, defaultRoute, method, status, offset], i) => {
+  return namedPresses.flatMap(([step, name, view, defaultRoute, method, status, offset, key], i) => {
+    if (
+      (step === "issue-a-comment" && n > 38) ||
+      (step === "issue-b-answer" && n > 39) ||
+      (step === "issue-b-comment" && (n === 1 || n > 38))
+    )
+      return [];
+    const user = n <= (key === issues[1] ? 22 : 20) ? login : other;
     const send = step === "live-send";
     const route = step === "inbox-open" ? inboxRoute : defaultRoute;
     const requestId = uuid(1000 + 100 * i + n);
-    const serverMs = send ? 80 : 10 + n;
+    const serverMs = send ? 80 : pressServerBase(step) + n;
     const mark = markEnvelope(
       `${step}-${n}`,
       at + offset + n,
@@ -170,10 +209,10 @@ function pressExamples(n: number, inboxRoute: (typeof INBOX_PRESS_ROUTES)[number
       view === "/" && n % 2 === 0 ? "/credentials/*" : view,
       user,
       {
-        issue_key: view === issue ? key : undefined,
+        issue_key: key,
         request_id: requestId,
         request_route: route,
-        request_ms: send ? 90 : 15 + n,
+        request_ms: send ? 90 : serverMs + 5,
         duration_ms: offset + n,
         render_source: "element",
         event_duration_ms: 8 + n,
@@ -182,36 +221,39 @@ function pressExamples(n: number, inboxRoute: (typeof INBOX_PRESS_ROUTES)[number
         presentation_ms: 5 + n,
       }
     );
-    return {
-      step,
-      mark,
-      request: {
-        timestamp: stamp(at + serverMs),
-        insertId: `press-${step}-${n}`,
-        jsonPayload: {
-          msg: "dispatch: request",
-          caller: user,
-          caller_kind: "user",
-          method,
-          status,
-          route,
-          path: route
-            .replace("{id}", uuid(2000 + n))
-            .replace("{key}", required(key))
-            .replace("{session_id}", `session-${n}`),
-          elapsed_ms: serverMs,
-          web_build: build,
-          request_id: requestId,
-          message_id: send ? uuid(n) : undefined,
+    return [
+      {
+        step,
+        mark,
+        request: {
+          timestamp: stamp(at + serverMs),
+          insertId: `press-${step}-${n}`,
+          jsonPayload: {
+            msg: "dispatch: request",
+            caller: user,
+            caller_kind: "user",
+            method,
+            status,
+            route,
+            path: route
+              .replace("{id}", uuid(2000 + 100 * i + n))
+              .replace("{key}", key ?? required(issues[n % 2]))
+              .replace("{session_id}", `session-${n}`),
+            elapsed_ms: serverMs,
+            web_build: build,
+            request_id: requestId,
+            message_id: send ? uuid(n) : undefined,
+          },
         },
       },
-    };
+    ];
   });
 }
 
 function allSteps() {
   const events: JournalEvent[] = [];
   const requests: RequestRow[] = [];
+  const askIssues = new Map<string, string>();
   const marks: Mark[] = [];
   const turns: Turn[] = [];
   for (let n = 1; n <= 40; ++n) {
@@ -235,8 +277,11 @@ function allSteps() {
       );
     }
     for (const example of pressExamples(n)) {
-      marks.push(required(projectMark(example.mark, scope)));
-      requests.push(required(projectRequest(example.request)));
+      const mark = required(projectMark(example.mark, scope));
+      const request = required(projectRequest(example.request));
+      marks.push(mark);
+      requests.push(request);
+      if (request.askId !== undefined) askIssues.set(request.askId, required(mark.issue));
     }
     requests.push(
       required(
@@ -292,6 +337,7 @@ function allSteps() {
     issues,
     build,
     requests,
+    askIssues,
     listeners: [],
     events,
     marks,
@@ -341,11 +387,10 @@ async function cli(
   return { status, stdout, stderr };
 }
 
-test("20 events per person per step give the hand-counted median, nearest-rank p90 and maximum", () => {
+test("first screens, delivery and display give the hand-counted median, nearest-rank p90 and maximum", () => {
   const { rows } = makeReport(allSteps());
   const expected = [
     ...firstScreens.map(([step, , , , offset]) => [step, offset] as const),
-    ...namedPresses.map(([step, , , , , , offset]) => [step, offset] as const),
     ["delivery", 70],
     ["display", 20],
   ] as const;
@@ -365,32 +410,36 @@ test("20 events per person per step give the hand-counted median, nearest-rank p
   }
 });
 
-test("joined named presses rank browser, server and Event Timing parts for both cohorts", () => {
+test("named presses rank browser, server and Event Timing parts separately for both issues and cohorts", () => {
   const { rows } = makeReport(allSteps());
-  for (const [step, , , route, method] of namedPresses) {
+  for (const [step, , , route, method, , offset] of namedPresses) {
     const server = `Server ${method} ${route}`;
-    for (const [cohort, count, middle, rank] of [
-      ["configured", 20, 10.5, 18],
-      ["all", 40, 20.5, 36],
-    ] as const) {
+    const base = pressServerBase(step);
+    for (const [cohort, count, middle, rank, last] of pressRanks[step]) {
       const send = step === "live-send";
+      expect(figures(rows, step, cohort)).toEqual({
+        count,
+        median: offset + middle,
+        p90: offset + rank,
+        max: offset + last,
+      });
       expect(figures(rows, step, cohort, server)).toEqual({
         count,
-        median: send ? 80 : 10 + middle,
-        p90: send ? 80 : 10 + rank,
-        max: send ? 80 : 10 + count,
+        median: send ? 80 : base + middle,
+        p90: send ? 80 : base + rank,
+        max: send ? 80 : base + last,
       });
       expect(figures(rows, step, cohort, "Browser request")).toEqual({
         count,
-        median: send ? 90 : 15 + middle,
-        p90: send ? 90 : 15 + rank,
-        max: send ? 90 : 15 + count,
+        median: send ? 90 : base + 5 + middle,
+        p90: send ? 90 : base + 5 + rank,
+        max: send ? 90 : base + 5 + last,
       });
       expect(figures(rows, step, cohort, "Event Timing duration")).toEqual({
         count,
         median: 8 + middle,
         p90: 8 + rank,
-        max: 8 + count,
+        max: 8 + last,
       });
       for (const part of ["Whole step", server]) {
         const row = required(
@@ -402,9 +451,37 @@ test("joined named presses rank browser, server and Event Timing parts for both 
   }
 });
 
+test("each issue press below 20 samples shows its own count and no figures in either cohort", () => {
+  const input = allSteps();
+  const marks = input.marks.filter((mark) => {
+    const id = /^issue-[ab]-(?:answer|comment)-(\d+)$/.exec(mark.id);
+    if (id === null) return true;
+    const sample = Number(id[1]);
+    return sample <= 3 || sample >= 38;
+  });
+  const { rows } = makeReport({ ...input, marks });
+  for (const [step, route, configured, all] of [
+    ["issue-a-answer", ROUTES.askAnswer, 3, 6],
+    ["issue-a-comment", ROUTES.issueComments, 3, 4],
+    ["issue-b-answer", ROUTES.askAnswer, 3, 5],
+    ["issue-b-comment", ROUTES.issueComments, 2, 3],
+  ] as const) {
+    for (const part of ["Whole step", `Server POST ${route}`]) {
+      for (const [cohort, count] of [["configured", configured], ["all", all]] as const) {
+        expect(figures(rows, step, cohort, part)).toEqual({
+          count,
+          median: undefined,
+          p90: undefined,
+          max: undefined,
+        });
+      }
+    }
+  }
+});
+
 test("missing, duplicate or mismatched exact press joins give no browser or server timing", () => {
   const input = allSteps();
-  const mark = required(input.marks.find((row) => row.id === "issue-comment-1"));
+  const mark = required(input.marks.find((row) => row.id === "issue-a-comment-1"));
   const request = required(input.requests.find((row) => row.requestId === mark.requestId));
   const without = input.requests.filter((row) => row !== request);
   const mismatches: Partial<RequestRow>[] = [
@@ -413,13 +490,14 @@ test("missing, duplicate or mismatched exact press joins give no browser or serv
     { method: "GET", kind: "read" },
     { route: ROUTES.askAnswer },
     { at: request.at + 60_000 },
-    { issue: issues[0] },
+    { issue: issues[1] },
     { elapsed: 200 },
   ];
   for (const variant of [
     { requests: without },
     { requests: [...input.requests, { ...request, insertId: "duplicate" }] },
     { marks: [...input.marks, { ...mark, id: "duplicate" }] },
+    { marks: [...input.marks, { ...mark, id: "duplicate-other-issue", issue: issues[1] }] },
     { marks: input.marks.map((row) => (row === mark ? { ...row, issue: "OTHER-1" } : row)) },
     ...mismatches.map((patch) => ({ requests: [...without, { ...request, ...patch }] })),
   ]) {
@@ -429,23 +507,36 @@ test("missing, duplicate or mismatched exact press joins give no browser or serv
       [`Server POST ${ROUTES.issueComments}`, 10],
       ["Browser request", 15],
     ] as const) {
-      expect(figures(rows, "issue-comment", "configured", part)).toEqual({
+      expect(figures(rows, "issue-a-comment", "configured", part)).toEqual({
         count: 19,
         median: undefined,
         p90: undefined,
         max: undefined,
       });
-      expect(figures(rows, "issue-comment", "all", part)).toEqual({
-        count: 39,
-        median: offset + 21,
-        p90: offset + 37,
-        max: offset + 40,
+      expect(figures(rows, "issue-a-comment", "all", part)).toEqual({
+        count: 37,
+        median: offset + 20,
+        p90: offset + 35,
+        max: offset + 38,
       });
     }
     expect(notes.join("\n")).toMatch(
-      /Configured login Issue post comment, .* 19 joined.* [12] excluded/
+      /Configured login Issue A post comment, .* 19 joined/
     );
   }
+});
+
+test("an issue press without a selected issue is counted but has no issue row", () => {
+  const input = allSteps();
+  const marks = input.marks.map((mark) =>
+    mark.id === "issue-a-answer-1" ? { ...mark, issue: "OTHER-1" } : mark
+  );
+  const { rows, notes } = makeReport({ ...input, marks });
+  expect(figures(rows, "issue-a-answer", "configured").count).toBe(19);
+  expect(figures(rows, "issue-b-answer", "configured").count).toBe(22);
+  expect(notes).toContain(
+    "Configured login issue press marks without a selected issue: 1. No issue page receives these marks."
+  );
 });
 
 test("a named press draw upper bound stays separate while its exact request still counts", () => {
@@ -647,13 +738,21 @@ test("press projection keeps only approved IDs, route roles and timing fields", 
       },
     })
   ).toMatchObject({ route: ROUTES.live, requestId: jsonPayload.request_id, session: undefined });
+  expect(projectRequest(required(answer).request)).toMatchObject({ askId: uuid(2101) });
+  const answerRequest = required(answer).request;
+  expect(
+    projectRequest({
+      ...answerRequest,
+      jsonPayload: { ...answerRequest.jsonPayload, path: "/api/v1/asks/private-not-an-id/answer" },
+    })
+  ).toBeUndefined();
 
   const mark = required(projectMark(required(answer).mark, scope));
   expect(mark).toMatchObject({
     name: "dispatch.issue.answer",
     requestRoute: ROUTES.askAnswer,
     requestId: required(answer).request.jsonPayload.request_id,
-    issue: issues[1],
+    issue: issues[0],
     requestMs: 16,
     elapsed: 41,
     eventDuration: 9,
@@ -1342,7 +1441,7 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
   checkRecord(fileRun.stdout);
   const missingSplits = withoutDeliverySplits(run.stdout);
   expect(() => checkRecord(missingSplits)).toThrow("missing Send request entry");
-  expect(() => checkRecord(missingSplits.replace("Timing report format: 3.\n\n", ""))).toThrow(
+  expect(() => checkRecord(missingSplits.replace("Timing report format: 4.\n\n", ""))).toThrow(
     "Unsupported timing report format."
   );
   const capped = await cli(args, { ...env, CLOUDSDK_FIXTURE_CAPPED: "1" }, preload);
@@ -1418,7 +1517,7 @@ if (flags.includes("--limit=20") && !flags.some((flag) => flag.startsWith("--vie
   checkRecord(run.stdout);
 });
 
-test("Cloud and file reads time named press joins after the roll and all historical endpoints", async () => {
+test("Cloud and file reads time exact press joins and attribute historical issue endpoints separately", async () => {
   const directory = dirs();
   const origin = "http://127.0.0.1:8766";
   const merge = "1".repeat(40);
@@ -1427,11 +1526,39 @@ test("Cloud and file reads time named press joins after the roll and all histori
     pressExamples(i + 1, ROUTES.live)
   ).flat();
   const postRequests = postExamples.map(({ request }) => request);
+  const askLists = Object.fromEntries(
+    issues.map((key) => [
+      `${origin}/api/v1/issues/${key}/asks?state=all`,
+      postExamples.flatMap(({ mark, request }) =>
+        request.jsonPayload.route === ROUTES.askAnswer &&
+        mark.attributes.attributes.context.issue_key === key
+          ? [
+              {
+                id: request.jsonPayload.path.split("/")[4],
+                issue_key: key,
+                question: "private ask text",
+              },
+            ]
+          : []
+      ),
+    ])
+  );
+  const answer = required(
+    postRequests.find(({ jsonPayload }) => jsonPayload.route === ROUTES.askAnswer)
+  );
   const historicalRequests = [
     ...postRequests.filter(({ jsonPayload }) => jsonPayload.method === "POST"),
     ...INBOX_PRESS_ROUTES.flatMap((route) =>
       Array.from({ length: 40 }, (_, i) => required(pressExamples(i + 1, route)[0]).request)
     ),
+    ...[uuid(9001), uuid(9002), "private-not-an-id"].map((id, i) => ({
+      ...answer,
+      jsonPayload: {
+        ...answer.jsonPayload,
+        path: `/api/v1/asks/${id}/answer`,
+        caller: i === 1 ? other : login,
+      },
+    })),
   ].map(({ timestamp, jsonPayload }, i) => ({
     timestamp,
     insertId: `historical-${i}`,
@@ -1456,6 +1583,7 @@ test("Cloud and file reads time named press joins after the roll and all histori
   const gcloud = join(directory, "gcloud");
   const git = join(directory, "git");
   const preload = join(directory, "source-fixtures.js");
+  const offline = join(directory, "no-external-io.js");
   const postFile = join(directory, "post.log");
   const historicalFile = join(directory, "history.log");
   await Promise.all([
@@ -1482,8 +1610,12 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
     ),
     Bun.write(
       preload,
-      `globalThis.fetch = async (url, options) => {
+      `let postRoll = false;
+const askLists = ${JSON.stringify(askLists)};
+const [a, b] = Object.keys(askLists);
+globalThis.fetch = async (url, options) => {
   if (url.href === "https://api.datadoghq.com/api/v2/rum/events/search" && options?.method === "POST") {
+    postRoll = true;
     const query = JSON.parse(options.body).filter.query;
     if (!${JSON.stringify(namedPresses.map(([, name]) => `"${name}"`))}.every((name) => query.includes(name))) throw new Error("Missing press name");
     return Response.json({ data: ${JSON.stringify(postExamples.map(({ mark }) => mark))}, meta: { status: "done" } });
@@ -1491,10 +1623,25 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
   if (url.href === "${origin}/api/v2/events?sort=-id&limit=1000" && options?.method === "GET") {
     return Response.json({ items: [] });
   }
+  if (Object.hasOwn(askLists, url.href)) {
+    if (postRoll || options?.method !== "GET" || options.headers.Authorization !== "Bearer fixture-journal") {
+      throw new Error("Unexpected issue ask read");
+    }
+    if (url.href === b) {
+      const [first] = askLists[b];
+      switch (process.env.ASK_LIST_FIXTURE) {
+        case "malformed": return Response.json([{ ...first, id: "private-not-an-id" }]);
+        case "wrong-issue": return Response.json([{ ...first, issue_key: "${issues[0]}" }]);
+        case "conflict": return Response.json([{ ...first, id: askLists[a][0].id }]);
+      }
+    }
+    return Response.json(askLists[url.href]);
+  }
   throw new Error("Unexpected fixture fetch");
 };
 `
     ),
+    Bun.write(offline, NO_EXTERNAL_IO),
     Bun.write(postFile, postRequests.map(slogLine).join("\n")),
     Bun.write(historicalFile, historicalRequests.map(slogLine).join("\n")),
   ]);
@@ -1518,37 +1665,75 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
     cli([...post, ...cloudFlags], env, preload),
     cli([...post, "--log-file", postFile], env, preload),
   ]);
-  const [historyCloud, historyLocal] = await Promise.all([
-    cli([...historical, ...cloudFlags], { PATH: directory }, preload),
-    cli([...historical, "--log-file", historicalFile], { PATH: directory }, preload),
+  const [historyCloud, historyLocal, fileOnly] = await Promise.all([
+    cli([...historical, "--dispatch-url", origin, ...cloudFlags], env, preload),
+    cli([...historical, "--dispatch-url", origin, "--log-file", historicalFile], env, preload),
+    cli([...historical, "--log-file", historicalFile], { ...env, DISPATCH_URL: origin }, offline),
   ]);
-  for (const run of [postCloud, postLocal, historyCloud, historyLocal]) {
+  for (const run of [postCloud, postLocal, historyCloud, historyLocal, fileOnly]) {
     expect(run.status).toBe(0);
     expect(run.stderr).toBe("");
-    expect(run.stdout).not.toContain(uuid(2001));
-    expect(run.stdout).not.toContain("private request body");
+    for (const secret of [
+      uuid(2001),
+      uuid(2101),
+      uuid(9001),
+      "private request body",
+      "private ask text",
+      "private-not-an-id",
+    ]) {
+      expect(run.stdout).not.toContain(secret);
+    }
     checkRecord(run.stdout);
   }
+  for (const run of [historyCloud, historyLocal]) {
+    expect(run.stdout).toContain(`Issue A: ${issues[0]}. Issue B: ${issues[1]}.`);
+    expect(run.stdout).toContain(
+      "Configured login historical ask answers without a join to either selected issue: 1."
+    );
+    expect(run.stdout).toContain(
+      "All people historical ask answers without a join to either selected issue: 2."
+    );
+    expect(run.stdout).toContain("including a missing or deleted ask");
+    const queries = run.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("- Issue ask attribution:"));
+    expect(queries).toEqual(
+      Object.keys(askLists).map(
+        (url) => `- Issue ask attribution: GET ${url}. Used only \`id\` and \`issue_key\`.`
+      )
+    );
+  }
+  expect(fileOnly.stdout).not.toContain("- Issue ask attribution:");
+  expect(fileOnly.stdout).toContain(
+    "Configured login historical ask answers without a join to either selected issue: 43."
+  );
+  expect(fileOnly.stdout).toContain(
+    "All people historical ask answers without a join to either selected issue: 81."
+  );
+  expect(fileOnly.stdout).toContain(
+    "No issue ask lists were read; no answer request can be attributed to either issue."
+  );
   const titles = {
     "inbox-open": "Inbox open row",
-    "issue-answer": "Issue answer ask",
-    "issue-comment": "Issue post comment",
+    "issue-a-answer": "Issue A answer ask",
+    "issue-a-comment": "Issue A post comment",
+    "issue-b-answer": "Issue B answer ask",
+    "issue-b-comment": "Issue B post comment",
     "live-send": "Agent live Send",
   };
   for (const [step, , , route, method, , offset] of namedPresses) {
-    for (const [cohort, n, median, p90] of [
-      ["Configured login", 20, 10.5, 18],
-      ["All people", 40, 20.5, 36],
-    ] as const) {
+    const base = pressServerBase(step);
+    for (const [group, n, median, p90, last] of pressRanks[step]) {
+      const cohort = group === "configured" ? "Configured login" : "All people";
       const title = titles[step];
       const postRoute = step === "inbox-open" ? ROUTES.live : route;
       const endpointFigures =
-        step === "live-send" ? [n, 80, 80, 80] : [n, 10 + median, 10 + p90, 10 + n];
+        step === "live-send" ? [n, 80, 80, 80] : [n, base + median, base + p90, base + last];
       const ranked = required(
         postRequests.find(({ insertId }) => insertId === `press-${step}-${p90}`)
       );
       for (const [part, figures] of [
-        ["Whole step", [n, offset + median, offset + p90, offset + n]],
+        ["Whole step", [n, offset + median, offset + p90, offset + last]],
         [`Server ${method} ${postRoute}`, endpointFigures],
       ] as const) {
         const cloudRow = timingRow(postCloud.stdout, title, part, cohort);
@@ -1569,6 +1754,12 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
         );
         expect(cloudRow).toContain("not a press join");
         expect(fileRow.split("|").slice(1, 10)).toEqual(cloudRow.split("|").slice(1, 10));
+        const offlineRow = timingRow(fileOnly.stdout, title, part, cohort);
+        if (route === ROUTES.askAnswer) {
+          expect(offlineRow).toContain("| 0 | — | — | — |");
+        } else {
+          expect(offlineRow.split("|").slice(1, 10)).toEqual(cloudRow.split("|").slice(1, 10));
+        }
       }
       expect(timingRow(historyCloud.stdout, title, "Whole step", cohort)).toContain(
         "| 0 | — | — | — | No historical browser clock"
@@ -1586,6 +1777,20 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
   expect(deliveryRow(historyCloud.stdout, deliveryParts[0], "All people")).toContain(
     "| 0 | — | — | — |"
   );
+  for (const [variant, error] of [
+    ["malformed", "A Dispatch issue ask list has invalid ID or issue evidence."],
+    ["wrong-issue", "A Dispatch issue ask list has invalid ID or issue evidence."],
+    ["conflict", "The Dispatch issue ask lists disagree on which issue owns an ask."],
+  ]) {
+    const run = await cli(
+      [...historical, "--dispatch-url", origin, "--log-file", historicalFile],
+      { ...env, ASK_LIST_FIXTURE: variant },
+      preload
+    );
+    expect(run.status).toBe(2);
+    expect(run.stderr.trim()).toBe(error);
+    expect(run.stdout).toBe("");
+  }
 });
 
 test("the current historical validator requires named press rows, enough events and linked causes", () => {
@@ -1600,7 +1805,7 @@ test("the current historical validator requires named press rows, enough events 
           : line
       )
       .join("\n");
-  const answer = "Issue answer ask";
+  const answer = "Issue A answer ask";
   const whole = timingRow(markdown, answer, "Whole step", "Configured login");
   const server = timingRow(markdown, answer, `Server POST ${ROUTES.askAnswer}`, "Configured login");
   const values = "| 20 | 20.5 | 28 | 30 |";
@@ -1620,13 +1825,37 @@ test("the current historical validator requires named press rows, enough events 
       `${answer}: 19 events cannot give figures`,
     ],
     [markdown.replace(server, slow), `${answer}: p90 exceeds 200 ms without a reviewed cause`],
-    [markdown.replace("Timing report format: 3.\n\n", ""), "Unsupported timing report format."],
+    [markdown.replace("Timing report format: 4.\n\n", ""), "Unsupported timing report format."],
     [
       markdown.replace(whole, whole.replace(answer, "Issue A Details")),
       "Timing table: invalid row.",
     ],
+    [
+      markdown.replace(whole, whole.replace(answer, "Issue answer ask")),
+      "Timing table: invalid row.",
+    ],
+    [
+      markdown.replace(server, server.replace(ROUTES.askAnswer, ROUTES.issueComments)),
+      `${answer}: invalid timing part.`,
+    ],
   ] as const) {
     expect(() => checkRecord(canonical(invalid))).toThrow(error);
+  }
+  for (const [title, route] of [
+    ["Issue A answer ask", ROUTES.askAnswer],
+    ["Issue A post comment", ROUTES.issueComments],
+    ["Issue B answer ask", ROUTES.askAnswer],
+    ["Issue B post comment", ROUTES.issueComments],
+  ] as const) {
+    for (const cohort of ["Configured login", "All people"]) {
+      for (const [part, error] of [
+        ["Whole step", `${title}: missing timing row for ${cohort}.`],
+        [`Server POST ${route}`, `${title}: missing Server POST ${route} row for ${cohort}.`],
+      ] as const) {
+        const row = timingRow(markdown, title, part, cohort);
+        expect(() => checkRecord(canonical(markdown.replace(`${row}\n`, "")))).toThrow(error);
+      }
+    }
   }
 });
 
@@ -1682,28 +1911,61 @@ test("the report validator requires every split row and keeps the below-20 and c
   }
 });
 
-test("the validator reads the pre-split historical record in both Markdown paragraph forms", async () => {
-  const local = join(dirs(), "historical.log");
-  await Bun.write(local, requestText(1));
-  const current = await cli([...readFlags, "--log-file", local]);
+test("archived format 3 and formatless v1 require explicit selection without source reads", async () => {
+  const directory = dirs();
+  const local = join(directory, "historical.log");
+  const offline = join(directory, "no-external-io.js");
+  await Promise.all([Bun.write(local, requestText(1)), Bun.write(offline, NO_EXTERNAL_IO)]);
+  const current = await cli([...readFlags, "--log-file", local], undefined, offline);
   expect(current.status).toBe(0);
   const mode =
     "Historical mode. No Datadog read. Browser parts not present in these sources are marked as unmeasured.";
   expect(current.stdout).toContain(`\n${mode}\n`);
   const noSplits = withoutDeliverySplits(current.stdout);
   expect(() => checkRecord(noSplits)).toThrow("missing Send request entry");
-  const format = /^Timing report format: 3\.\n\n/m;
+  const format = /^Timing report format: 4\.\n\n/m;
   expect(() => checkRecord(current.stdout.replace(format, ""))).toThrow(
     "Unsupported timing report format."
   );
+  const archived = current.stdout
+    .replace(format, "Timing report format: 3.\n\n")
+    .replace(/^\| Issue B (answer ask|post comment) \|.*\n/gm, "")
+    .replaceAll("| Issue A answer ask |", "| Issue answer ask |")
+    .replaceAll("| Issue A post comment |", "| Issue post comment |");
+  checkRecord(archived, "legacy-v3");
+  expect(() => checkRecord(archived)).toThrow("Unsupported timing report format.");
+  expect(() => checkRecord(current.stdout, "legacy-v3")).toThrow("Unsupported timing report format.");
+  expect(() => checkRecord(archived.replace("format: 3.", "format: 4."))).toThrow(
+    "Timing table: invalid row."
+  );
+  expect(() => checkRecord(withoutDeliverySplits(archived), "legacy-v3")).toThrow(
+    "missing Send request entry"
+  );
+  const oldAnswer = timingRow(
+    archived,
+    "Issue answer ask",
+    `Server POST ${ROUTES.askAnswer}`,
+    "All people"
+  );
+  expect(() => checkRecord(archived.replace(`${oldAnswer}\n`, ""), "legacy-v3")).toThrow(
+    "Issue answer ask: missing Server POST"
+  );
+  const archivedPath = join(directory, "archived-v3.md");
+  await Bun.write(archivedPath, archived);
+  const oldV3 = await cli(["--check-record", archivedPath, "--legacy-v3"], undefined, offline);
+  expect(oldV3.status).toBe(0);
+  expect(oldV3.stdout).toContain("passes validation");
+  const unselected = await cli(["--check-record", archivedPath], undefined, offline);
+  expect(unselected.status).toBe(2);
+  expect(unselected.stderr.trim()).toBe("Unsupported timing report format.");
   const legacyNames: Record<string, string> = {
     "Inbox open row": "Inbox Filter",
     "Issue answer ask": "Issue A Details",
     "Issue post comment": "Issue B Details",
     "Agent live Send": "Agent live Help",
   };
-  const legacy = noSplits
-    .replace(format, "")
+  const legacy = withoutDeliverySplits(archived)
+    .replace("Timing report format: 3.\n\n", "")
     .replace(/^- (Configured login|All people) delivery logs:.*\n/gm, "")
     .replace("- Request and listener Send logs:", "- Request log:")
     .split("\n")
@@ -1720,9 +1982,9 @@ test("the validator reads the pre-split historical record in both Markdown parag
   // Dispatch renders consecutive lines in a Markdown paragraph with spaces in place of newlines.
   const canonical = legacy.replace(`\n${mode}\n`, ` ${mode} `);
   checkRecord(canonical, "legacy-v1");
-  const path = join(dirs(), "legacy.md");
+  const path = join(directory, "legacy.md");
   await Bun.write(path, canonical);
-  const run = await cli(["--check-record", path, "--legacy-v1"]);
+  const run = await cli(["--check-record", path, "--legacy-v1"], undefined, offline);
   expect(run.status).toBe(0);
   expect(run.stdout).toContain("passes validation");
 });

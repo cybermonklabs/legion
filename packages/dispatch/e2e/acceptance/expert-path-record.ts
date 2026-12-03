@@ -8,7 +8,7 @@ import {
   type ListenerRow,
   logElapsed,
   type Mark,
-  type NamedPressName,
+  NAMED_PRESS_NAMES,
   PRESS_LIMIT_MS,
   type RequestRow,
   ROUTES,
@@ -23,9 +23,11 @@ const STEPS = {
   "inbox-first": { title: "Inbox first screen", target: 2500 },
   "inbox-open": { title: "Inbox open row", target: 200 },
   "issue-a-first": { title: "Issue A first screen", target: 2500 },
-  "issue-answer": { title: "Issue answer ask", target: 200 },
+  "issue-a-answer": { title: "Issue A answer ask", target: 200 },
+  "issue-a-comment": { title: "Issue A post comment", target: 200 },
   "issue-b-first": { title: "Issue B first screen", target: 2500 },
-  "issue-comment": { title: "Issue post comment", target: 200 },
+  "issue-b-answer": { title: "Issue B answer ask", target: 200 },
+  "issue-b-comment": { title: "Issue B post comment", target: 200 },
   "live-first": { title: "Agent live first screen", target: 2500 },
   "live-send": { title: "Agent live Send", target: 200 },
   delivery: { title: "Message delivery", target: 1000 },
@@ -49,14 +51,22 @@ const LEGACY_STEPS = {
   display: STEPS.display,
 } as const;
 const LEGACY_STEP_IDS = Object.keys(LEGACY_STEPS) as (keyof typeof LEGACY_STEPS)[];
-const ALL_STEPS = { ...STEPS, ...LEGACY_STEPS };
-const PRESS_STEPS = {
-  "dispatch.inbox.open": "inbox-open",
-  "dispatch.issue.answer": "issue-answer",
-  "dispatch.issue.comment": "issue-comment",
-  "dispatch.agent-live.send": "live-send",
-} as const satisfies Record<NamedPressName, Step>;
-type PressStep = (typeof PRESS_STEPS)[NamedPressName];
+const LEGACY_V3_STEPS = {
+  "inbox-first": STEPS["inbox-first"],
+  "inbox-open": STEPS["inbox-open"],
+  "issue-a-first": STEPS["issue-a-first"],
+  "issue-answer": { title: "Issue answer ask", target: 200 },
+  "issue-b-first": STEPS["issue-b-first"],
+  "issue-comment": { title: "Issue post comment", target: 200 },
+  "live-first": STEPS["live-first"],
+  "live-send": STEPS["live-send"],
+  delivery: STEPS.delivery,
+  display: STEPS.display,
+} as const;
+const LEGACY_V3_STEP_IDS = Object.keys(LEGACY_V3_STEPS) as (keyof typeof LEGACY_V3_STEPS)[];
+const ALL_STEPS = { ...STEPS, ...LEGACY_STEPS, ...LEGACY_V3_STEPS };
+const ASK_ANSWER_PARTS = { [ROUTES.askAnswer]: `Server POST ${ROUTES.askAnswer}` } as const;
+const ISSUE_COMMENT_PARTS = { [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}` } as const;
 const PRESS_SERVER_PARTS = {
   "inbox-open": {
     [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
@@ -65,14 +75,37 @@ const PRESS_SERVER_PARTS = {
     [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
     [ROUTES.live]: `Server GET ${ROUTES.live}`,
   },
-  "issue-answer": { [ROUTES.askAnswer]: `Server POST ${ROUTES.askAnswer}` },
-  "issue-comment": { [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}` },
+  "issue-a-answer": ASK_ANSWER_PARTS,
+  "issue-a-comment": ISSUE_COMMENT_PARTS,
+  "issue-b-answer": ASK_ANSWER_PARTS,
+  "issue-b-comment": ISSUE_COMMENT_PARTS,
   "live-send": { [ROUTES.live]: `Server POST ${ROUTES.live}` },
-} as const satisfies Record<PressStep, Readonly<Record<string, string>>>;
+} as const satisfies Partial<Record<Step, Readonly<Record<string, string>>>>;
+type PressStep = keyof typeof PRESS_SERVER_PARTS;
+const PRESS_STEPS = Object.keys(PRESS_SERVER_PARTS) as PressStep[];
+const PRESS_TIMING_FIELDS = {
+  "Draw bound width": "renderBound",
+  "Event Timing duration": "eventDuration",
+  "Event Timing input delay": "inputDelay",
+  "Event Timing processing": "processing",
+  "Event Timing presentation": "presentation",
+} as const;
+const PRESS_TIMING_PARTS = Object.entries(PRESS_TIMING_FIELDS);
+const LEGACY_V3_PRESS_SERVER_PARTS = {
+  "inbox-open": PRESS_SERVER_PARTS["inbox-open"],
+  "issue-answer": ASK_ANSWER_PARTS,
+  "issue-comment": ISSUE_COMMENT_PARTS,
+  "live-send": PRESS_SERVER_PARTS["live-send"],
+} as const;
+const HISTORICAL_ANSWER_ATTRIBUTION =
+  "The issue comes from the ask ID in the request path and the selected issue's current ask list, not the view or press";
+const HISTORICAL_COMMENT_ATTRIBUTION = "The log identifies the issue, not the view or press";
 const HISTORICAL_PRESS_ENDPOINT = {
   "inbox-open": "These routes also serve other views and refreshes",
-  "issue-answer": "The ask ID does not identify its issue in the log",
-  "issue-comment": "The log identifies the selected issues, not the view or press",
+  "issue-a-answer": HISTORICAL_ANSWER_ATTRIBUTION,
+  "issue-a-comment": HISTORICAL_COMMENT_ATTRIBUTION,
+  "issue-b-answer": HISTORICAL_ANSWER_ATTRIBUTION,
+  "issue-b-comment": HISTORICAL_COMMENT_ATTRIBUTION,
   "live-send":
     "The log cannot attribute the request to the live view or determine its visible result",
 } as const;
@@ -142,6 +175,7 @@ interface Inputs {
   issues: readonly [string, string];
   build?: string | undefined;
   requests: readonly RequestRow[];
+  askIssues?: ReadonlyMap<string, string> | undefined;
   listeners: readonly ListenerRow[];
   events: readonly JournalEvent[];
   // Censor only when the reader observes the journal past the end of the acceptance window.
@@ -438,8 +472,26 @@ function requestReadPart(row: RequestRow, [a, b]: Inputs["issues"]) {
   }
 }
 
-function pressStep(name: Mark["name"]): PressStep | undefined {
-  if (Object.hasOwn(PRESS_STEPS, name)) return PRESS_STEPS[name as NamedPressName];
+function issuePressStep(
+  action: "answer" | "comment",
+  issue: string | undefined,
+  [a, b]: Inputs["issues"]
+): PressStep | undefined {
+  if (issue === a) return `issue-a-${action}`;
+  if (issue === b) return `issue-b-${action}`;
+}
+
+function pressStep(mark: Mark, issues: Inputs["issues"]): PressStep | undefined {
+  switch (mark.name) {
+    case "dispatch.inbox.open":
+      return "inbox-open";
+    case "dispatch.issue.answer":
+      return issuePressStep("answer", mark.issue, issues);
+    case "dispatch.issue.comment":
+      return issuePressStep("comment", mark.issue, issues);
+    case "dispatch.agent-live.send":
+      return "live-send";
+  }
 }
 
 function pressServerPart(step: PressStep, route: string): string | undefined {
@@ -447,17 +499,15 @@ function pressServerPart(step: PressStep, route: string): string | undefined {
   return Object.hasOwn(parts, route) ? parts[route] : undefined;
 }
 
-function historicalPressStep(row: RequestRow, issues: Inputs["issues"]): PressStep | undefined {
+function historicalPressStep(
+  row: RequestRow,
+  issues: Inputs["issues"],
+  askIssues: Inputs["askIssues"]
+): PressStep | undefined {
   if (row.kind === "read") return "inbox-open";
-  if (row.route === ROUTES.askAnswer && row.kind === "write") return "issue-answer";
-  if (
-    row.route === ROUTES.issueComments &&
-    row.kind === "write" &&
-    row.issue !== undefined &&
-    issues.includes(row.issue)
-  ) {
-    return "issue-comment";
-  }
+  if (row.askId !== undefined) return issuePressStep("answer", askIssues?.get(row.askId), issues);
+  if (row.route === ROUTES.issueComments && row.kind === "write")
+    return issuePressStep("comment", row.issue, issues);
   if (row.route === ROUTES.live && row.kind === "send") return "live-send";
 }
 
@@ -478,7 +528,7 @@ function collectNamedPresses(
   }
   const markIds = new Map<string, number>();
   for (const mark of marks) {
-    if (pressStep(mark.name) !== undefined && mark.requestId !== undefined) {
+    if (NAMED_PRESS_NAMES.some((name) => name === mark.name) && mark.requestId !== undefined) {
       markIds.set(mark.requestId, (markIds.get(mark.requestId) ?? 0) + 1);
     }
   }
@@ -487,18 +537,21 @@ function collectNamedPresses(
     configured: new Map<PressStep, Counts>(),
     all: new Map<PressStep, Counts>(),
   };
+  let unassigned = 0;
+  let unassignedConfigured = 0;
   for (const mark of marks) {
-    const step = pressStep(mark.name);
-    if (step === undefined) continue;
+    const step = pressStep(mark, issues);
+    if (step === undefined) {
+      if (mark.name === "dispatch.issue.answer" || mark.name === "dispatch.issue.comment") {
+        ++unassigned;
+        if (mark.login === input.login) ++unassignedConfigured;
+      }
+      continue;
+    }
     const { requestId, requestRoute, requestMs, elapsed, render, renderBound } = mark;
     const row = requestId === undefined ? undefined : byRequest.get(requestId);
     const part = requestRoute === undefined ? undefined : pressServerPart(step, requestRoute);
-    const issueMatches =
-      step === "inbox-open" ||
-      step === "live-send" ||
-      (mark.issue !== undefined &&
-        issues.includes(mark.issue) &&
-        (step !== "issue-comment" || row?.issue === mark.issue));
+    const issueMatches = mark.name !== "dispatch.issue.comment" || row?.issue === mark.issue;
     const joined =
       row !== undefined &&
       row !== null &&
@@ -554,20 +607,15 @@ function collectNamedPresses(
       ...sample,
       ms: requestMs,
     });
-    for (const [label, timing] of [
-      ["Draw bound width", renderBound],
-      ["Event Timing duration", mark.eventDuration],
-      ["Event Timing input delay", mark.inputDelay],
-      ["Event Timing processing", mark.processing],
-      ["Event Timing presentation", mark.presentation],
-    ] as const) {
+    for (const [label, field] of PRESS_TIMING_PARTS) {
+      const timing = mark[field];
       if (timing !== undefined) {
         collect(step, label, build, `RUM ${mark.name}: ${label}`, { ...sample, ms: timing });
       }
     }
   }
   for (const cohort of COHORTS) {
-    for (const step of Object.values(PRESS_STEPS)) {
+    for (const step of PRESS_STEPS) {
       const { observed, bounded, excluded } = coverage[cohort].get(step) ?? {
         observed: 0,
         bounded: 0,
@@ -577,6 +625,9 @@ function collectNamedPresses(
         `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${observed + bounded + excluded} named marks, ${observed} joined with an observed draw, ${bounded} joined with a draw upper bound, ${excluded} excluded. Missing, mismatched or duplicate evidence gives no named timing.`
       );
     }
+    notes.push(
+      `${cohortLabel(cohort)} issue press marks without a selected issue: ${cohort === "configured" ? unassignedConfigured : unassigned}. No issue page receives these marks.`
+    );
   }
 }
 
@@ -780,6 +831,8 @@ export function makeReport(
   const requestWindow = input.requestWindow ?? input.window;
   const sendRequests = new Map<string, RequestRow[]>();
   const acceptRequests = new Map<string, RequestRow[]>();
+  let unjoinedAnswers = 0;
+  let unjoinedConfiguredAnswers = 0;
   for (const row of input.requests) {
     if (row.kind === "send" && row.message) append(sendRequests, row.message, row);
     if (row.kind === "accept" && row.message) append(acceptRequests, row.message, row);
@@ -789,7 +842,12 @@ export function makeReport(
     )
       continue;
     const part = requestReadPart(row, input.issues);
-    const press = input.build === undefined ? historicalPressStep(row, input.issues) : undefined;
+    const press =
+      input.build === undefined ? historicalPressStep(row, input.issues, input.askIssues) : undefined;
+    if (input.build === undefined && row.askId !== undefined && press === undefined) {
+      ++unjoinedAnswers;
+      if (row.caller === input.login) ++unjoinedConfiguredAnswers;
+    }
     const serverPart = press === undefined ? undefined : pressServerPart(press, row.route);
     if (part === undefined && serverPart === undefined) continue;
     const build = row.build ?? BUILD_UNKNOWN;
@@ -835,6 +893,17 @@ export function makeReport(
     }
   }
   const notes: string[] = [];
+  if (input.build === undefined) {
+    const attributionLimit =
+      input.askIssues === undefined
+        ? "No issue ask lists were read; no answer request can be attributed to either issue."
+        : "An ask outside the two lists, including a missing or deleted ask, cannot be assigned to either issue. The lists cannot prove which view or press sent a request.";
+    for (const cohort of COHORTS) {
+      notes.push(
+        `${cohortLabel(cohort)} historical ask answers without a join to either selected issue: ${cohort === "configured" ? unjoinedConfiguredAnswers : unjoinedAnswers}. ${attributionLimit}`
+      );
+    }
+  }
   collectDeliveryLogs(
     input,
     requestDeliveries,
@@ -915,15 +984,19 @@ export function makeReport(
     (mark) => mark.build === input.build && inWindow(mark.at, input.window)
   );
   collectNamedPresses(input, rumMarks, collect, notes);
-  for (const step of Object.values(PRESS_STEPS)) {
+  for (const step of PRESS_STEPS) {
     for (const part of Object.values(PRESS_SERVER_PARTS[step])) {
       if (![...series.values()].some((row) => row.step === step && row.part === part)) {
+        const noHistoricalMatch =
+          part === ASK_ANSWER_PARTS[ROUTES.askAnswer] && input.askIssues === undefined
+            ? "Request log: no issue ask lists to attribute answer requests to this issue"
+            : "Request log: no matching successful requests. No historical browser evidence for a press join";
         collect(
           step,
           part,
           input.build ?? BUILD_UNKNOWN,
           input.build === undefined
-            ? "Request log: no matching successful requests. No historical browser evidence for a press join"
+            ? noHistoricalMatch
             : "Request log: no unique exact request join with a named RUM action",
           undefined,
           input.build === undefined ? requestWindow : input.window
@@ -1160,11 +1233,54 @@ function cohortLabel(cohort: Cohort): string {
   return cohort === "configured" ? "Configured login" : "All people";
 }
 
-type RecordFormat = "current" | "legacy-v1";
+const RECORD_STEP_IDS = {
+  current: STEP_IDS,
+  "legacy-v1": LEGACY_STEP_IDS,
+  "legacy-v3": LEGACY_V3_STEP_IDS,
+} as const;
+export type RecordFormat = keyof typeof RECORD_STEP_IDS;
+
+function currentPartAllowed(step: RecordRow["step"], part: string): boolean {
+  if (part === PRIMARY) return true;
+  const pressParts: Readonly<Partial<Record<RecordRow["step"], Readonly<Record<string, string>>>>> =
+    PRESS_SERVER_PARTS;
+  const serverParts = pressParts[step];
+  if (serverParts !== undefined) {
+    return (
+      part === "Draw upper bound" ||
+      part === "Browser request" ||
+      Object.hasOwn(PRESS_TIMING_FIELDS, part) ||
+      Object.values(serverParts).includes(part)
+    );
+  }
+  if (step === "delivery") {
+    return (
+      DELIVERY_SPLIT_PARTS.has(part) ||
+      part === DATABASE_PART ||
+      part === TURN_PART ||
+      part === "Browser press to Send request" ||
+      part === "Send request handler elapsed" ||
+      part === "Send press to recorded accept"
+    );
+  }
+  if (step === "display") {
+    return (
+      part === "Draw upper bound" ||
+      part === "Publish to relay" ||
+      part === "Half socket round trip" ||
+      part === "Arrival to draw" ||
+      part === "Arrival to draw upper bound"
+    );
+  }
+  return (
+    (step.endsWith("-first") && part === "Draw upper bound") ||
+    Object.values(REQUEST_PARTS).some(([firstStep, label]) => firstStep === step && label === part)
+  );
+}
 
 function requiredBuildRows(
   keys: ReadonlySet<string>,
-  step: Step,
+  step: RecordRow["step"],
   part: string,
   builds: Iterable<string>
 ): void {
@@ -1172,7 +1288,7 @@ function requiredBuildRows(
     for (const build of builds) {
       if (!keys.has(rowKey({ step, part, cohort, build }))) {
         throw new TimingError(
-          `${STEPS[step].title}: missing ${part} row for ${cohortLabel(cohort)}.`
+          `${ALL_STEPS[step].title}: missing ${part} row for ${cohortLabel(cohort)}.`
         );
       }
     }
@@ -1184,6 +1300,9 @@ function validateRows(rows: readonly RecordRow[], format: RecordFormat = "curren
   const splitBuilds = new Set<string>();
   for (const row of rows) {
     const { title: name, target } = ALL_STEPS[row.step];
+    if (format === "current" && !currentPartAllowed(row.step, row.part)) {
+      throw new TimingError(`${name}: invalid timing part.`);
+    }
     const key = rowKey(row);
     if (keys.has(key)) throw new TimingError(`${name}: duplicate timing row.`);
     keys.add(key);
@@ -1231,7 +1350,7 @@ function validateRows(rows: readonly RecordRow[], format: RecordFormat = "curren
       }
     }
   }
-  for (const step of format === "legacy-v1" ? LEGACY_STEP_IDS : STEP_IDS) {
+  for (const step of RECORD_STEP_IDS[format]) {
     for (const cohort of COHORTS) {
       const whole = rows.filter(
         (row) => row.step === step && row.part === PRIMARY && row.cohort === cohort
@@ -1262,13 +1381,15 @@ function validateRows(rows: readonly RecordRow[], format: RecordFormat = "curren
       throw new TimingError("The legacy v1 record predates delivery splits.");
     return;
   }
-  for (const step of Object.values(PRESS_STEPS)) {
-    for (const part of Object.values(PRESS_SERVER_PARTS[step])) {
+  const serverParts = format === "legacy-v3" ? LEGACY_V3_PRESS_SERVER_PARTS : PRESS_SERVER_PARTS;
+  for (const [id, parts] of Object.entries(serverParts)) {
+    const step = id as PressStep | keyof typeof LEGACY_V3_PRESS_SERVER_PARTS;
+    for (const part of Object.values(parts)) {
       const builds = new Set(
         rows.filter((row) => row.step === step && row.part === part).map((row) => row.build)
       );
       if (builds.size === 0) {
-        throw new TimingError(`${STEPS[step].title}: missing ${part} row.`);
+        throw new TimingError(`${ALL_STEPS[step].title}: missing ${part} row.`);
       }
       requiredBuildRows(keys, step, part, builds);
     }
@@ -1284,7 +1405,8 @@ function validateRows(rows: readonly RecordRow[], format: RecordFormat = "curren
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 3.`;
+const FORMAT = `${FORMAT_PREFIX} 4.`;
+const LEGACY_V3_FORMAT = `${FORMAT_PREFIX} 3.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
@@ -1350,17 +1472,18 @@ export function checkRecord(markdown: string, format: RecordFormat = "current"):
     .map((line) => line.trim())
     .filter((line) => line.startsWith(FORMAT_PREFIX));
   const legacy = format === "legacy-v1";
+  const marker = format === "legacy-v3" ? LEGACY_V3_FORMAT : FORMAT;
   // The original stored v1 has no format line. It is accepted only with explicit legacy selection.
   if (
     legacy
       ? markers.length !== 0 ||
         !prelude.some((line) => line.includes(HISTORICAL_MODE)) ||
         prelude.some((line) => line.includes("Post-roll mode."))
-      : markers.length !== 1 || markers[0] !== FORMAT
+      : markers.length !== 1 || markers[0] !== marker
   ) {
     throw new TimingError("Unsupported timing report format.");
   }
-  const stepIds = legacy ? LEGACY_STEP_IDS : STEP_IDS;
+  const stepIds = RECORD_STEP_IDS[format];
   const rows: RecordRow[] = [];
   for (let i = header + 2; lines[i]?.trimStart().startsWith("|"); ++i) {
     const cells =
