@@ -48,6 +48,10 @@ type Edge struct {
 	// Now is the clock the edge's health cache reads (cachedPing); nil means time.Now.
 	// cmd/cipherd leaves it nil. A test sets it to hold the cache's one-second window still.
 	Now func() time.Time
+	// PingTimeout bounds one ping of the edge's health cache (cachedPing); zero means
+	// healthPingTimeout (2 s). cmd/cipherd leaves it zero, as it leaves Now and DeviceLogin. A
+	// test sets it to a value of its own to hold the field.
+	PingTimeout time.Duration
 }
 
 // edgeLoginKeyPrefix opens the key of every per-login bucket the edge spends, so a key the edge
@@ -111,7 +115,13 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 	if edge.Now != nil {
 		now = edge.Now
 	}
-	edgeDeps.DatabasePing = (&cachedPing{ping: deps.pingDatabase, now: now, port: answer.PortEdge}).result
+	edgeDeps.DatabasePing = (&cachedPing{
+		ping:    deps.pingDatabase,
+		now:     now,
+		port:    answer.PortEdge,
+		timeout: edge.PingTimeout,
+		timers:  deps.timers(),
+	}).result
 	limits := DefaultLauncherLimits
 	if deps.LauncherLimits != nil {
 		limits = *deps.LauncherLimits

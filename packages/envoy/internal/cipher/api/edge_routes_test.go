@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pathParameter is a wildcard of a route's pattern, which a request for the route names some
@@ -54,6 +58,14 @@ func newTestEdgeMuxPinging(t *testing.T, ping func(context.Context) error) *http
 // newTestEdgeMuxClocked is newTestEdgeMuxPinging with now as its health cache's clock.
 func newTestEdgeMuxClocked(t *testing.T, ping func(context.Context) error, now func() time.Time) *http.ServeMux {
 	t.Helper()
+	return newTestEdgeMuxOn(t, ping, now, nil, 0)
+}
+
+// newTestEdgeMuxOn is newTestEdgeMuxClocked with clk as Deps.Clock (nil leaves Deps.Clock nil, so
+// the server uses clock.Real()) and pingTimeout as Edge.PingTimeout (zero leaves the default
+// healthPingTimeout).
+func newTestEdgeMuxOn(t *testing.T, ping func(context.Context) error, now func() time.Time, clk clock.Clock, pingTimeout time.Duration) *http.ServeMux {
+	t.Helper()
 	provider, err := oauth.New(oauth.Config{
 		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.internal.example/credentials/machine", ProofSkew: time.Minute,
@@ -73,10 +85,16 @@ func newTestEdgeMuxClocked(t *testing.T, ping func(context.Context) error, now f
 			After:  func(context.Context, oauth2.GrantType, map[string]any) (map[string]any, error) { return nil, nil },
 		},
 		DatabasePing: ping,
+		Clock:        clk,
 	}
 	mux := http.NewServeMux()
-	RegisterEdge(mux, deps, Edge{URL: testEdgeURL, VerificationURL: "https://dispatch.edge.example/credentials/machine", WorkspaceDomains: []string{"example.com"},
-		Now: now})
+	RegisterEdge(mux, deps, Edge{
+		URL:              testEdgeURL,
+		VerificationURL:  "https://dispatch.edge.example/credentials/machine",
+		WorkspaceDomains: []string{"example.com"},
+		Now:              now,
+		PingTimeout:      pingTimeout,
+	})
 	return mux
 }
 
@@ -104,13 +122,37 @@ func TestTheEdgesHealthIsServedFromItsCachedPing(t *testing.T) {
 	}
 }
 
+// requireEdgePingErrorLines holds log to want records, each an ERROR "broker: ping Postgres failed"
+// naming port=edge.
+func requireEdgePingErrorLines(t *testing.T, log *logtest.Recorder, what string, want int) {
+	t.Helper()
+	records := log.Records()
+	if len(records) != want {
+		t.Fatalf("%s: the edge's health checks wrote %d log lines, want %d: %v", what, len(records), want, records)
+	}
+	for _, record := range records {
+		var port string
+		record.Attrs(func(a slog.Attr) bool {
+			if a.Key == "port" {
+				port = a.Value.String()
+			}
+			return true
+		})
+		if record.Level != slog.LevelError || record.Message != "broker: ping Postgres failed" || port != answer.PortEdge {
+			t.Fatalf("%s: a line is %q at %v naming port %q, want an ERROR broker: ping Postgres failed naming port=%s", what, record.Message, record.Level, port, answer.PortEdge)
+		}
+	}
+}
+
 // TestTheEdgesHealthWritesOneLineAPing: anyone on the internet can call the edge's GET /healthz,
 // so no caller writes a log line of its own, and each ping that fails writes one. While the
 // database hangs, five callers that give up after 20ms each get 503, and the one ping they share,
-// which runs on a context of its own until its own timeout, writes one ERROR line. In the next
-// cache window, with the database failing, fifty callers all get 503 DATABASE_UNAVAILABLE, and the
-// one ping they share writes one more. Each line names port=edge. The cache's clock moves only
-// when the test moves it, so no load makes the checks cross a window.
+// which runs on a context of its own until its own timeout (armed on the server's clock at
+// healthPingTimeout, read from the fake and moved past only after the caller's own context ended),
+// writes one ERROR line. In the next cache window, with the database failing, fifty callers all
+// get 503 DATABASE_UNAVAILABLE, and the one ping they share writes one more. Each line names
+// port=edge. The cache's clock moves only when the test moves it, so no load makes the checks
+// cross a window.
 //
 // The named reverts: ping on the caller's context and keep or log the result only while that
 // context has not ended, as before, and the hung database writes no line; log every failed check
@@ -125,33 +167,48 @@ func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 	hang.Store(true)
 	var now atomic.Int64
 	now.Store(time.Unix(1_700_000_000, 0).UnixNano())
-	mux := newTestEdgeMuxClocked(t, func(ctx context.Context) error {
+	entered := make(chan struct{}, 1)
+	fake := clocktest.New(time.Now())
+	mux := newTestEdgeMuxOn(t, func(ctx context.Context) error {
 		if hang.Load() {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
 			<-ctx.Done()
 			return ctx.Err()
 		}
 		return failing
-	}, func() time.Time { return time.Unix(0, now.Load()) })
+	}, func() time.Time { return time.Unix(0, now.Load()) }, fake, 0)
 	lines := func(what string, want int) {
 		t.Helper()
-		records := log.Records()
-		if len(records) != want {
-			t.Fatalf("%s: the edge's health checks wrote %d log lines, want %d: %v", what, len(records), want, records)
-		}
-		for _, record := range records {
-			var port string
-			record.Attrs(func(a slog.Attr) bool {
-				if a.Key == "port" {
-					port = a.Value.String()
-				}
-				return true
-			})
-			if record.Level != slog.LevelError || record.Message != "broker: ping Postgres failed" || port != answer.PortEdge {
-				t.Fatalf("%s: a line is %q at %v naming port %q, want an ERROR broker: ping Postgres failed naming port=%s", what, record.Message, record.Level, port, answer.PortEdge)
-			}
-		}
+		requireEdgePingErrorLines(t, log, what, want)
 	}
-	for i := range 5 {
+	startOfPing := fake.Now()
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel1()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx1))
+		answered <- w
+	}()
+	testwait.Receive(t, "the edge's health ping to start", entered)
+	wantDeadline := startOfPing.Add(healthPingTimeout)
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(wantDeadline) {
+		t.Fatalf("the edge's hung health ping armed %v on the server's clock, want one timeout at %s", armed, wantDeadline.Format(time.RFC3339Nano))
+	}
+	testwait.Receive(t, "check 1's own 20ms context to end", ctx1.Done())
+	select {
+	case w := <-answered:
+		t.Fatalf("check 1 answered %d %s after its own context ended, before the ping's timeout passed", w.Code, w.Body)
+	default:
+	}
+	fake.Advance(healthPingTimeout)
+	if w1 := testwait.Receive(t, "check 1 of the edge's GET /healthz to answer after the ping's timeout", answered); w1.Code != http.StatusServiceUnavailable {
+		t.Fatalf("check 1 of the edge's GET /healthz while the database hangs = %d %s, want 503", w1.Code, w1.Body)
+	}
+	for i := 1; i < 5; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx))
@@ -161,6 +218,9 @@ func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 		}
 	}
 	lines("five checks that gave up while the database hung", 1)
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("after the first window's hung ping ended, the server's clock still holds %v armed, want none", armed)
+	}
 
 	hang.Store(false)
 	now.Add(int64(healthCacheFor))
@@ -172,6 +232,106 @@ func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 		}
 	}
 	lines("fifty checks in the next window, the database failing", 2)
+}
+
+// TestAnEdgesOwnPingTimeoutBoundsItsHungPing: Edge.PingTimeout bounds one ping of the edge's
+// health cache in place of healthPingTimeout when non-zero, armed on Deps.Clock. With a timeout
+// of the test's own (3 s, distinct from healthPingTimeout's 2 s), a hung ping arms that deadline
+// on the fake clock, outlives the caller's own 20ms context, answers 503 once the fake moves past
+// it, and leaves no timer armed.
+//
+// The named revert: ignore Edge.PingTimeout in RegisterEdge, and the ping arms healthPingTimeout
+// (2 s) instead of 3 s.
+func TestAnEdgesOwnPingTimeoutBoundsItsHungPing(t *testing.T) {
+	t.Parallel()
+	const edgeTestPingTimeout = 3 * time.Second
+	entered := make(chan struct{}, 1)
+	frozen := time.Unix(1_700_000_000, 0)
+	fake := clocktest.New(time.Now())
+	mux := newTestEdgeMuxOn(t, func(ctx context.Context) error {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}, func() time.Time { return frozen }, fake, edgeTestPingTimeout)
+	start := fake.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx))
+		answered <- w
+	}()
+	testwait.Receive(t, "the edge's health ping to start", entered)
+	wantDeadline := start.Add(edgeTestPingTimeout)
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(wantDeadline) {
+		t.Fatalf("the edge's hung health ping armed %v on the server's clock, want one timeout at %s", armed, wantDeadline.Format(time.RFC3339Nano))
+	}
+	testwait.Receive(t, "the check's own 20ms context to end", ctx.Done())
+	select {
+	case w := <-answered:
+		t.Fatalf("the check answered %d %s after its own context ended, before its ping timeout passed", w.Code, w.Body)
+	default:
+	}
+	fake.Advance(edgeTestPingTimeout)
+	if w := testwait.Receive(t, "the edge's GET /healthz to answer after its ping timeout", answered); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the edge's GET /healthz after its ping timeout = %d %s, want 503", w.Code, w.Body)
+	}
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("after the ping ended, the server's clock still holds %v armed, want none", armed)
+	}
+}
+
+// TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow holds the deployment's default wiring (nil
+// Deps.Clock, zero Edge.PingTimeout) on the wall clock without waiting for any deadline: five
+// checks in one cache window each answer 503 DATABASE_UNAVAILABLE, enter the ping once with a
+// context deadline no more than healthPingTimeout off, and write one ERROR line naming port=edge.
+//
+// The named revert: leave cachedPing's timeout unarmed when Deps.Clock is nil, and the ping sees
+// no deadline on its context.
+func TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	log := &logtest.Recorder{}
+	logtest.SetDefault(t, log)
+	failing := fmt.Errorf("database away")
+	frozen := time.Unix(1_700_000_000, 0)
+	var (
+		mu          sync.Mutex
+		pings       int
+		hasDeadline bool
+		left        time.Duration
+	)
+	mux := newTestEdgeMuxClocked(t, func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		mu.Lock()
+		pings++
+		hasDeadline = ok
+		if ok {
+			left = time.Until(deadline)
+		}
+		mu.Unlock()
+		return failing
+	}, func() time.Time { return frozen })
+	for i := range 5 {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"DATABASE_UNAVAILABLE"`) {
+			t.Fatalf("check %d of the edge's GET /healthz with the database failing = %d %s, want 503 DATABASE_UNAVAILABLE", i+1, w.Code, w.Body)
+		}
+	}
+	requireEdgePingErrorLines(t, log, "five checks with the database failing on the default clock", 1)
+	mu.Lock()
+	gotPings, gotHasDeadline, gotLeft := pings, hasDeadline, left
+	mu.Unlock()
+	if gotPings != 1 {
+		t.Fatalf("five checks of the edge's GET /healthz in one cache window pinged the database %d times, want 1", gotPings)
+	}
+	if !gotHasDeadline || gotLeft <= 0 || gotLeft > healthPingTimeout {
+		t.Fatalf("the default edge ping's context had deadline=%v with %v left, want a deadline in (0, %v]", gotHasDeadline, gotLeft, healthPingTimeout)
+	}
 }
 
 // TestTheEdgeMountsOnlyTheDeviceLoginRoutes walks every row of the broker's route table and asks
