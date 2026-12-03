@@ -1859,7 +1859,7 @@ The configurable pools have defaults and minimum sizes; see [Roles](#roles) for 
 | Pool | Default connections with all roles | What takes them |
 | --- | --- | --- |
 | Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
-| Leases (`store.LeasePoolSize`) | 33 | Leased loops, durable intakes, the keyword fill and the boot's one-time parent status fix. The default allows one connection per caller that can be inside a lease or hold statement at once (`store.LeaseCallers`). |
+| Leases (`store.LeasePoolSize`) | 33 | Leased loops, durable intakes, the keyword fill and the boot's one-time parent status fix, by default one connection per caller that can be inside a lease or hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
@@ -1910,7 +1910,7 @@ Startup refuses an invalid role list, a size below its pool's floor, or a size f
 | --- | --- | --- |
 | `api` | Dashboard and assets, `/auth/`, GitHub proxy, `/api/v1`, `/api/v2`, and `GET /ws/live`. | Sign-in and service-token issuer discovery, keyword fill, and GitHub rate reading when configured. |
 | `rooms` | `GET /ws/doc/{room}`. | Document socket schema admission. |
-| `worker` | No application routes. | Outbox publication; embedding queue, project-key fill and search coverage; search items worker and fill; term statistics; task progress, reference excerpts, block index and reference forms; settlement resumption, compaction, display tree fill, edit notices, decision step and issue-ask repair; GitHub rate reading and reads copy, webhook redelivery, CI reconcile and verify, merge window reconcile, architecture import, delivery reconcile and intakes, Legion state intake and facts; suggestion outcomes, maintenance, delivery resume and registry prune. Configuration can leave jobs idle. |
+| `worker` | No application routes. | Outbox publication; embedding queue, project-key fill and search coverage; search items worker and fill; term statistics; task progress, reference excerpts, block index and reference forms; settlement resumption, compaction, display tree fill, edit notices, decision step and issue-ask repair; GitHub rate reading and reads copy, webhook redelivery, CI reconcile and verify, merge window reconcile, architecture import, delivery reconcile and intakes, Legion state intake and facts; suggestion outcomes, maintenance, delivery resume and registry prune, each where configuration starts it. |
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Every role can run the shared Postgres listener hub, room sync, schema installer, startup announcer, profiler and NATS stream keeper.
