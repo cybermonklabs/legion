@@ -189,12 +189,12 @@ collect:
 			t.Fatalf("the recovery scan read subjects filter %q, want only its exact absent subject", filter)
 		}
 	}
-	if plain != 2 || exact != 1 {
-		t.Fatalf("the recovery scan stream filters are %v, want two plain reads and one exact absent-subject read", streamFilters)
-	}
 	if !scan.complete {
 		info, infoErr := client.JS().ConsumerInfo(bus.Stream, name)
 		t.Fatalf("the stable scan did not certify its complete initial pending set: consumer=%+v err=%v", info, infoErr)
+	}
+	if plain != 2 || exact != 1 {
+		t.Fatalf("the recovery scan stream filters are %v, want two plain reads and one exact absent-subject read", streamFilters)
 	}
 	if !scan.has(subject) || scan.has(contracts.LegacyAgentSubject(absent)) {
 		t.Fatalf("the stable scan subjects are %+v, want only %s", scan.present, subject)
