@@ -1,20 +1,41 @@
+// Regenerate fixtures.json, splices.json, typed-fence-lines.json, testdata/engine-answers.json
+// and schema/editor-node-names.json from the browser editor's engine.
+// With --check, compare the fixtures without writing them. With --questions, take the engine
+// inputs from the given JSONL file instead of testdata/engine-answers.json.
+// Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setBlockIdGenerator } from "@legion/proof-editor";
-import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
+import { parseScriptArgs } from "./args.ts";
+import {
+  createEngine,
+  createMarkdownReader,
+  decodeUpdate,
+  editUpdate,
+  entityNames,
+} from "./engine.ts";
+
+const usage = "usage: bun gen.ts [--check | --questions <file>]";
+const {
+  values: { check, questions: questionsPath },
+} = parseScriptArgs(usage, {
+  options: { check: { type: "boolean", default: false }, questions: { type: "string" } },
+  allowPositionals: false,
+});
+if (check && questionsPath !== undefined) {
+  console.error(`--questions cannot be used with --check\n${usage}`);
+  process.exit(2);
+}
 
 const here = import.meta.dir;
 const corpus = join(here, "..", "testdata", "corpus");
 const out = join(here, "..", "testdata", "fixtures.json");
 const spliceOut = join(here, "..", "testdata", "splices.json");
-const check = process.argv.includes("--check");
-const blockSchema = JSON.parse(readFileSync(join(here, "..", "schema", "blocks.json"), "utf8"));
 
 // One happy-dom document draws every file's reading: `readDocument` serializes into the document
 // it is given, and a window per corpus file would buy nothing. It is also the global one, because
@@ -29,8 +50,7 @@ for (const file of readdirSync(corpus)
   .filter((f) => f.endsWith(".md"))
   .sort()) {
   let blockNumber = 0;
-  setBlockIdGenerator(() => `b-${String(++blockNumber).padStart(6, "0")}`);
-  const engine = await createHeadlessProof({ blockSchema });
+  const engine = await createEngine(false, () => `b-${String(++blockNumber).padStart(6, "0")}`);
   const markdown = readFileSync(join(corpus, file), "utf8");
   const doc = engine.parseMarkdown(markdown);
   const ydoc = new Y.Doc();
@@ -47,43 +67,27 @@ for (const file of readdirSync(corpus)
 }
 
 let spliceBlockNumber = 0;
-setBlockIdGenerator(() => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
-const engine = await createHeadlessProof({ blockSchema });
+const engine = await createEngine(false, () => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
 
 // These are browser-oracle replaceRange cases. A single paragraph replacement
 // is sliced open to model Splice's inline paragraph replacement contract.
-type ReplaceRangeTextCase = {
+type ReplaceRangeCase = {
   name: string;
   markdown: string;
-  from: string;
-  to: string;
   replacement: string;
   inline?: boolean;
-};
+} & (
+  | { point?: never; at?: never; from: string; to: string }
+  | { point: "doc-start" | "doc-end"; at?: never; from?: never; to?: never }
+  | {
+      point: "after" | "before" | "after-textblock" | "before-textblock";
+      at: string;
+      from?: never;
+      to?: never;
+    }
+);
 
-type ReplaceRangeDocumentPointCase = {
-  name: string;
-  markdown: string;
-  point: "doc-start" | "doc-end";
-  replacement: string;
-  inline?: boolean;
-};
-
-type ReplaceRangeAnchoredPointCase = {
-  name: string;
-  markdown: string;
-  at: string;
-  point: "after" | "before" | "after-textblock" | "before-textblock";
-  replacement: string;
-  inline?: boolean;
-};
-
-type ReplaceRangeCase =
-  | ReplaceRangeTextCase
-  | ReplaceRangeDocumentPointCase
-  | ReplaceRangeAnchoredPointCase;
-
-const replaceRangeCases: ReplaceRangeCase[] = [
+const replaceRangeInputs: ReplaceRangeCase[] = [
   {
     name: "paragraph-inline",
     markdown: "Alpha first.\n\nSecond omega.\n",
@@ -403,33 +407,40 @@ const replaceRangeCases: ReplaceRangeCase[] = [
     to: "head",
     replacement: "X\n\n```\ncode\n```\n",
   },
-].map((replace) => {
+];
+const replaceRangeCases = replaceRangeInputs.map((replace) => {
   const { name, markdown, replacement, inline = false } = replace;
   const doc = engine.parseMarkdown(markdown);
   const inserted = engine.parseMarkdown(replacement);
   const transformed = new Transform(doc);
-  const pointPosition =
-    replace.point === undefined
-      ? undefined
-      : (() => {
-          switch (replace.point) {
-            case "doc-start":
-              return 0;
-            case "doc-end":
-              return doc.content.size;
-            case "after":
-              return quotePosition(doc, replace.at) + replace.at.length;
-            case "before":
-              return quotePosition(doc, replace.at);
-            case "after-textblock":
-              return doc.resolve(quotePosition(doc, replace.at)).after();
-            case "before-textblock":
-              return doc.resolve(quotePosition(doc, replace.at)).before();
-          }
-        })();
-  const fromPos = pointPosition === undefined ? quotePosition(doc, replace.from) : pointPosition;
-  const toPos =
-    pointPosition === undefined ? quotePosition(doc, replace.to) + replace.to.length : fromPos;
+  let fromPos: number;
+  let toPos: number;
+  if (replace.point === undefined) {
+    fromPos = quotePosition(doc, replace.from);
+    toPos = quotePosition(doc, replace.to) + replace.to.length;
+  } else {
+    switch (replace.point) {
+      case "doc-start":
+        fromPos = 0;
+        break;
+      case "doc-end":
+        fromPos = doc.content.size;
+        break;
+      case "after":
+        fromPos = quotePosition(doc, replace.at) + replace.at.length;
+        break;
+      case "before":
+        fromPos = quotePosition(doc, replace.at);
+        break;
+      case "after-textblock":
+        fromPos = doc.resolve(quotePosition(doc, replace.at)).after();
+        break;
+      case "before-textblock":
+        fromPos = doc.resolve(quotePosition(doc, replace.at)).before();
+        break;
+    }
+    toPos = fromPos;
+  }
   const slice = inline
     ? inserted.slice(1, inserted.content.size - 1)
     : inserted.slice(0, inserted.content.size);
@@ -520,6 +531,60 @@ const nextEditorNames = `${JSON.stringify(
   2
 )}\n`;
 
+type EngineQuestion = { kind: string; input: string };
+const answersOut = join(here, "..", "testdata", "engine-answers.json");
+let currentAnswers: string | undefined;
+try {
+  currentAnswers = readFileSync(answersOut, "utf8");
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+}
+let questions: EngineQuestion[];
+try {
+  questions =
+    questionsPath === undefined
+      ? JSON.parse(currentAnswers ?? "[]")
+      : readFileSync(questionsPath, "utf8")
+          .split("\n")
+          .filter((line) => line.trim())
+          .map((line) => JSON.parse(line));
+} catch (error) {
+  throw new Error(`could not read engine inputs from ${questionsPath ?? answersOut}`, {
+    cause: error,
+  });
+}
+
+const { schema, readMarkdown } = await createMarkdownReader();
+const names = await entityNames();
+const answerers = {
+  decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
+  edit: {
+    inputs: new Set<string>(),
+    run: (input: string) => Buffer.from(editUpdate(schema, input)).toString("base64"),
+  },
+  "entity-names": { inputs: new Set([""]), run: () => names },
+  markdown: { inputs: new Set<string>(), run: readMarkdown },
+};
+for (const { kind, input } of questions) {
+  if (
+    !Object.hasOwn(answerers, kind) ||
+    typeof input !== "string" ||
+    (kind === "entity-names" && input !== "")
+  ) {
+    throw new Error(`invalid engine question: ${JSON.stringify({ kind, input })}`);
+  }
+  answerers[kind as keyof typeof answerers].inputs.add(input);
+}
+const answers = [];
+for (const kind of (Object.keys(answerers) as (keyof typeof answerers)[]).sort()) {
+  const { inputs, run } = answerers[kind];
+  for (const input of [...inputs].sort()) {
+    answers.push(JSON.stringify({ kind, input, answer: run(input) }));
+  }
+}
+// One answer per line so an engine change that affects one input changes one line.
+const nextAnswers = `[\n  ${answers.join(",\n  ")}\n]\n`;
+
 const next = `${JSON.stringify(fixtures, null, 2)}\n`;
 if (check) {
   const current = readFileSync(out, "utf8");
@@ -533,15 +598,21 @@ if (check) {
     console.error("generated pmdoc fixtures are stale: run `bun run gen`");
     process.exit(1);
   }
+  if (currentAnswers !== nextAnswers) {
+    console.error("engine-answers.json is stale: run `bun run gen`");
+    process.exit(1);
+  }
   console.log(
     `fixtures up to date (${fixtures.length} documents, ${replaceRangeCases.length} splice cases)`
   );
+  console.log(`engine-answers.json up to date (${answers.length} answers)`);
 } else {
   writeFileSync(out, next);
   writeFileSync(spliceOut, nextSplices);
   writeFileSync(fenceOut, nextFences);
   writeFileSync(editorNamesOut, nextEditorNames);
+  writeFileSync(answersOut, nextAnswers);
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
+  console.log(`wrote engine-answers.json (${answers.length} answers)`);
 }
-setBlockIdGenerator(null);
 await domWindow.happyDOM.close();

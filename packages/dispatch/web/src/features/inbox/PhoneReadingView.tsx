@@ -36,13 +36,20 @@ export interface PhoneMore {
   readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
-/** The open item's title on a phone's strip: the issue, document or session it belongs to, as
- *  the list's row names it, on one line that ends in an ellipsis. */
+/** The phone strip's title shares one line with the question's urgency mark. An ask's title
+ *  has the key's first three characters and an ellipsis ("INF…") as its flex basis, or a key
+ *  of five characters or fewer whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`). Only when the
+ *  strip cannot hold that does the key give way down to its first character and an ellipsis.
+ *  The whole text stays its accessible name and title. A thread's title keeps a zero basis and
+ *  `min-w-0`. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-1 items-center" data-inbox-reading-title="">
+    <div
+      className={`flex items-center text-sm ${row.kind === "ask" ? "flex-auto" : "flex-1 min-w-0"}`}
+      data-inbox-reading-title=""
+    >
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} rowOwner={false} />
+        <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
       ) : (
         <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
       )}
