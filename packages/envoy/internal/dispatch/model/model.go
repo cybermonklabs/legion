@@ -46,8 +46,9 @@ const (
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
 // broker token's alone. A person-scoped broker token holds ScopePerson alone
-// (brokerPersonScopes), the approve-only token ScopePerson and ScopeApprove
-// (brokerApproveOnlyScopes), and a Dispatch sign-in's token the ones of ScopePerson and ScopeP0
+// (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
+// ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
+// sign-in's token holds the ones of ScopePerson and ScopeP0
 // its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
 // check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
 // is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
@@ -110,8 +111,8 @@ type Credential struct {
 	// Scopes are the OAuth scopes the credential holds, any of ScopePerson, ScopeApprove and
 	// ScopeP0: a browser holds all three, and a personal token the set its row names, which may be
 	// none. A broker-issued token acting for its person holds ScopePerson alone
-	// (brokerPersonScopes), except an approve-only token, which holds ScopePerson and ScopeApprove
-	// (brokerApproveOnlyScopes), and a Dispatch sign-in's token, which holds the ones of
+	// (brokerPersonScopes), except a confirmed box sign-in or an approve-only token, which hold
+	// ScopePerson and ScopeApprove, and a Dispatch sign-in's token, which holds the ones of
 	// ScopePerson and ScopeP0 its person approved, possibly none (ciphertoken.Caller.Consented);
 	// no other broker-issued token holds ScopeP0. A named broker token (one the secrets broker
 	// scoped to a project) holds ScopeLegionStatus alone where the broker granted it, which the
@@ -145,6 +146,9 @@ type Credential struct {
 	// other (refuseLimitedToken), before anything else the route does. False for every other
 	// credential.
 	ApproveOnly bool
+	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
+	// approve-only proxy token. It cannot create or approve credentials.
+	SignInApprove bool
 	// Cut is the past time a read-only credential reads at (ciphertoken.Caller.Cut), in UTC, and
 	// the zero time for a credential that names no cut. Only a read-only credential carries one.
 	Cut time.Time
@@ -1000,7 +1004,11 @@ type Issue struct {
 	// ResolvedRepo is the repository the issue targets, resolved on read: its own Repo, else its
 	// nearest ancestor's in its own project, else its project's default repository
 	// (Project.DefaultRepo), else nil.
-	ResolvedRepo      *string    `json:"resolved_repo"`
+	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is the optional calendar day the issue is due, formatted as YYYY-MM-DD, or nil when
+	// no day is set. It is always written, null included, so a client can tell a Dispatch server
+	// that predates due dates by the member's absence.
+	DueDate           *string    `json:"due_date"`
 	CreatedBy         *Actor     `json:"created_by"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
@@ -1111,6 +1119,8 @@ type IssueSummary struct {
 	// Repo and ResolvedRepo are Issue's.
 	Repo         *string `json:"repo"`
 	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is Issue's.
+	DueDate *string `json:"due_date"`
 	IssueRouteReach
 	CreatedBy         *Actor        `json:"created_by"`
 	CreatedAt         time.Time     `json:"created_at"`
@@ -2913,13 +2923,11 @@ type AskAnsweredEventPayload struct {
 // creating transaction, so `issue.created` names the nodes that body cited.
 //
 // issue.created, issue.updated and issue.closed also say what the write changed, read in its own
-// transaction: Changed names each field whose value the write moved (title, status, closed_at
-// for a close or a reopen, rank, priority, resolved_priority, priority_from, assignee, parent,
-// labels, route, repo, components, blocked_by, external_links; for issue.created every field the
-// new issue holds a value in), Ancestors the issue's parent chain,
-// parent first up to the root ([] for a root), and ThreadLogins, only when the status or the
-// assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for a close
-// or a reopen every login with a Replies row on one of the issue's open asks, read by the
+// transaction: Changed names each field whose value the write moved, as api's issueChangedFields
+// names them (for issue.created every field the new issue holds a value in), Ancestors the
+// issue's parent chain, parent first up to the root ([] for a root), and ThreadLogins, only when
+// the status or the assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for
+// a close or a reopen every login with a Replies row on one of the issue's open asks, read by the
 // event's own insert, after the ask writes the transaction queued before it
 // (events.IssueLoginsOf), for an assignee move the assignee the issue was taken from and the
 // one it was given to, for the two together the sorted union of both, and for any other status

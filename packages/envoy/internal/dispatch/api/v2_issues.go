@@ -70,6 +70,7 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
 		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
 		{Condition: apicode.ComponentsInvalid, Code: apicode.ComponentsInput},
+		{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
 		{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
 		{Condition: apicode.ParentInvalid, Code: apicode.ParentInput},
 		{Condition: apicode.ParentChainTooDeep, Code: apicode.ParentTooDeep},
@@ -337,7 +338,7 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
 		fields.BlockedBy != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
-		fields.Components != nil || fields.Repo != nil || fields.RefuseOpenForeignChildren {
+		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
 	input := statusChangeInput{ExpectedSeq: fields.ExpectedSeq, Actor: fields.Actor}
@@ -516,7 +517,7 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
 			shapeNodeRead(&rows[index].Node, links[index].Node, reader)
-			reader.text(&rows[index].NameTree, rows[index].Name)
+			reader.textIn(graphTextMode(links[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
 	})
 	documents, err := loadReferenceRowsV2(ctx, q, ids)

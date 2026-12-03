@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // GET /api/v1/me/replies and GET /api/v2/me/threads are the Inbox's thread read (readMyReplies),
@@ -752,14 +753,21 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// Each row's subject and the first line of the reply under it carry the reading of their own
 	// line, for the caller that asked for the trees. The Inbox draws both through the one
 	// renderer every body is drawn with (web/src/features/inbox/ThreadTitle.tsx), so the reading
-	// goes out beside each and no browser parses it. A subject is the thread root's first line
-	// cut by refs.FirstLine and the reply's line is a cut of the reply's own text, neither of
-	// which any writer stores a tree of, so each is read where it stands (shapeBuilt), neither
-	// asked of the table nor stored in it.
+	// goes out beside each and no browser parses it. Both are read in the mode of the text they
+	// were cut from (texttrees.ModeOfKind), an Agent row's subject and reply being an agent's
+	// comments. A subject is the thread root's first line cut by refs.FirstLine and the reply's
+	// line is a cut of the reply's own text, neither of which any writer stores a tree of, so
+	// each is read where it stands (shapeBuilt), neither asked of the table nor stored in it.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
-			reader.text(&response.Rows[index].SubjectTree, response.Rows[index].Subject)
-			reader.text(&response.Rows[index].Reply.FirstLineTree, response.Rows[index].Reply.FirstLine)
+			row := &response.Rows[index]
+			kind := row.Kind
+			if kind == myReplyKindAgent {
+				kind = "comment"
+			}
+			mode := texttrees.ModeOfKind(kind)
+			reader.textIn(mode, &row.SubjectTree, row.Subject)
+			reader.textIn(mode, &row.Reply.FirstLineTree, row.Reply.FirstLine)
 		}
 	})
 	return response, nil

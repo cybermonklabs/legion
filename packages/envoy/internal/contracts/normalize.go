@@ -409,36 +409,53 @@ func GithubStatusObservation(object map[string]any, owner, repo, number, sha str
 	}, true
 }
 
+// LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.
+const LegionVerdictCheck = "legion-verdict"
+
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
-// created it, against the review App's id.
+// created it, against the verdict App's id.
 type ReviewerVerdict int
 
 const (
-	// VerdictNotAVerdict: the check is not a verdict check (`tester`, `architect`); record it.
+	// VerdictNotAVerdict: the check is not a verdict check (`legion-verdict`, `tester`,
+	// `architect`); record it.
 	VerdictNotAVerdict ReviewerVerdict = iota
-	// VerdictNoReviewerApp: a verdict check while the review App's id is unset; drop it.
-	VerdictNoReviewerApp
+	// VerdictNoVerdictApp: a verdict check while the verdict App's id is unset; drop it.
+	VerdictNoVerdictApp
 	// VerdictUntrusted: a verdict check another App created; drop it.
 	VerdictUntrusted
-	// VerdictTrusted: a verdict check the review App created; record it.
+	// VerdictTrusted: a `tester` or `architect` run the verdict App created; record it.
 	VerdictTrusted
+	// VerdictAppsOwnRun: the verdict App's own `legion-verdict` run, the Legion daemon's output
+	// rather than a CI result; drop it.
+	VerdictAppsOwnRun
 )
 
-// ReviewerVerdictDecision decides one check run: a verdict check says a review passed or failed,
-// so it is recorded only when the review App created it. The caller logs what it drops; the rule
-// itself logs nothing, so every caller of it decides alike.
+// ReviewerVerdictDecision decides one check run. A `tester` or `architect` run says a review
+// passed or failed, so it is recorded only when the verdict App created it. A `legion-verdict` run
+// is recorded from no App: the verdict App's is the Legion daemon's own output, which a record
+// that kept it would settle a head on and wake a role on a second time, and any other App's is
+// untrusted. The caller logs what it drops; the rule itself logs nothing, so every caller of it
+// decides alike.
 //
 // The rule is about check runs only. A check suite has no name, and its recorder runs before the
-// gate, so a suite never goes through it.
-func ReviewerVerdictDecision(checkName, appID, reviewerAppID string) ReviewerVerdict {
-	if checkName != "tester" && checkName != "architect" {
+// gate, so a suite never goes through it. A commit status carries no App, so a status named for a
+// verdict check never stands in for one: it is an entry of its own kind, and never goes through
+// the rule.
+func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerdict {
+	switch checkName {
+	case LegionVerdictCheck, "tester", "architect":
+	default:
 		return VerdictNotAVerdict
 	}
-	if reviewerAppID == "" {
-		return VerdictNoReviewerApp
+	if verdictAppID == "" {
+		return VerdictNoVerdictApp
 	}
-	if appID != reviewerAppID {
+	if appID != verdictAppID {
 		return VerdictUntrusted
+	}
+	if checkName == LegionVerdictCheck {
+		return VerdictAppsOwnRun
 	}
 	return VerdictTrusted
 }

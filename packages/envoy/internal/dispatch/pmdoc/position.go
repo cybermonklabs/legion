@@ -44,8 +44,6 @@ func slice16(value string, from, to int) (string, error) {
 // is not UTF-8 reads back with one U+FFFD for each such byte, as its UTF-16 encoding did, so only
 // such a text is copied.
 func context16(value string, from, to int) string {
-	// Where from falls inside a character, text.DisplayByte16 answers that character's own start,
-	// which is where from-- leaves the window, and the window is one unit longer for it.
 	start, startSplits := text.DisplayByte16(value, from)
 	length := to - from
 	if startSplits {

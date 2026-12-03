@@ -40,23 +40,34 @@ func varyOnDisplayTrees(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// displayTreeBuilds makes one reading of one text at a time. A request reads the texts the table
-// held no tree of on several processors at once (buildDisplayTrees), and the display cache holds
-// a tree only once it is built, so without this the goroutines of one read - and two readers of
-// one text at once - would each parse it. The key is the text itself: one reading per text,
-// which is what the cache is keyed by (its SHA-256 and the mode, and this builds only
-// DisplayLatest, the one mode a list is read in).
-var displayTreeBuilds singleflight.Group
+// displayTreeBuilds and bodyDisplayTreeBuilds make one reading of one text at a time, in the
+// latest mode and in the body mode. A request reads the texts the table held no tree of on several
+// processors at once (buildDisplayTrees), and the display cache holds a tree only once it is
+// built, so without these the goroutines of one read - and two readers of one text at once -
+// would each parse it. The key is the text itself: one reading per text, which is what the cache
+// is keyed by (its SHA-256 and the mode). The two modes a list is read in are a group each rather
+// than one group keyed by the mode and the text, because that key would be a copy of a text that
+// can be megabytes long, made for every build.
+var (
+	displayTreeBuilds     singleflight.Group
+	bodyDisplayTreeBuilds singleflight.Group
+)
 
-// builtDisplayTree is the tree of a text whose sum its caller already holds, read once however
-// many goroutines want it. A mode other than the latest one is read outside the singleflight:
-// its one reader is a past version's own text, which no list repeats and no second shaper asks
-// for at the same moment.
+// builtDisplayTree is the tree of a text whose sum its caller already holds, read in mode once
+// however many goroutines want it. The version mode is read outside the singleflight: its one
+// reader is a past version's own text, which no list repeats and no second shaper asks for at the
+// same moment.
 func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) json.RawMessage {
-	if mode != pmdoc.DisplayLatest {
+	var builds *singleflight.Group
+	switch mode {
+	case pmdoc.DisplayLatest:
+		builds = &displayTreeBuilds
+	case pmdoc.DisplayBody:
+		builds = &bodyDisplayTreeBuilds
+	default:
 		return pmdoc.DisplayJSONOf(sum, markdown, mode)
 	}
-	built, _, _ := displayTreeBuilds.Do(markdown, func() (any, error) {
+	built, _, _ := builds.Do(markdown, func() (any, error) {
 		return pmdoc.DisplayJSONOf(sum, markdown, mode), nil
 	})
 	tree, _ := built.(json.RawMessage)
@@ -338,13 +349,14 @@ type replyBlockRead struct {
 }
 
 // newReplyBlockRead is the block a reply answers shaped for the dashboard, nil for a reply that
-// names none.
+// names none. The block is one of a comment, a message or an ask (replyBlockOwner), and its
+// excerpt is read in the mode of that item (texttrees.ModeOfKind).
 func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *replyBlockRead {
 	if block == nil {
 		return nil
 	}
 	read := &replyBlockRead{ReplyBlock: *block}
-	reader.text(&read.TextTree, block.Text)
+	reader.textIn(texttrees.ModeOfKind(string(replyBlockOwner(block.Node))), &read.TextTree, block.Text)
 	return read
 }
 
@@ -358,14 +370,16 @@ type shapedComment struct {
 }
 
 // shape rebuilds the shadowing fields from the comment and registers its texts with the
-// request's reader.
+// request's reader: its body in the body mode (displayTreeReader.body), which draws an HTML
+// comment as nothing, and the excerpt of the block it answers in the mode of the item holding that
+// block (newReplyBlockRead).
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
-	reader.text(&c.BodyTree, c.Comment.Body)
+	reader.body(&c.BodyTree, c.Comment.Body)
 }
 
 // newShapedComment is one comment shaped for a response of its own, its texts read where they
-// stand (shapeBuilt).
+// stand (shapeBuilt): the body in the body mode, the tree the write beside it stored.
 func newShapedComment(comment model.Comment, trees bool) shapedComment {
 	read := shapedComment{Comment: comment}
 	shapeBuilt(trees, read.shape)
@@ -397,14 +411,14 @@ type shapedMessage struct {
 }
 
 // shape rebuilds the shadowing fields from the message and registers its texts with the
-// request's reader.
+// request's reader, each in its mode as a comment's are (shapedComment.shape).
 func (m *shapedMessage) shape(reader *displayTreeReader) {
 	m.ReplyBlock = newReplyBlockRead(m.Message.ReplyBlock, reader)
-	reader.text(&m.BodyTree, m.Message.Body)
+	reader.body(&m.BodyTree, m.Message.Body)
 }
 
 // newShapedMessage is one message shaped for a response of its own, its texts read where they
-// stand (shapeBuilt).
+// stand (shapeBuilt): the body in the body mode, the tree the write beside it stored.
 func newShapedMessage(message model.Message, trees bool) shapedMessage {
 	read := shapedMessage{Message: message}
 	shapeBuilt(trees, read.shape)
@@ -530,14 +544,28 @@ type graphNodeRead struct {
 // document's parse instead, where the request reads that document (readGraphFootnotes). The
 // footnotes are read from the texts as stored, which call the same labels. Every other node's
 // prefixes are empty (readGraphPrefixes), and withoutPrefix answers a text with no prefix as it
-// stands, so its texts are registered as they stand.
+// stands, so its texts are registered as they stand. Both texts are read in the node's mode
+// (graphTextMode).
 func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnotes, prefixes graphPrefixes) {
+	mode := graphTextMode(n.GraphNode)
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
-		registerBlockTree(reader, &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
+		registerBlockTree(reader, mode, &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
 	}
-	registerBlockTree(reader, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
+	registerBlockTree(reader, mode, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
+}
+
+// graphTextMode is the display mode the texts of node that a read of the reference graph draws are
+// read in - its own text, its pin's, an edge's excerpt of it and the name an issue's references row
+// gives it: the mode of the node's kind, and for a block the mode of the node holding it, its
+// parent (texttrees.ModeOfKind).
+func graphTextMode(node model.GraphNode) pmdoc.DisplayMode {
+	kind := node.Kind
+	if kind == "block" && node.Parent != nil {
+		kind = node.Parent.Kind
+	}
+	return texttrees.ModeOfKind(kind)
 }
 
 // shapeNodeRead shapes node into *read, one node of a list as the dashboard reads it: the node
@@ -769,7 +797,8 @@ type graphEdgeRead struct {
 // (graphFootnotes, registerBlockTree). Being a cut, such an excerpt can stop inside a block whose
 // end the cut leaves out, a fenced code block among them, which then holds the stand-in
 // definitions read after it: that excerpt keeps the tree of its text alone (registerBlockTree),
-// so every excerpt with a text carries a tree (graphExcerptRead).
+// so every excerpt with a text carries a tree (graphExcerptRead). Each excerpt is read in the mode
+// of the node it was cut from, the edge's node (graphTextMode).
 func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockTreeSource) []graphEdgeRead {
 	if edges == nil {
 		return nil
@@ -786,7 +815,7 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 			read.Block = newGraphNodePointerRead(edge.Block, reader)
 			if edge.Excerpt != nil {
 				read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
-				registerBlockTree(reader, &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
+				registerBlockTree(reader, graphTextMode(edge.Node), &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
 			}
 		}
 	})
@@ -863,9 +892,9 @@ func referenceMemberReads(members []model.ReferenceMember, reader *displayTreeRe
 // is read into its tree where it stands for a caller that asked for the trees (shapeBuilt): a
 // name is the words the graph read shows for the far node (refs.Closure) - a document's name, an
 // issue's title, or the head of an item's text - a cut no writer stores a tree of, so it is read
-// as graphEdgeReads reads an excerpt, and stored nowhere. Each member's approval reason is a
-// stored text instead, whose tree the review that wrote it stored, so it goes through the
-// request's own reader.
+// as graphEdgeReads reads an excerpt, in the mode of its node, and stored nowhere. Each member's
+// approval reason is a stored text instead, whose tree the review that wrote it stored, so it
+// goes through the request's own reader.
 func newIssueReferencesRead(references model.IssueReferences, reader *displayTreeReader, trees bool) issueReferencesRead {
 	read := issueReferencesRead{Members: referenceMemberReads(references.Members, reader), Truncated: references.Truncated}
 	shapeBuilt(trees, func(built *displayTreeReader) {
@@ -888,7 +917,7 @@ func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) [
 	}
 	for index := range reads {
 		shapeNodeRead(&reads[index].Node, rows[index].Node, reader)
-		reader.text(&reads[index].NameTree, reads[index].Name)
+		reader.textIn(graphTextMode(rows[index].Node), &reads[index].NameTree, reads[index].Name)
 	}
 	return reads
 }

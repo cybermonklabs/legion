@@ -934,7 +934,7 @@ func (place storedTextPlace) check(t *testing.T, read string, path storedTextPat
 	}
 	want := sameShape(t, pmdoc.DisplayJSON(place.text, pmdoc.DisplayLatest))
 	if snippetFields[reflect.TypeOf(path.entry.row)] == path.entry.field {
-		want = sameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.text), markStart, markEnd))
+		want = sameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.text), markStart, markEnd, pmdoc.DisplayLatest))
 	}
 	if place.tree == nil {
 		t.Errorf("%s answers the stored text %s and carries no %s under the header", read, place.where, path.treeMember())
@@ -1003,8 +1003,8 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 				t.Fatalf("read the event %s: %v", mustEncode(t, holder), err)
 			}
 			want := map[string]json.RawMessage{}
-			eventPayloadTexts(event, func(at, text string) {
-				want[at] = sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+			eventPayloadTexts(event, func(at, text string, mode pmdoc.DisplayMode) {
+				want[at] = sameShape(t, pmdoc.DisplayJSON(text, mode))
 			})
 			if len(want) == 0 {
 				return
