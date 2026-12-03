@@ -981,6 +981,54 @@ func TestCensusAdmitsTheShippedRenderStampMigrationAboveTheLimit(t *testing.T) {
 	}
 }
 
+// M1 (20261203203220) adds six nullable columns with no default and a NOT VALID check constraint
+// to artifact_versions, and M2 (20261203203221) creates and replaces SQL functions alone. Both
+// change only the catalog and read no stored row, so the pre-deploy census exempts them even when
+// artifact_versions is above TableLimit (INFRA-7476, plan S1.1, S1.3, S7 T2).
+func TestCensusAdmitsTheVersionTextMigrationsAboveTheLimit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, 20261201082432)
+	report, err := census(ctx, store.Pool.Config().ConnString(), migrationsThrough(t, 20261203203221), pgmigrate.CensusOptions{TableLimit: 1})
+	if err != nil {
+		t.Fatalf("census: %v", err)
+	}
+	if report.Refused() {
+		t.Errorf("version-text migrations refused: %v\nreport:\n%s", refusals(report), reportText(report))
+	}
+	pending := map[int]*pgmigrate.MigrationCensus{}
+	for i := range report.Pending {
+		pending[report.Pending[i].Migration.Version] = &report.Pending[i]
+	}
+	m1 := pending[20261203203220]
+	if m1 == nil {
+		t.Fatalf("20261203203220 not pending; report:\n%s", reportText(report))
+	}
+	if m1.TableSizeExemption != "alter table" {
+		t.Errorf("M1 TableSizeExemption = %q, want %q", m1.TableSizeExemption, "alter table")
+	}
+	foundVersions := false
+	for _, table := range m1.Tables {
+		if table.Name != "artifact_versions" {
+			continue
+		}
+		foundVersions = true
+		if !table.Exists || table.Bytes <= 1 {
+			t.Errorf("M1 artifact_versions = %+v, want it in the database and above the 1 byte limit", table)
+		}
+	}
+	if !foundVersions {
+		t.Errorf("M1 tables = %+v, want artifact_versions among them", m1.Tables)
+	}
+	m2 := pending[20261203203221]
+	if m2 == nil {
+		t.Fatalf("20261203203221 not pending; report:\n%s", reportText(report))
+	}
+	if m2.TableSizeExemption != "create function" {
+		t.Errorf("M2 TableSizeExemption = %q, want %q", m2.TableSizeExemption, "create function")
+	}
+}
+
 // The four shipped migrations that drop an embedding trigger and the function only that trigger
 // ran are exempt from the table limit whatever their tables hold. Over a database at
 // 20261102122400, the version production's schema_migrations records before this release, the

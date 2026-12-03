@@ -169,6 +169,12 @@ const selectLive = `
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
 
+// VersionForms is the highest artifact_versions.text_form this build reads (migration
+// 20261203203222_server_processes_version_forms; admit): 2, delta rows as well as whole rows.
+// A row at 0, the column's default, is written by a build before this one, which names its own
+// columns and not this one.
+const VersionForms = 2
+
 // selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
 // (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
 // heartbeat is within $1 seconds of the database's now().
@@ -379,7 +385,8 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake).
+// (EarlierLegionIntake). It also names VersionForms, the highest artifact_versions.text_form this
+// build reads, so a future delta-writing pass knows when every live process reads delta rows.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -397,12 +404,14 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		on conflict (instance) do update set heartbeat_at = now()`,
+			legion_state_intake, version_forms)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		on conflict (instance) do update
+		   set heartbeat_at = now(),
+		       version_forms = excluded.version_forms`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, VersionForms); err != nil {
 		return nil, err
 	}
 	return nil, nil

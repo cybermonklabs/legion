@@ -1680,7 +1680,13 @@ func (a *versionTextSQL) readColumns() {
 
 // versionTextAccessorFunctions are the accessor's SQL functions (plan S1.3), each by the md5 of its
 // prosrc at the head.
-var versionTextAccessorFunctions = map[string]string{}
+var versionTextAccessorFunctions = map[string]string{
+	"artifact_version_text":           "54b864a6c1cb46eac0e88ceab74284b2",
+	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
+	"artifact_version_text_sha256":    "cf6247762c5e009b6cab9c43dd1190a7",
+	"artifact_versions_search":        "026e930b8866cd5687c6bfc80225eec9",
+	"artifact_versions_issues_search": "12d4b6526c9f101dd1469ac23213f0bd",
+}
 
 // versionTextPinnedReaders are the SQL functions that read version text and stay as they are, each
 // by the md5 of its prosrc, with the reason it stays (plan S5, "SQL objects").

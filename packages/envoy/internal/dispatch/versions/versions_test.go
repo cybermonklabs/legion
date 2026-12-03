@@ -1,0 +1,485 @@
+package versions_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+// Compile-time assertions that both *store.Pool and pgx.Tx satisfy versions.Querier.
+var (
+	_ versions.Querier = (*store.Pool)(nil)
+	_ versions.Querier = (pgx.Tx)(nil)
+)
+
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.Main(m))
+}
+
+func seedDocument(t *testing.T, db *store.Store, projectKey, issueKey string, issueNum int, slug string) string {
+	t.Helper()
+	ctx := context.Background()
+	var artifactID string
+	if _, err := db.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ($1, $1, 'alice@d.example')
+		on conflict (key) do nothing
+	`, projectKey); err != nil {
+		t.Fatalf("seed project %s: %v", projectKey, err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, $2, $3, 'Doc', '{"kind":"user","id":"alice"}', 'U')
+		on conflict (key) do nothing
+	`, issueKey, projectKey, issueNum); err != nil {
+		t.Fatalf("seed issue %s: %v", issueKey, err)
+	}
+	err := db.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, $2, $3, $3 || '.md', 'doc', false, '{"kind":"user","id":"alice"}')
+		returning id::text
+	`, issueKey, projectKey, slug).Scan(&artifactID)
+	if err != nil {
+		t.Fatalf("seed document %s/%s: %v", issueKey, slug, err)
+	}
+	return artifactID
+}
+
+func insertWholeVersion(t *testing.T, db *store.Store, artifactID string, number int, markdown string, schemaVersion int) string {
+	t.Helper()
+	ctx := context.Background()
+	stmt, args, err := versions.Insert(versions.InsertParams{
+		ArtifactID:    artifactID,
+		Number:        number,
+		Markdown:      markdown,
+		SchemaVersion: schemaVersion,
+	})
+	if err != nil {
+		t.Fatalf("versions.Insert: %v", err)
+	}
+	var id string
+	if err := db.Pool.QueryRow(ctx, stmt+" returning id::text", args...).Scan(&id); err != nil {
+		t.Fatalf("insert whole version %d: %v", number, err)
+	}
+	return id
+}
+
+func convertToDelta(t *testing.T, db *store.Store, artifactID string, number int, base, text string) {
+	t.Helper()
+	ctx := context.Background()
+	delta := versions.Encode(base, text)
+	sum := sha256.Sum256([]byte(text))
+	tag, err := db.Pool.Exec(ctx, `
+		update artifact_versions
+		   set markdown = null,
+		       text_form = 2,
+		       delta_base = $3,
+		       delta = $4::jsonb,
+		       text_sha256 = $5,
+		       text_length = $6
+		 where artifact_id = $1::uuid and number = $2
+	`, artifactID, number, number+1, string(delta), sum[:], len(text))
+	if err != nil {
+		t.Fatalf("convert version %d to delta: %v", number, err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("convert version %d to delta updated %d rows, want 1", number, tag.RowsAffected())
+	}
+}
+
+func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "ENC", "ENC-1", 1, "spec")
+
+	// Fixed pool of multibyte lines (CJK, emoji, combining marks, accented Latin, HTML/JSON chars,
+	// blank lines, and lines with/without trailing newline).
+	palette := []string{
+		"Hello, world!\n",
+		"日本語のテキスト行です。\n",
+		"Café résumé naïve — «guillemets»\n",
+		"🚀✨🧪 multibyte emoji boundary 🎉\n",
+		"line with <angle> & \"quotes\" and \\backslashes\\\n",
+		"\n",
+		"e\u0301 combining acute accent\n",
+		"Ελληνικά και Кириллица\n",
+	}
+
+	rng := rand.New(rand.NewPCG(7476, 42))
+	randomLines := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = palette[rng.IntN(len(palette))]
+		}
+		return out
+	}
+	mutate := func(lines []string) []string {
+		next := append([]string(nil), lines...)
+		edits := 1 + rng.IntN(4)
+		for range edits {
+			switch rng.IntN(3) {
+			case 0: // insert
+				pos := rng.IntN(len(next) + 1)
+				line := palette[rng.IntN(len(palette))]
+				next = append(next[:pos], append([]string{line}, next[pos:]...)...)
+			case 1: // delete
+				if len(next) > 0 {
+					pos := rng.IntN(len(next))
+					next = append(next[:pos], next[pos+1:]...)
+				}
+			case 2: // replace
+				if len(next) > 0 {
+					pos := rng.IntN(len(next))
+					next[pos] = palette[rng.IntN(len(palette))]
+				}
+			}
+		}
+		return next
+	}
+
+	// Build a chain of 16 versions (v1..v15 deltas -> v16 whole: 15 hops) plus edge cases
+	// (empty text, identical text, no trailing newline, single-byte edits around multibyte chars).
+	texts := make([]string, 16)
+	cur := randomLines(12)
+	texts[0] = ""
+	texts[1] = "no trailing newline 日本語 🚀"
+	texts[2] = texts[1] // identical to successor: one copy
+	for i := 3; i < 16; i++ {
+		cur = mutate(cur)
+		texts[i] = strings.Join(cur, "")
+		if i == 15 {
+			texts[i] += "final-without-newline-Ω"
+		}
+	}
+
+	for i, text := range texts {
+		insertWholeVersion(t, db, artifactID, i+1, text, 1)
+	}
+	// Convert v1..v15 into deltas (leaving v16 whole) so v1 requires 15 hops.
+	for i := range 15 {
+		delta := versions.Encode(texts[i+1], texts[i])
+		gotGo, err := versions.Apply(texts[i+1], delta)
+		if err != nil {
+			t.Fatalf("versions.Apply v%d: %v", i+1, err)
+		}
+		if gotGo != texts[i] {
+			t.Fatalf("versions.Apply v%d mismatch:\n got %q\nwant %q", i+1, gotGo, texts[i])
+		}
+		convertToDelta(t, db, artifactID, i+1, texts[i+1], texts[i])
+	}
+
+	// Verify identical version encoded as one copy.
+	if got := string(versions.Encode(texts[2], texts[1])); got != fmt.Sprintf("[[0,%d]]", len(texts[2])) {
+		t.Errorf("Encode(equal) = %s, want [[0,%d]]", got, len(texts[2]))
+	}
+
+	// Read every version back through SQL (versions.Text and versions.Texts) and check byte equality.
+	allNums := make([]int, len(texts))
+	for i := range texts {
+		allNums[i] = i + 1
+		got, err := versions.Text(ctx, db.Pool, artifactID, i+1)
+		if err != nil {
+			t.Fatalf("versions.Text v%d: %v", i+1, err)
+		}
+		if got.File {
+			t.Errorf("v%d: File = true, want false", i+1)
+		}
+		if got.Text != texts[i] {
+			t.Errorf("versions.Text v%d mismatch:\n got %q\nwant %q", i+1, got.Text, texts[i])
+		}
+		if got.SchemaVersion != 1 {
+			t.Errorf("v%d: SchemaVersion = %d, want 1", i+1, got.SchemaVersion)
+		}
+	}
+	batch, err := versions.Texts(ctx, db.Pool, artifactID, allNums)
+	if err != nil {
+		t.Fatalf("versions.Texts: %v", err)
+	}
+	if len(batch) != len(texts) {
+		t.Fatalf("versions.Texts returned %d entries, want %d", len(batch), len(texts))
+	}
+	for i, want := range texts {
+		if batch[i+1].Text != want {
+			t.Errorf("versions.Texts[%d] mismatch", i+1)
+		}
+	}
+
+	// Also verify ReadForm returns HasTextForm() == true on the migrated database.
+	form, err := versions.ReadForm(ctx, db.Pool)
+	if err != nil {
+		t.Fatalf("ReadForm: %v", err)
+	}
+	if !form.HasTextForm() {
+		t.Errorf("ReadForm().HasTextForm() = false on migrated database, want true")
+	}
+
+	// Verify 25 additional random pair round-trips directly through SQL.
+	pairArtifact := seedDocument(t, db, "ENC", "ENC-1", 1, "pairs")
+	for trial := range 25 {
+		baseLines := randomLines(rng.IntN(15))
+		textLines := mutate(baseLines)
+		base := strings.Join(baseLines, "")
+		text := strings.Join(textLines, "")
+		vNum := trial*2 + 1
+		insertWholeVersion(t, db, pairArtifact, vNum, text, 2)
+		insertWholeVersion(t, db, pairArtifact, vNum+1, base, 2)
+		convertToDelta(t, db, pairArtifact, vNum, base, text)
+		got, err := versions.Text(ctx, db.Pool, pairArtifact, vNum)
+		if err != nil {
+			t.Fatalf("trial %d versions.Text: %v", trial, err)
+		}
+		if got.Text != text {
+			t.Fatalf("trial %d mismatch:\n got %q\nwant %q", trial, got.Text, text)
+		}
+	}
+}
+
+func TestMatchFindsTheNewestVersionHoldingTheText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "MAT", "MAT-1", 1, "spec")
+
+	textA := "alpha line\nsecond line\n"
+	textB := "beta line\nsecond line\n"
+	textC := "gamma line\n"
+
+	// File version at v1 (must never match "").
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256)
+		values ($1::uuid, 1, '\x0102'::bytea, 'application/octet-stream', 2, 'abcd')
+	`, artifactID); err != nil {
+		t.Fatalf("insert file version: %v", err)
+	}
+
+	// Rows A (v2), B (v3), A (v4), C (v5).
+	insertWholeVersion(t, db, artifactID, 2, textA, 1)
+	insertWholeVersion(t, db, artifactID, 3, textB, 1)
+	insertWholeVersion(t, db, artifactID, 4, textA, 1)
+	insertWholeVersion(t, db, artifactID, 5, textC, 1)
+
+	// Convert v2, v3, v4 to deltas while keeping v5 whole.
+	convertToDelta(t, db, artifactID, 4, textC, textA)
+	convertToDelta(t, db, artifactID, 3, textA, textB)
+	convertToDelta(t, db, artifactID, 2, textB, textA)
+
+	// Match A -> must find newest (v4, a delta row), not v2.
+	num, found, err := versions.Match(ctx, db.Pool, artifactID, textA)
+	if err != nil || !found || num != 4 {
+		t.Errorf("Match(A) = (%d, %v, %v), want (4, true, nil)", num, found, err)
+	}
+	// Match B -> v3 (delta row).
+	num, found, err = versions.Match(ctx, db.Pool, artifactID, textB)
+	if err != nil || !found || num != 3 {
+		t.Errorf("Match(B) = (%d, %v, %v), want (3, true, nil)", num, found, err)
+	}
+	// Match C -> v5 (whole row).
+	num, found, err = versions.Match(ctx, db.Pool, artifactID, textC)
+	if err != nil || !found || num != 5 {
+		t.Errorf("Match(C) = (%d, %v, %v), want (5, true, nil)", num, found, err)
+	}
+	// Match "" -> must NOT match the file row at v1.
+	num, found, err = versions.Match(ctx, db.Pool, artifactID, "")
+	if err != nil || found {
+		t.Errorf("Match(\"\") = (%d, %v, %v), want (0, false, nil)", num, found, err)
+	}
+	// Match unknown text -> not found.
+	num, found, err = versions.Match(ctx, db.Pool, artifactID, "never stored\n")
+	if err != nil || found {
+		t.Errorf("Match(unknown) = (%d, %v, %v), want (0, false, nil)", num, found, err)
+	}
+}
+
+func TestTextsByIDReadsAcrossArtifacts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+
+	art1 := seedDocument(t, db, "BID", "BID-1", 1, "one")
+	art2 := seedDocument(t, db, "BID", "BID-2", 2, "two")
+
+	id1v1 := insertWholeVersion(t, db, art1, 1, "doc1 v1\n", 1)
+	id1v2 := insertWholeVersion(t, db, art1, 2, "doc1 v2\n", 2)
+	id2v1 := insertWholeVersion(t, db, art2, 1, "doc2 v1 日本語\n", 3)
+	id2v2 := insertWholeVersion(t, db, art2, 2, "doc2 v2 日本語\n", 3)
+
+	convertToDelta(t, db, art1, 1, "doc1 v2\n", "doc1 v1\n")
+	convertToDelta(t, db, art2, 1, "doc2 v2 日本語\n", "doc2 v1 日本語\n")
+
+	missingID := "00000000-0000-4000-8000-000000000099"
+	got, err := versions.TextsByID(ctx, db.Pool, []string{id1v1, id2v1, id1v2, id2v2, missingID})
+	if err != nil {
+		t.Fatalf("TextsByID: %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("TextsByID returned %d rows, want 4", len(got))
+	}
+	want := map[string]struct {
+		num    int
+		text   string
+		schema int
+	}{
+		id1v1: {1, "doc1 v1\n", 1},
+		id1v2: {2, "doc1 v2\n", 2},
+		id2v1: {1, "doc2 v1 日本語\n", 3},
+		id2v2: {2, "doc2 v2 日本語\n", 3},
+	}
+	for id, w := range want {
+		s, ok := got[id]
+		if !ok {
+			t.Errorf("missing id %s", id)
+			continue
+		}
+		if s.Number != w.num || s.Text != w.text || s.SchemaVersion != w.schema || s.File {
+			t.Errorf("id %s: got %+v, want number=%d text=%q schema=%d file=false", id, s, w.num, w.text, w.schema)
+		}
+	}
+	if _, ok := got[missingID]; ok {
+		t.Errorf("missing id %s should not be present", missingID)
+	}
+}
+
+func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []int{0, -1} {
+		if _, _, err := versions.Insert(versions.InsertParams{
+			ArtifactID:    "00000000-0000-4000-8000-000000000001",
+			Number:        1,
+			Markdown:      "hi\n",
+			SchemaVersion: bad,
+		}); !errors.Is(err, versions.ErrInvalidSchemaVersion) {
+			t.Errorf("Insert(schemaVersion=%d): err = %v, want ErrInvalidSchemaVersion", bad, err)
+		}
+		if _, err := versions.CopyRow(
+			"00000000-0000-4000-8000-000000000002",
+			"00000000-0000-4000-8000-000000000001",
+			1, "hi\n", "[]", false, time.Now(), bad,
+		); !errors.Is(err, versions.ErrInvalidSchemaVersion) {
+			t.Errorf("CopyRow(schemaVersion=%d): err = %v, want ErrInvalidSchemaVersion", bad, err)
+		}
+	}
+	// BaseForm CopyRow omits schema_version and succeeds even with 0.
+	row, err := versions.BaseForm.CopyRow(
+		"00000000-0000-4000-8000-000000000002",
+		"00000000-0000-4000-8000-000000000001",
+		1, "hi\n", "[]", false, time.Now(), 0,
+	)
+	if err != nil || len(row) != len(versions.BaseForm.CopyColumns()) {
+		t.Errorf("BaseForm.CopyRow = (len %d, %v), want len %d and nil err", len(row), err, len(versions.BaseForm.CopyColumns()))
+	}
+}
+
+func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "COR", "COR-1", 1, "spec")
+
+	insertWholeVersion(t, db, artifactID, 1, "hello\n", 1)
+	insertWholeVersion(t, db, artifactID, 2, "world\n", 1)
+	// Corrupt delta: wrong SHA-256 for the same length.
+	badSHA := sha256.Sum256([]byte("wrong\n"))
+	if _, err := db.Pool.Exec(ctx, `
+		update artifact_versions
+		   set markdown = null, text_form = 2, delta_base = 2, delta = '["hello\n"]'::jsonb,
+		       text_sha256 = $2, text_length = 6
+		 where artifact_id = $1::uuid and number = 1
+	`, artifactID, badSHA[:]); err != nil {
+		t.Fatalf("plant corrupt delta: %v", err)
+	}
+
+	_, err := versions.Text(ctx, db.Pool, artifactID, 1)
+	if !errors.Is(err, versions.ErrCorruptVersion) {
+		t.Fatalf("versions.Text err = %v, want ErrCorruptVersion", err)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "XX001" {
+		t.Errorf("versions.Text pgErr = %v, want SQLSTATE XX001", pgErr)
+	}
+}
+
+func TestNewestAndSQLFragments(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "NEW", "NEW-1", 1, "spec")
+
+	summary := "v2 summary"
+	token := "tok-123"
+	renderer := 4
+	createdAt := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	stmt, args, err := versions.Insert(versions.InsertParams{
+		ArtifactID:       artifactID,
+		Number:           1,
+		Markdown:         "first body\n",
+		Named:            true,
+		Summary:          &summary,
+		DocUpdateVersion: 7,
+		CreatedAt:        &createdAt,
+		SchemaVersion:    5,
+		RenderStamp: &versions.RenderStampSQL{
+			Head:     `with head as (select 0::bigint as version)`,
+			Columns:  `head_version, doc_update_row, document_token, renderer_version`,
+			Values:   `(select version from head), null`,
+			Token:    &token,
+			Renderer: &renderer,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, stmt, args...); err != nil {
+		t.Fatalf("exec Insert: %v", err)
+	}
+
+	got, err := versions.Newest(ctx, db.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("Newest: %v", err)
+	}
+	if got.Number != 1 || got.Text != "first body\n" || got.File || got.SchemaVersion != 5 ||
+		!got.Named || got.Summary == nil || *got.Summary != summary ||
+		got.Size == nil || *got.Size != len("first body\n") ||
+		got.DocUpdateVersion != 7 || got.HeadVersion == nil || *got.HeadVersion != 0 ||
+		got.DocumentToken == nil || *got.DocumentToken != token ||
+		got.RendererVersion == nil || *got.RendererVersion != renderer {
+		t.Errorf("Newest = %+v, unexpected fields", got)
+	}
+
+	// Verify SQL fragments work together on artifact_versions.
+	var text string
+	var size, docSize, searchSize, schemaVer int
+	var isDoc, isFile bool
+	var searchText string
+	err = db.Pool.QueryRow(ctx, `
+		select `+versions.TextOf("v")+`,
+		       `+versions.SizeOf("v")+`,
+		       `+versions.DocumentSizeOf("v")+`,
+		       `+versions.SearchOf("v")+`::text,
+		       `+versions.SearchSizeOf("v")+`,
+		       `+versions.IsDocument("v")+`,
+		       `+versions.IsFile("v")+`,
+		       `+versions.SchemaVersionOf("v")+`
+		  from artifact_versions v
+		 where v.artifact_id = $1::uuid and v.number = 1
+	`, artifactID).Scan(&text, &size, &docSize, &searchText, &searchSize, &isDoc, &isFile, &schemaVer)
+	if err != nil {
+		t.Fatalf("SQL fragments query: %v", err)
+	}
+	if text != "first body\n" || size != 11 || docSize != 11 || searchText == "" || searchSize <= 0 || !isDoc || isFile || schemaVer != 5 {
+		t.Errorf("fragments = (%q, %d, %d, %q, %d, %v, %v, %d)", text, size, docSize, searchText, searchSize, isDoc, isFile, schemaVer)
+	}
+}

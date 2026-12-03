@@ -941,3 +941,65 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
 	}
 }
+
+// Registration and re-admission (both after a lapsed heartbeat and after a prune) write
+// VersionForms (2) into server_processes.version_forms, while a row written by an earlier build
+// that omits the column reads the default 0 (INFRA-7476, plan S1.4, S7 T2).
+func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
+	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
+	// registration's heartbeat reads.
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
+	database := storetest.Open(t)
+	registration := mustRegister(t, database, "c1", "K0")
+
+	readVersionForms := func(what, id string) int {
+		t.Helper()
+		var forms int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select version_forms from server_processes where instance = $1`, id).Scan(&forms); err != nil {
+			t.Fatalf("read %s's version_forms: %v", what, err)
+		}
+		return forms
+	}
+
+	if got := readVersionForms("the registered row", registration.ID); got != VersionForms {
+		t.Errorf("registered version_forms = %d, want %d", got, VersionForms)
+	}
+
+	// Simulate a lapsed heartbeat whose row still exists with version_forms reset to 0:
+	// Registration.renew calls admit, which must write VersionForms back on re-admission.
+	underRegistryLock(t, database, func(tx pgx.Tx) {
+		lapse(t, tx, registration.ID)
+		if _, err := tx.Exec(context.Background(),
+			`update server_processes set version_forms = 0 where instance = $1`, registration.ID); err != nil {
+			t.Fatalf("reset version_forms on lapsed row: %v", err)
+		}
+	})
+	waitForLive(t, database, registration.ID, "a lapsed process re-admitted")
+	requireNotLost(t, registration, "a lapsed process re-admitted")
+	if got := readVersionForms("the re-admitted lapsed row", registration.ID); got != VersionForms {
+		t.Errorf("re-admitted lapsed row version_forms = %d, want %d", got, VersionForms)
+	}
+
+	// Simulate a pruned row: Registration.renew calls admit, which inserts the row again with VersionForms.
+	underRegistryLock(t, database, func(tx pgx.Tx) {
+		prunedRow(t, tx, registration.ID)
+	})
+	waitForLive(t, database, registration.ID, "a pruned process re-admitted")
+	requireNotLost(t, registration, "a pruned process re-admitted")
+	if got := readVersionForms("the re-admitted pruned row", registration.ID); got != VersionForms {
+		t.Errorf("re-admitted pruned row version_forms = %d, want %d", got, VersionForms)
+	}
+
+	// An earlier build names its own columns and not version_forms, so its row reads 0.
+	var earlierID string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1)
+		returning instance::text`, fingerprints(t, "K0")).Scan(&earlierID); err != nil {
+		t.Fatalf("insert an earlier build's process row: %v", err)
+	}
+	if got := readVersionForms("an earlier build's row", earlierID); got != 0 {
+		t.Errorf("earlier build version_forms = %d, want 0", got)
+	}
+}
