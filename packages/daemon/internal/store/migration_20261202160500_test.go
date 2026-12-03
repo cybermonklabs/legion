@@ -80,6 +80,7 @@ func TestTheWayBackOfBranchRefusals(t *testing.T) {
 	conn := openWayBackConn(t, store)
 	runTheOutboxKindsWayBack(t, conn)
 	runTheMergedIntoIssueBaseWayBack(t, conn)
+	runTheReleaseHoldsWayBack(t, conn)
 	for run := 1; run <= 2; run++ {
 		if _, err := conn.run(t, block, ""); err != nil {
 			t.Fatalf("run %d of the way back: %v", run, err)

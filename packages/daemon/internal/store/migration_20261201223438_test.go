@@ -119,6 +119,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 			conn := openWayBackConn(t, store)
 			runTheOutboxKindsWayBack(t, conn)
 			runTheMergedIntoIssueBaseWayBack(t, conn)
+			runTheReleaseHoldsWayBack(t, conn)
 			if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 				t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 			}
@@ -176,6 +177,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	conn := openWayBackConn(t, store)
 	runTheOutboxKindsWayBack(t, conn)
 	runTheMergedIntoIssueBaseWayBack(t, conn)
+	runTheReleaseHoldsWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 	}
