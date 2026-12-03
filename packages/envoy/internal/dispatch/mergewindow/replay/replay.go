@@ -108,6 +108,10 @@ type Result struct {
 // the snapshot its pass loaded (judge); a post with no match is an error, so a drift between that
 // rebuild and the evaluator shows.
 func Run(ctx context.Context, st *store.Store, rec *Record, opt Options) (*Result, error) {
+	return run(ctx, st, rec, opt, nil)
+}
+
+func run(ctx context.Context, st *store.Store, rec *Record, opt Options, miss *workerMiss) (*Result, error) {
 	if err := rec.Validate(); err != nil {
 		return nil, err
 	}
@@ -120,6 +124,7 @@ func Run(ctx context.Context, st *store.Store, rec *Record, opt Options) (*Resul
 	gitHubServer := httptest.NewServer(github)
 	defer gitHubServer.Close()
 	worker := newFakeWorker(rec, clk)
+	worker.miss = miss
 	workerServer := httptest.NewServer(worker)
 	defer workerServer.Close()
 	guard := &guard{base: http.DefaultTransport, clock: clk, allowed: map[string]bool{hostOf(gitHubServer.URL): true, hostOf(workerServer.URL): true}}
@@ -133,7 +138,7 @@ func Run(ctx context.Context, st *store.Store, rec *Record, opt Options) (*Resul
 	if err != nil {
 		return nil, fmt.Errorf("make the fake App's client: %w", err)
 	}
-	rp := &replay{rec: rec, opt: opt, log: log, pool: st.Pool, clock: clk, github: github,
+	rp := &replay{rec: rec, opt: opt, log: log, pool: st.Pool, clock: clk, github: github, worker: worker,
 		attributed: map[int]*string{}, issues: map[string]bool{}, result: &Result{}}
 	rp.reconcile = delivery.NewWindowReconcile(st.Pool, client, ciRecords{rec: rec, clock: clk}, []string{rec.Repo}, log)
 	rp.evaluator = &mergewindow.Evaluator{
@@ -164,6 +169,7 @@ type replay struct {
 	pool      *store.Pool
 	clock     *clocktest.Fake
 	github    *fakeGitHub
+	worker    *fakeWorker
 	reconcile *delivery.WindowReconcile
 	evaluator *mergewindow.Evaluator
 	// attributed is the issue the replay last wrote each pull request's head row with ("" for
@@ -759,9 +765,9 @@ func (rp *replay) judge() {
 	var judged *mergewindow.Snapshot
 	stays := map[string]bool{}
 	if rp.loaded != nil {
-		s := carry(rp.rec, *rp.loaded)
+		s := carry(rp.worker, *rp.loaded)
 		judged = &s
-		verdicts = mergewindow.Evaluate(s, answersOf(rp.rec, s))
+		verdicts = mergewindow.Evaluate(s, answersOf(rp.worker, s))
 		for _, p := range s.PullRequests {
 			if p.QueueStay {
 				stays[p.Head] = true
@@ -794,7 +800,7 @@ func (rp *replay) judge() {
 // no approval at its head carries each approved commit the record answers forward-merged to its
 // head (CarriedFrom), and its approval carry is unread where a pair has no answer and no answered
 // pair carries. With no base read the worker is asked nothing, so every carry is unread.
-func carry(rec *Record, s mergewindow.Snapshot) mergewindow.Snapshot {
+func carry(w *fakeWorker, s mergewindow.Snapshot) mergewindow.Snapshot {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for i := range s.PullRequests {
 		p := &s.PullRequests[i]
@@ -806,7 +812,7 @@ func carry(rec *Record, s mergewindow.Snapshot) mergewindow.Snapshot {
 		for _, a := range p.Approvals {
 			answer, ok := conflicts.ForwardMergeAnswer{}, false
 			if s.BaseSHA != "" {
-				answer, ok = rec.ForwardMergeAt(s.BaseSHA, conflicts.ForwardMergePair{From: a.Commit, To: p.Head})
+				answer, ok = w.forwardMergeAt(s.BaseSHA, conflicts.ForwardMergePair{From: a.Commit, To: p.Head})
 			}
 			if !ok || answer.Error != "" {
 				unanswered = true
@@ -829,13 +835,13 @@ func carry(rec *Record, s mergewindow.Snapshot) mergewindow.Snapshot {
 // answersOf is the record's answers at s's base to every question the verdicts of s ask, as the
 // evaluator gets them from the worker; a question the record holds no answer for is left out. A
 // repository whose GitHub facts are unread asks nothing.
-func answersOf(rec *Record, s mergewindow.Snapshot) mergewindow.Answers {
+func answersOf(w *fakeWorker, s mergewindow.Snapshot) mergewindow.Answers {
 	answers := mergewindow.Answers{}
 	if s.Unread != "" {
 		return answers
 	}
 	for _, q := range mergewindow.Needed(s) {
-		if a, ok := rec.AnswerAt(s.BaseSHA, q); ok {
+		if a, ok := w.answerAt(s.BaseSHA, q); ok {
 			answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = a
 		}
 	}

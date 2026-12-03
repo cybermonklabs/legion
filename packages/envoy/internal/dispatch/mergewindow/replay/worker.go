@@ -15,15 +15,26 @@ import (
 // POST /v1/forward-merges as conflicts.NewHandler does, by method conflicts.MethodVersion, from the
 // record's answers at the request's base (Record.AnswerAt, Record.ForwardMergeAt). A question or
 // a pair the record holds no answer for is answered as the worker answers one it could not judge,
-// with the error noAnswer, and counted. It logs every request it serves; another route is answered
-// 404.
+// with the error noAnswer, and counted, unless miss supplies another answer (Collect). It logs
+// every request it serves; another route is answered 404.
 type fakeWorker struct {
 	rec   *Record
 	clock clock.Clock
+	miss  *workerMiss
 
 	mu         sync.Mutex
 	requests   []Request
 	unanswered int
+}
+
+// workerMiss replaces the fake worker's missing-answer behavior for Collect: conflict and
+// forwardMerge answer and record missed questions/pairs served over HTTP, while judgeConflict and
+// judgeForward answer the replay's post-matching rebuild without recording them again.
+type workerMiss struct {
+	conflict      func(base string, q conflicts.Question) conflicts.Answer
+	forwardMerge  func(base string, pair conflicts.ForwardMergePair) conflicts.ForwardMergeAnswer
+	judgeConflict func(base string, q conflicts.Question) (conflicts.Answer, bool)
+	judgeForward  func(base string, pair conflicts.ForwardMergePair) (conflicts.ForwardMergeAnswer, bool)
 }
 
 func newFakeWorker(rec *Record, c clock.Clock) *fakeWorker {
@@ -65,7 +76,11 @@ func (w *fakeWorker) conflicts(body []byte) (int, any) {
 	for k, q := range req.Questions {
 		a, ok := w.rec.AnswerAt(req.Base, q)
 		if !ok {
-			a = conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Error: noAnswer, Method: conflicts.MethodVersion}
+			if w.miss != nil {
+				a = w.miss.conflict(req.Base, q)
+			} else {
+				a = conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Error: noAnswer, Method: conflicts.MethodVersion}
+			}
 			missed++
 		}
 		response.Answers[k] = a
@@ -85,13 +100,39 @@ func (w *fakeWorker) forwardMerges(body []byte) (int, any) {
 	for k, pair := range req.Pairs {
 		a, ok := w.rec.ForwardMergeAt(req.Base, pair)
 		if !ok {
-			a = conflicts.ForwardMergeAnswer{Pair: pair, Error: noAnswer}
+			if w.miss != nil {
+				a = w.miss.forwardMerge(req.Base, pair)
+			} else {
+				a = conflicts.ForwardMergeAnswer{Pair: pair, Error: noAnswer}
+			}
 			missed++
 		}
 		response.Answers[k] = a
 	}
 	w.count(missed)
 	return http.StatusOK, response
+}
+
+// answerAt is the answer the worker gives q at base, for the replay's post-matching rebuild.
+func (w *fakeWorker) answerAt(base string, q conflicts.Question) (conflicts.Answer, bool) {
+	if a, ok := w.rec.AnswerAt(base, q); ok {
+		return a, true
+	}
+	if w.miss != nil && w.miss.judgeConflict != nil {
+		return w.miss.judgeConflict(base, q)
+	}
+	return conflicts.Answer{}, false
+}
+
+// forwardMergeAt is the answer the worker gives pair at base, for the replay's post-matching rebuild.
+func (w *fakeWorker) forwardMergeAt(base string, pair conflicts.ForwardMergePair) (conflicts.ForwardMergeAnswer, bool) {
+	if a, ok := w.rec.ForwardMergeAt(base, pair); ok {
+		return a, true
+	}
+	if w.miss != nil && w.miss.judgeForward != nil {
+		return w.miss.judgeForward(base, pair)
+	}
+	return conflicts.ForwardMergeAnswer{}, false
 }
 
 // count adds missed to the questions the record held no answer for.

@@ -85,6 +85,14 @@ func fixture(t *testing.T) *Record {
 // through conflicts.NewHandler over the origin, and the forward merges of #3's two heads too.
 func buildFixture(t *testing.T) *Record {
 	t.Helper()
+	rec, _ := buildFixtureWithClone(t)
+	return rec
+}
+
+// buildFixtureWithClone builds the shared fixture record and returns the worktree clone holding
+// every commit of its origin.
+func buildFixtureWithClone(t *testing.T) (*Record, string) {
+	t.Helper()
 	origin := mergewindowtest.NewOrigin(t)
 	work := origin.Clone(t)
 	commit := func(parent, message string, files map[string]string) string {
@@ -187,7 +195,7 @@ func buildFixture(t *testing.T) *Record {
 	if err := rec.Validate(); err != nil {
 		t.Fatalf("the fixture's record: %v", err)
 	}
-	return rec
+	return rec, work
 }
 
 // approvedAt is more with pull request n's one run of ci at head, passing a minute after it
