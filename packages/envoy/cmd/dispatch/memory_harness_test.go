@@ -410,18 +410,20 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 }
 
 // writeOwedBlockIndex writes, through service, the block index the server would have written, and
-// reports what it indexed.
+// reports what it indexed. Its ticks run in the shared wait until one finds nothing owed, and a
+// give-up names what the last tick left owed and each document still owed.
 func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	ctx := context.Background()
-	deadline := time.Now().Add(120 * time.Second)
 	var cursors docs.BlockIndexCursors
 	// liveAheadTicks counts the ticks in a row that indexed nothing and found a document live
 	// ahead: a document whose stored text is ahead of its latest version is moved on by a
 	// settlement, which settleOwed has already run for every issue that owed one, so two such
 	// ticks say the drain cannot finish.
 	liveAheadTicks := 0
-	for {
+	// A document a tick could not index is logged and left owed, so a tick that indexes nothing
+	// is asked again at the shared wait's pace, as every reading is.
+	testwait.Until(t, "the drain to leave no document, item, item block or text owed a block index", func() (withOutput[string], bool) {
 		tick, err := service.ReconcileBlockIndex(ctx, cursors, nil)
 		if err != nil {
 			t.Fatalf("write the block index a starting server would write: %v", err)
@@ -433,7 +435,7 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 		texts += tick.Texts
 		indexed := tick.Documents + tick.Items + tick.ItemBlocks + tick.Texts
 		if tick.OwedDocuments+tick.OwedItems+tick.OwedItemBlocks+tick.OwedTexts == 0 {
-			return documents, items, itemBlocks, texts
+			return withOutput[string]{}, true
 		}
 		if indexed == 0 && tick.LiveAhead > 0 {
 			liveAheadTicks++
@@ -444,19 +446,19 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 		} else {
 			liveAheadTicks = 0
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the block index was still owed %d documents, %d items, %d item blocks and %d texts two minutes into the drain: %s",
-				tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts, strings.Join(h.owedDocumentNames(t), "; "))
-		}
-		if indexed == 0 {
-			// A document the tick could not index is logged and left owed, so a loop that indexes
-			// nothing would otherwise read the whole owed set as fast as the database answers
-			// until the deadline. Wait as the settlement poll does, so the drain costs the
-			// database no more than ten reads a second while it gets nowhere.
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
+		return readWith(fmt.Sprintf("the block index is still owed %d documents, %d items, %d item blocks and %d texts:",
+			tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts),
+			lazyText(func() string { return strings.Join(h.owedDocumentNames(t), "; ") })), false
+	})
+	return documents, items, itemBlocks, texts
 }
+
+// lazyText is a fmt.Stringer that reads its text only when it is printed: the output of a wait's
+// reading (withOutput), which the shared wait formats only as it gives up, so no attempt of the
+// wait pays for it.
+type lazyText func() string
+
+func (text lazyText) String() string { return text() }
 
 // owedDocumentNames names each document still owed a block index, with the marked_at of its
 // pending settlement where it has one: a document live ahead owes one.
@@ -615,12 +617,6 @@ func requireNoBlockIndexPass(t *testing.T, window string) {
 // lease's own name, which Postgres hashes with hashtext.
 const blockIndexLeaseNamespace int32 = 0x4C4F4F50
 
-// blockIndexLeaseWait bounds the wait for the lease. A pass reads one batch of each queue it
-// serves and gives the lease back, seconds at most, so this is a hang guard on a wait nothing
-// healthy reaches and not a time the wait is meant to spend: a wait that reaches it means the
-// pass never gave its lease back, and the window cannot be measured with the pass held off.
-const blockIndexLeaseWait = 2 * time.Minute
-
 // holdBlockIndexLease takes the block-index pass's own lease (docs.BlockIndexLease) and answers
 // the call that gives it back. duty.Exclusive takes that lease before every pass and skips the
 // pass where another session holds it, so no block-index pass runs while this test holds it:
@@ -638,26 +634,26 @@ func (p *memoryServer) holdBlockIndexLease(t *testing.T) func() {
 	if err != nil {
 		t.Fatalf("take a connection for the block-index lease: %v", err)
 	}
-	deadline := time.Now().Add(blockIndexLeaseWait)
-	for {
+	// The connection goes back to the pool unless the lease was taken, on every way out of the
+	// wait below, a give-up included: a connection held past the test keeps its pool from closing.
+	taken := false
+	defer func() {
+		if !taken {
+			conn.Release()
+		}
+	}()
+	// pg_try_advisory_lock answers false rather than queueing behind the holder, so a pass
+	// running at this moment is waited out here, through the shared wait: it gives the lease back
+	// when it ends.
+	testwait.Until(t, fmt.Sprintf("the block-index pass to give the %q lease back, so this window can be measured with the pass held off", docs.BlockIndexLease), func() (withOutput[string], bool) {
 		var held bool
 		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
 			blockIndexLeaseNamespace, docs.BlockIndexLease).Scan(&held); err != nil {
-			conn.Release()
 			t.Fatalf("take the block-index lease: %v", err)
 		}
-		if held {
-			break
-		}
-		if time.Now().After(deadline) {
-			conn.Release()
-			t.Fatalf("the block-index pass held the %q lease for more than %s, so this window could not be measured with the pass held off:\n%s",
-				docs.BlockIndexLease, blockIndexLeaseWait, p.outputTail())
-		}
-		// pg_try_advisory_lock answers false rather than queueing behind the holder, so a pass
-		// running at this moment is waited out here: it gives the lease back when it ends.
-		time.Sleep(50 * time.Millisecond)
-	}
+		return readWith("a pass holds the lease; the server's output ends:", lazyText(p.outputTail)), held
+	})
+	taken = true
 	return func() {
 		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`,
 			blockIndexLeaseNamespace, docs.BlockIndexLease); err != nil {
