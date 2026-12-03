@@ -17,11 +17,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Room queries (room_query.go) are how one process asks every other one about a document room: a
@@ -44,11 +46,18 @@ func newQueryProcesses(t *testing.T) processPair {
 func newQueryProcessesTo(t *testing.T, logger *slog.Logger) processPair {
 	t.Helper()
 	pair := newSeededProcessPairTo(t, lostEditDocument, logger)
+	startQueryProcesses(t, pair)
+	return pair
+}
+
+// startQueryProcesses runs room sync and loads task B's room for a pair whose clocks and waits
+// are already set.
+func startQueryProcesses(t *testing.T, pair processPair) {
+	t.Helper()
 	pair.runRoomSync(t)
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
-	return pair
 }
 
 // storedDocumentWith is the stored document's rendering with updates applied over it.
@@ -78,10 +87,9 @@ func storedDocumentWith(t *testing.T, database *store.Store, artifactID string, 
 	return markdown
 }
 
-// A flush is answered only once the other process's room has stored what it applied: task B's
-// room applied bob's edit and holds its append at the gate, and task A's flush returns once the
-// gate opens, with the edit stored and task B's answer saying it holds the room. It names no
-// actors: only a share's asker reads them.
+// Task B's room holds its append of bob's edit at the gate. Task A's flush returns once the gate
+// opens, with the edit stored and task B's answer saying it holds the room. It names no actors:
+// only a share's asker reads them.
 func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
@@ -111,6 +119,32 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 	}
 	if stored := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(stored, "by bob") {
 		t.Fatalf("the store reads %q once task B answered the flush, without bob's edit", stored)
+	}
+}
+
+// Task B's append stays held through the flush. Its flush wait expires immediately, and task A's
+// timer cannot fire because the fake clock never moves. Without the unstored notice, task A does not
+// return and testwait gives up before the test binary's deadline.
+func TestAFlushEndsOnTheOtherProcessesUnstoredNotice(t *testing.T) {
+	t.Parallel()
+	pair := newSeededProcessPairOnClock(t, lostEditDocument, nil, clocktest.New(time.Now()))
+	pair.taskB.roomQueries.waitEach = func() time.Duration { return 0 }
+	startQueryProcesses(t, pair)
+	defer pair.gateB.release()
+	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var (
+		answers    []roomAnswer
+		unanswered []string
+		err        error
+	)
+	testwait.Returns(t, "task A's flush to return on task B's unstored notice", func() {
+		answers, _, unanswered, err = pair.taskA.roomQueries.askMembers(ctx, pair.database.Pool, pair.artifactID, roomQueryFlush)
+	})
+	if want := []string{pair.taskB.ProcessID()}; err != nil || len(answers) != 0 || !slices.Equal(unanswered, want) {
+		t.Fatalf("task A's flush = answers %+v, unanswered %v, error %v; want no answer and %v unanswered", answers, unanswered, err, want)
 	}
 }
 
