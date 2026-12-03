@@ -245,8 +245,8 @@ test("the architecture reason box writes a line on Enter and saves on Ctrl/Cmd+E
 // what a 390 px screen decides is this: the component titles stay inside their links rather than
 // widening the page, a work row's title keeps its own line, and the Unassigned picker's controls
 // are touch-sized. Each claim is read where the page renders it, reached by its own URL. The
-// touch rule is the phone layout's alone (styles.css gives every control 44 px below 1280 px),
-// so the row runs on the phone and nowhere else.
+// touch rule is the phone layout's alone (styles.css gives every control 44 px below 1280 px
+// where a pointer of the device is coarse), so the row runs on the phone and nowhere else.
 test("the Architecture page keeps its titles inside their links and its Unassigned controls touch-sized @phone @phone-only", async ({
   browser,
 }, testInfo) => {

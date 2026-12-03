@@ -17,6 +17,7 @@ import type {
 } from "../features/doc/connection";
 import {
   type CreateEditor,
+  type EditorConstruction,
   type EditorHandle,
   type EditorOptions,
   editorAttributes,
@@ -46,6 +47,10 @@ export interface FakeEditor {
    *  undefined before it has handed it anything; the real plugin reads a block's text through
    *  `scan` and reports what it found through `onKeys`, which a test does in its place. */
   references: EditorReferences | null | undefined;
+  /** Whether the host has shown the editor's root (`reveal`), which the real editor keeps
+   *  hidden from creation until its first batch that holds a block, or until the host calls
+   *  `reveal`. */
+  revealed: boolean;
   /** What the host last handed the editor to host its reference picker with
    *  (`setReferencePicker`), or undefined before it has handed it anything; the real plugin
    *  reports the text before the caret through `onCaret` and offers it the document's keys,
@@ -74,6 +79,11 @@ export interface FakeDocumentRuntime {
   callbacks: ConnectionCallbacks[];
   connections: FakeConnection[];
   editors: FakeEditor[];
+  /** Holds each build `createEditor` starts until the answer is called: it hands its
+   *  construction over (`onConstructed`) and is in `editors` from then, as the real editor is
+   *  on the screen from its first batch, and it answers its handle once let go, as the real one
+   *  answers after its last batch. */
+  holdBuilds(): () => void;
   pending(state: PendingState): void;
   /** The server refuses the current socket because the stored document is outside the Proof
    * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
@@ -106,6 +116,8 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
   const editors: FakeEditor[] = [];
+  // What the builds `createEditor` starts wait for before they answer, while a test holds them.
+  let held: Promise<void> | undefined;
   const connect: ConnectDocument = (_artifactId, nextCallbacks) => {
     const doc = new Y.Doc();
     if (seed.text !== undefined) {
@@ -130,6 +142,13 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     return connection;
   };
   const createEditor: CreateEditor = async (root, options) => {
+    // The real editor's root is hidden from creation until its first batch that holds a block,
+    // or until the host calls `reveal` (`@legion/proof-editor`'s `constructProofEditor` and
+    // `reveal`), so the fake's is too: a host that never revealed its editor would otherwise be
+    // the only one with nothing to show for it. It is an inline `display` set and removed again,
+    // as the real one is, rather than a value read off the root and written back, which a second
+    // creation in the same element would read as `none`.
+    root.style.setProperty("display", "none");
     for (const [name, value] of Object.entries(editorAttributes)) {
       root.setAttribute(name, value);
     }
@@ -148,6 +167,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       references: undefined,
       referencePicker: undefined,
       root,
+      revealed: false,
       selectionEmpty: true,
       selectedBlock: null,
       viewProps: { nodeViews: {} },
@@ -166,6 +186,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       destroy() {
         editor.destroyed = true;
+        root.style.removeProperty("display");
       },
       focusBlock(blockId: string) {
         editor.focusedBlocks.push(blockId);
@@ -183,6 +204,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       retypeMark() {
         return { refused: "missing" as const };
+      },
+      reveal() {
+        editor.revealed = true;
+        root.style.removeProperty("display");
       },
       setActiveBlocks() {},
       setBlockMarks(marks: readonly BlockMark[]) {
@@ -242,6 +267,17 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       options.anchoredBlock
     );
     editors.push(editor);
+    // The real `createEditor` hands its caller the construction before its build, which answers
+    // the handle only after the last batch; the construction's calls are the handle's.
+    const construction: EditorConstruction = {
+      destroy: async () => {
+        await handle.destroy();
+      },
+      setAccess: (access) => handle.setAccess(access),
+      view: handle.view,
+    };
+    options.onConstructed?.(construction);
+    if (held !== undefined) await held;
     return handle;
   };
 
@@ -254,6 +290,14 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     callbacks,
     connections,
     editors,
+    holdBuilds() {
+      const hold = Promise.withResolvers<void>();
+      held = hold.promise;
+      return () => {
+        if (held === hold.promise) held = undefined;
+        hold.resolve();
+      };
+    },
     pending(state) {
       for (const callback of callbacks) {
         callback.onPending(state);

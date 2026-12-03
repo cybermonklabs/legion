@@ -101,8 +101,6 @@ func ScopeOfWithMeta(ctx context.Context, q Queryer, who model.Actor, kind, id s
 	return scopeOfWithMeta(ctx, q, &who, kind, id)
 }
 
-// scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time
-// resolver's read (Reader.Questions), which answers no reader.
 func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (string, error) {
 	meta, err := scopeOfWithMeta(ctx, q, who, kind, id)
 	return meta.Document, err
@@ -347,11 +345,6 @@ func commentScopeWithMeta(ctx context.Context, q Queryer, who *model.Actor, id s
 	return meta, nil
 }
 
-// scopeStep is the one rule a comment's scope follows, over what its row says (commentScopeRow):
-// the document it names itself, else its parent's scope, else its issue's spec, else none. A
-// comment that names no document and replies to one is not resolved here: next is the parent
-// whose scope it then is, which commentScope walks to and pendingScope reads from the stored
-// parent.
 func scopeStep(own, parent, spec *string) (scope, next string, resolved bool) {
 	switch {
 	case own != nil:
@@ -480,8 +473,6 @@ type PendingDocument struct {
 	read     bool
 }
 
-// NewPendingDocument is the document of a source of kind kind - "ask", "comment" or "message",
-// the kinds pendingScope answers for - whose row source says this transaction has queued.
 func NewPendingDocument(kind string, source PendingSource) *PendingDocument {
 	return &PendingDocument{kind: kind, source: source}
 }
@@ -604,10 +595,6 @@ const scopeSourcesQuery = `
 	) sources
 	order by kind, id`
 
-// ScopeSources is the inverse of ScopeOf: every reference source, by kind and id, whose text
-// belongs to the document doc, in kind then id order. A document that does not exist, or an id
-// that is not a uuid, has none; one written in another of uuid.Parse's spellings is read as the
-// canonical one (canonicalUUID).
 func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) {
 	doc, ok := canonicalUUID(doc)
 	if !ok {
