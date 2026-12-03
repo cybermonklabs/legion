@@ -265,7 +265,7 @@ func noBases(reason string) comparison {
 
 // repositoryAnswer is what one resolve of a check's issue said: the repository it resolves to,
 // nil where it resolves to none, and whether the resolve answered at all
-// (server.checkIssueRepository). The resolve that did not answer is kept apart from the issue
+// (checkIssueRepository). The resolve that did not answer is kept apart from the issue
 // that resolves to no repository because the two part every answer below: nothing to compare
 // with is a fact about the work and leaves no pass standing, while a read Dispatch could not
 // make is model.ReasonReadFailed and leaves the gate's question open. One nil for both is how
@@ -935,7 +935,7 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}
-	repo, answered := c.server.checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
+	repo, answered := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
 	c.repos[issueKey] = repositoryAnswer{repo: repo, answered: answered}
 	return repo, answered
 }

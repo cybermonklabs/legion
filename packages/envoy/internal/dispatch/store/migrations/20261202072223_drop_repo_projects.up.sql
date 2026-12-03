@@ -3,17 +3,16 @@
 -- default repository (0113's is_default) and the new name of a renamed repository
 -- (20261105075455's renamed_to).
 --
--- dispatch://INFRA-4411: it goes, because dispatch://INFRA-6783's release, legion-envoy-v35.80.0
--- (merge commit 886c7663), reads it nowhere but at boot. A project's default repository is
--- projects.default_repo (20261119000230), no route serves the mapping, and a read at a cut reads no
--- mapping. That release's boot reads the rename pairs from the table only where to_regclass finds
--- it (store.ReadRepoRenames at 886c7663), so on this schema it reads no pair and serves. That
--- release kept the table only because it added no migration, and this drop ships in a later
--- release, as the expand-then-contract rule in cmd/dispatch/README.md ("Database migrations")
--- requires. A build before 886c7663 reads the table in its mapping routes and in its reads at a
--- cut, and each of those reads fails on this schema: that is the rollback cost of this contracting
--- drop, as 0141_drop_broadcast_idempotency_keys has one. 20261202073947 drops the index that served
--- the mapping's as-of shadow, in a transaction of its own.
+-- It goes, because legion-envoy-v35.80.0 (merge commit 886c7663) reads it nowhere but at boot. A
+-- project's default repository is projects.default_repo (20261119000230), no route serves the
+-- mapping, and a read at a cut reads no mapping. That release's boot reads the rename pairs from
+-- the table only where to_regclass finds it (store.ReadRepoRenames at 886c7663), so on this schema
+-- it reads no pair and serves. That release kept the table only because it added no migration, and
+-- this drop ships in a later release, as the expand-then-contract rule in cmd/dispatch/README.md
+-- ("Database migrations") requires. A build before 886c7663 reads the table in its mapping routes
+-- and in its reads at a cut, and each of those reads fails on this schema: that is the rollback
+-- cost of this contracting drop, as 0141_drop_broadcast_idempotency_keys has one. 20261202073947
+-- drops the index that served the mapping's as-of shadow, in a transaction of its own.
 --
 -- Each project's default_repo and every stored settings.repo_project.updated event stay as they
 -- are: the migration reads no row of any table and writes or rewrites none.

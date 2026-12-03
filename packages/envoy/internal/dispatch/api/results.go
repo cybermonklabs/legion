@@ -411,7 +411,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// reads the links of the check's issue too: the results read resolves check_issue_key, and a
 	// refusal keyed on the recording issue would disagree with the read about which repository
 	// the commit belongs to. It is resolved through the one helper the results read resolves
-	// through (issue_repo.go, server.checkIssueRepository), so the refusal asks GitHub about the
+	// through (issue_repo.go, checkIssueRepository), so the refusal asks GitHub about the
 	// repository the read reads the commit from.
 	//
 	// The App key is checked here and not in the helper: every use of the answer below is a
@@ -429,7 +429,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// repository do.
 	var checkRepo *string
 	if s.deps.GitHub != nil {
-		checkRepo, _ = s.checkIssueRepository(r.Context(), pool, check.IssueKey)
+		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
 	}
 
 	// Asked here for the reason resolveCheck is asked here, before the transaction opens: it is

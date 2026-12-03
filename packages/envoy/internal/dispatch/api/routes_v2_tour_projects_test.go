@@ -346,8 +346,8 @@ func (tour *routeTour) nearCopyCheck(t *testing.T) (project, id string) {
 }
 
 // repository answers a project of its own and a repository's owner/name of its own, for a step
-// that imports an issue of that repository into that project. An import names its project
-// (dispatch://INFRA-4402), so it needs no row that names the repository.
+// that imports an issue of that repository into that project. An import names its project, so it
+// needs no row that names the repository.
 func (tour *routeTour) repository(t *testing.T) (project, repo string) {
 	t.Helper()
 	return tour.project(t), "tour/repository-" + uuid.NewString()[:8]

@@ -103,7 +103,7 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 // is a GitHub round trip, and takes the repository alone: a resolve that did not answer stores
 // the result there exactly as an issue with no repository does, since neither is GitHub's
 // proof that the repository holds no such commit (results_linked.go, refuseUnknownCommit).
-func (s *server) checkIssueRepository(ctx context.Context, q refs.Queryer, issueKey string) (*string, bool) {
+func checkIssueRepository(ctx context.Context, q refs.Queryer, issueKey string) (*string, bool) {
 	repo, err := refs.IssueRepository(ctx, q, issueKey)
 	if err != nil {
 		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)

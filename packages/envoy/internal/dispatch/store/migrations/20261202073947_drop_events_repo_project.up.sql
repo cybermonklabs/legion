@@ -1,12 +1,12 @@
 -- 20261202073947_drop_events_repo_project.up.sql
 -- events_repo_project (20261120140005), `events (created_at)` over settings.repo_project.updated,
 -- was built for the one read that found the repository mappings at a cut, the as-of shadow of the
--- mapping (asof's repoProjectsShadow). dispatch://INFRA-6783's release, legion-envoy-v35.80.0
--- (merge commit 886c7663), removed that shadow, and no read of that release or of a later one
--- names the index's predicate, so it serves nothing and is write cost on each such event. That
--- release kept it only because it added no migration. dispatch://INFRA-4411 drops it with
--- repo_projects (20261202072223). A build before 886c7663 reads at a cut through it, and loses only
--- a plan choice here: its as-of read already fails on the table that 20261202072223 drops.
+-- mapping (asof's repoProjectsShadow). legion-envoy-v35.80.0 (merge commit 886c7663) removed that
+-- shadow, and no read of that release or of a later one names the index's predicate, so it serves
+-- nothing and is write cost on each such event. That release kept it only because it added no
+-- migration. This migration drops it with repo_projects (20261202072223). A build before 886c7663
+-- reads at a cut through it, and loses only a plan choice here: its as-of read already fails on the
+-- table that 20261202072223 drops.
 --
 -- The drop is a migration of its own, in its own transaction, so that it holds no lock on events
 -- while 20261202072223 waits for projects, and none on projects while it waits for events: a
