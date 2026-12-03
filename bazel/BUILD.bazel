@@ -27,6 +27,22 @@ harness_test(
     ] + glob(["testdata/select/**"]),
 )
 
+# Job test: coverage-list.py, the comparison crb-coverage runs (the plan's I3): each shape of a
+# run's record (fixture F2), a run's BEP files (F3) with a stand-in Bazel that answers its one query
+# from testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness
+# writes.
+harness_test(
+    name = "coverage_list_test",
+    src = "coverage-list.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "coverage-list.py",
+        "//.github/scripts:ci-ok-classes.jq",
+        "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/coverage-list/**"]),
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

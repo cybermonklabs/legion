@@ -391,6 +391,42 @@ it, and the job holds no list (PRIVATE_NAME_PUBLIC_ONLY=yes) and `contents: read
 check-workflow-files.sh rule 16 holds its name and its `if:`
 (`.github/scripts/workflow_paths.py#merge_group_check_name` and
 `.github/scripts/workflow_paths.py#MERGE_GROUP_CHECK_JOB_IF`).
+
+What a scheduled run ran is the list crb-coverage holds the Bazel targets to (dispatch://INFRA-6699,
+the plan's I3): `bazel/coverage-list.py` lists every test a run ran, every test the head's targets
+hold, and each test of the first that none of them holds. On a scheduled run of the jobs from
+before the cut-over, which upload go-test-events, bun-test-reports and harness-times, run from the
+root of a checkout at the head, with Bazel on PATH (its header says what each shape maps to):
+
+```bash
+# The scheduled run to read (crb-coverage's is the first in which every job finished), by its id:
+gh run list -R cybermonklabs/legion -w ci.yaml -e schedule --json databaseId,createdAt,status,conclusion
+run=<its databaseId>
+dir=$(mktemp -d)
+gh api "repos/cybermonklabs/legion/actions/runs/$run/jobs?filter=latest&per_page=100" --paginate \
+  > "$dir/jobs-steps.json"
+gh run download "$run" -R cybermonklabs/legion -D "$dir" \
+  -p 'go-test-events-*' -p 'bun-test-reports-*' -p 'harness-times-*'
+# The jobs whose logs hold the unittest and Lake steps.
+for job in $(jq -r '.jobs[] | select(any(.steps[]; .name == "Test the search-measure helpers"
+    or .name == "Build the Lean model")) | .id' "$dir/jobs-steps.json"); do
+  gh run view "$run" -R cybermonklabs/legion --job "$job" --log > "$dir/job-$job.log"
+done
+bazel/coverage-list.py --from-run "$dir" > "$dir/run.list"
+bazel/coverage-list.py --from-graph > "$dir/head.list"
+bazel/coverage-list.py --compare "$dir/run.list" "$dir/head.list"
+```
+
+`--compare` prints each test of the run as `held` (with the unit and target that hold it, or the
+job that runs in every merge group), `deleted` (the head has no such file, package or test, with
+the reason) or `MISSING` (with the reason), and exits 1 on any `MISSING`: a test no target of a
+unit holds is a test the merge groups stopped running. `--from-graph` also lists, as `target` lines
+under `no-unit`, each test target no job's unit names, which therefore runs in no job. A scheduled
+run after the cut-over uploads `bazel-bep-<job>-<unit>-<leg>` instead: `gh run download "$run" -p
+'bazel-bep-*'` and `bazel/coverage-list.py --from-bep "$dir"` list the tests its legs ran in the
+head list's form, so `--compare` of an earlier run's list against it says which of those tests that
+scheduled run ran.
+
 ## What a dispatched run of a branch selects, and when to ask for every job
 
 A dispatched run of any branch other than `refs/heads/main` selects the jobs and targets

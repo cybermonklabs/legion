@@ -27,6 +27,10 @@
 #                              modules beside it) is a source file of
 #                              //.github/ci/jobs:<job>_steps (plan D21). A test file (*.test.sh,
 #                              *.test.ts, *_test.go) is its test target's input (I2), not a step's.
+#   every-test-target-in-a-unit each test target of the graph is held by a unit of some job, so the
+#                              job that unit belongs to runs it when the tool reaches it, or is
+#                              one ALWAYS_RUN_STEPS names, whose file a step of lint runs on every
+#                              change.
 #   every-test-file-in-a-target I2: bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory: the script's --check mode
@@ -641,9 +645,42 @@ def pin_inputs():
     f1("go-work-go-line.txt")
 
 
+# The test targets no unit holds whose test files a step of a job that runs on every change runs
+# itself, each with that job and the file its step names: lint runs them on every change, so no
+# unit needs to.
+ALWAYS_RUN_STEPS = {
+    "//.github/scripts:ci_citations_test": ("lint", ".github/scripts/ci-citations.test.sh"),
+    "//scripts/e2e/lib:bun_test_nats_image": ("lint", "scripts/e2e/lib/nats-image.test.ts"),
+    "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
+}
+
+
+def every_test_target_in_a_unit():
+    units = ci_units()
+    expressions = [f"tests({expression(entry['patterns'])})" for job in units.values() for entry in job.values()]
+    if not expressions:
+        problems.append("bazel/bazel-select.sh units names no unit")
+        return
+    unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
+    if unheld is None:
+        problems.append(f"the query of the test targets no unit holds fails: {error}")
+        return
+    for label in sorted(unheld):
+        held = ALWAYS_RUN_STEPS.get(label)
+        if held is None:
+            problems.append(f"{label}: no unit of any job holds it, so no job runs it")
+            continue
+        job, path = held
+        if path not in Path(f".github/workflows/ci-job-{job}.yaml").read_text():
+            problems.append(f"{label}: no unit holds it, and {job}'s steps no longer run {path}")
+    for label in sorted(set(ALWAYS_RUN_STEPS) - set(unheld)):
+        problems.append(f"{label}: a unit holds it now, so ALWAYS_RUN_STEPS names it for nothing")
+
+
 CASES = {
     "every-job-has-a-class": every_job_has_a_class,
     "every-step-file-declared": every_step_file_declared,
+    "every-test-target-in-a-unit": every_test_target_in_a_unit,
     "lock-inputs": lock_inputs,
     "pin-inputs": pin_inputs,
 }
@@ -671,14 +708,14 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
+  cases=(every-job-has-a-class every-step-file-declared every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
 fi
 
 py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
-    every-job-has-a-class | every-step-file-declared | lock-inputs | pin-inputs)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs)
       py_cases+=("$name")
       ;;
     *)
@@ -707,7 +744,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" bazel/tree-aggregates.sh --check ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
-    every-job-has-a-class | every-step-file-declared | lock-inputs | pin-inputs)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
         out=$(cat "$py_dir/$name.out")

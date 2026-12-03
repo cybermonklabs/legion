@@ -168,6 +168,7 @@ jobs:
         //packages/dispatch:e2e_references_shard_4
         //packages/dispatch:e2e_references_shard_5
         //packages/dispatch:e2e_references_shard_6
+        //.github/ci/jobs:dispatch-references_steps
     strategy:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen

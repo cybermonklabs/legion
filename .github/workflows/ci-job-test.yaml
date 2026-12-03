@@ -76,12 +76,14 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # Every target of .github/scripts but those another job runs: lint's citation check,
+      # Every target of .github/scripts and of bazel/ (the selector's and the coverage list's own
+      # harnesses) but those another job runs: lint's citation check,
       # private-names-port's harness, tooling-checks' fragment fold, ci-images' package check and
       # ci-filters' four checks.
       BAZEL_UNIT: test/test
       BAZEL_TARGETS: >-
         //.github/scripts:all
+        //bazel:all
         -//.github/scripts:ci_citations_test
         -//.github/scripts:check_private_names_port_test
         -//.github/scripts:release_push_fold_check
