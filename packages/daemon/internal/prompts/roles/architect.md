@@ -196,16 +196,15 @@ want to read the step `acceptance:owner`.
 Before deciding the acceptance, have `goal-red-team` read the issue's goal, every
 requirement of its spec, the plan, the body and the diff; `wait` for its report, and answer
 each `unmet` finding there. Before every `sign_off`, read the project's merge holds: `dispatch doc-read --project <PROJECT> --artifact merge-holds-md`, where `<PROJECT>` is the project of the child's key. A line under its `Holds` heading that names the repository of the child's pull request, or `all`, and whose end is not past holds the sign-off. While one holds it, end the turn with a WAITING line naming the hold, and subscribe to nothing for it. At each change of the document the daemon sends you a `merge-holds-changed` notice, which wakes you also when the daemon released your pod. On it, read the document again: wait again while a line holds the sign-off, and go on once none does. Read the document again before you sign off on any other wake too.
-Then accept with `sign_off`, which moves the task to its next step, or to retro where your
-acceptance is its last step, or send it back with
-`request_backward_move` (`issue`, `to` the phase of an earlier step of the task, and `reason`), a
-parent whose pass names an older base commit, or none, to `testing` (`implementing` where no tester
-step comes before acceptance); a parent's code fix goes to a child.
+If a parent's pass names an older base commit or none, return to `testing` under **Owner
+acceptance** in the shared daemon prompt.
+Return to `implementing` instead if no tester step comes before acceptance.
+File a child for a parent's code fix.
 A news task can name this child while you hold it in `accepting`: its news starts
 `The approved design of <tree> changed for <issue>, which you hold in accepting:` and names what
 changed in the root's approved design. Read each named section and check at the new version.
-Then sign the child off, or send it back to the phase of an earlier step of its task, with a
-`reason` that names the version and the change.
+Follow **Owner acceptance** in the shared daemon prompt.
+If you send the work back, name the version and the change in the reason.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
 `dispatch results --issue <issue>` shows. A result one of its children recorded against one of

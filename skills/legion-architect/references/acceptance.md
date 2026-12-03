@@ -51,7 +51,9 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave the issue in `accepting`.
-Then start the last round: `request_backward_move` to `testing`, or to `implementing` where no tester step comes before your acceptance, its reason naming the children that closed and the checks of the parent that need their code.
+Then return to `testing` for the last round as **Owner acceptance** says.
+Return to `implementing` instead if no tester step comes before acceptance.
+In the reason, name the children that closed and the checks that need their code.
 The tester sizes that round like any other; with no tester step before your acceptance, the implementer's evidence for those checks at its head is the round.
 The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
 
@@ -94,7 +96,8 @@ When it asks, the daemon tells you once by `checks-red`, naming the phase the is
 You start nothing for the merge.
 
 Where the task's reviewer step already ran, the daemon asks the reviewer to read the merge and approve the new head by its SHA, or request changes; the merger merges the new head only once that approval is on the pull request.
-In `accepting`, wait for that approval before `sign_off`, and send the issue back with `request_backward_move` when the reviewer requests changes.
+In `accepting`, wait for that approval before `sign_off`.
+When the reviewer requests changes, return the issue as **Owner acceptance** says.
 A reviewer step after yours reviews the new head when it runs.
 A task with no reviewer step has no review to await.
 

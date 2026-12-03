@@ -182,9 +182,8 @@ that document after the carry closes your gate, and a gate carried closed opens 
 approves the old document at the carried version or a later one; you are told so with
 `carried-gate-opened`, never `design-approved`, and start nothing for it. Do nothing else about
 an old root's document: never revise it, request its approval, or register it. Resume the tree
-from there; a root carried in
-`accepting` is yours to accept with `sign_off`, as above, or to send back with
-`request_backward_move`, once you have read its evidence.
+from there. For a root carried in `accepting`, follow **Owner acceptance** in the shared daemon
+prompt.
 
 A `catch-up` that says `handed_over` but not `carried` is a child handed over from a tree that had
 no design gate to carry (a root reopened in its linger loses its gate, and its second close hands
@@ -276,11 +275,10 @@ of the document the daemon sends you a `merge-holds-changed` notice, which wakes
 the daemon released your pod. On it, read the document again: wait again while a line holds the
 sign-off, and go on once none does. Read the document again before you sign off on any other
 wake too.
-Then
-`sign_off` (which moves the task to its next step, or to retro where your acceptance is its last
-step) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of
-the task, and `reason`), a parent whose pass names an older base commit,
-or none, to `testing` (`implementing` where no tester step comes before acceptance); a parent's code fix goes to a child.
+If a parent's pass names an older base commit or none, return to `testing` under **Owner
+acceptance** in the shared daemon prompt.
+Return to `implementing` instead if no tester step comes before acceptance.
+File a child for a parent's code fix.
 Your acceptance comment names each check with its result.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
