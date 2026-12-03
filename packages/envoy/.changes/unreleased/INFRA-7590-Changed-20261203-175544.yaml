@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The merge window's conflict worker lands each `(base, below, head)` once per base and keeps that landing and each step-2 `(parent, protected)` base-merge result in memory (cleared when maintenance deletes loose objects), reuses bare comparison directories per concurrency slot, and batches step-1 clean checks through `git merge-tree --stdin`. Adds `packages/envoy/cmd/merge-window-replay` with `sample` and `bound` modes.
+time: 2026-12-03T17:55:44Z
+custom:
+    Issue: INFRA-7590
