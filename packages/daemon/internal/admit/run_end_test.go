@@ -479,7 +479,8 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
-		intake.ControllerTick{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{}, intake.LingerDeadline{},
+		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
+		intake.LingerDeadline{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.DispatchResultChanged{},
 		// An older issue's merge read, which names no issue here, so it moves nothing.

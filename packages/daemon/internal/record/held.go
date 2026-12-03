@@ -90,8 +90,9 @@ const (
 	HeldCloseWaits HeldReason = "close_waits"
 	// HeldAtWork is the ladder's `!KeepsSlot(issue)` for an issue not standing in held: an issue
 	// that keeps none of the cap's slots where it stands, whose workers run as they did and which
-	// no other issue holds. KeepsSlot is InWorkflow and a phase that keeps a slot
-	// (PhaseKeepsSlot, over StandsAt), and HeldList keeps only InWorkflow candidates, so the
+	// no other issue holds. KeepsSlot is asked of the rule the ladder's facts carry
+	// (LineFacts.KeepsSlot): under the daemon's own it is InWorkflow and a phase that keeps a slot
+	// (SlotRule.PhaseKeepsSlot, over StandsAt), and HeldList keeps only InWorkflow candidates, so the
 	// issues that read this word are the ones in accepting, retro or merging (InSlotlessPhase), whose
 	// sign-off, retro and merge run on no slot at all. An issue held from one of those
 	// phases keeps no slot either, but its hold stopped its work, so it does not read this word:
@@ -395,11 +396,12 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// The two holds an owner's plan makes stand here, below every word above, each of which holds
 	// the issue whatever its own hold is, and above at_work and unclassified (each word's doc says
 	// why). A stopped task that keeps its slot is not one of them: it stands in the active set, and
-	// one that holds no slot row there is the gap unclassified reports.
+	// one that holds no slot row there is the gap unclassified reports. Whether it keeps one is
+	// asked of the rule the facts carry (LineFacts.KeepsSlot), as at_work's clause below asks it.
 	switch {
 	case HeldForChildren(issue):
 		return HeldChildrenBeforeRetro, retroHeldBy(issue, facts.Facts)
-	case HeldFor(issue, HoldTaskStopped) && !KeepsSlot(issue):
+	case HeldFor(issue, HoldTaskStopped) && !facts.Facts.KeepsSlot(issue):
 		return HeldTaskStopped, nil
 	}
 	// An issue whose pull request merged waits in verifying for its close (record.Issue.CloseWait),
@@ -415,8 +417,9 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// issue, and its sentence — that the issue's workers run as they did — is false for an issue
 	// whose hold stopped its work. Such an issue reads the word of its hold above where it has one,
 	// and falls to unclassified where it has none. The stalled-tree measure is unmoved: none of
-	// these four words silences a tree (admit's silencedTree says why).
-	if !KeepsSlot(issue) && issue.Phase != phase.Held {
+	// these four words silences a tree (admit's silencedTree says why). The phases are the rule's
+	// the facts carry (LineFacts.KeepsSlot), the rule the line itself was built under.
+	if !facts.Facts.KeepsSlot(issue) && issue.Phase != phase.Held {
 		return HeldAtWork, nil
 	}
 	return HeldUnclassified, nil
