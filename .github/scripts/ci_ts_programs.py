@@ -40,6 +40,8 @@ PROGRAMS = [
     # credential and Dispatch client, so the job that typechecks envoy-client typechecks it too.
     ("envoy_client", "packages/envoy/scripts/approve",
      at("envoy-client", "Typecheck approve-check's session (bunx tsc --noEmit -p ../envoy/scripts/approve)")),
+    ("envoy_go_build", "packages/envoy/internal/dispatch/pmdoc/gen",
+     at("envoy-go-build", "Typecheck pmdoc's generator scripts (bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)")),
     ("broker_client", "packages/cipher-client", at("broker-client", "Typecheck the broker client")),
     ("pi_shared", "packages/pi-shared", at("pi-shared", "Typecheck pi-shared")),
     ("pi_envoy", "packages/pi-envoy", at("pi-envoy", "Typecheck pi-envoy")),
