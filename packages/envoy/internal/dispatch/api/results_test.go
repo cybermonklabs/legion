@@ -3771,7 +3771,7 @@ func completedRun(id int64, name, conclusion string) map[string]any {
 		"id": id, "name": name, "status": "completed", "conclusion": conclusion,
 		"completed_at": ciRunCompletedAt, "html_url": ciRunURL(id),
 		"output": map[string]any{"title": nil, "summary": nil},
-		"app":    map[string]any{"slug": "github-actions"},
+		"app":    map[string]any{"id": 15368, "slug": "github-actions"},
 	}
 }
 
@@ -3780,7 +3780,7 @@ func pendingRun(id int64, name, status string) map[string]any {
 	return map[string]any{
 		"id": id, "name": name, "status": status, "conclusion": nil, "completed_at": nil,
 		"html_url": ciRunURL(id), "output": map[string]any{"title": nil, "summary": nil},
-		"app": map[string]any{"slug": "github-actions"},
+		"app": map[string]any{"id": 15368, "slug": "github-actions"},
 	}
 }
 

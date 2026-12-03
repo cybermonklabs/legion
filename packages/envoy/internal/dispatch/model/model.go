@@ -2286,7 +2286,9 @@ const (
 // open or merged pull request of the issue, or none in the check's `ci_repo` where it carries one
 // (the case not_derived_at), Commit is that commit and Repo is not set: Dispatch read no check run
 // there. Result is the id of the
-// result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id), set
+// result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id, or, for a
+// check that the repository's CI checks map resolves through the runs of other names, `ci-run:`
+// and the ids of those runs in the map's order joined with `+`), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
 // this id, never by the words of Line.
 type CheckCI struct {
