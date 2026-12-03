@@ -29,14 +29,14 @@ import (
 // openBeforeTreeRule clones a database migrated through the last migration before the rule.
 func openBeforeTreeRule(t *testing.T) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, "before the text tree rule (20261201075933)", func(databaseURL string) error {
+	return storetest.OpenFrom(t, "before the text tree rule (20261201082432)", func(databaseURL string) error {
 		ctx := t.Context()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, 20261201075933)
+		return database.MigrateThrough(ctx, 20261201082432)
 	})
 }
 
