@@ -7,4 +7,4 @@ body: |-
   new on every pass, and the check never ended. Each loop now reads one key a line.
 time: 2026-12-02T14:49:56Z
 custom:
-    Issue: INFRA-7277
+    Issue: pr6760
