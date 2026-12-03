@@ -123,7 +123,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 
 	t.Run("the approval holds the parent before its retro, and the child's leave starts it", func(t *testing.T) {
 		pool, engine, logged := parent(t, true)
-		implementerEntry := roleRowOf(t, pool, engine, "LEGION-208", claim.RoleImplementer).Entry
+		implementerEntry := roleRowNow(t, pool, "LEGION-208", claim.RoleImplementer).Entry
 		statuses := statusWrites(t, pool, "LEGION-208")
 
 		approveReview(t, pool, engine)
@@ -141,7 +141,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if got := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro); len(got) != 0 {
 			t.Fatalf("the approval wrote the retro's starts %+v, want none", got)
 		}
-		if entry := roleRowOf(t, pool, engine, "LEGION-208", claim.RoleImplementer).Entry; entry != implementerEntry {
+		if entry := roleRowNow(t, pool, "LEGION-208", claim.RoleImplementer).Entry; entry != implementerEntry {
 			t.Fatalf("the implementer's entry after the approval is %d, want %d: no retro started", entry, implementerEntry)
 		}
 		if starts, rows := retroStarts(t, pool, "LEGION-208"); rows != 0 {
@@ -461,5 +461,57 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	want := intake.NotCurrentPhase(claim.RoleReviewer, phase.Held, root.Key)
 	if result := apply("the reviewer's second report", again); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("the reviewer's second report = %+v, want %+v", result.Refusal, want)
+	}
+}
+
+// A parent whose task's last step is a role the deployment defines, `implementer checker`, passes
+// that step while an issue beneath it is in the workflow, so Legion holds it before its retro. The
+// child's leave starts the retro with the task the pass into the retro would have started it with,
+// which names the checker's report by its step and role: ` Step 2 (checker) reported: pass.` and
+// its summary, read from the checker's row at step 2. The control is the same parent with no
+// child, whose pass moves it into its retro at once.
+func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
+	t.Parallel()
+	// parent is LEGION-208 walking `implementer checker`, after the checker's pass, with
+	// heldParentChild in implementing beneath it where child is true.
+	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
+		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
+			t.Fatalf("store the type of the checker: %v", err)
+		}
+		if child {
+			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+		}
+		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
+		return pool, engine
+	}
+	const says = " Step 2 (checker) reported: pass. All clear."
+
+	pool, engine := parent(t, false)
+	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	control := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
+	if len(control) != 1 || !strings.Contains(control[0].Task, says) {
+		t.Fatalf("the control's retro starts = %+v, want one whose task says %q", control, says)
+	}
+
+	pool, engine = parent(t, true)
+	if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
+		t.Fatalf("LEGION-208 after the checker's pass stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
+	}
+	childLeavesDone(t, pool, engine)
+	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	starts := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
+	if len(starts) != 1 || !strings.Contains(starts[0].Task, says) {
+		t.Fatalf("the held retro's starts = %+v, want one whose task says %q", starts, says)
+	}
+	if starts[0].Task != control[0].Task {
+		t.Fatalf("the held retro's task = %q, want the task the pass into the retro starts it with: %q", starts[0].Task, control[0].Task)
 	}
 }
