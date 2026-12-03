@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -421,58 +420,6 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 			t.Fatalf("round %d: close: %v", round, err)
 		}
 		cancel()
-	}
-}
-
-func TestTheSharedPoolWaitIsTheGrowthOfItsStat(t *testing.T) {
-	t.Parallel()
-	config := openTestStore(t).Pool.Config()
-	config.MaxConns = 1
-	// Reusing the warm connection does no network I/O inside the clock bubble.
-	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
-	config.AfterRelease = nil
-	shared, err := pgxpool.NewWithConfig(t.Context(), config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool := NewPool(shared)
-	t.Cleanup(pool.Close)
-	held, err := pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Release()
-
-	before := pool.SharedAcquireWait()
-	const wait = 500 * time.Millisecond
-	synctest.Test(t, func(t *testing.T) {
-		done := make(chan error, 1)
-		go func() {
-			conn, err := pool.Acquire(t.Context())
-			if err == nil {
-				conn.Release()
-			}
-			done <- err
-		}()
-		synctest.Wait()
-		select {
-		case err := <-done:
-			t.Fatalf("acquire returned %v while every shared connection was held", err)
-		default:
-		}
-		time.Sleep(wait)
-		if got := pool.SharedAcquireWait(); got != before {
-			t.Errorf("shared wait changed from %v to %v before the acquire succeeded", before, got)
-		}
-		held.Release()
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	after := pool.SharedAcquireWait()
-	if got := after - before; got != wait {
-		t.Errorf("shared wait grew by %v; the acquire waited %v", got, wait)
 	}
 }
 

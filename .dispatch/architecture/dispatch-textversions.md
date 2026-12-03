@@ -10,11 +10,12 @@ It runs in a serving process, under the hold `search-text-versions-fill`, so one
 It starts only after the server listens and the registry of live server processes admits the process, so a process that the registry refuses writes nothing.
 It reads the event log up to the safe horizon in batches of at most 500 events and 2 MB of text, and after each batch it rests for as long as the batch ran.
 A batch counts the payload of each event the rules read, and of each version an event starts the text its vector reads besides: the markdown of the primary document version an issue's row names, and the whole body of a post whose event cut it.
-Before each batch and once a second while paused, the fill samples cumulative wait for successful acquisitions on the holder's shared pool (`store.Pool.SharedAcquireWait`, from `pgxpool.Stat().EmptyAcquireWaitTime()`).
-It divides the growth between the oldest and newest samples in the last 10 s by 10 s, pauses at or above 0.05 (500 ms in 10 s), and takes the next batch below it.
-One sample alone measures no growth, and the fill does not interrupt a batch already in flight.
-The bound is above brief waits to open a connection but detects requests queuing when all 64 shared connections are busy.
-The fill uses the lease pool, so its batches do not add to the signal.
+Only the process that holds the fill reads the number of other client backends in a transaction on the same database, in one statement on the lease pool, outside its batches.
+It checks before each batch and each second while paused, reusing any reading from the last second.
+It pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and takes the next batch below it.
+The default is the load-test calibration's 99th percentile, rounded up.
+A failed read is logged and counts as at the bound until the next read.
+The fill does not interrupt a batch already in flight.
 Each pause and resumption logs the signal and bound.
 A reset of the event log (`events.EventLogWasReset`) empties both tables and starts the cursor again at the first event.
 After each batch it stores the reach, which `store.TextVersionsAt` reads before it answers a cut.

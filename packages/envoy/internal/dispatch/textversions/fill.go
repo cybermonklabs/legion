@@ -102,8 +102,8 @@ type filler struct {
 	// checks that duty_holds still names holder for it, and writes holder into the cursor row.
 	// uuid.Nil runs with no hold.
 	holder uuid.UUID
-	// pause, when set, runs before each batch and holds it back until it returns; an error ends
-	// the pass with it.
+	// pause, when set, waits for the database load to fall below the bound before each batch
+	// opens its transaction. An error ends the pass.
 	pause func(ctx context.Context) error
 	// rest waits after each batch that read events for as long as the batch ran, so the fill
 	// takes at most half of one backend's time: clock.Sleep, which a test replaces.

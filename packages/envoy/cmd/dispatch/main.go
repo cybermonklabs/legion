@@ -412,6 +412,9 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// TextFillPauseBackends is DISPATCH_TEXT_FILL_PAUSE_BACKENDS: the database load at which
+	// the keyword fill pauses between batches.
+	TextFillPauseBackends int
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
@@ -1591,8 +1594,8 @@ func main() {
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
 	// serves and fills, its passes woken by every commit that wrote an event (its own wake on
 	// api.EventsChannel, above), and every other process stands by for the hold, woken by a
-	// hold's release and a 10 s retry. A lease taken per pass (duty.RunWoken) would move the fill
-	// between processes from pass to pass, and the pause reads only this process's shared pool.
+	// hold's release and a 10 s retry. The holder reads the database's load on the lease pool
+	// before it starts each batch, reusing any reading from the last second.
 	// Its goroutine starts here, but the fill takes nothing and writes nothing until serving
 	// closes, after the server listens and the registry of live server processes admits this process
 	// (joinRegistry, below). So it never runs inside a migration, and never in a process that the
@@ -1617,13 +1620,14 @@ func main() {
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
-				Leases:       textVersionsLeases,
-				Horizon:      background.EventHorizon(),
-				PoolWait:     database.Pool,
-				Serving:      serving,
-				Events:       textVersionsEventsWake,
-				Released:     textVersionsReleasedWake,
-				StandbyRetry: boot.SearchFillStandbyRetry,
+				Leases:        textVersionsLeases,
+				Horizon:       background.EventHorizon(),
+				LoadSignal:    textversions.NewLoadSignal(textVersionsLeases),
+				PauseBackends: boot.TextFillPauseBackends,
+				Serving:       serving,
+				Events:        textVersionsEventsWake,
+				Released:      textVersionsReleasedWake,
+				StandbyRetry:  boot.SearchFillStandbyRetry,
 			}); err != nil {
 				slog.Error("dispatch: start the keyword fill", "error", err)
 			}
@@ -2091,6 +2095,12 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	}
 	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
 		return bootConfig{}, err
+	}
+	if boot.TextFillPauseBackends, err = positiveSetting(env, "DISPATCH_TEXT_FILL_PAUSE_BACKENDS"); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.TextFillPauseBackends == 0 {
+		boot.TextFillPauseBackends = textversions.DefaultPauseBackends
 	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err

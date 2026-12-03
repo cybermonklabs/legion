@@ -65,9 +65,10 @@ type Config struct {
 	Leases *pgxpool.Pool
 	// Horizon is the process's one event horizon, which every pass reads the log up to.
 	Horizon *events.Horizon
-	// PoolWait is the shared request pool's cumulative acquisition wait, sampled before each
-	// batch and once a second while paused.
-	PoolWait PoolWait
+	// LoadSignal reads the database's load on the lease pool, outside a batch's transaction.
+	LoadSignal LoadSignal
+	// PauseBackends is the positive transaction count at or above which the fill pauses.
+	PauseBackends int
 	// Serving is closed once this process serves: it listens and the registry of live server
 	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
 	// nothing at all in a process the registry refuses.
@@ -113,8 +114,8 @@ type Config struct {
 // signalled, each up to one read of the horizon (filler.pass); while the horizon stands below an
 // id a read of it saw, it reads it again 1 s and then up to 8 s later, and otherwise it holds no
 // timer, so a fill caught up with nothing written sends no statement but its hold's renewal.
-// Before each batch it checks the shared pool's connection wait (pauser), and each batch checks
-// in its own transaction that the hold is still this holder's (filler.batch). Once the hold is
+// Before each batch it checks the database's load (pauser), and each batch checks in its own
+// transaction that the hold is still this holder's (filler.batch). Once the hold is
 // lost the fill writes nothing more and stands by again. A pass that fails is tried again 1 s
 // later, doubling to a minute, with its error logged each time.
 //
@@ -147,8 +148,10 @@ func newRunner(cfg Config) (*runner, error) {
 		return nil, errors.New("keyword fill: no lease pool to take the hold on")
 	case cfg.Horizon == nil:
 		return nil, errors.New("keyword fill: no event horizon to read the log up to")
-	case cfg.PoolWait == nil:
-		return nil, errors.New("keyword fill: no shared pool wait to pause on")
+	case cfg.LoadSignal == nil:
+		return nil, errors.New("keyword fill: no database load signal to pause on")
+	case cfg.PauseBackends < 1:
+		return nil, errors.New("keyword fill: pause bound must be a positive backend count")
 	case cfg.Serving == nil:
 		return nil, errors.New("keyword fill: no channel that says the process serves")
 	}
@@ -166,8 +169,8 @@ func newRunner(cfg Config) (*runner, error) {
 	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0)
 	fill.logger = logger
 	fill.holder = uuid.New()
-	pause := &pauser{pool: cfg.PoolWait, clock: c, logger: logger}
-	fill.pause = pause.waitUntilFast
+	pause := &pauser{signal: cfg.LoadSignal, bound: cfg.PauseBackends, clock: c, logger: logger}
+	fill.pause = pause.waitUntilBelowBound
 	return &runner{cfg: cfg, fill: fill}, nil
 }
 

@@ -2338,7 +2338,7 @@ Each old fill, fold and recount takes a transaction-scoped advisory lock; the ne
 **The keyword fill** (`textversions.Run`) is a held duty, not a loop woken per pass, and it has none of the three shapes above.
 It writes `search_text_versions`, the keyword table of each past version of the searchable text, from the event log (Search, below).
 One process at a time holds its `duty.Hold`, named `search-text-versions-fill`, and fills the table for as long as it serves.
-A lease taken per pass would move the fill from one process to another at each pass, and the pause below measures only the holder's shared pool.
+A lease taken per pass would move the fill from one process to another at each pass.
 The fill starts only after the server listens and the registry of live server processes admits this process (Running more than one process, above).
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
 `DISPATCH_SEARCH_FILL=off`, read once at boot, defers the fill: the process starts no fill, takes no hold, writes no row of the table or its cursor, and logs `dispatch: the keyword fill is deferred; this process fills no keyword table` once (`setting=DISPATCH_SEARCH_FILL value=off`).
@@ -2377,14 +2377,17 @@ No route reads the table yet (Search, below), so search answers alike with the f
   An event write that rolls back ends with no notification, so nothing else wakes the fill for the events that wait behind it.
   A fill that is caught up holds no timer and sends no statement except the renewal of its hold.
 
-- Before each batch and once a second while paused, the fill reads its process's cumulative wait for a shared connection (`store.Pool.SharedAcquireWait`, from `pgxpool.Stat().EmptyAcquireWaitTime()`).
-  An acquisition adds to the counter only after it succeeds; a request still waiting has not contributed yet.
-  It divides the growth between the oldest and newest samples from the last 10 s by 10 s; a single sample or no new wait measures zero.
-  The fill pauses at or above 0.05 (500 ms of waiting in 10 s) and takes the next batch when the signal falls below it.
-  Each pause and resumption logs the signal and bound.
-  The bound is above brief waits to open a connection but detects requests queuing when all 64 shared connections are busy.
-  The fill itself uses the lease pool and adds no wait to the signal.
-  The signal measures one process, not the fleet, and a batch already in flight is not interrupted.
+- Before each batch and each second while paused, only the holder checks the number of other client backends in a transaction on the same database.
+  It reuses any reading from the last second.
+  The statement reads `pg_stat_activity` and the granted virtual transaction ID locks in `pg_locks` on the lease pool, outside the fill's batch transaction.
+  An idle connection counts nothing, but one running a statement or idle in a transaction counts one, even if it serves another Dispatch process or uses a different login.
+  Dispatch processes connect as one login, so their parallel query workers do not count.
+  Without `pg_read_all_stats`, a parallel worker of a different login can count because PostgreSQL hides its backend type.
+  The fill pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS`, a positive integer read at boot, and takes the next batch when the count falls below it.
+  The default is the 99th percentile of the load-test calibration's readings, rounded up.
+  A failed read counts as at the bound; the fill logs the error and checks again a second later.
+  Each pause and resumption logs the count and bound.
+  A batch already in flight is not interrupted.
 
 - The cursor row is the one row of `search_text_versions_fill`: every event at or below its `event_id` has its rows.
   The fill creates the row when it finds none.

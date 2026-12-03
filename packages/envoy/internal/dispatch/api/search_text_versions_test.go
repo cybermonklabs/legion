@@ -458,17 +458,18 @@ func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
 }
 
 // runKeywordFill runs the fill as a serving process runs it (textversions.Run, through
-// textversionstest.StartFill) beside server. The fill measures wait on the server's shared pool
-// and does its work on the reserved lease pool.
+// textversionstest.StartFill) beside server. The fill reads database load and runs its batches
+// on the reserved lease pool.
 func runKeywordFill(t *testing.T, server keywordServer, leases *pgxpool.Pool) *textversionstest.Fill {
 	t.Helper()
 	serving := make(chan struct{})
 	close(serving)
 	config := textversions.Config{
-		Leases:   leases,
-		Horizon:  events.NewHorizon(server.database.Pool),
-		PoolWait: server.database.Pool,
-		Serving:  serving,
+		Leases:        leases,
+		Horizon:       events.NewHorizon(server.database.Pool),
+		LoadSignal:    textversions.NewLoadSignal(leases),
+		PauseBackends: textversions.DefaultPauseBackends,
+		Serving:       serving,
 	}
 	return textversionstest.StartFill(t, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger

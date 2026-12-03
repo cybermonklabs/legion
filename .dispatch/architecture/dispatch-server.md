@@ -14,9 +14,9 @@ So the fill never runs inside a migration, and it never runs in a process that t
 The fill is a held duty, and it has none of the three shapes above.
 One process at a time holds its `duty.Hold`, `search-text-versions-fill`, and writes `search_text_versions` from the event log, and every other process that runs the fill stands by.
 Its two wakes are on the shared listener: `dispatch_events` wakes the holder's next pass, and `dispatch_duty_holds` wakes a standby's next try for the hold.
-It continues from `search_text_versions_fill` and samples the holder's shared pool's cumulative acquisition wait (`store.Pool.SharedAcquireWait`, from `pgxpool.Stat().EmptyAcquireWaitTime()`) before each batch and once a second while paused.
-It pauses at 500 ms or more of wait in 10 s, above brief connection setup waits but enough to detect requests queuing behind the 64 shared connections.
-The fill's batches run on the lease pool and do not add to the signal.
+It continues from `search_text_versions_fill`.
+Only the holder reads the database's load, in one statement on the lease pool outside its batches and at most once a second.
+It counts other client backends in a transaction on the same database and pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS`, whose default is the load-test calibration's 99th percentile, rounded up.
 `store.TextVersionsAt` answers the table at a past time for a search, and refuses a time past the reach of the fill (`dispatch-store`).
 The shutdown waits for the fill, so the fill releases its hold before the pool closes.
 

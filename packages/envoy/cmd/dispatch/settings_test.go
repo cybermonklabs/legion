@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -1039,6 +1040,17 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			for _, value := range []string{"OFF", "Off", " off", "0", "false", "no", "yes", "1"} {
 				refusedWith(t, map[string]string{"DISPATCH_SEARCH_FILL": value}, `DISPATCH_SEARCH_FILL="`+value+`" (expected on or off)`)
+			}
+		},
+		"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": func(t *testing.T) {
+			const name = "DISPATCH_TEXT_FILL_PAUSE_BACKENDS"
+			for value, want := range map[string]int{"": textversions.DefaultPauseBackends, "1": 1, " 21 ": 21} {
+				if got := resolveWith(t, map[string]string{name: value}).TextFillPauseBackends; got != want {
+					t.Errorf("%s=%q: TextFillPauseBackends = %d, want %d", name, value, got, want)
+				}
+			}
+			for _, value := range []string{"0", "-1", "2.5"} {
+				refusedWith(t, map[string]string{name: value}, fmt.Sprintf("%s=%q (expected a positive integer)", name, value))
 			}
 		},
 		"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {

@@ -906,12 +906,6 @@ func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
 
-// SharedAcquireWait returns the cumulative time successful acquisitions spent waiting for a
-// shared connection to be released or opened. It does not include waits on separate pools.
-func (p *Pool) SharedAcquireWait() time.Duration {
-	return p.pool.Stat().EmptyAcquireWaitTime()
-}
-
 // ConnectionUse is how many connections of the shared, document-rooms and room-appends pools are
 // in use, and how many those pools have taken back since they opened, whether returned or
 // discarded. The health probe's pool is left out: it is how a caller asks whether the database
