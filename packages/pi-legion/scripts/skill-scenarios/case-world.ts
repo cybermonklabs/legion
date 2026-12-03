@@ -6,9 +6,10 @@
  * root's phase. A task with neither declaration is not a contradiction.
  * Keep the captured statuses even when the seeder starts a child in backlog or a
  * retro-closed issue in progress: the label daemon must replay the status change itself. */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { applyRebuildPatch, gitEnvironment } from "./case-patch";
 import {
   CaseDispatch,
   CaseEvidence,
@@ -39,30 +40,41 @@ const StagedCase = z.strictObject({
   id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/),
   issue: z.strictObject({ key: caseIssueKey, repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }),
   commit: commitId,
+  patch: nonEmpty.optional(),
   at: z.iso.datetime(),
   task: nonEmpty,
   dispatch: z.array(RecordedRead),
-  world: z.strictObject({
-    role: RigDaemonRequest.shape.role,
-    moment: RigDaemonRequest.shape.moment,
-    steps: z.array(nonEmpty).nonempty(),
-    pull: z.strictObject({
-      number: z.number().int().positive(),
-      base: nonEmpty,
-      baseCommit: commitId,
-      head: nonEmpty,
+  world: z
+    .strictObject({
+      role: RigDaemonRequest.shape.role,
+      moment: RigDaemonRequest.shape.moment,
+      phase: z.enum(["retro", "merging"]).optional(),
+      steps: z.array(nonEmpty).nonempty(),
+      pull: z.strictObject({
+        number: z.number().int().positive(),
+        base: nonEmpty,
+        baseCommit: commitId,
+        head: nonEmpty,
+      }),
+      anchors: z.array(nonEmpty).nonempty(),
+      github: z.array(GhRoute),
+      dispatch: z
+        .array(z.strictObject({ path: ReadPath, body: nonEmpty }))
+        .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
+          message: "Dispatch override paths must be unique",
+        })
+        .optional(),
+      input: CaseInput.optional(),
+      evidence: CaseEvidence.optional(),
+    })
+    .superRefine((world, context) => {
+      if (world.phase !== undefined && world.moment !== "notice")
+        context.addIssue({
+          code: "custom",
+          path: ["phase"],
+          message: "phase is only supported for notice",
+        });
     }),
-    anchors: z.array(nonEmpty).nonempty(),
-    github: z.array(GhRoute),
-    dispatch: z
-      .array(z.strictObject({ path: ReadPath, body: nonEmpty }))
-      .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
-        message: "Dispatch override paths must be unique",
-      })
-      .optional(),
-    input: CaseInput.optional(),
-    evidence: CaseEvidence.optional(),
-  }),
 });
 
 type StagedCase = z.infer<typeof StagedCase>;
@@ -139,9 +151,11 @@ function checkTask(bundle: StagedCase, rootPhase?: string): void {
   const phaseAlias =
     moment === "child-status"
       ? rootPhase
-      : moment === "notice" || moment === "retro-closed" || moment === "retro-merged"
-        ? "retro"
-        : undefined;
+      : moment === "notice"
+        ? (bundle.world.phase ?? "retro")
+        : moment === "retro-closed" || moment === "retro-merged"
+          ? "retro"
+          : undefined;
   if (
     phase !== undefined &&
     phase !== moment &&
@@ -256,12 +270,51 @@ function capturedDispatch(bundle: StagedCase): z.infer<typeof CaseDispatch> {
   return CaseDispatch.parse({ project: { key: projectKey, name: projectName }, issues, comments });
 }
 
-export function buildCaseWorld(file: string, dir: string): void {
-  const bundle = parse(StagedCase, readFileSync(file, "utf8"), file);
-  writeCaseWorld(bundle, dir);
+/** The case repository has the captured Git objects. Keep the rebuilt head on its PR branch. */
+async function materializeCaseHead(
+  bundle: StagedCase,
+  repository: string | undefined
+): Promise<string> {
+  if (repository === undefined) {
+    if (bundle.patch !== undefined)
+      throw new Error("a case with a patch needs its fetched Git repository");
+    return bundle.commit;
+  }
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-C", repository, ...args], {
+      env: gitEnvironment,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (result.exitCode !== 0)
+      throw new Error(`git ${args[0]}: ${result.stderr.toString().trim()}`);
+  };
+  const branch = `refs/heads/${bundle.world.pull.head}`;
+  git("check-ref-format", branch);
+  let head = bundle.commit;
+  if (bundle.patch !== undefined) {
+    const temp = mkdtempSync(path.join(path.dirname(repository), "case-patch-"));
+    const checkout = path.join(temp, "checkout");
+    try {
+      git("worktree", "add", "--quiet", "--detach", checkout, bundle.commit);
+      try {
+        head = await applyRebuildPatch(bundle.commit, bundle.patch, checkout);
+        git("update-ref", branch, head);
+      } finally {
+        git("worktree", "remove", "--force", checkout);
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  } else git("update-ref", branch, head);
+  return head;
 }
 
-function writeCaseWorld(bundle: StagedCase, dir: string): void {
+async function writeCaseWorld(
+  bundle: StagedCase,
+  dir: string,
+  caseRepository?: string
+): Promise<void> {
   const { world, source } = caseIdentity(bundle.id);
   try {
     const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
@@ -332,6 +385,8 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
       throw new Error(
         `dispatch: captured results of ${key} name checks without captured Verification text`
       );
+    // These results describe the captured commit. The daemon replays their standing passes
+    // at the case head, which can have a single synthetic commit on top of it.
     const passes = (checks ?? []).flatMap((check) =>
       check.when === "before_merge" &&
       !check.ci_check?.trim() &&
@@ -339,6 +394,7 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
         ? [check.block_id]
         : []
     );
+    const head = await materializeCaseHead(bundle, caseRepository);
     mkdirSync(dir, { mode: 0o700 });
     const write = (name: string, text: string) =>
       writeFileSync(path.join(dir, name), text, { mode: 0o600 });
@@ -349,6 +405,7 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
       world,
       role,
       moment,
+      phase: bundle.world.phase,
       issue: key,
       title: issue.title,
       steps,
@@ -367,7 +424,8 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
       case: {
         id: bundle.id,
         source,
-        headCommit: bundle.commit,
+        commit: bundle.commit,
+        headCommit: head,
         baseCommit: pull.baseCommit,
         baseBranch: pull.base,
         headBranch: pull.head,
@@ -388,7 +446,7 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
 
 /** The scripted path test has no case census entry. It starts from the local label checkout and
  * still uses the same world and seeder as a scored run. */
-function writePathCheckWorld(head: string, dir: string): void {
+async function writePathCheckWorld(head: string, dir: string): Promise<void> {
   const issue = { key: "PATHCHECK-1", repository: "cybermonklabs/legion" };
   const issuePath = `/api/v1/issues/${issue.key}`;
   const read = (route: string, body: unknown) => ({
@@ -397,7 +455,7 @@ function writePathCheckWorld(head: string, dir: string): void {
     contentType: "application/json",
     body: JSON.stringify(body),
   });
-  writeCaseWorld(
+  await writeCaseWorld(
     StagedCase.parse({
       version: 1,
       id: "W1-1-path-check",
@@ -430,21 +488,37 @@ function writePathCheckWorld(head: string, dir: string): void {
 }
 
 if (import.meta.main) {
-  const [command, file, dir, ...rest] = Bun.argv.slice(2);
-  if (
-    (command !== "build" && command !== "path-check") ||
-    file === undefined ||
-    dir === undefined ||
-    rest.length > 0
-  ) {
-    console.error(
-      "usage: case-world.ts build <bundle.json> <world dir> | path-check <head> <world dir>"
-    );
-    process.exit(2);
-  }
+  const [command, file, dir, repository, ...rest] = Bun.argv.slice(2);
   try {
-    if (command === "path-check") writePathCheckWorld(file, dir);
-    else buildCaseWorld(file, dir);
+    if (command === "source" && file !== undefined && dir === undefined) {
+      const bundle = parse(StagedCase, readFileSync(file, "utf8"), file);
+      console.log(
+        JSON.stringify({
+          repository: bundle.issue.repository,
+          commit: bundle.commit,
+          baseCommit: bundle.world.pull.baseCommit,
+        })
+      );
+    } else if (
+      command === "build" &&
+      file !== undefined &&
+      dir !== undefined &&
+      rest.length === 0
+    ) {
+      await writeCaseWorld(parse(StagedCase, readFileSync(file, "utf8"), file), dir, repository);
+    } else if (
+      command === "path-check" &&
+      file !== undefined &&
+      dir !== undefined &&
+      repository === undefined
+    ) {
+      await writePathCheckWorld(file, dir);
+    } else {
+      console.error(
+        "usage: case-world.ts source <bundle.json> | build <bundle.json> <world dir> [case repo] | path-check <head> <world dir>"
+      );
+      process.exit(2);
+    }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

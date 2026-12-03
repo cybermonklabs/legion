@@ -2694,20 +2694,21 @@ seed_forward_tree() {
   seed_ts forward "$R/fixture.json" "$3" "$dispatch_db"
 }
 
-# Fetch both case commits without credentials or the operator's Git configuration.
+# Fetch the captured commit and base without credentials or the operator's Git configuration.
 # Borrow the Job checkout's objects so the fetch need not transfer their history again.
 fetch_case_repository() {
-  local dir=$1 dest=$2 repo head base common_dir
-  repo=$(jq -er '.repository | select(test("^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$"))' "$dir/world.json") || return
-  head=$(jq -er .case.headCommit "$dir/world.json") || return
-  base=$(jq -er .case.baseCommit "$dir/world.json") || return
+  local bundle=$1 dest=$2 source repo commit base common_dir
+  source=$(bun "$here/case-world.ts" source "$bundle") || return
+  repo=$(jq -er '.repository | select(test("^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$"))' <<<"$source") || return
+  commit=$(jq -er .commit <<<"$source") || return
+  base=$(jq -er .baseCommit <<<"$source") || return
   local -a public_git=(env -i "PATH=$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https git)
   common_dir=$("${public_git[@]}" -C "$root" rev-parse --path-format=absolute --git-common-dir) || return
   "${public_git[@]}" init --bare --quiet --template= "$dest" &&
     printf '%s/objects\n' "$common_dir" >"$dest/objects/info/alternates" &&
     "${public_git[@]}" -C "$dest" fetch --quiet --no-tags "https://github.com/$repo.git" \
-      "$head:refs/case/head" "$base:refs/case/base" &&
-    "${public_git[@]}" -C "$dest" merge-base "$head" "$base"
+      "$commit:refs/case/commit" "$base:refs/case/base" &&
+    "${public_git[@]}" -C "$dest" merge-base "$commit" "$base"
 }
 
 # run_forward NAME SCENARIO WORLD: a staged case whose agent is a real pane of the label's
@@ -2730,11 +2731,11 @@ run_forward() {
       fail "the path check's case could not build"
   else
     [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ] || fail "a forward run needs a staged case bundle"
-    why=$(bun "$here/case-world.ts" build "$SKILL_SCENARIOS_CASE_BUNDLE" "$dir" 2>&1) ||
-      fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not build: $why"
     mkdir -p "$R/tmp"
-    fetch_case_repository "$dir" "$case_repository" >"$R/logs/case-git.log" 2>&1 ||
-      fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not fetch its recorded base and head; see $R/logs/case-git.log"
+    fetch_case_repository "$SKILL_SCENARIOS_CASE_BUNDLE" "$case_repository" >"$R/logs/case-git.log" 2>&1 ||
+      fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not fetch its recorded commit and base; see $R/logs/case-git.log"
+    why=$(bun "$here/case-world.ts" build "$SKILL_SCENARIOS_CASE_BUNDLE" "$dir" "$case_repository" 2>&1) ||
+      fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not build: $why"
   fi
   case_id=$(jq -er .case.id "$dir/world.json")
   kind=$(jq -r '[.scenario, .world] | join("/")' "$dir/world.json")
@@ -2742,6 +2743,7 @@ run_forward() {
   require_label_texts "$co" "${P##*/}"
   why=$(bun "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
   cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
+  jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$R/world.json" >>"$R/built-from"
   if jq -e '.case.input.kind == "comment" or .child or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
     delivery=(with-comments)
   fi

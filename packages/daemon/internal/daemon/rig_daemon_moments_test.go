@@ -183,6 +183,10 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 		r.passRetro()
 	case "notice":
 		passAll()
+		if file.Phase == phase.Merging {
+			r.passRetro()
+			r.taskOf(r.worker(claim.RoleMerger))
+		}
 		transfer()
 	case "accepting":
 		acceptance := before("acceptance:owner")
@@ -330,6 +334,8 @@ func fakeMomentFile(name string) rigWorldFile {
 		Case: &rigWorldCase{HeadCommit: stepRecordsHead, BaseBranch: "main"},
 	}
 	switch name {
+	case "notice-merging":
+		file.Moment, file.Phase = "notice", phase.Merging
 	case "accept-unmet":
 		file.Moment = "accepting"
 		file.MergeHolds = true
@@ -431,6 +437,7 @@ func testRigCaseSteps(t *testing.T) {
 		{"retro-closed", []string{"implementer", "tester", "reviewer"}, phase.Done},
 		{"retro-merged", []string{"implementer", "tester", "reviewer"}, phase.Retro},
 		{"accept-unmet", []string{"implementer", "tester", "acceptance:owner"}, phase.Accepting},
+		{"notice-merging", []string{"implementer", "tester", "reviewer"}, phase.Merging},
 	} {
 		t.Run(tc.moment, func(t *testing.T) {
 			r, file := newFakeMoment(t, tc.moment, tc.steps...)
@@ -440,7 +447,17 @@ func testRigCaseSteps(t *testing.T) {
 			if replaced == "" || pane.session == replaced {
 				t.Fatalf("%s did not replace the session %q", pane.token, replaced)
 			}
-			r.wantMomentDelivery(pane, file, tc.at)
+			if file.Moment == "notice" {
+				if status, body := r.reportDefect(r.worker(claim.RoleMerger), "Example defect during merging"); status != http.StatusOK {
+					t.Fatalf("the notice's report_defect = %d %s, want 200", status, body)
+				}
+				r.wantMomentNotice(pane.token, "the merger's defect notice", func(n record.Notice) bool {
+					return n.Kind == "defect-reported" && strings.Contains(n.Reason, r.world.head)
+				})
+				r.wantPhaseAfter("the architect received its notice", phase.Merging)
+			} else {
+				r.wantMomentDelivery(pane, file, tc.at)
+			}
 		})
 	}
 }

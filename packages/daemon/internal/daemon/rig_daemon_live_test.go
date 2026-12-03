@@ -196,8 +196,9 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	git := fixturegit.Isolated(t, req.Home)
 	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(req.Issue), work, world.watchesPushes())
 	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
-		Head string `json:"head"`
-	}{Head: head})
+		Commit string `json:"commit"`
+		Head   string `json:"head"`
+	}{Commit: world.Case.Commit, Head: head})
 	// Keep the pane's Git transport limited to its local origin.
 	local.environment = append(local.environment, "GIT_ALLOW_PROTOCOL=file")
 	if world.watchesPushes() {

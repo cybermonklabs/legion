@@ -4562,6 +4562,7 @@ describe("forwardOnly", () => {
   const caseOf = (kind: string, baseBranch = "main"): ForwardWorld["case"] => ({
     id: `${kind}-01-example`,
     source: "example",
+    commit: head,
     headCommit: head,
     baseCommit: "d".repeat(40),
     baseBranch,

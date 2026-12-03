@@ -338,6 +338,7 @@ type rigWorldFile struct {
 	Issue        string         `json:"issue"`
 	Role         string         `json:"role"`
 	Moment       string         `json:"moment"`
+	Phase        phase.Phase    `json:"phase"`
 	Steps        []string       `json:"steps"`
 	Title        string         `json:"title"`
 	Repository   string         `json:"repository"`
@@ -355,9 +356,11 @@ type rigWorldFile struct {
 }
 
 type rigWorldCase struct {
+	Commit     string `json:"commit"`
 	HeadCommit string `json:"headCommit"`
 	BaseCommit string `json:"baseCommit"`
 	BaseBranch string `json:"baseBranch"`
+	HeadBranch string `json:"headBranch"`
 }
 
 // buildRigCaseHead builds the origin from the Job's local Git object store. Neither
@@ -371,8 +374,14 @@ func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, issue string,
 	git.Run(work, "git", "check-ref-format", "refs/heads/"+kase.BaseBranch)
 	origin = filepath.Join(work, "origin.git")
 	git.Run(work, fixturegit.InitBare(origin, kase.BaseBranch)...)
-	git.Run(origin, "git", "fetch", "--quiet", "--no-tags", source,
-		kase.BaseCommit+":refs/heads/"+kase.BaseBranch, kase.HeadCommit+":refs/heads/"+branch)
+	args := []string{"git", "fetch", "--quiet", "--no-tags", source,
+		kase.BaseCommit + ":refs/heads/" + kase.BaseBranch, kase.HeadCommit + ":refs/heads/" + branch}
+	if kase.HeadBranch != "" && kase.HeadBranch != branch && kase.HeadBranch != kase.BaseBranch {
+		ref := "refs/heads/" + kase.HeadBranch
+		git.Run(work, "git", "check-ref-format", ref)
+		args = append(args, kase.HeadCommit+":"+ref)
+	}
+	git.Run(origin, args...)
 	git.Run(origin, "git", "merge-base", kase.HeadCommit, kase.BaseCommit)
 	git.Run(work, "jj", "git", "clone", "--colocate", origin, workspace)
 	git.Run(workspace, "jj", "new", branch+"@origin")
@@ -399,12 +408,14 @@ func TestRigDaemonCaseWorkspace(t *testing.T) {
 	git.Run(scratch, fixturegit.InitWorkTree(source, "source")...)
 	git.Run(source, "git", "commit", "--allow-empty", "-m", "base")
 	base := git.Run(source, "git", "rev-parse", "HEAD")
-	git.Run(source, "git", "commit", "--allow-empty", "-m", "head")
+	git.Run(source, "git", "commit", "--allow-empty", "-m", "captured commit")
+	commit := git.Run(source, "git", "rev-parse", "HEAD")
+	git.Run(source, "git", "commit", "--allow-empty", "-m", "patched head")
 	head := git.Run(source, "git", "rev-parse", "HEAD")
 
 	workspace := filepath.Join(scratch, "pane")
 	got, origin := buildRigCaseHead(t, git, source, "DEMO-7",
-		rigWorldCase{HeadCommit: head, BaseCommit: base, BaseBranch: "release/1"}, workspace, scratch, false)
+		rigWorldCase{Commit: commit, HeadCommit: head, BaseCommit: base, BaseBranch: "release/1", HeadBranch: "topic/example"}, workspace, scratch, false)
 	if got != head {
 		t.Errorf("workspace head = %s, want %s", got, head)
 	}
@@ -419,6 +430,24 @@ func TestRigDaemonCaseWorkspace(t *testing.T) {
 	}
 	if got := git.Run(origin, "git", "merge-base", "refs/heads/release/1", "refs/heads/legion/DEMO-7"); got != base {
 		t.Errorf("origin merge base = %s, want %s", got, base)
+	}
+	if got := git.Run(origin, "git", "rev-parse", "refs/heads/topic/example"); got != head {
+		t.Errorf("origin PR head branch = %s, want %s", got, head)
+	}
+	if got := git.Run(origin, "git", "rev-parse", head+"^"); got != commit {
+		t.Errorf("case head parent = %s, want %s", got, commit)
+	}
+	standIn := &rigResultsStandIn{checks: []map[string]any{
+		{"block_id": "build", "when": "before_merge", "surface": "cli", "run": "bun test", "results": []any{}},
+	}}
+	server := httptest.NewServer(standIn)
+	t.Cleanup(server.Close)
+	d := rigDispatch{base: server.URL, token: "rig-agent-token"}
+	if err := passAtHead(d, "ACME-1", got, []string{"build"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(standIn.posted) != 1 || standIn.posted[0]["commit"] != head {
+		t.Fatalf("Dispatch was sent %v, want one pass at the case head %s and not the captured commit %s", standIn.posted, head, commit)
 	}
 }
 
@@ -520,6 +549,8 @@ func readRigWorld(dir string) (rigWorldFile, error) {
 		return rigWorldFile{}, fmt.Errorf("%s names no issue or no steps", path)
 	case world.MoveBack != nil && (world.Moment != "implementing" || world.MoveBack.From != phase.Merging || strings.TrimSpace(world.MoveBack.Reason) == ""):
 		return rigWorldFile{}, fmt.Errorf("%s must give an implementing moveBack from merging with a reason", path)
+	case world.Phase != "" && (world.Moment != "notice" || (world.Phase != phase.Retro && world.Phase != phase.Merging)):
+		return rigWorldFile{}, fmt.Errorf("%s may only set phase to retro or merging for a notice", path)
 	case (world.Moment == "retro-closed" || world.Moment == "retro-merged") && world.Parent == "":
 		return rigWorldFile{}, fmt.Errorf("%s names no parent for %s", path, world.Moment)
 	case world.Moment == "child-status" && (world.Child == nil || world.Child.Issue == "" || world.Child.Title == "" ||

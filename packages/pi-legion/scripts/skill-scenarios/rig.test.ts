@@ -5707,6 +5707,7 @@ exit "$(jq '.exit // 0' "$plan")"
 const testCase = {
   id: "W1-1-example",
   source: "example",
+  commit: "a".repeat(40),
   headCommit: "a".repeat(40),
   baseCommit: "b".repeat(40),
   baseBranch: "main",
@@ -6441,6 +6442,7 @@ describe("a world with daemon: label", () => {
       { statuses: [{ afterMs: 500, status: ended }] },
       {
         world: {
+          ...madeWorld({ case: { ...testCase, commit: "c".repeat(40) } }),
           "verification.md":
             '# Verification\n\n:::check{#c-list-rows surface="cli" run="bun test" when="before_merge"}\nThe list test passes.\n:::\n\n:::check{#c-page-size surface="cli" run="bun test"}\nThe page size holds.\n:::\n',
         },
@@ -6448,6 +6450,9 @@ describe("a world with daemon: label", () => {
     );
     expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
     expect(run.read("out.txt")).toBe("exit=0\n");
+    expect(run.read("built-from")).toContain(
+      `case-commit ${"c".repeat(40)}\ncase-head ${testCase.headCommit}\n`
+    );
   });
 
   // Catches: a path check that prints row 1's line for a run the rig failed, which reads as the

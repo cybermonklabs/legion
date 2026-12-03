@@ -94,6 +94,7 @@ export function requireCaseEvidence(world: string, evidence: CaseEvidence | unde
 const CaseMetadata = z.strictObject({
   id: nonEmpty,
   source: nonEmpty,
+  commit: commitId,
   headCommit: commitId,
   baseCommit: commitId,
   baseBranch: nonEmpty,
@@ -127,6 +128,7 @@ const ForwardWorldFile = z.strictObject({
   world: nonEmpty,
   role: RigDaemonRequest.shape.role,
   moment: RigDaemonRequest.shape.moment,
+  phase: z.enum(["retro", "merging"]).optional(),
   issue: issueKey,
   title: nonEmpty,
   steps: z.array(nonEmpty).min(1),
@@ -165,6 +167,8 @@ export function readForwardWorld(dir: string): ForwardWorld {
   requireCaseEvidence(world.world, world.evidence);
   if (world.world === "retro-closed" && world.rootIssue === undefined)
     throw new Error(`${dir}/world.json: retro-closed requires rootIssue`);
+  if (world.phase !== undefined && world.moment !== "notice")
+    throw new Error(`${dir}/world.json: phase is only supported for notice`);
   const anchors = read("anchors.json", CaseAnchors);
   return { ...world, anchors };
 }

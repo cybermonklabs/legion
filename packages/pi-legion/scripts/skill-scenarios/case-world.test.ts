@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { gitEnvironment } from "./case-patch";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
 
 const issue = "/api/v1/issues/DEMO-7";
@@ -109,13 +110,14 @@ afterEach(() => {
   for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true });
 });
 
-function build(value: unknown) {
+function build(value: unknown, repository?: string) {
   const dir = mkdtempSync(path.join(tmpdir(), "case-world-test-"));
   scratch.push(dir);
   const input = path.join(dir, "bundle.json");
   const output = path.join(dir, "world");
   writeFileSync(input, JSON.stringify(value));
   return {
+    input,
     output,
     result: Bun.spawnSync([
       process.execPath,
@@ -123,9 +125,173 @@ function build(value: unknown) {
       "build",
       input,
       output,
+      ...(repository === undefined ? [] : [repository]),
     ]),
   };
 }
+
+function git(cwd: string, ...args: string[]): string {
+  const result = Bun.spawnSync(["git", ...args], {
+    cwd,
+    env: {
+      ...gitEnvironment,
+      GIT_ALLOW_PROTOCOL: "file",
+      GIT_AUTHOR_NAME: "Case Patch Author",
+      GIT_AUTHOR_EMAIL: "patch-author@example.invalid",
+      GIT_AUTHOR_DATE: "2001-02-03T04:05:06+00:00",
+      GIT_COMMITTER_NAME: "Fixture Committer",
+      GIT_COMMITTER_EMAIL: "fixture-committer@example.invalid",
+      GIT_COMMITTER_DATE: "2002-03-04T05:06:07+00:00",
+    },
+  });
+  if (result.exitCode !== 0) throw new Error(`git ${args[0]}: ${result.stderr.toString()}`);
+  return result.stdout.toString();
+}
+
+function capturedRepo() {
+  const dir = mkdtempSync(path.join(tmpdir(), "case-repo-test-"));
+  scratch.push(dir);
+  const source = path.join(dir, "source");
+  git(dir, "init", "--quiet", "--initial-branch=main", source);
+  git(source, "commit", "--quiet", "--allow-empty", "-m", "Base");
+  const baseCommit = git(source, "rev-parse", "HEAD").trim();
+  writeFileSync(path.join(source, "calculator.txt"), "Captured\n");
+  git(source, "add", "calculator.txt");
+  git(source, "commit", "--quiet", "-m", "Capture calculator");
+  const commit = git(source, "rev-parse", "HEAD").trim();
+  const value = {
+    ...bundle,
+    commit,
+    dispatch: bundle.dispatch.map((entry) =>
+      entry.path.startsWith(resultsPath)
+        ? read(entry.path, {
+            checks: [
+              {
+                block_id: "build",
+                when: "before_merge",
+                results: [{ ...pass, commit_sha: commit }],
+              },
+            ],
+          })
+        : entry
+    ),
+    world: {
+      ...bundle.world,
+      pull: { ...bundle.world.pull, baseCommit },
+      github: [
+        {
+          match: "^gh pr view",
+          stdout: { headRefOid: "{{HEAD}}", initialHead: "{{INITIAL_HEAD}}" },
+        },
+      ],
+    },
+  };
+  function fetched(name: string) {
+    const repo = path.join(dir, name);
+    git(dir, "init", "--quiet", "--bare", repo);
+    git(
+      repo,
+      "fetch",
+      "--quiet",
+      source,
+      `${commit}:refs/case/commit`,
+      `${baseCommit}:refs/case/base`
+    );
+    return repo;
+  }
+  return { source, commit, value, fetched };
+}
+
+test("an unpatched case keeps the captured commit on the pull request head branch", () => {
+  const fixture = capturedRepo();
+  const repo = fixture.fetched("plain.git");
+  const { output, result } = build(fixture.value, repo);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(git(repo, "rev-parse", `refs/heads/${fixture.value.world.pull.head}`).trim()).toBe(
+    fixture.commit
+  );
+  expect(readForwardWorld(output)).toMatchObject({
+    case: { commit: fixture.commit, headCommit: fixture.commit },
+    passes: ["build"],
+  });
+});
+
+test("a patched case builds the same authored head in two fetched repositories", () => {
+  const fixture = capturedRepo();
+  writeFileSync(path.join(fixture.source, "calculator.txt"), "Synthetic edit\n");
+  git(fixture.source, "add", "calculator.txt");
+  git(fixture.source, "commit", "--quiet", "-m", "Edit calculator");
+  const patch = git(fixture.source, "format-patch", "-1", "--stdout");
+  const diff = git(fixture.source, "diff", fixture.commit, "HEAD");
+  const author = git(fixture.source, "show", "-s", "--format=%an <%ae>%n%aI", "HEAD");
+  let firstHead: string | undefined;
+  for (const name of ["first.git", "second.git"]) {
+    const repo = fixture.fetched(name);
+    const { input, output, result } = build({ ...fixture.value, patch }, repo);
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const source = Bun.spawnSync([
+      process.execPath,
+      path.join(import.meta.dir, "case-world.ts"),
+      "source",
+      input,
+    ]);
+    expect(source.exitCode).toBe(0);
+    expect(JSON.parse(source.stdout.toString())).toEqual({
+      repository: bundle.issue.repository,
+      commit: fixture.commit,
+      baseCommit: fixture.value.world.pull.baseCommit,
+    });
+    const head = git(repo, "rev-parse", `refs/heads/${fixture.value.world.pull.head}`).trim();
+    expect(git(repo, "rev-parse", `${head}^`).trim()).toBe(fixture.commit);
+    expect(git(repo, "diff", fixture.commit, head)).toBe(diff);
+    expect(git(repo, "show", "-s", "--format=%cn <%ce>%n%cI", head)).toBe(author);
+    expect(head).toBe(firstHead ?? head);
+    firstHead = head;
+    expect(readForwardWorld(output)).toMatchObject({
+      case: { commit: fixture.commit, headCommit: head },
+      passes: ["build"],
+    });
+    // The daemon publishes this head before it launches the pane.
+    writeFileSync(
+      path.join(output, "initial-head.json"),
+      JSON.stringify({ commit: fixture.commit, head })
+    );
+    const gh = Bun.spawnSync(
+      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", "pr", "view", "17"],
+      { env: { PATH: process.env.PATH, SKILL_SCENARIO_RUN: output } }
+    );
+    expect(gh.exitCode).toBe(0);
+    expect(JSON.parse(gh.stdout.toString())).toEqual({ headRefOid: head, initialHead: head });
+  }
+});
+
+test("a notice case accepts the declared merging phase and otherwise defaults to retro", () => {
+  const staged = {
+    ...bundle,
+    id: "W7-1-example",
+    task: "Issue: DEMO-7. Phase: merging.",
+    world: { ...bundle.world, role: "architect", moment: "notice" },
+  };
+  const merging = build({ ...staged, world: { ...staged.world, phase: "merging" } });
+  expect({ code: merging.result.exitCode, stderr: merging.result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readForwardWorld(merging.output)).toMatchObject({ moment: "notice", phase: "merging" });
+  expect(build({ ...staged, task: "Phase: retro" }).result.exitCode).toBe(0);
+  expect(build(staged).result.stderr.toString()).toContain(
+    "task.Phase: merging contradicts world.moment notice"
+  );
+  const extra = build({ ...bundle, world: { ...bundle.world, phase: "retro" } });
+  expect(extra.result.exitCode).toBe(1);
+  expect(extra.result.stderr.toString()).toContain("phase is only supported for notice");
+});
 
 test("a staged case carries the recorded commits, documents, routes and anchors into a validated world", () => {
   const { output, result } = build(bundle);
@@ -150,6 +316,7 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
     case: {
       id: "W1-1-example",
       source: "example",
+      commit: head,
       headCommit: head,
       baseCommit: base,
       baseBranch: "release/1",
