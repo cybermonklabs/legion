@@ -131,9 +131,9 @@ linters:
         path: _test\.go$
       # dispatch://INFRA-7179 deletes cireconcile, the redeliver sweep and the window's cistore
       # reads.
-      - path: ^cmd/dispatch/cireconcile\.go$ # bus and cistore: dispatch://INFRA-7179
+      - path: ^cmd/dispatch/cireconcile\.go$ # bus, cistore and envconf: dispatch://INFRA-7179
         linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore|envconf)'
       - path: ^cmd/dispatch/cireconcile\.go$ # bus.Client's Connection() and JS(): dispatch://INFRA-7179
         linters: [forbidigo]
         text: ^use of `[^`]*\.(Connection|JS)`
@@ -143,9 +143,12 @@ linters:
       - path: ^cmd/dispatch/redeliver\.go$ # bus.Client's JS() and Conn: dispatch://INFRA-7179
         linters: [forbidigo]
         text: ^use of `[^`]*\.(JS|Conn)`
-      - path: ^internal/dispatch/cireconcile/heads\.go$ # bus: dispatch://INFRA-7179
+      - path: ^internal/dispatch/cireconcile/cireconcile\.go$ # cistore: dispatch://INFRA-7179
         linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/cireconcile/heads\.go$ # bus and cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
       - path: ^internal/dispatch/cireconcile/verify\.go$ # bus: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
