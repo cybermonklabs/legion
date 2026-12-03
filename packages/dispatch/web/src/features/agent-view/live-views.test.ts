@@ -1,8 +1,9 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
+import { QueryClient } from "@tanstack/react-query";
 
 import { realClock } from "../../__tests__/fake-clock";
-import { LiveViews } from "./live-views";
+import { LiveViews, liveViewsOf, liveViewsSignedIn } from "./live-views";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const REVIEWER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
@@ -95,6 +96,33 @@ test("a sleeping view keeps its draft and its place", () => {
 
   expect(views.draft(PLANNER)).toBe("half a question");
   expect(views.place(PLANNER)).toEqual({ id: "dispatch:m-4", top: -120 });
+});
+
+test("an empty draft reloads with an upload warning only for the same login", () => {
+  jest.useFakeTimers();
+  const typedDraft = "a private draft";
+  const client = new QueryClient();
+  liveViewsSignedIn(client, "alice");
+  const views = liveViewsOf(client);
+  views.startAttachments(PLANNER, 1);
+  expect(views.pendingAttachments(PLANNER)).toBeGreaterThan(0);
+  views.setDraft(REVIEWER, typedDraft);
+
+  const reloadClient = new QueryClient();
+  liveViewsSignedIn(reloadClient, "alice");
+  const restored = liveViewsOf(reloadClient);
+  expect(restored.draft(PLANNER)).toBe("");
+  expect(restored.hasInterruptedAttachment(PLANNER)).toBe(true);
+  // Only a pending upload blocks Send; the restored warning does not.
+  expect(restored.pendingAttachments(PLANNER)).toBe(0);
+  expect(restored.draft(REVIEWER)).toBe(typedDraft);
+
+  // Load as another login without signing out first, so storage still holds Alice's drafts.
+  const nextClient = new QueryClient();
+  liveViewsSignedIn(nextClient, "bob");
+  const nextViews = liveViewsOf(nextClient);
+  expect(nextViews.hasInterruptedAttachment(PLANNER)).toBe(false);
+  expect(nextViews.draft(REVIEWER)).toBe("");
 });
 
 // D8: every link into a live view makes an entry, pinned or not, and an unpinned one that falls
