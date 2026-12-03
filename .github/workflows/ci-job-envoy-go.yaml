@@ -75,7 +75,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 38 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      DISPATCH_TEST_PG_BIN: ${{ runner.temp }}/pg-bin
+      DISPATCH_TEST_PG_BIN: ${{ github.workspace }}/../pg-bin # beside the checkout: a job's env cannot read runner.temp
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
