@@ -211,7 +211,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			base := serveStartRoutes(t, start)
 			mainBegun = true
 			clock.goStart(func() {
-				client, err := connectListenerBus(cfg, nil, start)
+				client, err := connectListenerBus(cfg, nil, listenerTryInstance, start)
 				mainClient <- connected{client, err}
 			})
 			held, opened, connectedFirst := heldNext(t, clock, mainClient, "the start's main client")
