@@ -151,12 +151,13 @@ func inPrefixList(str string, list []string) (bool, int) {
 
 // globRegexp compiles a files entry, a gobwas glob with / as its separator as depguard compiles
 // it, to an anchored regular expression: ** matches any text, * and ? any text and any one
-// character within one path element, {a,b} either, [...] a class, and \ escapes the next character.
+// character within one path element, [...] a class, and \ escapes the next character. It refuses
+// an alternation ({a,b}): gobwas glob v0.2.3 matches no file for some of them (**/a/{**/,}*.go
+// matches neither /r/a/b.go nor /r/a/c/b.go), so write writes none and this reader reads none.
 func globRegexp(glob string) (*regexp.Regexp, error) {
 	var b strings.Builder
 	b.WriteString("^")
 	runes := []rune(glob)
-	depth := 0
 	for i := 0; i < len(runes); i++ {
 		switch r := runes[i]; {
 		case r == '\\':
@@ -171,14 +172,8 @@ func globRegexp(glob string) (*regexp.Regexp, error) {
 			b.WriteString("[^/]*")
 		case r == '?':
 			b.WriteString("[^/]")
-		case r == '{':
-			depth++
-			b.WriteString("(?:")
-		case r == '}' && depth > 0:
-			depth--
-			b.WriteString(")")
-		case r == ',' && depth > 0:
-			b.WriteString("|")
+		case r == '{' || r == '}':
+			return nil, fmt.Errorf("the glob %q holds an alternation, which gobwas glob v0.2.3 does not always match: **/a/{**/,}*.go matches no file", glob)
 		case r == '[':
 			end := slices.Index(runes[i+1:], ']')
 			if end < 0 {
@@ -202,9 +197,6 @@ func globRegexp(glob string) (*regexp.Regexp, error) {
 		default:
 			b.WriteString(regexp.QuoteMeta(string(r)))
 		}
-	}
-	if depth != 0 {
-		return nil, fmt.Errorf("the glob %q opens a { it does not close", glob)
 	}
 	b.WriteString("$")
 	return regexp.Compile(b.String())

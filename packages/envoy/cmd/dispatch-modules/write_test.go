@@ -74,6 +74,28 @@ func TestTwoOwnersInOnePackage(t *testing.T) {
 	}
 }
 
+// TestATreeEntryMatchesAsDepguardsGlobDoes holds the entries to what gobwas glob v0.2.3, which
+// depguard compiles a files entry with, was measured to match: **/a/**.go matches each .go file at
+// or below a, and an alternation is refused, since gobwas matches no file with **/a/{**/,}*.go.
+func TestATreeEntryMatchesAsDepguardsGlobDoes(t *testing.T) {
+	t.Parallel()
+	entry := treeFiles(envoyTree + "/a")
+	tree := compiled(t, rule{Name: "tree", Files: []string{entry}})
+	for file, want := range map[string]bool{
+		"/r/" + envoyTree + "/a/b.go":     true,
+		"/r/" + envoyTree + "/a/c/d/b.go": true,
+		"/r/" + envoyTree + "/ab/b.go":    false,
+		"/r/" + envoyTree + "/a/b.gox":    false,
+	} {
+		if got := tree.matchesFile(file); got != want {
+			t.Errorf("%s matches %s: %v, want %v", entry, file, got, want)
+		}
+	}
+	if _, err := compileRule(rule{Name: "alternation", Files: []string{"**/" + envoyTree + "/a/{**/,}*.go"}}); err == nil {
+		t.Error("compileRule reads the alternation {**/,}, which gobwas glob v0.2.3 matches to no file")
+	}
+}
+
 func TestAModuleOwnsOnlyItsEventsFile(t *testing.T) {
 	t.Parallel()
 	events := wireRoot + "/events"
@@ -198,7 +220,7 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 		if _, ok := rules[orderPrefix+"issues"]; ok {
 			t.Errorf("issues, which claims only an absent family and events file, gets %sissues", orderPrefix)
 		}
-		if family := "**/" + wireRoot + "/issues/{**/,}*.go"; !slices.Contains(rules[wireRule].Files, family) {
+		if family := "**/" + wireRoot + "/issues/**.go"; !slices.Contains(rules[wireRule].Files, family) {
 			t.Errorf("%s files = %v, want issues' absent family %s", wireRule, rules[wireRule].Files, family)
 		}
 		for name, r := range rules {

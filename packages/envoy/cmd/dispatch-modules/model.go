@@ -566,7 +566,7 @@ func prefixesOver(entry string, prefixes []string) []string {
 	return over
 }
 
-// filesEntry is a claim's files entry: **/<dir>/{**/,}*.go for a directory, **/<dir>/*.go for the
+// filesEntry is a claim's files entry: **/<dir>/**.go for a directory, **/<dir>/*.go for the
 // wire root, and **/<file> for a file claim, escaped where the claim is read literally and as
 // written where it is a glob. A claim outside packages/envoy, of a file that is not Go or of test
 // files alone has none: no rule decides its files.
@@ -593,8 +593,10 @@ func filesEntry(c tables.ModuleClaim) (string, bool) {
 	}
 }
 
-// treeFiles are the files of a directory and every directory below it.
-func treeFiles(dir string) string { return "**/" + escapeGlob(dir) + "/{**/,}*.go" }
+// treeFiles are the files of a directory and every directory below it. The entry holds no
+// alternation: gobwas glob v0.2.3, which depguard compiles it with, matches no file with
+// **/<dir>/{**/,}*.go, and matches **/<dir>/**.go to each .go file at or below <dir>.
+func treeFiles(dir string) string { return "**/" + escapeGlob(dir) + "/**.go" }
 
 // packageFiles are the files of one directory.
 func packageFiles(dir string) string { return "**/" + escapeGlob(dir) + "/*.go" }
