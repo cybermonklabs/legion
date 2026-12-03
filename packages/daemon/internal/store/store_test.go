@@ -1107,11 +1107,12 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // seeds take a row of each later kind, and the upgrade fails on those rows at an earlier rewrite
 // (20261105081500). So does one that reads a column or a table a version of the list adds, as
 // t-e-54's 20261116144907 reads claims.abandoned_session (20261029121200), dispatch://INFRA-5463's
-// 20261123212127 reads claims.last_start_failure (20261029121000) and 20261126164240 fills
-// run_retros from step_starts (20261117004117) and phases.step_task (20261117034837): applied
-// before that version, it fails on the missing column or table. So does one that changes a table
-// a version of the list creates, as the givers of a plan version (20261124033010), the parent of a
-// plan task (20261124022547) and the task copies (20261202072600) add a column to
+// 20261123212127 reads claims.last_start_failure (20261029121000), 20261126164240 fills
+// run_retros from step_starts (20261117004117) and phases.step_task (20261117034837), and the
+// names keys held's 20261201072042 fills plan_key_names from plan_steps.agent (20261128145833):
+// applied before that version, it fails on the missing column or table. So does one that changes a
+// table a version of the list creates, as the givers of a plan version (20261124033010), the parent
+// of a plan task (20261124022547) and the task copies (20261202072600) add a column to
 // 20261117034837's issue_plans and plan_tasks, and the design news agents' 20261201070351 adds
 // three to 20261119203047's design_news_told: applied as main's, before that table exists, each
 // fails on the missing table. So do the launch totals' 20261125171320 and the owner's told
@@ -1154,6 +1155,7 @@ var thisRelease = map[int]bool{
 	20261201022639:        true,
 	20261201022640:        true,
 	20261201070351:        true,
+	20261201072042:        true,
 	20261201223437:        true,
 	20261201223438:        true,
 	migrations.TaskCopies: true,
