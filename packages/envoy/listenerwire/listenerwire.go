@@ -208,7 +208,8 @@ type MessageBody struct {
 	// listener's handOffToLegion): the daemon's own notices carry it, so a notice to a stopped
 	// agent is refused or kept as it would be with no hand-off. Absent normally has the same
 	// behavior as true. A listener in old-daemon compatibility mode does not hand off an
-	// otherwise keepable role publish without a source session unless it explicitly sets true.
+	// otherwise keepable role publish that names no source session, no Dispatch post and no keep
+	// time unless it explicitly sets true.
 	Handoff *bool `json:"handoff,omitempty"`
 }
 

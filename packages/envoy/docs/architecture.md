@@ -99,7 +99,7 @@ requires a bearer checks no `Host`.
 | `/v1/legion/agents/roles/{role_token}` | GET | `{"entries":[…],"answering":<bool>}`: a role token's sessions, newest first (the first is the current holder), `[]` when none, and `answering`, the flag the role token's own project last stated in its answering record (`project.<legion_project>`), false while the project has stated none, written out whether there are entries or not; an edge listener answers it only for a role whose issue is of one of its token's projects, and `false` for any other |
 | `/v1/legion/agents` | GET/PUT | GET `?issue={KEY}`: an issue's sessions by role in workflow order, then newest first, `[]` when none. PUT: a batch of at most 256 entries and 4 MiB, the `/v1` body limit, every entry validated before the first write (400 naming the bad entry's index); a batch that fails after that names how many were written (`written`) with the failed entry's own status, a 503 to retry for a write the bucket did not answer, a 500 with no `Retry-After` and `code: "malformed_record"` for a session whose stored entry does not decode; a secrets-broker access token is refused the PUT with the 403 the project route below names, before its body is read. Every read comes from the bucket itself, never a cache |
 | `/v1/legion/projects/{legion_project}` | PUT | A Legion project's answering record, `{"answering":<bool>,"updated_at":"<RFC 3339 UTC>"}`, stored as `project.<legion_project>` in the `legion_agents` bucket and answered as stored. While the flag the record last stated is true, whatever the record's age, the listener hands the messages of the project's stopped agents to `notifications.legion.<legion_project>.agents.<session>` (`handOffToLegion`). No Legion daemon writes the record yet, so until one does the listener hands nothing off. A secrets-broker access token is refused `403 {"error":"this access token acts as session <id>, and a secrets-broker access token may not write the Legion agent registry"}`, as on the two PUTs above, since such a token always names a session. A credential that names no session, such as the shared token or an identity token, is not refused. A path that is no Legion project token, a body without `answering` and an `updated_at` that is no RFC 3339 UTC time are a 400, a method other than PUT a 405, and no refusal writes anything |
-| `/v1/messages/send` | POST | Send a direct agent-to-agent message. The listener reads the session store, then the known-session store (sessions that registered in the last 30 days). `200` with `state` `connected`, `no_receiver` or `stopped` stores the message. `409` refuses a stopped target when the request sets `connected_only`. `404` means neither store knows the session. A failed store read or unacknowledged publish returns `503` with `Retry-After: 1` (see “Send and publish answers”). Only `ENVOY_DISPATCH_PRINCIPAL` may send the optional `role` field. Other callers get `403` naming the field. If the role moves before the send, the listener can keep the message for its new live holder (`202` with `kept` and `kept_until`). With no live holder, it may hand the send to the Legion daemon and return `200` with its `recipient`, without reporting a wake. Otherwise it keeps a copy only when the send names a `source_session`. A send without one returns `404 role_not_kept` and raises the role's wake. The corresponding publish refusal has no code. Dispatch leaves a refused message or comment mention pending and retries the same attempt. If the listener still refuses after the hour, Dispatch records the attempt as failed with the listener's reason. |
+| `/v1/messages/send` | POST | Send a direct agent-to-agent message. The listener reads the session store, then the known-session store (sessions that registered in the last 30 days). `200` with `state` `connected`, `no_receiver` or `stopped` stores the message. `409` refuses a stopped target when the request sets `connected_only`. `404` means neither store knows the session. A failed store read or unacknowledged publish returns `503` with `Retry-After: 1` (see “Send and publish answers”). Only `ENVOY_DISPATCH_PRINCIPAL` may send the optional `role` and `keep_for` fields. Other callers get `403` naming the field. If the role moves before the send, the listener can keep the message for its new live holder (`202` with `kept` and `kept_until`). With `keep_for`, a target that still holds the role but is not live counts as no live holder. With no live holder, it may hand the send to the Legion daemon and return `200` with its `recipient`, without reporting a wake. Otherwise it keeps a copy (`202`) only when the send names a `source_session` or asks for a keep time (`keep_for`). A send with neither returns `404 role_not_kept` and raises the role's wake. The corresponding publish refusal has no code. Dispatch leaves a refused message or comment mention pending and retries the same attempt. If the listener still refuses after the hour, Dispatch records the attempt as failed with the listener's reason. |
 | `/v1/messages/publish` | POST | Publish an event. Required `message` becomes the human `payload_summary`; optional `payload` is distinct machine data in `payload`. A topic the stream captures is answered once JetStream stored it, bounded to five seconds; `notifications.team.<name>` is such a topic, and each session that follows it reads the stored copy from its own consumer. That answer carries `recipients`, the sessions other than the sender whose interest row or known-session record follows the topic through a topic the filter built from its stored row holds ("Session consumers" above), and `recipients_connected`, how many of those are live; a topic no session follows that way answers `recipients` 0. Counting a controller notice lane reads that role's claim record from the role bucket stream's leader, within 500 ms, and a read that did not answer leaves both counts out. A role topic is forwarded to its live holder's agent subject and answered once the stream stored that forward, or with a 504 after four seconds (see "Role delivery and exceptions"). Any other `notifications.` topic that neither the deployed stream nor this build captures is refused `400` by name, since no session would receive it. A topic this build stores that the deployed stream does not capture, as during a hub move's quiesce, is sent nowhere and answered the 503 below that says the message was not sent, with `Retry-After: 1` (`bus.ErrSubjectNotDeployed`): the caller may send it again later. A topic under `notifications.dispatch.` or `notifications.github.` is refused `400` with an error that names the lane, and nothing is published; an edge listener refuses every topic but its projects' role subjects before that, with `403` `topic_not_published` (`edgePublishRefusal`), so a session at the edge gets that answer for these lanes: Dispatch and the listener that receives GitHub's webhook publish those lanes straight to NATS, and no grant refuses a caller of this route on the listener whose own user holds the lane. An agent topic (`notifications.agent.`) is refused `400` too, since a direct message goes through `/v1/messages/send`; so are `notifications.legion.wake`, which only the listener publishes, and the listener's own lanes (`notifications.envoy.kept.`, `notifications.envoy.resume.` and `notifications.envoy.takeover.`), each by name. A publish of a captured topic the bus did not serve, and a role-holder read at a role send's first resolution that did not answer, are both the 503 below rather than a 500. |
 | `/healthz` | GET | Health check (always available, even during startup); its bus checks answer within 3 s, except that the reads after its flush (`SubOK`, `Connected` and `CoreSubOK`) can wait out a reconnect's handshake that begins after the flush, and a rebuild of the KV watches that has not succeeded for a minute after a reconnect is `200 degraded` naming the `KV watch rebuild` - not a refusal, which would take the probes' only listener out and replace it with one that rebuilds into the same failure on empty caches, so the state pages through the `<N>-reconnect-hooks-stalled` alarm instead - while a rebuild that fails and is run again under that minute leaves the answer it had (see “Webhook and health check bounds” below). The healthy answer, and every degraded one that keeps its fields, carries `role_claim_repair`: `completed_at` (RFC 3339, UTC) and `age_seconds` of the role claim watcher's last whole read of the role bucket, both `null` before one completes, `bound_seconds` (120, `store.RoleClaimRepairBound`), and `put_back` and `took_out`, the claims that read put back into the copy and took out of it. A read older than the bound is `200 degraded` naming `role claim repair unavailable`, never `503`, and `GET /v1/sessions` still answers `200` from the copy then |
 
@@ -380,8 +380,8 @@ The `holder` field names a holder where the role topic resolved one.
 The `outcome` for a handler response is one of `accepted`, `invalid_request`, `too_large`,
 `bus_unavailable`, `stream_full`, `stored_copy_unreadable`, `earlier_attempt_in_process`,
 `subject_not_deployed` and `sender_rate_limited`, plus `no_live_session` for send,
-`session_stopped` for a
-`connected_only` send whose target is stopped, `capability_refused` for send and a role send,
+`session_stopped` for a `connected_only` send whose target is stopped and for a `connected_only`
+role publish or role-marked send that no live session takes, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
 and `role_unclaimed`, `role_lapsed`, `role_claim_unreadable`, `forward_unsettled`,
 `forward_key_conflict` and `delivery_failed` for publish.
@@ -576,16 +576,21 @@ gone horizon, `gone` past it) and its `last_seen`. Such a claim stands: the publ
 forwarded to its holder, nothing releases the claim, and an `unresponsive` holder is not dead, so
 the sender starts no replacement for it. It answers `404` with `reason` `unclaimed` or
 `holder_lapsed` when no live session holds the role and nothing was kept: the sender asked for
-that with `keep: false`, the publish names no `source_session` and no Dispatch post, or the keep
-was refused or failed, but for a keep the bus refused before it sent anything because the deployed
+that with `keep: false`, the publish names no `source_session`, no Dispatch post and no keep time
+(`keep_for`) while `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` is unset, or the keep was refused or
+failed, but for a keep the bus refused before it sent anything because the deployed
 stream, as the listener's client last read its subjects, does not capture the role's kept lane
 (`bus.ErrSubjectNotDeployed`): that one is the not-sent `503` recorded `subject_not_deployed`
 ("Send and publish answers"), with no wake reported when the listener found the refusal before
-the wake (`keptLaneRefusal`). A publish that names no `source_session` is not kept, because the dead
-letter of a copy that expires goes to that session and there is none: its 404's `error` names the
-role and says that nothing was kept and why, and the listener reads that the role has no live
-holder from the role bucket stream's leader and the holder's registration from the session bucket
-stream's leader, never from a copy (`roleSend.resolve`). The one exception is a role publish that
+the wake (`keptLaneRefusal`). By default a publish that names no `source_session` is not kept,
+because the dead letter of a copy that expires goes to that session and there is none: its 404's
+`error` names the role and says that nothing was kept and why, and the listener reads that the
+role has no live holder from the role bucket stream's leader and the holder's registration from
+the session bucket stream's leader, never from a copy (`roleSend.resolve`).
+`ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` keeps such a publish all the same, for a daemon of an
+earlier release, and hands it to a stopped agent's daemon only when it sets `"handoff": true`; its
+copy ends telling no one. Two publishes that name no `source_session` are kept whatever that
+setting says: one that asks for a keep time (`keep_for`, below), and one that
 names a Dispatch post (`dispatch_post`, `{"kind":"comment"|"message","id":"<uuid>"}`,
 `listenerwire.DispatchPost`). The route takes that field from Dispatch's own verified principal
 alone (`ENVOY_DISPATCH_PRINCIPAL`), as it takes a send's `role` (`refuseDispatchPost`). It
@@ -735,12 +740,14 @@ Each copy is kept for one hour from the time the stream stored it, or for the ke
 asked (`keep_for`, below). No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
 counts it on `envoy_role_kept_expired_total`. When the listener kept that copy and its publish
-named a sender session, the walk sends that session a dead letter; the publish route keeps no copy
-for a publish that names none, except a role publish that names a Dispatch post (above), and nor
-does the send route for a send Dispatch marks with its role when no session holds the role live.
-A copy kept all the same with no sender session, and not one Dispatch answers for, such as one
-published straight onto the role lane or one kept for a live holder that then did not take it,
-ends telling no one. At the end of its hour, on a delivery-mode refusal, or at a terminal key
+named a sender session, the walk sends that session a dead letter. The publish route keeps no copy
+for a publish that names none, except a role publish that names a Dispatch post or asks for a keep
+time (above), unless `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, and nor does the send route for a
+send Dispatch marks with its role when no session holds the role live, except one that asks for a
+keep time. Dispatch answers for a copy that names a Dispatch post or a keep time. A copy kept all
+the same with no sender session, and not one Dispatch answers for, such as one published straight
+onto the role lane, one the compatibility setting kept, or one kept for a live holder that then did
+not take it, ends telling no one. At the end of its hour, on a delivery-mode refusal, or at a terminal key
 conflict, the walk logs an ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
 Only the hour-end drop also increments `envoy_role_kept_expired_total`. The ERROR names
 `forward_unconfirmed` if a forward may have reached the holder. The walk also sends a copy's sender session a
@@ -779,7 +786,8 @@ that sweep; the next sweep raises it again while the two conditions above hold
 `GET /v1/roles/<role>`
 still answers 404 for an unheld or lapsed role: only the publish route gained the kept answer, and
 the send route's for a send Dispatch marks with its role, whose role moved before it arrived to a
-session that holds it live, or that names a `source_session`. A
+session that holds it live, that names a `source_session`, or that asks for a keep time
+(`keep_for`), whose target may then also be a holder that is not live. A
 sender that keeps a queue of its own and redelivers from it asks not to be kept (`keep: false` in
 the publish body) and gets the 404. The Legion daemon's notice queue does. The opt-out is the
 route's alone: a message published straight onto a role lane is always kept. Dispatch's

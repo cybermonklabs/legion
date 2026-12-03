@@ -1468,12 +1468,15 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // and must get the 404 passes keep: false, which keeps nothing and answers 404 unclaimed or
 // holder_lapsed. The field rides no envelope, which travels on to the holder and back in the
 // answer. A role token no claim can name keeps nothing either, which the keep itself refuses,
-// for this route and the role lane alike (keepForNextHolder), and neither does a send that
-// names no source session, whose copy's expiry no dead letter could report (roleSend.keepTellsNobody).
-// Both are answered that 404. Dispatch's delivery of a post (dispatch_post, refuseDispatchPost)
-// and a send that asks for a keep time (keep_for, parseKeepFor) can be kept even though they
-// name no source session: the walk tells Dispatch of their copies' ends with an expiry notice
-// instead. A publish that an earlier listener refuses for naming no source session still gets
+// for this route and the role lane alike (keepForNextHolder), and by default neither does a send
+// that names no source session, whose copy's expiry no dead letter could report
+// (roleSend.keepTellsNobody). Both are answered that 404. ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1
+// (listenerDeps.keepRoleWithoutSourceSession) keeps such a send all the same and answers 202, for
+// a daemon of an earlier release, and its copy ends telling no one. Dispatch's delivery of a post
+// (dispatch_post, refuseDispatchPost) and a send that asks for a keep time (keep_for,
+// parseKeepFor) are kept whatever that setting says, though they name no source session: the
+// walk tells Dispatch of their copies' ends with an expiry notice instead. A publish that an
+// earlier listener refuses for naming no source session still gets
 // that 404, since it ignores these fields. A connected_only publish with no live holder
 // answers 409 without handing the send off, keeping it or waking the role.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
