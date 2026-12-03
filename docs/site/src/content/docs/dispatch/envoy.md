@@ -36,7 +36,9 @@ GitHub sends webhooks to the listener's public route `/webhook/github`, for exam
   setup: one webhook covers every repository the App is installed on, and Dispatch, which holds the
   App's key, asks GitHub to redeliver deliveries that failed. `scripts/github-apps/envoy.json` is
   that App's manifest, its events and its read-only permissions, which
-  [Running Legion](/legion/legion/running-legion/#the-github-apps) registers.
+  [Running Legion](/legion/legion/running-legion/#the-github-apps) registers. A Dispatch that sets
+  `DISPATCH_CLOSE_PULL_REQUESTS=on` closes stale pull requests, and for that the installation also
+  needs `pull_requests: write`, which Dispatch uses through a token of one repository alone.
 - **A repository webhook**, for a repository the App is not on.
 
 Either way the webhook's secret must equal the listener's `ENVOY_GITHUB_WEBHOOK_SECRET`. The

@@ -157,7 +157,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		parameter++
 	}
 	const chain = "subjects_chain"
-	filterTerms, live, componentsOn, filtered := issueAdvancesFilterTerms, issueAdvancesLive, issueComponentsTermsOn, issueListFiltered
+	filterTerms, live, componentsOn, filtered := issueAdvancesFilterTerms, prioritystore.AdvancesLiveJoin, issueComponentsTermsOn, issueListFiltered
 	if atCut {
 		filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
 		live, componentsOn, filtered = issueAdvancesLiveAtCut, issueComponentsTermsAtCutOn, issueListFilteredAtCut
@@ -404,19 +404,15 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 // left to the default collation an order that weighs punctuation last (glibc's en_US, which a
 // deployment's database was created with) answers `cicd` before `ci-fixes` where Go puts
 // `ci-fixes` first, and the merge then lists an id the issue holds both ways twice.
-var issueAdvancesTerms = issueAdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLive)
+var issueAdvancesTerms = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveJoin)
 
 // issueAdvancesTermsAtCut are issueAdvancesTerms for a read at a cut (asof): the priority of a
 // relation is live when it was live at the cut (prioritiesLiveAtCutTerm), which the statement
 // defines before these terms.
-var issueAdvancesTermsAtCut = issueAdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLiveAtCut)
+var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLiveAtCut)
 
-// issueAdvancesLive and issueAdvancesLiveAtCut are the two joins issueAdvancesTermsJoining takes
-// as live: of the priority a relation names (cu.to_id) to the priority live now, or to the one
-// live at the cut.
-var issueAdvancesLive = `priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = cu.to_id
-			and live.state = '` + prioritystore.StateLive + `'`
-
+// issueAdvancesLiveAtCut joins the priority a relation names (cu.to_id) to the one live at the
+// cut, in place of prioritystore.AdvancesLiveJoin.
 const issueAdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
 
 // issueAdvancesWalk is advances_chain as a walk of its own, which the issue read and the
@@ -430,58 +426,12 @@ var issueAdvancesWalk = `advances_chain as (
 		where p.parent_key is not null and c.depth < ` + parentDepthCapSQL + `
 	)`
 
-// issueAdvancesChainOf is advances_chain read from chain, a refs.IssueChainTerm the statement
-// defines before it that climbs every link, rather than walked: each of its rows, with the
-// issue's key as issue_key, which are the rows issueAdvancesWalk makes for every subject and
-// parent an issue carries. The walk also keeps a key no issue carries, since it reads no row for
-// a subject and none for a parent before it steps to it, and chain, which reads both, does not:
-// the listing's subjects are its rows' keys, but for the null key `listed` names beside an empty
-// filtered set, which no row joins, and the issues table's foreign key on parent_key refuses a
-// parent no issue carries. The term is not materialized: the two terms that read it each scan
-// chain, so its rows are not copied into a store of their own first.
-//
-// Its start, the subject's key, is in collation "C". `advances` groups by it with ordered
-// aggregates, so its rows are sorted by subject and id, and under the database's collation (glibc
-// en_US on a deployment) each comparison of two subjects' keys is a strcoll call, where in "C" it
-// is a comparison of bytes: production's 5,715 rows of a priority's whole list sorted in about
-// 27 ms. The groups are the same, since en_US is deterministic and so holds two keys equal exactly
-// when their bytes are; the listing joins the answer back to its rows in the same collation
-// (issueListAdvancesJoin), which Postgres would also take without the clause, since of two
-// implicit collations it takes the one that is not the database's default.
-func issueAdvancesChainOf(chain string) string {
-	return `advances_chain as not materialized (
-		select c.start collate "C" as start, c.key as issue_key, c.depth
-		from ` + chain + ` c
-	)`
-}
-
 // issueAdvancesTermsOn are issueAdvancesTerms over chain, the name of a refs.IssueChainTerm the
 // statement defines before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one: the listing
-// reads its rows' relations so (issueSummaryQuery), with live, the join issueAdvancesTermsJoining
-// takes.
+// reads its rows' relations so (issueSummaryQuery), with live, the join
+// prioritystore.AdvancesTermsJoining takes.
 func issueAdvancesTermsOn(chain, live string) string {
-	return issueAdvancesTermsJoining(issueAdvancesChainOf(chain), live)
-}
-
-// issueAdvancesTermsJoining writes issueAdvancesTerms over chain, the term advances_chain
-// (issueAdvancesWalk, or issueAdvancesChainOf a walk the statement shares), with live, the join
-// of the priority that a relation names (cu.to_id) to a live priority, aliased live
-// (issueAdvancesLive, issueAdvancesLiveAtCut).
-func issueAdvancesTermsJoining(chain, live string) string {
-	return chain + `, advances_current as (
-		` + prioritystore.AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`) + `
-	), advances as (
-		select c.start as issue_key,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
-		       coalesce(max(cu.seq) filter (where c.depth = 0), 0) as revision,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
-		from advances_chain c
-		left join advances_current cu on cu.from_id = c.issue_key
-		left join ` + live + `
-		group by c.start
-	)`
+	return prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(chain), live)
 }
 
 // prioritiesLiveAtCutTerm is the term priorities_live_at_cut: each priority that was live at the
@@ -505,8 +455,8 @@ const prioritiesLiveAtCutTerm = `priorities_live_at_cut as (
 const issueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
 // issueListAdvancesJoin is issueAdvancesJoin for the listing, whose `advances` answers its keys in
-// collation "C" (issueAdvancesChainOf): the row's key is compared in the same collation, which
-// holds the same keys equal.
+// collation "C" (prioritystore.AdvancesChainOf): the row's key is compared in the same
+// collation, which holds the same keys equal.
 const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 
 // issueAdvancesFilterTerms answer the listing's `advances` query keys, as terms computed once

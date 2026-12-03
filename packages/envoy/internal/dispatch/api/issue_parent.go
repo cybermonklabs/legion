@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,18 +52,6 @@ func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err e
 const parentDepthCap = refs.IssueDepthCap
 
 var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
-
-// legionLabel is the label that hands an issue's status to the Legion daemon. The daemon holds
-// its own copy of the spelling (packages/daemon/internal/dispatch/types.go, LegionLabel): the two
-// are separate constants in separate Go modules that have to be changed together, not one shared
-// value. This label also selects the issues whose spec and Verification writers are checked
-// (spec_writer.go). The daemon publishes a separate design-gate record (issue_design_gates.go)
-// for the advice that names which gates a document write made stale.
-// With DISPATCH_LEGION_STATUS_SCOPE on, a credential needs the person scope or the legion-status
-// scope to write the status of an issue that this label makes a Legion issue, to take this label
-// off an issue, or to move a Legion issue out from under every labelled issue, but for the status
-// write of the architect of an issue above.
-const legionLabel = "legion"
 
 // legionManagedStatusSQL answers whether the Legion daemon owns the status of the issue keyed by
 // $1: whether that issue, or any issue of its own project on its parent chain, carries the legion
@@ -116,17 +105,10 @@ func legionWalkSQL(start string) string {
 	return `with recursive ` + issueChainSQL(start) + ` select ` + legionOnChainSQL
 }
 
-// legionLabelSQL is the match of one label, named label in the statement that splices it, with the
-// label legion, in any ASCII case: lower(label) in the "C" collation. Every answer
-// to "Legion runs" reads this one match - the walk up a chain (legionOnChainSQL) and the labelled
-// issues of a moved subtree (labelledIssuesSQL, spec_writer.go) - so no answer folds the case
-// another way.
-const legionLabelSQL = `lower(label collate "C") = '` + legionLabel + `'`
-
 // legionOnChainSQL answers whether a row of issueChainSQL's chain carries the label legion, in any
-// case it was typed in (legionManagedStatusSQL, legionLabelSQL).
+// case it was typed in (legionManagedStatusSQL, legion.LabelSQL).
 const legionOnChainSQL = `exists (
-		select 1 from chain c, unnest(c.labels) as label where ` + legionLabelSQL + `
+		select 1 from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 	)`
 
 // legionManagedStatus runs legionManagedStatusSQL inside the caller's transaction. That keeps the

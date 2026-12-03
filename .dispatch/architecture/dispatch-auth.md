@@ -9,6 +9,11 @@ People sign in with Google through the shared sign-in pool: the authorization co
 `githubapp` imports `auth` for the App's credentials, and `githubapi` imports `githubapp`, the API's JSON writer (`api`) and the access log (`accesslog`), so the three travel together as one identity concern.
 `githubapp` also calls the architecture notes package (`internal/dispatch/architecture/notes`, `dispatch-architecture`): its `Dir` lists only the entries of a notes directory that `notes.IsNote` keeps, and its `DirFiles` holds each note to the 1 MiB bound with `notes.CheckSize`.
 
+Dispatch's ordinary installation token requests only the permissions in `readPermissions` that its installation grants, narrowed to read.
+With `DISPATCH_CLOSE_PULL_REQUESTS=on`, only the delivery reconcile's close step mints a separate installation token to comment on and close a stale pull request.
+It reads the installation's grant first and verifies that the minted token covers one repository and grants only `pull_requests: write` and GitHub's implicit `metadata: read`.
+The close token stays out of the ordinary read-token cache.
+
 The member API checks both OAuth scopes (`person` and `approve`) and the acting person's presence in `DISPATCH_ADMINS` (`api/members.go`).
 An unset admin list admits nobody to those routes and does not affect the `member-kind` database command.
 `GET /api/v1/whoami` reports admin status and member kind in the browser response only.

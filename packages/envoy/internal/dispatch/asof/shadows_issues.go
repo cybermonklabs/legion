@@ -1,6 +1,9 @@
 package asof
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // The shadows of an issue and of the tables its own write keeps beside it: issue_links
 // (blocked_by), issue_external_links and issue_components (its own attachment). Each reads the
@@ -35,6 +38,17 @@ var issueClaimTypes = []string{"issue.claimed", "issue.released"}
 // IssueClaimTypes are the event types the issues shadow reads an issue's claim from, in the order
 // of the predicate of events_issue_claim.
 func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
+
+// IssueStateList is the literal SQL list named in the partial index events_issue_state's predicate:
+// the issue state types as ('issue.created', 'issue.updated', 'issue.closed'). Each type is a
+// constant of this package, never the text of a request.
+func IssueStateList() string {
+	quoted := make([]string, len(issueStateTypes))
+	for index, eventType := range issueStateTypes {
+		quoted[index] = "'" + strings.ReplaceAll(eventType, "'", "''") + "'"
+	}
+	return "(" + strings.Join(quoted, ", ") + ")"
+}
 
 // issueStateAt is the newest whole-issue event of the issue aliased issue at the cut, by seq:
 // its seq, its created_at and its payload, read by dispatch_issue_state_at. One owner's seq is its
