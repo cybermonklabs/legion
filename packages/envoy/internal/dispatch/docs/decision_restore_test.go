@@ -380,10 +380,8 @@ func (issue *restoreIssue) writeDuringRollback(document, markdown string, versio
 	var prior documentRetirement
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
-		if err := tx.QueryRow(ctx, `
-			delete from artifact_retirements where artifact_id = $1
-			returning retired_at, last_retired_at, updates_through, versions_through
-		`, document).Scan(&prior.first, &prior.latest, &prior.updatesThrough, &prior.versionsThrough); err != nil {
+		var err error
+		if prior, err = clearRetirement(ctx, tx, document); err != nil {
 			return err
 		}
 		ctx = WithPersonScope(ctx)
@@ -403,10 +401,7 @@ func (issue *restoreIssue) writeDuringRollback(document, markdown string, versio
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `
-			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through, versions_through) values ($1, $2, $3, $4, $5)
-		`, document, prior.first, prior.latest, prior.updatesThrough, prior.versionsThrough)
-		return err
+		return prior.putBack(ctx, tx, document)
 	}); err != nil {
 		t.Fatalf("write during rollback: %v", err)
 	}
@@ -466,10 +461,8 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 		t.Errorf("the converted node at %s is %+v (%v), want a live decision", address, node, err)
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
-	var got documentRetirement
-	if err := issue.database.Pool.QueryRow(ctx, `select retired_at, last_retired_at from artifact_retirements where artifact_id = $1`,
-		decisions).Scan(&got.first, &got.latest); err != nil || !got.first.Equal(prior.first) || !got.latest.After(prior.latest) {
-		t.Errorf("the second retirement reads %+v (%v), want first %v and latest after %v", got, err, prior.first, prior.latest)
+	if got := issue.retirement(decisions); !got.first.Equal(prior.first) || !got.latest.After(prior.latest) {
+		t.Errorf("the second retirement reads %+v, want first %v and latest after %v", got, prior.first, prior.latest)
 	}
 }
 
@@ -507,13 +500,9 @@ func TestTheConversionKeepsTheRetirementWhenALaterSectionIsLeft(t *testing.T) {
 	if result := issue.run(true); result.Decisions != 1 || result.Left != 1 || result.Retired {
 		t.Fatalf("the partial pass did %+v, want one decision, one left, and no new retirement", result)
 	}
-	var got documentRetirement
-	if err := issue.database.Pool.QueryRow(ctx, `
-		select retired_at, last_retired_at, updates_through, versions_through from artifact_retirements where artifact_id = $1
-	`, decisions).Scan(&got.first, &got.latest, &got.updatesThrough, &got.versionsThrough); err != nil ||
-		!got.first.Equal(prior.first) || !got.latest.Equal(prior.latest) || got.updatesThrough != prior.updatesThrough ||
-		got.versionsThrough != prior.versionsThrough {
-		t.Fatalf("the partial pass left retirement %+v (%v), want %+v unchanged", got, err, prior)
+	if got := issue.retirement(decisions); !got.first.Equal(prior.first) || !got.latest.Equal(prior.latest) ||
+		got.updatesThrough != prior.updatesThrough || got.versionsThrough != prior.versionsThrough {
+		t.Fatalf("the partial pass left retirement %+v, want %+v unchanged", got, prior)
 	}
 	node, found, err := graphstore.ReadNode(ctx, issue.database.Pool, graphstore.KindArtifact, issue.refKey(decisions))
 	if err != nil || !found || node.State != graphstore.StateGone {

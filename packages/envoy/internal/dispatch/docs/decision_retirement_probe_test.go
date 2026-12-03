@@ -25,7 +25,7 @@ import (
 // retired the document, and owe nothing. The probe answers false, and in the analyzed plan of the
 // probe and of a read of each issue's decisions document, each scan of artifact_versions sits
 // under a Limit, carries an index condition, filters no created_at and reads at most one version
-// each time it runs.
+// each time it runs, and the scans run ten times in all, once for each retirement.
 func TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -53,12 +53,12 @@ func TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument(t *testing
 		t.Run(read.name, func(t *testing.T) {
 			plan, text := explaintest.AnalyzedPlan(t, ctx, database.Pool, read.statement, read.arguments...)
 			nodes := explaintest.Nodes(t, plan)
-			scanned := false
+			var loops float64
 			for _, node := range nodes {
 				if node.Relation != "artifact_versions" {
 					continue
 				}
-				scanned = true
+				loops += node.Loops
 				limited := node.Parent >= 0 && nodes[node.Parent].Type == "Limit"
 				versionsRead := node.Rows + node.RowsRemovedByFilter
 				if !limited || node.IndexCond == "" || strings.Contains(node.Filter, "created_at") || versionsRead > 1 {
@@ -66,8 +66,9 @@ func TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument(t *testing
 						read.name, node, node.Loops, versionsRead, limited, node.IndexCond, node.Filter, text)
 				}
 			}
-			if !scanned {
-				t.Errorf("%s reads no artifact_versions over %d retired decisions documents of %d versions each:\n%s", read.name, documents, versions, text)
+			if loops != documents {
+				t.Errorf("%s scans artifact_versions %v times in all over %d retired decisions documents of %d versions each, want once for each:\n%s",
+					read.name, loops, documents, versions, text)
 			}
 		})
 	}

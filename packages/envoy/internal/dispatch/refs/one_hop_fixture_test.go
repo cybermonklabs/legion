@@ -44,7 +44,7 @@ var oneHopTables = []copyTable{
 	{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank", "parent_key"}},
 	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at"}},
 	{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
-	{"artifact_retirements", []string{"artifact_id", "versions_through"}},
+	{"artifact_retirements", []string{"artifact_id"}},
 	{"artifact_versions", []string{"artifact_id", "number", "authors"}},
 	{"document_indexed_versions", []string{"artifact_id", "version"}},
 	{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
@@ -516,12 +516,11 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	}
 	// A retired document of each issue of the other project, with no blocks, which no link and no
 	// read of the issue reaches, so that artifact_retirements, which every read of a document
-	// probes for its retirement, holds oneHopMinimumRows too. Each is retired at its one version,
-	// its version mark.
+	// probes for its retirement, holds oneHopMinimumRows too.
 	for number := 1; number <= oneHopMinimumRows; number++ {
 		owner := "OPS-" + strconv.Itoa(number)
 		retired := document(owner, "OPS", "retired", "The retired document of "+owner)
-		add("artifact_retirements", retired.id.String(), 1)
+		add("artifact_retirements", retired.id.String())
 	}
 
 	loadFixture(t, database.Pool, oneHopTables, rows)

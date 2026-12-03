@@ -12,7 +12,8 @@ import (
 
 // The function and DecisionsDocumentOf agree on present reads of every document shape. At a past
 // cut the lookup omits the stored update and checkpoint tests, because neither table keeps a
-// history the cut can read. The test names each expected answer so agreement on no rows is not
+// history the cut can read, and it reads a version by the version mark where the shadow of the
+// retirement answers one. The test names each expected answer so agreement on no rows is not
 // enough.
 func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testing.T) {
 	t.Parallel()
@@ -42,13 +43,17 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		contentChange   bool
 		checkpoint      int
 		want            bool
+		// namedAtCut is what the lookup at a cut of the transaction's time answers, read for the
+		// update and checkpoint cases, which the cut cannot see, and for the case it reads by the
+		// version mark.
+		namedAtCut bool
 	}{
 		{name: "a document of the role decisions", project: "ROLE", kind: "doc", slug: "choices", role: &decisionsRole, want: true},
 		{name: "a roleless document under the decisions document's slug", project: "SLUG", kind: "doc", slug: RetiredDecisionsSlug, want: true},
 		{name: "a retired document under the decisions document's slug", project: "RETIRED", kind: "doc", slug: RetiredDecisionsSlug, retired: true},
 		{name: "a retired document with a version written at retirement", project: "SAME", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(0), versionsThrough: 1},
 		{name: "a retired document with a version written after retirement", project: "LATER", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(1), want: true},
-		{name: "a retired document with a version numbered after retirement and dated before it", project: "EARLIER", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(-1_000_000), want: true},
+		{name: "a retired document with a version numbered after retirement and dated before it", project: "EARLIER", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(-1_000_000), want: true, namedAtCut: true},
 		{name: "a content-changing update past the mark", project: "UPDATES", kind: "doc", slug: RetiredDecisionsSlug, retired: true, updateVersion: 2, contentChange: true, want: true},
 		{name: "a content-changing update covered by the mark", project: "COVERED", kind: "doc", slug: RetiredDecisionsSlug, retired: true, updateVersion: 1, contentChange: true},
 		{name: "an update that did not change content", project: "NOCHANGE", kind: "doc", slug: RetiredDecisionsSlug, retired: true, updateVersion: 2},
@@ -116,16 +121,15 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		case listed != c.want:
 			t.Errorf("%s: both copies answer %t, want %t: the case holds no document of its shape", c.name, listed, c.want)
 		}
-		if c.updateVersion != 0 || c.checkpoint != 0 {
-			atCut, err := asof.Bind(`select exists (select 1 from issues i where (select a.id `+
-				DecisionsDocumentOf("i.key", true)+`) = $1::uuid)`, asof.CutAt(at))
+		if c.updateVersion != 0 || c.checkpoint != 0 || c.namedAtCut {
+			atCut, err := asof.Bind(`select coalesce((select a.id `+DecisionsDocumentOf("$2", true)+`) = $1::uuid, false)`, asof.CutAt(at))
 			if err != nil {
 				t.Fatalf("%s: bind the past decisions lookup: %v", c.name, err)
 			}
-			var owedAtCut bool
-			if err := tx.QueryRow(ctx, atCut, id).Scan(&owedAtCut); err != nil || owedAtCut {
-				t.Errorf("%s: the past lookup answers owed %t (%v), want no document because no newer version stood at the cut",
-					c.name, owedAtCut, err)
+			var namedAtCut bool
+			if err := tx.QueryRow(ctx, atCut, id, issue).Scan(&namedAtCut); err != nil || namedAtCut != c.namedAtCut {
+				t.Errorf("%s: the past lookup names the document %t (%v), want %t: at the cut it reads no update or checkpoint, and a version by the mark the shadow of its retirement answers",
+					c.name, namedAtCut, err, c.namedAtCut)
 			}
 		}
 	}

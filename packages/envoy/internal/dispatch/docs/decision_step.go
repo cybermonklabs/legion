@@ -539,9 +539,8 @@ var decisionStepOwedMoved = `
 
 // retiredDecisionsOwed checks the same document and debt rules as decisions_documents(), but
 // only looks up artifacts named by a retirement. LIMIT 1 keeps that lookup keyed rather than
-// letting the planner join against a scan of artifacts. Stored updates need no event. Its three
-// terms are refs' (RetiredVersionAboveMark, RetiredUpdateAboveMark, RetiredCheckpointAboveMark),
-// whose comments say what each reads.
+// letting the planner join against a scan of artifacts. Stored updates need no event. Its terms
+// are refs.RetiredOwedAgain's, whose comment says what each reads.
 // kept for one release: decisions-step
 const retiredDecisionsOwed = `select exists (
 	select 1 from artifact_retirements r
@@ -551,11 +550,7 @@ const retiredDecisionsOwed = `select exists (
 	    and (a.role = 'decisions' or (a.role is null and a.slug = '` + refs.RetiredDecisionsSlug + `'))
 	  limit 1
 	) a on true
-	where (
-	    ` + refs.RetiredVersionAboveMark + `
-	    or ` + refs.RetiredUpdateAboveMark + `
-	    or ` + refs.RetiredCheckpointAboveMark + `
-	  )
+	where ` + refs.RetiredOwedAgain + `
 )`
 
 // recountOwed counts what the restore and the conversion owe (countDecisionStepOwed). It reads

@@ -21,24 +21,15 @@ func newRetiredDecisionsDocument(t *testing.T) (*restoreIssue, string) {
 	return issue, decisions
 }
 
-func (issue *restoreIssue) retirementUpdateMark(document string) int64 {
+// retirement is document's artifact_retirements row, read whole.
+func (issue *restoreIssue) retirement(document string) documentRetirement {
 	issue.t.Helper()
-	var mark int64
+	var row documentRetirement
 	if err := issue.database.Pool.QueryRow(context.Background(),
-		`select updates_through from artifact_retirements where artifact_id = $1`, document).Scan(&mark); err != nil {
-		issue.t.Fatalf("read the retirement's update mark: %v", err)
+		`select `+retirementColumns+` from artifact_retirements where artifact_id = $1`, document).Scan(row.fields()...); err != nil {
+		issue.t.Fatalf("read the document's retirement: %v", err)
 	}
-	return mark
-}
-
-func (issue *restoreIssue) retirementVersionMark(document string) int64 {
-	issue.t.Helper()
-	var mark int64
-	if err := issue.database.Pool.QueryRow(context.Background(),
-		`select versions_through from artifact_retirements where artifact_id = $1`, document).Scan(&mark); err != nil {
-		issue.t.Fatalf("read the retirement's version mark: %v", err)
-	}
-	return mark
+	return row
 }
 
 func (issue *restoreIssue) requireOneDecisionsDocumentOwed() {
@@ -73,7 +64,7 @@ func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
 		}, false},
 		{"checkpoint alone", func(t *testing.T, issue *restoreIssue, decisions string) {
 			ctx := context.Background()
-			mark := issue.retirementUpdateMark(decisions)
+			mark := issue.retirement(decisions).updatesThrough
 			if _, err := issue.database.Pool.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling) values ($1, $2)`, decisions, mark+1); err != nil {
 				t.Fatalf("store the checkpoint: %v", err)
 			}
@@ -170,7 +161,7 @@ func TestAVersionNumberedAfterTheRetirementButDatedBeforeItIsOwed(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	issue, decisions := newRetiredDecisionsDocument(t)
-	mark := issue.retirementVersionMark(decisions)
+	mark := issue.retirement(decisions).versionsThrough
 	if number := insertVersionAfterTheRetirement(t, issue, decisions, "-1 second"); int64(number) != mark+1 {
 		t.Fatalf("the late writer's version is number %d, want %d, one past the retirement's version mark", number, mark+1)
 	}
@@ -226,11 +217,12 @@ func TestTheDecisionsStepSettlesStoredRollbackUpdates(t *testing.T) {
 	if err := issue.database.Pool.QueryRow(ctx, `select max(version) from doc_updates where artifact_id = $1`, decisions).Scan(&head); err != nil {
 		t.Fatalf("read the stored head after the pass: %v", err)
 	}
-	if mark := issue.retirementUpdateMark(decisions); mark != head || mark <= rollbackHead {
-		t.Errorf("the new retirement marks updates through %d, want the committed head %d above the rollback head %d", mark, head, rollbackHead)
+	retirement := issue.retirement(decisions)
+	if retirement.updatesThrough != head || retirement.updatesThrough <= rollbackHead {
+		t.Errorf("the new retirement marks updates through %d, want the committed head %d above the rollback head %d", retirement.updatesThrough, head, rollbackHead)
 	}
-	if mark := issue.retirementVersionMark(decisions); mark != int64(before+2) {
-		t.Errorf("the new retirement marks versions through %d, want its newest version %d, past the old mark %d", mark, before+2, prior.versionsThrough)
+	if retirement.versionsThrough != int64(before+2) {
+		t.Errorf("the new retirement marks versions through %d, want its newest version %d, past the old mark %d", retirement.versionsThrough, before+2, prior.versionsThrough)
 	}
 }
 
@@ -251,7 +243,7 @@ func TestTheDecisionsStepClearsDebtForARollbackEditThatRestoresTheSameText(t *te
 		t.Errorf("the pass wrote version %d, want the latest still at %d", latest, before)
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
-	if mark := issue.retirementUpdateMark(decisions); mark <= prior.updatesThrough {
+	if mark := issue.retirement(decisions).updatesThrough; mark <= prior.updatesThrough {
 		t.Errorf("the new retirement marks updates through %d, want it above the old mark %d", mark, prior.updatesThrough)
 	}
 }
@@ -262,7 +254,7 @@ func TestTheDecisionsStepOwesARetiredDocumentWithOnlyACheckpointAboveItsMark(t *
 	t.Parallel()
 	ctx := context.Background()
 	issue, decisions := newRetiredDecisionsDocument(t)
-	mark := issue.retirementUpdateMark(decisions)
+	mark := issue.retirement(decisions).updatesThrough
 	ceiling := mark + 1
 	if _, err := issue.database.Pool.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling) values ($1, $2)`, decisions, ceiling); err != nil {
 		t.Fatalf("store the checkpoint: %v", err)
@@ -277,7 +269,7 @@ func TestTheDecisionsStepOwesARetiredDocumentWithOnlyACheckpointAboveItsMark(t *
 		t.Fatalf("the pass did %+v, want it to retire the document again", result)
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
-	if got := issue.retirementUpdateMark(decisions); got != ceiling {
+	if got := issue.retirement(decisions).updatesThrough; got != ceiling {
 		t.Errorf("the new retirement marks updates through %d, want the checkpoint's ceiling %d", got, ceiling)
 	}
 }
