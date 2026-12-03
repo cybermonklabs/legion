@@ -14,12 +14,14 @@ The listener, front door SOCKS5 proxy and merge window NetworkPolicies admit pod
 The optional `gcp:DispatchPoolSizes` writes only the pool settings an entry overrides.
 The component shares `internal/dispatch/roles` with the server but does not link the server's database store.
 
-`dispatchPoolTable` mirrors the server store's pools and permanent Postgres listeners.
+`dispatchPoolTable` mirrors the server store's pools and dedicated Postgres listener and sender connections.
+The delivery hub and event stream relay open their listeners only while subscribed.
 `dispatchConnectionsPerPod` is 124 at the default sizes with all roles.
-`dispatchRoleConnectionTerms` counts each entry's open pools and listeners at its configured sizes, once per peak pod.
+`dispatchRoleConnectionTerms` counts each entry's pools and dedicated connections at its configured sizes, once per peak pod.
 Peak pods are the fixed replica count or the autoscaler's maximum under `Recreate`, including a held replacement.
 Under `RollingUpdate`, count that many new pods, that many terminating pods and one surge pod.
-`dispatchRoleConnections` sums the entries' terms for sizing the database.
+`dispatchRoleConnections` sums the entries' peak connection counts for the connection-budget check in dispatch://INFRA-7287.
+The component does not use this total to size Cloud SQL yet.
 
 The address Pulumi downloads the `envoy-infra` plugin from is stamped in at build time, from the repository the release ran in: `release-envoy-infra.yaml` derives it with `.github/scripts/repo-paths.sh plugin_download_url` and builds the plugin with `-ldflags -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=<that URL>'`, so the schema the plugin serves points at the releases of whatever repository published it, and the job's smoke test compares `pluginDownloadURL` against the same derived value rather than a literal. That is why `provider.go` holds `downloadURL` as a `var` and no longer a `const` — `-X` writes a variable and never a constant — with today's `https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}` as its default, which a build carrying no such flag, a developer's and the package's own tests', serves unchanged; the `${VERSION}` in it is Pulumi's placeholder, filled in at install, and nothing on the way through may expand it.
 

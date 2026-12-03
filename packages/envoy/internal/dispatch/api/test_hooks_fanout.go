@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -494,6 +495,11 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			return answer.status, answer.body.Bytes()
 		}
 	case hookPublishFrame:
+		// Only API peers serve the live socket. Other peers still acknowledge
+		// the hook, but have no conversation relay to receive the frame.
+		if set := s.deps.ProcessRoles; set != 0 && !set.Has(roles.API) {
+			break
+		}
 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)
 		if !ok {
 			return testHookFailure(http.StatusServiceUnavailable, "STREAM_UNAVAILABLE",

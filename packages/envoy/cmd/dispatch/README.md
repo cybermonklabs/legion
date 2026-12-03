@@ -1595,8 +1595,8 @@ The earlier server's sweep can then send that attempt once its claim lapses, one
 
 What the two processes share, and what each keeps to itself:
 
-- One process publishes the events outbox at a time.
-  Each process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while the other holds it;
+- One `worker` process publishes the events outbox at a time, when NATS is enabled.
+  Each worker's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while another worker holds it;
   `/healthz` says which (`outbox_publisher`).
   A holder that stops sends nothing more, records what NATS already answered, releases the rest of each batch in flight and then the hold, which wakes the standby at once;
   a graceful stop waits for that before it closes the database pool, up to `outboxStopBudget` after its shutdown starts.
@@ -1918,7 +1918,7 @@ The configurable pools have defaults and minimum sizes; see [Roles](#roles) for 
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
-| Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
+| Listeners (`listenerConnections`) | 5 | Dedicated connections the process may hold at once: the shared listener hub for room sync and woken loops; the outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds` on `worker` with NATS enabled; the room sync `NOTIFY` sender, opened on its first send; and the delivery hub's and event stream relay's listeners, open only while subscribed. |
 
 Two processes at their ceiling hold 248 when both run `all` at the default sizes, past a default Postgres's `max_connections` of 100.
 Size the database's limit for every replica, including those that overlap during a rollout and whatever else uses that database.
@@ -2312,9 +2312,9 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   `backfill-files` moves file bytes and parses no document, so it installs no schema.
   Each type change is a migration of its own, which Database migrations lists (The type migrations of the block schema, below).
 
-- The record of GitHub reads, which `/healthz` answers as `github` (Routes, below), is one copy per process (`githubreads.Copy`), read at start and again each time any process writes `github_read_attempts`:
+- A `worker` process with a GitHub App configured keeps one copy of the GitHub reads record (`githubreads.Copy`), which `/healthz` answers as `github` (Routes, below), read at start and again each time any process writes `github_read_attempts`:
   the table's row trigger notifies `dispatch_github_read_attempts` (`20261118020802`) with the read's name, and each of the four loops that read GitHub under a lease (the delivery reconcile, the architecture import, the webhook redelivery sweep and the CI reconcile, below) writes its read's row at the end of each pass that asked GitHub anything or met a failure, unless this process's shutdown cut the pass short.
-  The copy is kept only where a GitHub App is configured and holds no timer, and the probe reads it alone, so `github` sends the database no statement;
+  The copy holds no timer, and the probe reads it alone, so `github` sends the database no statement;
   a read that fails is logged at WARN and keeps the copy it had until the next wake, which is a write by any process or the hub's next successful LISTEN.
 
 The leased woken loops take their lease with no period.
@@ -2390,7 +2390,7 @@ A process that finds it held tries again
     Neither is GitHub's `GET /rate_limit` endpoint, at the API root or at a GitHub Enterprise Server's `/api/v3` root, which costs nothing, nor an answer of `304 Not Modified`, which GitHub charges an authenticated request nothing for; a read of a repository named `rate_limit` is counted like any other.
     The used counts are REST requests or GraphQL points, while the own counts are answered calls: a GraphQL query can cost several points, and a refused REST call can cost nothing, so subtracting the own counts does not measure every other holder's use.
 
-  The reading takes no lease and runs in `api` and `worker` processes with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
+  - The reading takes no lease and runs in `api` and `worker` processes with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
 
 - The maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`) deletes expired `Idempotency-Key` rows and spent DPoP proofs, ends overdue answer runs and deletes expired ones, and deletes search records past their 90 days with their opened hits.
   Each delete in these four sweeps removes at most 1,000 rows from its target table per statement, with each batch committed separately.
@@ -2420,7 +2420,7 @@ It logs `dispatch: the search items fill began` with its cursor, `dispatch: the 
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
 
 **The coverage counts loop** (`embedqueue.RunCounts`, Search below) has none of the three shapes above.
-Every process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:
+Each `worker` process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:
 it fills the coverage counts where no fill has ended, then folds the writes' delta rows into them every 10 s, plus up to 1 s, and recounts them, each recount starting 11 minutes less `coverageRecountTimeout` after the one before started (with a jitter while that bound is under a minute), so a write the triggers missed is counted within 11 minutes.
 Each fill, fold and recount takes one advisory lock inside its own transaction, so two processes' runs take turns rather than lease the work.
 
@@ -5301,7 +5301,7 @@ The session count is `route_roster`'s one row.
 It reads at most 100,001 delta rows: with more than 100,000 not yet folded it answers `503 SEARCH_COVERAGE_FOLD_BEHIND` rather than read more.
 
 The counts loop (`embedqueue.RunCounts`) keeps the base.
-The server starts it at every start, with an embedder or with none, since the counts follow every write whatever embeds, and it takes and writes nothing until the server listens, so no start waits for a count.
+Each `worker` starts it with an embedder or with none, since the counts follow every write whatever embeds, and it takes and writes nothing until the server listens, so no start waits for a count.
 Where no fill has ended since the migration (`search_coverage_filled` holds no row), its first run is the fill:
 the recount over counts that hold nothing yet, which records that it ended in the transaction of its last group's count, so a fill that a stop cuts off leaves the counts not filled and the next start fills again.
 Until a fill ends, the route answers `503 SEARCH_COVERAGE_NOT_FILLED` ("the search coverage counts are not filled yet; try again later").
@@ -6342,17 +6342,17 @@ Each item below names a path with its method and identity, then its purpose.
   the client pings every second and declares a connection lost at two pings outstanding, so a silently cut bus reads `false` within two to three seconds;
   `files`, whether the file store's bucket answers its two-second probe (S3:
   `HeadBucket`; Cloud Storage: a metadata read of a key no upload writes, which a missing object answers healthy) where `DISPATCH_FILE_STORE_BUCKET` is set (`null` when it is not), so a bucket outage fails uploads and downloads and nothing else;
-  `signin` and `service_tokens`, whether the sign-in issuer's and the service-account token issuer's discovery documents have been read (`false` before, `null` where that issuer is not configured).
+  `signin` and `service_tokens`, whether the sign-in issuer's and the service-account token issuer's discovery documents have been read (`false` before, `null` where that issuer is not configured or the process does not run `api`).
   Two seconds fits the tightest prober here, the three-second compose healthcheck and deploy script, as well as the ALB's five.
   The body also names what is deployed: `commit`, the legion commit this process's image build stamped (the Dockerfile's `LEGION_COMMIT`;
   `null` in an unstamped build); `fleet_commit`, the commit of the latest announcement that every live server process serves one build, the one `server.started` carries (`null` when there is none, or before this process's announcer has first read the table, and up to one announcer pass, five seconds, behind it);
   and `schema_version`, the highest migration `schema_migrations` records, read by the same probe (`null` when `db` is false).
   `outbox_publisher` says whether this process publishes the events outbox now:
-  `true` while it holds the outbox's publisher hold and the hold's deadline has not passed, `false` while it stands by for another process's, after it lost the hold, and with NATS disabled.
+  `true` while it holds the outbox's publisher hold and the hold's deadline has not passed, `false` while it stands by for another process's, after it lost the hold, with NATS disabled, or without `worker`.
   One process of a deployment publishes at a time, so a healthy process may report `false`, and the field never decides `ok` or the status.
   `github` names each GitHub read Dispatch makes under a lease with its newest attempt (`githubreads`, `gitHubReads` in `main.go`), and it never decides `ok` or the status:
   a process serves everything but those reads while GitHub fails, so failing the probe would take every server process out of service for an outage each of them serves through.
-  It is `null` where no GitHub App is configured (neither the `DISPATCH_APP_*` settings nor `app.json` name one, `loadAppCredentials`), and otherwise holds `webhook_redelivery`, `architecture_import`, `delivery_reconcile` and `ci_reconcile`, in that order, each `{state, at, cause}`:
+  It is `null` without `worker` or where no GitHub App is configured (neither the `DISPATCH_APP_*` settings nor `app.json` name one, `loadAppCredentials`), and otherwise holds `webhook_redelivery`, `architecture_import`, `delivery_reconcile` and `ci_reconcile`, in that order, each `{state, at, cause}`:
 
   - `state` is `succeeded` when the newest recorded attempt sent requests to GitHub and noted no failure, `failed` when it noted one, `no_attempt` while the record holds no attempt of the read, `unknown` until this process's first read of the record succeeds, and `off` where this process does not run the read:
     all four without the App private key, and `webhook_redelivery` and `ci_reconcile` without NATS as well, since `webhookSweeper` and `ciReconciler` build nothing without a NATS client.

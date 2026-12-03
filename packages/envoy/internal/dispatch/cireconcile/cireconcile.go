@@ -184,7 +184,7 @@ type Reconciler struct {
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
 	VerifyLeases duty.Leases
-	// VerifyEvery overrides the verify loop's schedule when nonzero.
+	// VerifyEvery overrides the verify loop's intervals. Zero keeps the defaults.
 	VerifyEvery time.Duration
 	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
 	// is every Reconciler but a test's.

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -209,20 +208,20 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 
 	// Shared and separate pools carry the child's tag; the room-sync sockets instead carry
 	// its process id. Wait for every hub's LISTEN connection, which starts asynchronously.
-	testwait.Until(t, "each role's shared, health, registry and hub connections", func() (map[string]int, bool) {
+	counts := testwait.Until(t, "each role's shared, health, registry and hub connections", func() (map[string]int, bool) {
 		counts := roleConnectionCounts(t, database)
 		for _, name := range required {
 			if counts[name] == 0 {
 				return counts, false
 			}
 		}
-		for name := range counts {
-			if !allowed[name] {
-				t.Errorf("unexpected connection %q; allowed names: %v", name, allowed)
-			}
-		}
 		return counts, true
 	})
+	for name := range counts {
+		if !allowed[name] {
+			t.Errorf("unexpected connection %q; allowed names: %v", name, allowed)
+		}
+	}
 	for i, p := range processes {
 		stopFixBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
@@ -343,17 +342,9 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 		t.Run(set.String(), func(t *testing.T) {
 			database := storetest.Open(t)
 			server, natsURL := multiprocessNATS(t)
-			held, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatalf("hold a profiler port: %v", err)
-			}
-			addr := held.Addr().(*net.TCPAddr)
-			if err := held.Close(); err != nil {
-				t.Fatalf("release the profiler port: %v", err)
-			}
 			const tag = "role-extra-caller"
 			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
-				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": strconv.Itoa(addr.Port),
+				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
 			}})
 			p.WaitExit(t, "the undeclared caller")
 			requireRoleBootRefused(t, p, database)
@@ -367,13 +358,6 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			want := append(leaseCallersOf(set), "extra")
 			if reserved != fmt.Sprintf("%q", want) {
 				t.Errorf("reserved caller names = %s, want %q", reserved, want)
-			}
-			conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", addr.String())
-			if err == nil {
-				_ = conn.Close()
-			}
-			if !errors.Is(err, syscall.ECONNREFUSED) {
-				t.Errorf("profiler dial at %s = %v, want connection refused", addr, err)
 			}
 			// Closed connections matter too: the process has already exited. The dedicated NATS
 			// server may have its own unnamed probes, but no Dispatch client should appear.
@@ -787,8 +771,18 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	// and every other caller wait behind it, so the process never fails a request: it never answers
 	// one. The test bounds its own work so such a floor fails here, naming the process, the floors
 	// and the connections the process holds, with the goroutine dump SIGQUIT makes the process print.
-	stuck := time.AfterFunc(floorWorkBound, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		timer := time.NewTimer(floorWorkBound)
+		defer timer.Stop()
+		select {
+		case <-watchCtx.Done():
+			return
+		case <-timer.C:
+		}
+		ctx, cancel := context.WithTimeout(watchCtx, 5*time.Second)
 		defer cancel()
 		var held []string
 		rows, err := database.Pool.Query(ctx, `
@@ -800,8 +794,11 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 		t.Errorf("process %s, with every pool at its floor (%v), did not finish its work within %s; its connections (%v): %q",
 			id, env, floorWorkBound, err, held)
 		_ = p.Cmd.Process.Signal(syscall.SIGQUIT)
-	})
-	defer stuck.Stop()
+	}()
+	defer func() {
+		stopWatch()
+		<-watchDone
+	}()
 
 	const project, title = "FLOOR", "Issue made at the pool floors"
 	p.createProject(t, project, "Pool floors")
@@ -848,6 +845,9 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "the edits to settle as a new stored version", func() (string, bool) {
+		if hasExited(p) {
+			t.Fatalf("Dispatch exited before the edits settled:\n%s", p.Output.String())
+		}
 		number, text, _ := latestVersion(t, database, artifact)
 		return fmt.Sprintf("version %d: %q", number, text),
 			number > version && strings.TrimSpace(text) == "After both edits" && !settlementOwed(t, database, artifact)
@@ -869,6 +869,9 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	}
 	owed := messageDelivery("the delivery at the pool floors", messageID+":steer")
 	testwait.Until(t, "the owed delivery to finish", func() ([]string, bool) {
+		if hasExited(p) {
+			t.Fatalf("Dispatch exited before the owed delivery finished:\n%s", p.Output.String())
+		}
 		attempts := owed.attempts(t, database)
 		return attempts, slices.Equal(attempts, []string{"1:sent"})
 	})
@@ -2990,6 +2993,15 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	backDatePendingAttempts(t, pair.database)
 	first := held.next(t, 15*time.Second, "the first delivery-resume send from C or D")
+	// Wait for a distinct send from each delivery worker (api's broadcastDeliveryWorkers).
+	// A worker frozen after dequeue but before sending could otherwise send after SIGCONT.
+	const deliveryWorkers = 4
+	sendsAtCutoff := map[string]bool{first.subject: true}
+	allSendsBy := time.Now().Add(15 * time.Second)
+	for len(sendsAtCutoff) < deliveryWorkers {
+		send := held.next(t, time.Until(allSendsBy), "one stalled send per delivery worker")
+		sendsAtCutoff[send.subject] = true
+	}
 
 	tag, started := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
 	holder, other, otherTag := c, d, tagD

@@ -50,9 +50,30 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 	backDatePendingAttempts(t, builds.database)
 
 	previousListener.awaitSends(t, builds.a, 1)
-	// Start the worker only after the earlier build has claimed part of the
-	// backlog. The new lease must let it send the unclaimed attempts while
-	// the old process still holds the old lease.
+	resumeHolders := func() (previousMaintenance, previousResume, currentResume bool) {
+		t.Helper()
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select coalesce(bool_or(l.objid = hashtext('suggestion-outcomes')::oid
+			           and a.application_name in ($1, $1 || '/dispatch-leases', 'dispatch-leases')), false),
+			       coalesce(bool_or(l.objid = hashtext($3)::oid
+			           and a.application_name = $1 || '/dispatch-leases'), false),
+			       coalesce(bool_or(l.objid = hashtext($3)::oid
+			           and a.application_name = $2 || '/dispatch-leases'), false)
+			from pg_locks l join pg_stat_activity a using (pid)
+			where a.datname = current_database() and l.locktype = 'advisory' and l.granted
+			  and l.objsubid = 2 and l.classid = $4::int::oid
+		`, previousTag, currentTag, api.DeliveryResumeLease, roleDutyLeaseNamespace).Scan(&previousMaintenance, &previousResume, &currentResume); err != nil {
+			t.Fatalf("read the resume lease holders from pg_locks: %v", err)
+		}
+		return
+	}
+	previousMaintenance, previousResume, _ := resumeHolders()
+	if !previousMaintenance && !previousResume {
+		t.Fatal("the first build sent an owed delivery without holding suggestion-outcomes or delivery-resume")
+	}
+	// Start the worker only after the first build has claimed part of the backlog.
+	// On the same build both processes need delivery-resume; an earlier release sends
+	// under suggestion-outcomes and leaves delivery-resume free for the new worker.
 	current := builds.options(map[string]string{
 		"ENVOY_URL": currentListener.url, "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "2s", "DISPATCH_ROLES": "worker",
 	})
@@ -63,21 +84,25 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 			t.Logf("%s:\n%s\n%s:\n%s", builds.previousName(), builds.a.Output.String(), builds.currentName(), builds.b.Output.String())
 		}
 	})
-	currentListener.awaitSends(t, builds.b, 1)
-	var oldHolder, currentHolder bool
-	if err := builds.database.Pool.QueryRow(ctx, `
-		select coalesce(bool_or(l.objid = hashtext('suggestion-outcomes')::oid
-		           and a.application_name in ($1, $1 || '/dispatch-leases', 'dispatch-leases')), false),
-		       coalesce(bool_or(l.objid = hashtext($3)::oid
-		           and a.application_name = $2 || '/dispatch-leases'), false)
-		from pg_locks l join pg_stat_activity a using (pid)
-		where a.datname = current_database() and l.locktype = 'advisory' and l.granted
-		  and l.objsubid = 2 and l.classid = $4::int::oid
-	`, previousTag, currentTag, api.DeliveryResumeLease, roleDutyLeaseNamespace).Scan(&oldHolder, &currentHolder); err != nil {
-		t.Fatalf("read both resume leases from pg_locks: %v", err)
-	}
-	if !oldHolder || !currentHolder {
-		t.Fatalf("while both builds were sending: previous holds suggestion-outcomes=%t, current holds delivery-resume=%t; want both", oldHolder, currentHolder)
+	if previousResume {
+		testwait.WithinPolling(t, 10*time.Second, 100*time.Millisecond, "the current worker to skip the held delivery-resume lease", func() bool {
+			select {
+			case <-currentListener.arrived:
+				t.Fatal("the current worker sent an owed delivery while the first worker's sends were held")
+			case <-builds.b.Exited:
+				t.Fatalf("the current worker exited before trying the lease:\n%s", builds.b.Output.String())
+			default:
+			}
+			return builds.b.logged(`msg="dispatch duty: leased pass skipped"`, "lease="+api.DeliveryResumeLease)
+		})
+		if _, first, second := resumeHolders(); !first || second {
+			t.Fatalf("with the first build's sends held: first holds delivery-resume=%t, second holds it=%t; want only the first", first, second)
+		}
+	} else {
+		currentListener.awaitSends(t, builds.b, 1)
+		if first, _, second := resumeHolders(); !first || !second {
+			t.Fatalf("while both builds were sending: first holds suggestion-outcomes=%t, second holds delivery-resume=%t; want both", first, second)
+		}
 	}
 	previousListener.letAnswer()
 	currentListener.letAnswer()

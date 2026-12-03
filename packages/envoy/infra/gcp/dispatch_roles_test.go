@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -191,6 +192,9 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		}},
 		{"below lease callers", `roles[1] "dispatch-worker": pool lease (DISPATCH_POOL_SIZE_LEASES) size 30 is below its floor of 31`, func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(30)}
+		}},
+		{"above pool maximum", `roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 2147483648 exceeds the maximum of 2147483647`, func(a *gcp.DispatchArgs) {
+			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(math.MaxInt32 + 1)}
 		}},
 		{"pool outside the roles", `roles[0] "dispatch": pool outbox (DISPATCH_POOL_SIZE_OUTBOX) is not open for roles api,rooms`, func(a *gcp.DispatchArgs) {
 			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Outbox: pulumi.IntRef(3)}

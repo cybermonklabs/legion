@@ -174,9 +174,10 @@ const (
 // Run runs the reconcile until ctx ends, as one woken loop (duty.RunWoken) on this goroutine and
 // the one lease connection leases reserves for it, so the complete passes and the refreshes share
 // one connection, one lease and one GraphQL pace (query, githubapp.GraphQLWait), and never run at
-// once. No attempt starts sooner than windowWakeGap after the last one began.
+// once. A nonzero interval sets both the complete-pass period and the minimum attempt gap.
+// Zero uses WindowReconcileInterval for the period and windowWakeGap for the gap.
 //
-//   - A complete Pass at start and every WindowReconcileInterval after, under duty.Exclusive with
+//   - A complete Pass at start and every interval after, under duty.Exclusive with
 //     that period, so one process serves each period. A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
 //     served it (duty.PeriodServed): the lease is shared with the refreshes, so a lease held

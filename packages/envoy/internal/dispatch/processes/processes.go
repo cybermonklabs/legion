@@ -592,8 +592,9 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	return nil
 }
 
-// RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
+// RunPrune deletes, every interval until ctx ends, the rows whose heartbeat is older than
 // PruneAge by the database's clock: what processes that died without deregistering left behind.
+// A zero interval uses PruneInterval.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,

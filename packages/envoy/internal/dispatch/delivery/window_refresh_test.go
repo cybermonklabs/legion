@@ -72,6 +72,50 @@ func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 	}
 }
 
+func TestWindowRefreshUnreadMarksRespectStartTime(t *testing.T) {
+	t.Parallel()
+	for _, lane := range []string{"approvals", "reviews"} {
+		t.Run(lane, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			r := &WindowReconcile{pool: pool}
+			repo, err := settingRepo("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			started := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+			for i, offset := range []time.Duration{-time.Second, 0, time.Second} {
+				number := 7 + i
+				recordWindowApproval(t, r, "alice", number, number)
+				if _, err := pool.Exec(ctx, `
+					update pull_request_window_facts set updated_at = $3, unread = '{}'
+					where repo = $1 and number = $2
+				`, repo.full, number, started.Add(offset)); err != nil {
+					t.Fatalf("stamp #%d's clean facts: %v", number, err)
+				}
+			}
+			if lane == "approvals" {
+				err = r.markApprovalsUnread(ctx, started, repo.full)
+			} else {
+				err = r.markReviewsUnread(ctx, repo, started, 7, 8, 9)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for number, want := range map[int]bool{7: true, 8: false, 9: false} {
+				var unread bool
+				if err := pool.QueryRow(ctx, `
+					select $3 = any(unread) from pull_request_window_facts where repo = $1 and number = $2
+				`, repo.full, number, mergewindow.UnreadReviews).Scan(&unread); err != nil {
+					t.Fatalf("read #%d's facts: %v", number, err)
+				}
+				if unread != want {
+					t.Errorf("#%d's reviews unread = %t, want %t", number, unread, want)
+				}
+			}
+		})
+	}
+}
+
 // A refused writers-only read leaves #7's reviews unread only until a read answers them, also once
 // the approval it was to confirm is gone: alice's approval is dismissed, so the search no longer
 // returns #7 and Dispatch holds no approval of it, and the complete pass still reads #7 directly.

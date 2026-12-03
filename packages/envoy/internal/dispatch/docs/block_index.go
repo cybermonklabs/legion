@@ -169,14 +169,13 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
-// One tick per lease, at start, then every blockIndexStep while a batch is full and every
-// BlockIndexReconcileInterval once none is, until ctx ends.
+// One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
+// blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is.
 //
 // The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
-// that pass returned, and so is the period each runs under: that wait, blockIndexStep while a batch
-// is full and the full interval once none is, so a tick inside it is one some process already
-// made. A tick whose lease another process holds, or whose period that process has already served,
-// waits the full interval: that process is doing this work.
+// that pass returned, and so is the period each runs under: a tick inside it is one some process
+// already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
+// With a nonzero interval, it waits that interval instead.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	var cursors BlockIndexCursors
 	// logged is the last tick this loop logged: a tick that indexed nothing and leaves the same

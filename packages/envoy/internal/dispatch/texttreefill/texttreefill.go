@@ -192,11 +192,11 @@ const wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
 const restOfBatch = storedTexts + ` where created_at < $1`
 
 // Run fills the display trees of the stored texts that have none at this build's display parser
-// version, and keeps the table to the two newest versions, once an aligned hour across every
-// process that serves the database and across restarts (duty.Exclusive, fillLease). It runs until
-// ctx ends.
+// version, and keeps the table to the two newest versions, once per aligned interval across
+// processes and restarts (duty.Exclusive, fillLease). It runs until ctx ends.
+// A zero interval uses fillPeriod (one hour).
 //
-// Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
+// Its ticks are duty.RunLeased's, a ticker's of interval, the first at the moment it starts: a
 // deploy that ships a parser change begins storing the new version's trees as soon as a process
 // of it boots, because the pass keys on pmdoc.DisplayTreeVersionNow and finds no finished row for
 // it. A pass that runs longer than the period - the first one over a filled database does, since

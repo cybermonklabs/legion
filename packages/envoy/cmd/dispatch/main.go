@@ -562,26 +562,27 @@ func main() {
 		runner.recordJob(jobNATSStreamKeeper)
 	}
 
-	// The live agent conversation relay takes a connection of its own: a viewer's core
-	// subscription must not be lost to the publisher client replacing a shared one, and this
-	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead.
+	// The API's live agent conversation relay uses its own NATS connection so replacing the
+	// publisher connection cannot drop a viewer's core subscription. The relay never touches
+	// JetStream. With test hooks and no NATS, the e2e harness publishes into a local stream.
 	var agentStream agentstream.Source
-	if natsClient == nil {
-		if boot.TestHooksEnabled {
-			agentStream = agentstream.NewMemory()
-			slog.Info("dispatch: agent conversation relay served from the test hook")
+	if boot.Roles.Has(dispatchroles.API) {
+		if natsClient == nil {
+			if boot.TestHooksEnabled {
+				agentStream = agentstream.NewMemory()
+				slog.Info("dispatch: agent conversation relay served from the test hook")
+			} else {
+				slog.Info("dispatch: agent conversation relay off: it needs NATS")
+			}
 		} else {
-			slog.Info("dispatch: agent conversation relay off: it needs NATS")
+			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+			if err != nil {
+				slog.Error("dispatch: connect the agent conversation relay", "error", err)
+				os.Exit(1)
+			}
+			defer streamConn.Close()
+			agentStream = agentstream.NewNATS(streamConn)
 		}
-	} else {
-		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
-		if err != nil {
-			slog.Error("dispatch: connect the agent conversation relay", "error", err)
-			os.Exit(1)
-		}
-		defer streamConn.Close()
-		agentStream = agentstream.NewNATS(streamConn)
 	}
 
 	// A person's targeted message to a session that neither the listener's registry nor its
@@ -1116,7 +1117,7 @@ func main() {
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
 	// one connection per process can answer for that, so the woken loops' wakes and the document
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
-	// still hold listener connections of their own (store.Pool.Listener).
+	// still open listener connections of their own when subscribed (store.Pool.Dedicated).
 	//
 	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
 	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
@@ -1317,7 +1318,7 @@ func main() {
 	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
 	// (INFRA-593).
 	runner.startJob(jobCompactionSweep, func() {
-		documentService.RunCompactionSweepEvery(ctx, boot.LeaseInterval, leases.jobs[jobCompactionSweep])
+		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
 	})
 	// Every stored text written before INFRA-635 stored display trees, and every stored text at
 	// all after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a
@@ -1744,7 +1745,7 @@ func main() {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
 			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
-			githubreads.DeliveryReconcile:  reconcile.HasApp(),
+			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}

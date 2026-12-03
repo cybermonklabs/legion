@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -1214,9 +1217,24 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			wall := clock.Real()
+			lockResult := make(chan error, 1)
+			trace := &sweepQueryTrace{
+				match: func(ctx context.Context, sql string) bool {
+					return sweepCutoffFrom(ctx).clock == wall && sql == strings.TrimSpace(store.OwnerLockStatement)
+				},
+				before: func(ctx context.Context, conn *pgx.Conn) {
+					// Postgres starts the equal-length statement_timeout first. Disable it only
+					// for this owner lock so the test proves that lock_timeout can stop it.
+					if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+						t.Errorf("isolate the owner lock's timeout: %v", err)
+					}
+				},
+				end: func(_ string, data pgx.TraceQueryEndData) { lockResult <- data.Err },
+			}
 			listener, _ := newBroadcastListener(t, agentSessions)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, clock: clocktest.Held(),
+				envoyURL: listener.URL, clock: clocktest.Held(), tracer: trace,
 			})
 			rig := sweepRig{t: t, database: database}
 			issue := createTestIssue(t, handler, "LOCK", "Owner held at the cutoff")
@@ -1236,19 +1254,34 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 			}
 			ticks := clocktest.New(time.Now())
 			leases := sweepLeases(t, database)
-			done := startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
+			var cutoff sweepCutoff
+			done := startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, func(ctx context.Context) error {
+				// Drive a real PostgreSQL timeout without advancing the loop's fake client
+				// deadline. The outer timeout only guards a missing server timeout.
+				ctx, stop := context.WithTimeout(ctx, 5*time.Second)
+				defer stop()
+				cutoff = sweepCutoff{clock: wall, at: wall.Now().Add(time.Second)}
+				return served.resumeOwedDeliveries(context.WithValue(ctx, sweepCutoffKey{}, cutoff))
+			})
 			if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the resume's settlement", done); early {
 				t.Fatalf("pass returned while the owner lock was held: %v", err)
-			}
-			ticks.Advance(MaintenanceSweepInterval)
-			if err := holder.Rollback(ctx); err != nil {
-				t.Fatal(err)
 			}
 			if err := testwait.Receive(t, "the interrupted settlement to roll back", done); err != nil {
 				t.Fatal(err)
 			}
+			var pgErr *pgconn.PgError
+			err = testwait.Receive(t, "Postgres' answer to the blocked owner lock", lockResult)
+			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Message, "due to lock timeout") {
+				t.Fatalf("the owner lock returned %v, want Postgres lock_timeout (55P03)", err)
+			}
+			if err := wall.Sleep(ctx, cutoff.at.Sub(wall.Now())); err != nil {
+				t.Fatal(err)
+			}
 			if pending := rig.count(`select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = 'pending'`, id); pending != 1 {
 				t.Fatalf("pending attempts after the cutoff: %d, want 1", pending)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
 			}
 			done = startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
 			if err := testwait.Receive(t, "the next pass to settle the attempt", done); err != nil {

@@ -3,6 +3,7 @@ package gcp
 import (
 	"fmt"
 	"iter"
+	"math"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 
@@ -263,6 +264,9 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		}
 		if *size < floor {
 			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)
+		}
+		if *size > math.MaxInt32 {
+			return refuse("pool %s (%s) size %d exceeds the maximum of %d", row.name, row.setting, *size, math.MaxInt32)
 		}
 	}
 	return nil

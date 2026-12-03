@@ -1625,9 +1625,10 @@ its own uid alone.
 SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is
 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags),
 `max_connections`). An app pod running all roles at their default pool sizes opens up to
-`ConnectionsPerProcess` connections (124), including permanent `LISTEN` connections.
+`ConnectionsPerProcess` connections (124), including dedicated Postgres listener and sender
+connections. The delivery hub and event stream relay open their listeners only while subscribed.
 The listener and front door open none.
-With `roles`, each entry counts only its roles' pools and listeners at their configured sizes.
+With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
 Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.
 For a rolling update, count that many new and terminating pods plus one surge pod.
 For `Recreate`, including under `replaceUnderHold`, count only the new pods.

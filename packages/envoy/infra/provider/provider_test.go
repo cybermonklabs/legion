@@ -388,14 +388,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 
 	roles := dispatch.InputProperties["roles"]
 	require.Equal(t, "array", roles.Type)
-	require.NotNil(t, roles.Items)
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchRole", roles.Items.Ref)
 	require.NotContains(t, dispatch.RequiredInputs, "roles")
 	role := s.Types["envoy-infra:gcp:DispatchRole"]
 	require.ElementsMatch(t, []string{"name", "roles"}, role.Required)
 	require.Equal(t, "string", role.Properties["name"].Type)
 	require.Equal(t, "array", role.Properties["roles"].Type)
-	require.NotNil(t, role.Properties["roles"].Items)
 	require.Equal(t, "string", role.Properties["roles"].Items.Type)
 	require.Equal(t, "integer", role.Properties["replicas"].Type)
 	require.Equal(t, "integer", role.Properties["pdbMinAvailable"].Type)

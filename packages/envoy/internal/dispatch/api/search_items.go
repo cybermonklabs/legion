@@ -64,8 +64,7 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) {
 // searchItemsFillLease names the lease the one pass of the search items fill runs under, so one
 // process of a roll fills and the other skips: two would walk the same keyset, each batch of the
 // second waiting on the shared lock behind the first's and writing nothing the first had not.
-// Lower case and hyphenated, as every other lease name is (they are listed in
-// store.LeasePoolSize's comment).
+// Lower case and hyphenated, as every other lease name is (cmd/dispatch/roles.go lists them).
 const searchItemsFillLease = "search-items-fill"
 
 // searchItemsFillRetry is how long a process waits before trying for the lease again after a try

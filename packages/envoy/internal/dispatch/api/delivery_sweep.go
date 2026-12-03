@@ -366,6 +366,11 @@ type undeliverableAttempt struct {
 // attempt it cannot settle is logged and left out of what the pass sends all the same.
 func (s *server) settleUndeliverable(ctx context.Context) error {
 	total := 0
+	defer func() {
+		if total > 0 {
+			slog.Info("dispatch: settled owed deliveries nothing can send", "attempts", total)
+		}
+	}()
 	for !sweepStopped(ctx) {
 		undeliverable, full, err := s.undeliverableDeliveries(ctx)
 		if err != nil {
@@ -379,6 +384,7 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 			done, err := s.settleUndeliverableMention(ctx, attempt)
 			if err != nil {
 				if settlementBoundHit(ctx, err) {
+					total += settled
 					return errSweepCutoff
 				}
 				slog.Error("dispatch: settle an owed delivery nothing can send", "comment", attempt.commentID,
@@ -393,9 +399,6 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 		if !full || settled == 0 {
 			break
 		}
-	}
-	if total > 0 {
-		slog.Info("dispatch: settled owed deliveries nothing can send", "attempts", total)
 	}
 	return nil
 }
@@ -412,6 +415,11 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 // left to the next pass.
 func (s *server) settleSupersededMentions(ctx context.Context) error {
 	total := 0
+	defer func() {
+		if total > 0 {
+			slog.Info("dispatch: settled comment mention attempts a later attempt superseded", "attempts", total)
+		}
+	}()
 	for !sweepStopped(ctx) {
 		rows, err := s.deps.Store.Pool.Query(ctx, `
 			select `+commentDeliveryColumns+`
@@ -437,6 +445,7 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 			done, err := s.settleSupersededMention(ctx, attempt)
 			if err != nil {
 				if settlementBoundHit(ctx, err) {
+					total += settled
 					return errSweepCutoff
 				}
 				slog.Error("dispatch: settle a comment mention attempt a later attempt superseded",
@@ -451,9 +460,6 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 		if len(overtaken) < s.sweepBatchSize() || settled == 0 {
 			break
 		}
-	}
-	if total > 0 {
-		slog.Info("dispatch: settled comment mention attempts a later attempt superseded", "attempts", total)
 	}
 	return nil
 }
@@ -602,7 +608,7 @@ func (t *settlementTx) before(ctx context.Context) error {
 	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
 		return err
 	}
-	if sweepStopped(ctx) {
+	if !t.cutoff.clock.Now().Before(t.cutoff.at) || ctx.Err() != nil {
 		return errSweepCutoff
 	}
 	return nil

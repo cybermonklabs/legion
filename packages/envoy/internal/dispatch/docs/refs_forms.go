@@ -53,10 +53,10 @@ type RefsFormsTick struct {
 // A duty of its own, under its own lease (RefsFormsLease), rather than a batch of the block-index
 // pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a rolling update a
 // period the older process served there would drain nothing of this queue. One pass at start,
-// then every blockIndexStep while a batch is full and every BlockIndexReconcileInterval once none
-// is, until ctx ends, as the block-index pass is paced (duty.RunLeasedAfterEachPass). The loop
-// keeps the block index's two pieces of state across its passes: the keyset cursor each pass
-// starts from, and the documents its passes found live ahead (formsLiveAhead).
+// then every interval until ctx ends. A zero interval uses blockIndexStep while a batch is full
+// and BlockIndexReconcileInterval otherwise, as in the block-index pass (duty.RunLeasedAfterEachPass).
+// The loop keeps the block index's two pieces of state across its passes: the keyset cursor
+// each pass starts from, and the documents its passes found live ahead (formsLiveAhead).
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	var cursor refs.Owed
 	// logged is the last pass this loop logged: a pass that drained nothing and leaves the same

@@ -71,7 +71,7 @@ func IntakeLeaseCallers() []string {
 // three are reservations, not pools: every caller takes its connections from the one lease pool,
 // and the reservation is how the server counts the callers against the pool's size.
 //
-// A process running the intake role reserves these names even when NATS or the
+// A process running the worker role reserves these names even when NATS or the
 // GitHub App is not configured and the intakes stay idle.
 func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 	events, err := ReserveDurableLeases(callers, bus.DispatchDeliveryDurable)

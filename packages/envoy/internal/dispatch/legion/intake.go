@@ -282,7 +282,7 @@ func LeaseCallers() []string {
 // ReserveLeases reserves the intake's callers of the lease pool: three, as every held durable's
 // (delivery.ReserveDurableLeases) - the consumer lease its take-over runs under, its hold's
 // statements and its hold's renewal, each of bus.DispatchLegionStateDurable.
-// A process running the intake role reserves them even when the intake is idle.
+// A process running the worker role reserves them even when the intake is idle.
 func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) {
 	return delivery.ReserveDurableLeases(callers, bus.DispatchLegionStateDurable)
 }

@@ -38,9 +38,9 @@ const settlementResumeBatch = 50
 const settlementResumptionLease = "settlement-resumption"
 
 // RunSettlementResumption arms the settlement of the documents owing one past settlementResumeAge,
-// at most settlementResumeBatch of them in a pass, at start and every SettlementResumeInterval,
-// until ctx ends (resumeOwedSettlements). Each pass runs under settlementResumptionLease for the
-// period SettlementResumeInterval (duty.RunLeased), so one of the envoy-dispatch processes serving
+// at most settlementResumeBatch of them in a pass, at start and every interval until ctx ends
+// (resumeOwedSettlements). A zero interval uses SettlementResumeInterval. Each pass runs under
+// settlementResumptionLease for that period (duty.RunLeased), so one of the processes serving
 // the database runs it per period, in that process, and the next pass may run in another. A
 // document nobody opens therefore settles too, whether or not its issue is closed: its ask blocks
 // reach the open asks, or are saved resolved on a closed issue, without anyone loading it.

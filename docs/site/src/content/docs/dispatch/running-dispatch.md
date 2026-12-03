@@ -442,7 +442,7 @@ balancer's or Kubernetes' readiness probe at it.
 - `signin` and `service_tokens` are whether the sign-in issuer and the service-account token issuer
   have been reached, or `null` when the issuer is not set or the process has no `api` role. Neither decides `ok` or the status.
 - `github` names each GitHub read the server makes in the background, with how its newest attempt
-  went, or is `null` when no GitHub App is configured or the process does not keep the record. It never decides `ok` or the status.
+  went, or is `null` when no GitHub App is configured or the process has no `worker` role. It never decides `ok` or the status.
   [GitHub reads](#github-reads), below, says what it holds.
 - `commit` is the source commit this server's image was built from, or `null` in a build that was
   not stamped.
@@ -486,9 +486,9 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   cut, and ends with `… (cut from <n> bytes)`. It is `null` unless the state is `failed`.
 
 `github` never decides `ok` or the status: a server serves everything but these reads while
-GitHub fails. Each server keeps a copy of the record of attempts in memory, reads it again each
-time any server records an attempt, and answers from that copy, so `github` sends the database
-nothing and waits on nothing.
+GitHub fails. Each `worker` process with a GitHub App configured keeps a copy of the record of
+attempts in memory (`githubreads.Copy`), reads it again each time any server records an attempt,
+and answers from that copy, so `github` sends the database nothing and waits on nothing.
 
 A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
 needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch

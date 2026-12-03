@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,18 +18,66 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The maintenance loop should sweep expired keys once per period across two processes.
+// Wait for both runners to arm their next ticks before counting: by then one has swept
+// and the other has skipped the same period.
+func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	second := storetest.SecondProcess(t, database)
+	const keySweep = "delete from request_keys"
+	var recorders [2]storetest.StatementRecorder
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	timing := maintenanceTickClock{Fake: clocktest.New(start), deadlines: clocktest.New(start)}
+	ticks := timing.Fake
+	for i, process := range []*store.Store{database, second} {
+		pool := storetest.Traced(t, process.Pool, &recorders[i], nil)
+		leases := sweepLeases(t, process)
+		runSweep(t, func(ctx context.Context) {
+			runMaintenanceSweepOn(ctx, timing, pool, MaintenanceSweepInterval, leases)
+		})
+	}
+
+	const periods = 6
+	for period := 1; period <= periods; period++ {
+		due := start.Add(time.Duration(period) * MaintenanceSweepInterval)
+		ticks.AwaitArmedCountAt(t, fmt.Sprintf("both runners' ticks of period %d", period), due, 2)
+		ticks.Set(due)
+		ticks.AwaitArmedCountAt(t, fmt.Sprintf("both runners' ticks after period %d", period), due.Add(MaintenanceSweepInterval), 2)
+		sweeps := countStatements(recorders[0].Statements(), keySweep) + countStatements(recorders[1].Statements(), keySweep)
+		if sweeps != period {
+			t.Fatalf("%d sweeps across the two runners after %d periods; want %d", sweeps, period, period)
+		}
+	}
+}
+
+// A pass's deadline falls on the next tick, so don't count it as a runner that rearmed.
+// Only the ticker clock moves in this test; each completed pass cancels its own deadline.
+type maintenanceTickClock struct {
+	*clocktest.Fake
+	deadlines *clocktest.Fake
+}
+
+func (c maintenanceTickClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	return c.deadlines.WithDeadline(ctx, at)
+}
+
 // sweepQueryTrace lets a test move the loop's clock between statements, without moving the
 // database clock that measures the age of its fixtures. Only a matched statement is observed.
 type sweepQueryTrace struct {
-	match func(context.Context, string) bool
-	start func(string)
-	end   func(string, pgx.TraceQueryEndData)
+	match  func(context.Context, string) bool
+	before func(context.Context, *pgx.Conn)
+	start  func(string)
+	end    func(string, pgx.TraceQueryEndData)
 }
 
-func (tr *sweepQueryTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (tr *sweepQueryTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	sql := strings.TrimSpace(data.SQL)
 	if !tr.match(ctx, sql) {
 		return ctx
+	}
+	if tr.before != nil {
+		tr.before(ctx, conn)
 	}
 	if tr.start != nil {
 		tr.start(sql)

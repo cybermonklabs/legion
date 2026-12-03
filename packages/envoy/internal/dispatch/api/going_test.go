@@ -353,12 +353,9 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	}
 }
 
-// The sweep queues one terminal write per overdue run and sends them as one batch, which
-// Postgres runs as one implicit transaction. Another pod's TTL delete may remove a run between
-// the sweep's read of the overdue ids and its write, and the foreign key would then fail that
-// write and every write queued behind it, so a pass would end nothing and the delete below it
-// would not run either. A write for a run the record no longer holds stores nothing instead
-// (goingNextEvent), and the runs queued beside it keep their ending.
+// The sweep runs one Exec per overdue run. Another pod's TTL delete may remove a run between
+// the read of overdue IDs and an Exec. The terminal write for a missing run must do nothing,
+// not fail on the foreign key and end the loop before the other writes and the TTL delete.
 func TestAGoingTerminalWriteForAMissingRunLeavesItsBatchStanding(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -370,8 +367,8 @@ func TestAGoingTerminalWriteForAMissingRunLeavesItsBatchStanding(t *testing.T) {
 		t.Fatalf("delete the run under the sweep: %v", err)
 	}
 
-	// The batch the sweep sends, in the order it queues the ids it read: the deleted run first,
-	// so a failure of its write would take the live run's ending with it.
+	// Run both writes in one transaction to check that the missing run's write is harmless
+	// even when a SQL error would roll back the other write.
 	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
 	data, err := json.Marshal(deadline.Data)
 	if err != nil {

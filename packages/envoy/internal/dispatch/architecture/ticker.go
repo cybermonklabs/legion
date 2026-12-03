@@ -1,6 +1,7 @@
 package architecture
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -24,13 +25,13 @@ const SyncInterval = 5 * time.Minute
 // importing is N times those calls for one result.
 const architectureImportLease = "architecture-import"
 
-// Run re-imports every enabled architecture source about every SyncInterval, one source at a time,
-// until ctx is cancelled. The first tick is jittered within one interval so a restart does not
-// stampede GitHub, each later one comes at most SyncInterval after the pass before it ended, and a
-// server without App credentials logs once and stops: no sync can be signed. Shares its
-// jittered-ticker loop with delivery.Reconcile.Run via duty.RunJittered.
+// Run re-imports every enabled architecture source about every interval (SyncInterval when zero),
+// one source at a time, until ctx is cancelled. The first tick is jittered within one interval
+// so a restart does not stampede GitHub. Later ticks come at most one interval after the previous
+// pass ended. A server without App credentials logs once and stops: no sync can be signed.
+// The loop shares duty.RunJittered with delivery.Reconcile.Run.
 //
-// Each pass runs under architectureImportLease for one period of duty.LeasePeriod(SyncInterval),
+// Each pass runs under architectureImportLease for one period of duty.LeasePeriod(interval),
 // so one process imports per period however many serve the database - the second process's tick,
 // jittered to a phase of its own, finds that period imported and skips rather than spending the
 // same GitHub calls again; leases is required, as it is of every leased loop (cmd/dispatch exits at
@@ -39,11 +40,12 @@ const architectureImportLease = "architecture-import"
 // atStart runs one pass as Run starts, before its jittered ticks, for an end-to-end test that must
 // see a pass inside its window (DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START, under the test hooks),
 // as delivery.Reconcile.FirstPassAtStart does for the delivery reconcile. The pass takes the lease
-// for the period its start falls in, as any tick's does: a bucket of duty.LeasePeriod(SyncInterval),
-// aligned to the epoch. The first jittered tick comes within one SyncInterval of the start, so it
+// for the period its start falls in, as any tick's does: a bucket of duty.LeasePeriod(interval),
+// aligned to the epoch. The first jittered tick comes within one interval of the start, so it
 // can land in that bucket and find it served. A deployment never sets it: the jitter is what keeps
 // a restart from stampeding GitHub.
 func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bool, interval time.Duration) {
+	interval = cmp.Or(interval, SyncInterval)
 	if atStart && importer.HasApp() {
 		syncAllLeased(ctx, importer, leases, time.Now(), interval)
 	}
@@ -57,7 +59,7 @@ func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bo
 }
 
 // syncAllLeased runs one import pass under the lease, for the tick due at due. Its period is
-// duty.LeasePeriod(SyncInterval), shorter than any wait the loop leaves between two ticks, so a
+// duty.LeasePeriod(interval), shorter than any wait the loop leaves between two ticks, so a
 // lone process's tick is never refused as a period its own last pass served.
 //
 // The pass the lease runs is one attempt at reading GitHub (githubreads), recorded through

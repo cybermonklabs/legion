@@ -147,7 +147,7 @@ type Deps struct {
 	Build string
 	// Leases is the pool a pass takes its lease connection from (duty.Exclusive).
 	Leases duty.Leases
-	// LeaseRetry replaces PassRetry when nonzero.
+	// LeaseRetry is the retry interval for the lease. Zero uses PassRetry.
 	LeaseRetry time.Duration
 	// Events is signalled when an event commits, whichever process wrote it: in the server the
 	// pglisten.Hub wake on api.EventsChannel.

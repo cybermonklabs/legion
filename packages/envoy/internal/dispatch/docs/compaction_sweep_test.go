@@ -113,7 +113,7 @@ func TestEachLeasedLoopWritesItsLeaseLinesToTheServicesLogger(t *testing.T) {
 		{RefsFormsLease, func(s *Service, ctx context.Context, leases duty.Leases) {
 			s.RunRefsFormsReconciliation(ctx, leases, 0)
 		}},
-		{compactionSweepLease, func(s *Service, ctx context.Context, leases duty.Leases) { s.RunCompactionSweepEvery(ctx, 0, leases) }},
+		{compactionSweepLease, func(s *Service, ctx context.Context, leases duty.Leases) { s.RunCompactionSweep(ctx, leases, 0) }},
 	} {
 		t.Run(row.lease, func(t *testing.T) {
 			t.Parallel()
