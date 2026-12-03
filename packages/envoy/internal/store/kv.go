@@ -155,7 +155,8 @@ func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
 // registryRequestWait is the wait every JetStream request the registry makes through the handles
 // it opens gets unless a test sets another (WithRequestWait), which no deployment does: the opens
 // of both buckets (Open), the role claim bucket's reopen (Rewatch), and the reads, writes and cache
-// watches made through those handles, while callers' own contexts bound them besides (bus.Bounded).
+// watches made through those handles, while callers' own contexts bound them besides
+// (bus.BoundedOn for reads and writes, and bus.Bounded for the two role-bucket scans).
 const registryRequestWait = 10 * time.Second
 
 // WithRequestWait sets the JetStream MaxWait Open gives the handles it opens the interest and role

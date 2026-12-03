@@ -93,9 +93,9 @@ func (o sendOutcome) deliveryStatus() string {
 // roleForwardTimeout, or what is left of the send when that is less. That wait is for one answer of
 // the NATS server, timed on the wall clock inside the bus (bus.Client.StartRequestStoredTo), so a
 // client with a request wait of its own (bus.Client.RequestWait, which only a test sets: the time
-// left to its shared give-up, or a test build's storeRequestWaitBuild) waits that in place of
-// roleForwardTimeout, and a forward the server never answers ends where the test's wait does, not
-// at 2 s of a loaded machine.
+// left to its shared give-up, or a test build's storeRequestWaitBuild or
+// listenerRequestWaitOptions) waits that in place of roleForwardTimeout, and a forward the server
+// never answers ends where the test's wait does, not at 2 s of a loaded machine.
 func forwardWindow(ctx context.Context, client *bus.Client) time.Duration {
 	deadline, _ := ctx.Deadline()
 	return min(cmp.Or(client.RequestWait(), roleForwardTimeout), time.Until(deadline))

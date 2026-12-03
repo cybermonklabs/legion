@@ -132,7 +132,7 @@ type knownSessionsOpts struct {
 	retryFirst time.Duration
 	retryMax   time.Duration
 	// openWait is the wait of each attempt's one request for the bucket (knownJetStream),
-	// knownBucketOpenWait unless a test shortens it (WithKnownSessionOpenWait).
+	// knownBucketOpenWait unless a test or a test build sets another (WithKnownSessionOpenWait).
 	openWait time.Duration
 	// serveWait is the wait of every bucket call after the open (openKnownBucket),
 	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
@@ -166,9 +166,13 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 }
 
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
-// (openKnownBucket), knownBucketOpenWait unless a test shortens it: a test whose user may not open
-// the bucket reads the store that did not open without waiting out the production wait. A d of
-// zero or less keeps knownBucketOpenWait. No deployment sets it.
+// (openKnownBucket), knownBucketOpenWait unless a test or a test build sets another: a test whose
+// user may not open the bucket shortens it to read the store that did not open without waiting out
+// the production wait; a test whose rows need the bucket open sets the time left to its shared
+// give-up (cmd/listener's untilGiveUp(t) in known_session_hook_test.go and send_state_test.go's
+// openKnownSessionsOn), and cmd/listener/main.go passes storeRequestWait() for test builds (0 in
+// every deployed build, which keeps 2 s). A d of zero or less keeps knownBucketOpenWait. No
+// deployment sets it.
 func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		if d > 0 {
@@ -368,9 +372,9 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 // and the copies the deployment asks for when it is not there.
 //
 // The attempt asks for the bucket with one request first, waiting openWait (knownBucketOpenWait
-// unless a test shortened it, WithKnownSessionOpenWait), and only a bucket the server says it does
-// not hold goes through bus.EnsureKeyValue's create. That function
-// sends a lookup the server leaves unanswered again until ctx ends or the start's hang guard
+// unless a test or a test build set another, WithKnownSessionOpenWait), and only a bucket the
+// server says it does not hold goes through bus.EnsureKeyValue's create. That function sends a
+// lookup the server leaves unanswered again until ctx ends or the start's hang guard
 // passes (its sentAgain), and reads a refusal only on a connection a bus.Client owns, so a user
 // whose grant does not carry the bucket would cost an attempt that whole wait rather than one
 // send; the one request costs a denied attempt what it costs, the wait, and a granted one an

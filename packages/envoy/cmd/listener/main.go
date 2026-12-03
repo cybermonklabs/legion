@@ -251,13 +251,19 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 
 // storeRequestWaitBuild is a test build's JetStream request wait, as time.ParseDuration reads it,
 // for the listener's spent-proof bucket (withSpentProofRequestWait), session registry
-// (session.WithSessionRequestWait), known-session store (session.WithKnownSessionServeWait),
-// interest and role claim registry (store.WithRequestWait) and Legion agent registry store
-// (legionagents.WithOpenWait, legionagents.WithReadWait), and for each bus connection of the start
-// (natsStart.options), as the wait of the JetStream requests nats.go runs for its client
-// (bus.WithRequestWait), as the start's hang guard of each bucket opened on it, its stream's
-// ensure and its keeper's steps (bus.WithStartHangGuard), and as the bound of each bucket read the
-// bus bounds itself on it (bus.WithBucketReadTimeout). It is also a registration's budget
+// (session.WithSessionRequestWait), known-session store (session.WithKnownSessionOpenWait and
+// session.WithKnownSessionServeWait), interest and role claim registry (store.WithRequestWait) and
+// Legion agent registry store (legionagents.WithOpenWait, legionagents.WithReadWait), and for each
+// bus connection of the start (natsStart.options), as the client's request wait
+// (bus.WithRequestWait: its JetStream requests, its subscription flushes and its later reads of
+// the deployed stream's subjects), as the start's hang guard of each bucket opened on it, its
+// stream's ensure and its keeper's steps (bus.WithStartHangGuard), and as the bound of each bucket
+// read the bus bounds itself on it (bus.WithBucketReadTimeout). In a build whose route budget is
+// above production (the alone rigs: aloneListenerBinary sets both storeRequestWaitBuild and
+// sendRequestBudgetBuild to 2 h), listenerRequestWaitOptions' scaled
+// bus.WithRequestWait(sendRequestBound(bus.RequestTimeout)) comes later in start.extra and wins
+// over storeRequestWaitBuild for that request wait (about 5.7 h), while the start's hang guard and
+// bucket-read bound stay storeRequestWaitBuild's. It is also a registration's budget
 // (listenerDeps.registrationBudget) and the bound of a registration's own consumer call
 // (sessionDelivery.registrationCallBudget), the two bounds budgetsUntilTheDeadline sets in a test's
 // own process. Through storeRequestWaitOr it is also the bound of each other read, forward and
@@ -275,11 +281,12 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
 // (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
 // that leave cmd/listener to the race lane (.github/go-legs.yaml); a guard raised past it moves it.
-// It is empty in every deployed build, where each of those stores keeps its default,
-// legionagents.ReadTimeout for the Legion agent registry's reads and 10 s for the rest, each bus
-// connection the bus's own waits, 10 s for a JetStream request and 36 s for the start's hang guard,
-// a registration the route's budget (3.5 s) and its consumer call sessionConsumerCallTimeout (5 s),
-// and each other bound its own value.
+// It is empty in every deployed build, where each of those stores keeps its default, 2 s
+// (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
+// Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
+// 10 s for its request wait and bucket reads and 36 s for the start's hang guard, a registration
+// the route's budget (3.5 s) and its consumer call sessionConsumerCallTimeout (5 s), and each
+// other bound its own value.
 var storeRequestWaitBuild string
 
 // storeRequestWait is storeRequestWaitBuild when a test build set it, and 0 otherwise, which leaves

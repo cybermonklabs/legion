@@ -210,7 +210,7 @@ type SessionRegistryOption func(*sessionRegistryOpts)
 // sessionBucketRequestWait is the wait every JetStream request the session registry makes gets
 // unless a test sets another (WithSessionRequestWait), which no deployment does: the open, writes,
 // reads (Refresh, RefreshFromLeader), bucket age updates and the cache watcher all go through that
-// handle, while callers' own contexts bound them besides (bus.Bounded).
+// handle, while callers' own contexts bound them besides (bus.BoundedOn).
 const sessionBucketRequestWait = 10 * time.Second
 
 type sessionRegistryOpts struct {

@@ -488,16 +488,20 @@ func WithReconnectWait(d time.Duration) DialOption {
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
 // (ensureConnWithContext), and the MaxWait RequestTimeout gives the stream message reads of a KV
 // handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), all of which
-// take it through jetStreamWait. 0, the default, keeps the bus's wait. A deadline the bus arms
-// itself from RequestTimeout is no such wait: it runs on the client's clock (WithClock). A request
-// the test expects to go unanswered may take the short value, and the test waits for its give-up
-// through testwait. A request the test needs answered may share it only when the test sends it
-// again after a wait that ended with no answer, and the resend changes no state the row reads;
-// each answer is judged at once, and no verdict reads how many tries a request took (refusedWait,
-// kv_denied_test.go). A caller outside this package reads it through RequestWait. No deployment
-// sets it. A test sets it, and so does a test build of the listener whose route budget is above
-// production (cmd/listener's listenerRequestWaitOptions) or that set its storeRequestWaitBuild
-// (cmd/listener's natsStart.options).
+// take it through jetStreamWait. Outside jetStreamWait it also bounds two waits of the client's
+// own, in place of their own 10 s defaults: each core flush the client makes for its own
+// subscriptions (flushWithinRequestWait, in place of flushWait; openRoleLane and
+// SessionConsumers.SubscribeReplies) and each later read of the deployed stream's subjects
+// (followRead, in place of streamSubjectsRead). 0, the default, keeps the bus's waits. A deadline
+// the bus arms itself from RequestTimeout is no such wait: it runs on the client's clock
+// (WithClock). A request the test expects to go unanswered may take the short value, and the test
+// waits for its give-up through testwait. A request the test needs answered may share it only when
+// the test sends it again after a wait that ended with no answer, and the resend changes no state
+// the row reads; each answer is judged at once, and no verdict reads how many tries a request took
+// (refusedWait, kv_denied_test.go). A caller outside this package reads it through RequestWait. No
+// deployment sets it. A test sets it, and so does a test build of the listener whose route budget
+// is above production (cmd/listener's listenerRequestWaitOptions) or that set its
+// storeRequestWaitBuild (cmd/listener's natsStart.options).
 func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
@@ -835,8 +839,11 @@ type Client struct {
 	// by default), read through ownDialClock. It is set before the client connects and never
 	// changed.
 	dialClock clock.Clock
-	// requestWait is WithRequestWait's wait of the JetStream requests nats.go runs for the client,
-	// zero for the bus's own (jetStreamWait). It is set before the client connects and never changed.
+	// requestWait is WithRequestWait's wait for the JetStream requests nats.go runs for the client
+	// (jetStreamWait), the core flushes the client makes for its own subscriptions
+	// (flushWithinRequestWait, in place of flushWait) and each later read of the deployed stream's
+	// subjects (followRead, in place of streamSubjectsRead), zero for the bus's own waits. It is
+	// set before the client connects and never changed.
 	requestWait time.Duration
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion

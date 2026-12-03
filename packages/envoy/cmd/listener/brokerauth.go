@@ -146,7 +146,7 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 // spentProofRequestWait is the JetStream MaxWait of the spent-proof bucket's handle unless a test
 // sets another (withSpentProofRequestWait), which no deployment does: the bucket's open
 // (ensureSpentProofBucket) and every proof's record and give-back through that handle, which their
-// callers' own contexts bound besides (bus.Bounded).
+// callers' own contexts bound besides (bus.BoundedOn).
 const spentProofRequestWait = 10 * time.Second
 
 // spentProofOption configures the spent-proof bucket's open (brokerTokens.open).

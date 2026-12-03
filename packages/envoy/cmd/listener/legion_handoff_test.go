@@ -762,13 +762,14 @@ func untilGiveUp(t testing.TB) time.Duration {
 	return end.Sub(testwait.Now())
 }
 
-// answeredRequests is bus.WithRequestWait(untilGiveUp(t)): the JetStream request wait of a bus
-// client whose requests a row needs answered, the time left to the shared give-up in place of the
-// bus's 10 s, which a loaded runner can pass, read once as the client connects. A request the
-// server answers late is not ended early, and one it never answers ends no sooner than the
-// give-up, where the row's own wait fails naming what it waited for. A helper that connects a
-// client puts it before its caller's options, so a caller's own wait still wins: the options apply
-// in order, each over the ones before it.
+// answeredRequests is bus.WithRequestWait(untilGiveUp(t)): the request wait of a bus client (its
+// JetStream requests, subscription flushes and later reads of the deployed stream's subjects)
+// whose answers a row needs, the time left to the shared give-up in place of the bus's 10 s, which
+// a loaded runner can pass, read once as the client connects. A request the server answers late is
+// not ended early, and one it never answers ends no sooner than the give-up, where the row's own
+// wait fails naming what it waited for. A helper that connects a client puts it before its
+// caller's options, so a caller's own wait still wins: the options apply in order, each over the
+// ones before it.
 func answeredRequests(t testing.TB) bus.ConnectOption {
 	return bus.WithRequestWait(untilGiveUp(t))
 }
