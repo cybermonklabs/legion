@@ -3,9 +3,12 @@
 // (Reads), which are the check run a job's run names (Reads.CheckRun), what the spec files at a
 // commit hold (Reads.FilesAt) and whether the workflow file a job ran shows a check run to be a run
 // of a check's job (Reads.JobOfCheckRun); what a result keeps of what the job observed
-// (CutObserved); and the one writer of spec_check_results (Insert). The results route, POST
-// /api/v1/projects/{key}/results (package api's spec_results.go), judges and writes a CI job's
-// result by it. Each result is a new row of spec_check_results, which nothing updates or deletes.
+// (CutObserved); the one writer of spec_check_results (Insert), which writes each result with the
+// recorder its row names; and the record of Dispatch's own reads of CI-results runs, one for each
+// run and attempt, with the results each read wrote or its refusal (ReadOf, RecordRead,
+// RefuseRead, reads.go). The results route, POST /api/v1/projects/{key}/results (package api's
+// spec_results.go), judges and writes a CI job's result by it. Each result is a new row of
+// spec_check_results, which nothing updates or deletes.
 package specresults
 
 import (
@@ -597,15 +600,17 @@ type RowQueryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// Row is one row of spec_check_results before it is written: what the request and the spec
-// files gave, and its token's run read whole (oauthwire.Run), from which the row's repository,
-// commit, check run, run and attempt columns and the attestation's subject, run and recorder are
-// all derived. The attestation the row stores is built from it alone (Insert).
+// Row is one row of spec_check_results before it is written: what the request or Dispatch's read
+// of the run and the spec files gave, the run read whole (oauthwire.Run), from which the row's
+// repository, commit, check run, run and attempt columns and the attestation's subject and run are
+// all derived, and its recorder, which the attestation carries whole and whose session the row's
+// session column holds. The attestation the row stores is built from it alone (Insert).
 type Row struct {
 	Project, Check, ProcedureDigest, Job, Leg string
 	Run                                       oauthwire.Run
-	Verdict, Observed, Session                string
+	Verdict, Observed                         string
 	Test                                      model.SpecCheckTest
+	Recorder                                  model.SpecCheckRecorder
 }
 
 // Insert is the one writer of spec_check_results: it appends row with the in-toto statement of
@@ -628,11 +633,7 @@ func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, 
 				RunID: strconv.FormatInt(run.ID, 10), Attempt: int(run.Attempt), CheckRunID: strconv.FormatInt(run.CheckRun, 10),
 				RunnerEnvironment: run.RunnerEnvironment,
 			},
-			// The principal is the broker's own spelling of the run's workflow (oauthwire.ResultPrincipal),
-			// so the identity on a result is the one the broker authenticated.
-			Recorder: model.SpecCheckRecorder{
-				Session: row.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
-			},
+			Recorder: row.Recorder,
 		},
 	}
 	encoded, err := json.Marshal(statement)
@@ -651,7 +652,7 @@ func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, 
 				to_jsonb(to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))), $13)
 		returning id::text, seq, attestation`,
 		row.Project, run.Repository, row.Check, run.SHA, row.ProcedureDigest, row.Job, row.Leg,
-		run.CheckRun, run.ID, run.Attempt, row.Verdict, encoded, row.Session,
+		run.CheckRun, run.ID, run.Attempt, row.Verdict, encoded, row.Recorder.Session,
 	).Scan(&result.ID, &result.Seq, &stored); err != nil {
 		return model.SpecCheckResult{}, fmt.Errorf("insert a spec check result: %w", err)
 	}

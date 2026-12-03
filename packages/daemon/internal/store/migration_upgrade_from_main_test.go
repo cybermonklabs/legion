@@ -228,7 +228,10 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true, projectControllerPublishVersion: true, 20261201022640: true,
-	doneByChecksVersion: true, mergedNewWorkVersion: true, migrations.TaskCopies: true, agentMessageKindVersion: true,
+	doneByChecksVersion: true, mergedNewWorkVersion: true, migrations.TaskCopies: true,
+	pullRequestsByTaskVersion: true, agentMessageKindVersion: true,
+	// The branch refusals (20261202160500) write no kind list; the upgrade applies them too.
+	branchRefusalsVersion: true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
@@ -693,12 +696,14 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	}
 }
 
-// A database from main at 9286c1c0 holds a queued outbox row of each of the forty-one kinds
-// admitted by 20261202072600, including task_branch, the three close-wait kinds,
-// project_controller_publish, retro_bound and the three state kinds. It also holds a claim whose retry forgot the session
-// OpenAI refused for cyber policy, which the claim still names as its abandoned session.
-// The upgrade applies the nine missing migrations, each above main's newest: 20261202073000
-// through 20261202073007, then 20261202074000. 20261202073006 backfills
+// A database from main at 1df7a8a2 has recorded 20261202160500_branch_refusals, its newest
+// migration, which sorts above all nine answer migrations. It holds a queued outbox row of each
+// of the forty-one kinds that main's last rewrite of the check (20261202072600) admits, including
+// task_branch, the three close-wait kinds, project_controller_publish, retro_bound and the three
+// state kinds. It also holds a claim whose retry forgot the session OpenAI refused for cyber
+// policy, which the claim still names as its abandoned session. The upgrade applies the nine
+// missing migrations in version order:
+// 20261202073000 through 20261202073007, then 20261202074000. 20261202073006 backfills
 // claims.cyber_policy_sessions and 20261202074000 rewrites the check over the queued rows.
 // After the upgrade every seeded row stands, the outbox takes agent_message, and the claim
 // records the refused session among its cyber-policy sessions.
@@ -715,11 +720,12 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 	)
 	var seeded []string
 	upgradeFrom(t, releaseDatabase{
-		name:   "main at 9286c1c0",
-		newest: migrations.TaskCopies,
+		name:   "main at 1df7a8a2",
+		newest: branchRefusalsVersion,
 		lacks: []int{
 			20261202073000, 20261202073001, 20261202073002, 20261202073003,
 			20261202073004, 20261202073005, 20261202073006, 20261202073007,
+			agentMessageKindVersion,
 		},
 		seed: func(t *testing.T, store *Store) {
 			seeded = admittedOutboxKinds(t, store)

@@ -43,11 +43,12 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // The task-copies outbox check admits every lane kind, project_controller_publish and task_branch
 // among them, except agent_message, which a later migration adds. It admits the three kinds of
 // verifyingOutboxKinds and refuses merge_holds_changed. Exercise the migration orders of
-// TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan through task copies, plus a
-// database with every migration through task copies except done-by-checks, merged-new-work and
-// task copies. The upgrade applies those three lists after controller publication's, in version
-// order, as a fresh database does. Pull requests by task and the answer migrations are above
-// the fixture's version limit; pull requests by task does not write outbox_kind_check.
+// TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan through task copies, plus one
+// more: a database with every migration through task copies except done by checks, merged new
+// work and task copies. The upgrade applies those three lists after controller publication's, in
+// version order, as a fresh database does. The fixture leaves out the answer loop's
+// 20261202074000, the only migration above task copies that rewrites outbox_kind_check. Pull
+// requests by task, the other answer migrations and branch refusals write none, and they run.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -55,7 +56,7 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	// Test the historical check, before the answer loop's migration rewrites it.
-	all = slices.DeleteFunc(all, func(m migrations.Migration) bool { return m.Version > migrations.TaskCopies })
+	all = slices.DeleteFunc(all, func(m migrations.Migration) bool { return m.Version == agentMessageKindVersion })
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
@@ -73,12 +74,12 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		{"a fresh database", func(migrations.Migration) bool { return false }},
 		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
 		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
-		{"a database main migrated", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
+		{"a database of every migration outside thisRelease", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !thisRelease[m.Version] && m.Version <= idleRelease
 		}},
-		{"a database with every migration but done_by_checks, merged_new_work and task_copies", func(m migrations.Migration) bool {
-			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion && m.Version != migrations.TaskCopies
+		{"a database through task copies without the close-wait and task-copies migrations", func(m migrations.Migration) bool {
+			return !slices.Contains(closeWaitUpgradeVersions, m.Version)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

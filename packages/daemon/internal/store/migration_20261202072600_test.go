@@ -19,11 +19,12 @@ import (
 const taskCopiesRelease = "the release that gives each task of a plan its branch"
 
 // runTheTaskCopiesWayBack runs the way back of the task copies' release on conn, as a rollback
-// does after the ways back of 20261202074000_outbox_kinds_with_the_agent_message and
-// 20261202072700_pull_requests_by_task, if recorded. The former removes agent_message from
-// the check; the latter writes no outbox check but reads plan_tasks.branch, which this way
-// back drops. The ways back of 20261201223438_merged_new_work and 20261201223437_done_by_checks
-// run after this one, over the check as this one writes it again.
+// does after the ways back of 20261202074000_outbox_kinds_with_the_agent_message,
+// 20261202160500_branch_refusals and 20261202072700_pull_requests_by_task, in that order if
+// recorded. The first restores the task copies' outbox check. Neither of the next two writes that
+// check, but the way back of pull requests by task reads plan_tasks.branch, which this one drops.
+// The ways back of 20261201223438_merged_new_work and 20261201223437_done_by_checks run after
+// this one, over the check as this one writes it again.
 func runTheTaskCopiesWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, migrations.TaskCopies, taskCopiesRelease), ""); err != nil {
@@ -169,15 +170,15 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 
 // The way back of 20261202072600, the last paragraph of its header (migrations.WayBack), leaves the
 // schema of the release before: each column, constraint, function, index and version recorded of a
-// database migrated through the versions below task copies (schemaShape). The store under
-// test starts at task copies; it has not applied pull requests by task or any answer
-// migration. The way back deletes the queued task_branch row and keeps the issue_branch row.
-// It restores 20261201223438_merged_new_work's kind list, which admits the three close-wait
-// kinds (verifyingOutboxKinds) and every lane kind except task_branch and the later
-// agent_message. It drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches,
-// keeps the task, and deletes the version row. Roll-forward runs task copies again before
-// the later migrations: the task reads no branch and no conflicted join, the generation
-// has given the issue's branch alone, and the outbox can queue a task_branch row again.
+// database migrated through the versions below task copies (schemaShape). The store under test
+// starts at task copies; it has not applied pull requests by task, branch refusals or any answer
+// migration. The way back deletes the queued task_branch row and keeps the issue_branch row. It
+// restores 20261201223438_merged_new_work's kind list, which admits the three close-wait kinds
+// (verifyingOutboxKinds) and every lane kind except task_branch and the later agent_message.
+// The way back drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches, keeps the
+// task, and deletes the version row. Roll-forward runs task copies again before the later
+// migrations: the task reads no branch and no conflicted join, the generation has given the
+// issue's branch alone, and the outbox can queue a task_branch row again.
 //
 // The control: a way back that writes the kind check again with task_branch still in it, where a
 // task_branch row is queued after the way back.

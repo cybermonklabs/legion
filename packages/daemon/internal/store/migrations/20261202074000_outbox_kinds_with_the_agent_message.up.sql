@@ -28,16 +28,17 @@
 -- UnfinishedLanes leaves out a kind no lane holds). The way back deletes each queued
 -- agent_message row, restores the forty-one-kind check from 20261202072600 (keeping queued
 -- task_branch and project_controller_publish rows), and deletes this version's row.
--- To roll back past 20261202072700_pull_requests_by_task, run its way back next, from its header,
--- and to roll back past 20261202072600_task_copies too, run that one's way back after it.
+-- To roll back past 20261202160500_branch_refusals, run its way back next, from its header.
+-- To roll back past 20261202072700_pull_requests_by_task or 20261202072600_task_copies,
+-- run their ways back from their headers after branch refusals, in that order.
 -- To roll back past 20261201223438_merged_new_work or 20261201223437_done_by_checks, run their
 -- own ways back in descending version order, as their headers and docs/kubernetes.md say.
 -- To roll back past 20261129041016_drop_merge_holds or 20261126164240_run_retros, then follow
 -- "Rolling back or recovering controller publication" in docs/kubernetes.md: with publishers
 -- stopped, delete every queued project_controller_publish row, drop the partial unique index
 -- and delete 20261201022639's version row before running the older rollback steps.
--- Roll-forward reapplies any removed versions in order, ending with this file. This file
--- drops the check it finds and adds its own, so it can run again over any check.
+-- Roll-forward reapplies any removed versions in order. This file writes the last kind check.
+-- It drops the check it finds and adds its own, so it can run again over any check.
 -- The way back discards each queued agent_message row, a message to a released agent that the
 -- roll forward does not deliver. The release that adds this migration queues none, since nothing
 -- in it starts the answer loop. The outbox holds the rows of every project that shares the

@@ -232,8 +232,12 @@ func (a *Answer) guardEnv(configDir string) []string {
 // GIT_CONFIG_PARAMETERS); PUBLIC_LEAK_CHECK_REPO_NAMES and PUBLIC_LEAK_CHECK_INTERNAL, which the
 // guard sets for no check (leakguard's package doc); and LEGION_GH_OWNERS_DIR, which the guard
 // reads only of a read `legion gh` refused, while this tool's reads run the real gh.
+//
+// The guard supplies no token to TokenChildKeeps because the call's own gh keeps no proxy
+// (Answer.env), so neither child can use an airlock placeholder, and TokenChildKeeps treats
+// an empty token as "no placeholder" (leakguard/visibility_transport.go).
 func guardKeeps(environ []string) func(name, value string) bool {
-	tokenChild := leakguard.TokenChildKeeps(environ, leakguard.DirectoryToken)
+	tokenChild := leakguard.TokenChildKeeps(environ, leakguard.DirectoryToken, "")
 	return func(name, value string) bool { return tokenChild(name, value) || guardNames[name] }
 }
 
