@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
 import { CONTENTS_PANE } from "./IssueContents";
@@ -283,10 +283,21 @@ const NOT_THE_COLUMN = `${CONTENTS_PANE}, [data-heading-line]`;
  * draws, so they are read again a frame after its elements change, and the observer is made
  * again where the band or the box changed height. `addressed` is the node the address names
  * (`placeOnScreen`). Without `IntersectionObserver` it watches nothing.
+ *
+ * The observer answers a frame after it first sees the rows, and with the rows of a long
+ * conversation that frame came 133 to 150 ms after the one that drew them, so the pane's mark of
+ * the reader's place drew after the rows (under Spec it is in the first frame, since its index
+ * line stands for the place at a view's top). Where the reader stands at the page's top - `atTop`,
+ * which the caller says in the commit that draws the rows, and where the address names no row -
+ * the first row of the column is the row at its top, so the place is that row from that commit,
+ * until the observer answers and says which rows are on the screen. A caller whose page lands
+ * the reader elsewhere than the top says `atTop` false, and the place waits for the observer.
  */
-export function useWatchReaderPlace(addressed: string | undefined): void {
+export function useWatchReaderPlace(addressed: string | undefined, atTop = false): void {
   const aimed = useRef(addressed);
+  const opening = useRef(atTop);
   const read = useRef<(() => void) | undefined>(undefined);
+  const seed = useRef<(() => void) | undefined>(undefined);
   // The address's node, held for the observer's callbacks, and the place read again with it as
   // the address moves. It runs before the watch below in the commit that mounts them, so the
   // first reading holds it.
@@ -294,6 +305,13 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
     aimed.current = addressed;
     read.current?.();
   }, [addressed]);
+  // Before the browser paints the commit in which the caller says the reader is at the page's top,
+  // so the pane's mark draws in that frame. Only that commit seeds the place: a view turned on
+  // later, with the reader down the page, reads it from the observer.
+  useLayoutEffect(() => {
+    opening.current = atTop;
+    if (atTop) seed.current?.();
+  }, [atTop]);
   useEffect(() => {
     const page = document.querySelector("[data-issue-page]");
     if (page === null || typeof IntersectionObserver === "undefined") return;
@@ -302,13 +320,32 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
     let observer: IntersectionObserver | undefined;
     let margin = "";
     let frame = 0;
+    // Whether the observer has said which rows are on the screen; until it has, `shown` is empty
+    // and says nothing, so the place stands as it was: nothing, or the column's first row where
+    // the reader stands at the page's top (`atTop`) and the address names no row.
+    let told = false;
+    const firstRow = () => {
+      for (const row of page.querySelectorAll<HTMLElement>(PLACE_ROWS)) {
+        if (row.closest(NOT_THE_COLUMN) === null) return row.dataset.nodeId;
+      }
+      return undefined;
+    };
+    const seedFirstRow = () => {
+      if (!told && aimed.current === undefined) placeNode.publish(firstRow());
+    };
     // The node ids of the rows on the screen, in the page's order; a row is keyed by its node,
     // so its element never comes to stand for another one.
     const publish = () => {
+      if (!told) {
+        // An address that names a row since the seed ends it: the place waits for the observer.
+        if (aimed.current !== undefined) placeNode.publish(undefined);
+        return;
+      }
       const ids = rows.flatMap((row) => (shown.has(row) ? [row.dataset.nodeId ?? ""] : []));
       placeNode.publish(placeOnScreen({ addressed: aimed.current, shown: ids }));
     };
     const seen: IntersectionObserverCallback = (entries) => {
+      told = true;
       for (const entry of entries) {
         if (entry.isIntersecting) shown.add(entry.target);
         else shown.delete(entry.target);
@@ -366,13 +403,16 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
     changes.observe(document.documentElement, { attributeFilter: ["style"] });
     window.addEventListener("resize", later);
     read.current = publish;
+    seed.current = seedFirstRow;
     watch();
+    if (opening.current) seedFirstRow();
     return () => {
       cancelAnimationFrame(frame);
       changes.disconnect();
       observer?.disconnect();
       window.removeEventListener("resize", later);
       read.current = undefined;
+      seed.current = undefined;
       placeNode.publish(undefined);
     };
   }, []);

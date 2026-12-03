@@ -426,3 +426,26 @@ test("the 65th set of keys forgets the first 64, counted from a table the row st
     reads.mockRestore();
   }
 });
+
+// Every row of a draw asked for the issue keys of the page's one names map, and read the whole map
+// for itself: a conversation of 1,161 rows read every name of the page 1,161 times, and held
+// 1,161 lists of the same keys, which the reading of each text then joined to tell them the same
+// (`keyListId`). The keys are read once for each map, and the rows share the one list.
+test("the issue keys a names map holds an issue for are read once however many rows ask, and the rows share one list", () => {
+  const names = new Map(NAMES);
+  const read = spyOn(names, "keys");
+  try {
+    const lists = Array.from({ length: 1_161 }, () => knownIssueKeys(names));
+    expect(read, "the map was read again for a row").toHaveBeenCalledTimes(1);
+    expect(new Set(lists).size, "the rows held more than one list of the keys").toBe(1);
+    expect(lists[0]).toEqual(["CORE-7"]);
+    // A map the page publishes anew is read for itself, and answers what it holds.
+    const next = new Map([...NAMES, ["dispatch://CORE-9", "The next answer's issue"]]);
+    expect(knownIssueKeys(next)).toEqual(["CORE-7", "CORE-9"]);
+    expect(knownIssueKeys(names), "an older map's keys changed with the newer one").toEqual([
+      "CORE-7",
+    ]);
+  } finally {
+    read.mockRestore();
+  }
+});

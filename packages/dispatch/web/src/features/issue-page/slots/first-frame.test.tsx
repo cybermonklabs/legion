@@ -14,8 +14,9 @@ import { DESKTOP_WIDTH } from "../../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
-import { IssueContentsPane } from "../contents-frame";
+import { IssueContentsPane, paneFit } from "../contents-frame";
 import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
+import { PLACE_LINE } from "../IssueContents";
 import * as issueTree from "../issue-tree";
 import { readComment, TWO_THREADS } from "../outline-fixtures";
 import { CONTROL_LABELS } from "../page-words";
@@ -257,10 +258,13 @@ function PageWithPane(): ReactNode {
   return (
     <ProvidersSlot issue={ISSUE} route={route}>
       <ViewRowSlot issue={ISSUE} route={route} />
-      <div className="flex">
-        <IssueContentsPane issue={ISSUE} route={route} />
-        <div className="flex-1">
-          <StageSlot issue={ISSUE} route={route} />
+      {/* The root the reader's place is watched under (`useWatchReaderPlace`). */}
+      <div data-issue-page="">
+        <div className="flex">
+          <IssueContentsPane issue={ISSUE} route={route} />
+          <div className="flex-1">
+            <StageSlot issue={ISSUE} route={route} />
+          </div>
         </div>
       </div>
     </ProvidersSlot>
@@ -268,30 +272,55 @@ function PageWithPane(): ReactNode {
 }
 
 /** What the page holds after one commit: the rows its view drew, the controls of its view row,
- *  the sentences of In short, the Contents pane and what the pane says, and each row's words. */
+ *  the sentences of In short, the Contents pane's box and its width, what the pane says, the
+ *  entry the pane marks as the reader's place, each row's words, and the animation frame the
+ *  commit was made in, which two commits of one task share. */
 interface Commit {
+  readonly box: HTMLElement | null;
   readonly controls: number;
+  readonly frame: number;
+  /** The Contents entry that carries the mark of the reader's place, by its node. */
+  readonly marked: string | undefined;
+  /** What the pane says: its text, `""` where its box stands with nothing in it, and undefined
+   *  where the page draws no pane. */
   readonly pane: string | undefined;
   readonly rows: readonly string[];
   readonly sentences: number;
+  readonly width: string | undefined;
 }
 
-function commitOfPage(): Commit {
+function commitOfPage(frame: number): Commit {
+  const box = document.querySelector<HTMLElement>('[data-testid="issue-contents"]');
   return {
+    box,
     controls: document.querySelectorAll("[data-filter-row] button").length,
-    pane: document.querySelector('[data-testid="issue-contents"]')?.textContent ?? undefined,
+    frame,
+    marked:
+      box?.querySelector<HTMLElement>(PLACE_LINE)?.getAttribute("data-contents-entry") ?? undefined,
+    pane: box?.textContent ?? undefined,
     rows: [
       ...document.querySelectorAll(
         '[data-node-row]:not([data-node-type="issue"]), [data-plan-label]'
       ),
     ].map((row) => row.textContent ?? ""),
     sentences: document.querySelectorAll('[data-testid="issue-three-things"] li').length,
+    width: box?.style.width,
   };
 }
 
+/** Whether the commit's pane says anything: its box stands from the first paint, and its
+ *  content, the open view's index and In short, draws at the page's first frame. */
+function paneSays({ pane }: Commit): boolean {
+  return pane !== undefined && pane !== "";
+}
+
 /** Draws the page at `preset` at 1440 px, so the pane stands, with every read answering at once
- *  but the names, which `release` answers; `commits` holds the page after each commit. */
-async function drawWithNamesHeld(preset: "conversation" | "spec") {
+ *  but the names, which `release` answers; `commits` holds the page after each commit. Without
+ *  `statements` the spec holds only its summary, so the column's first row is the first thread's. */
+async function drawWithNamesHeld(
+  preset: "conversation" | "spec",
+  { statements = true }: { statements?: boolean } = {}
+) {
   const reads = stubReads();
   const widthBefore = testWindow.innerWidth;
   testWindow.happyDOM.setViewport({ width: DESKTOP_WIDTH });
@@ -305,8 +334,7 @@ async function drawWithNamesHeld(preset: "conversation" | "spec") {
         Promise.resolve(
           id === "artifact-spec"
             ? [
-                requirementBlock("r1"),
-                requirementBlock("r2"),
+                ...(statements ? [requirementBlock("r1"), requirementBlock("r2")] : []),
                 { ...requirementBlock("sum"), type: "callout" },
               ]
             : []
@@ -324,10 +352,16 @@ async function drawWithNamesHeld(preset: "conversation" | "spec") {
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const commits: Commit[] = [];
+  // The animation frame the page is in, counted by a loop of its own.
+  let frames = 0;
+  let ticking = requestAnimationFrame(function tick() {
+    frames += 1;
+    ticking = requestAnimationFrame(tick);
+  });
   const view = render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/${preset}`]}>
       <AppProviders client={client}>
-        <Profiler id="page" onRender={() => commits.push(commitOfPage())}>
+        <Profiler id="page" onRender={() => commits.push(commitOfPage(frames))}>
           <PageWithPane />
         </Profiler>
       </AppProviders>
@@ -341,19 +375,22 @@ async function drawWithNamesHeld(preset: "conversation" | "spec") {
     commits,
     names,
     release: () => act(async () => held.resolve()),
-    unmount: () => view.unmount(),
+    unmount: () => {
+      cancelAnimationFrame(ticking);
+      view.unmount();
+    },
   };
 }
 
-test("with the names read out the page draws no row, no control, no Contents pane and no sentence of In short, and once it answers draws them all in one commit, the rows with the words the names give", async () => {
+test("with the names read out the page draws no row, no control, nothing in the Contents pane and no sentence of In short, and once it answers draws them all in one commit, the rows with the words the names give", async () => {
   const page = await drawWithNamesHeld("conversation");
   try {
     expect(
       page.commits.filter(
-        ({ controls, pane, rows, sentences }) =>
-          rows.length > 0 || controls > 0 || sentences > 0 || pane !== undefined
+        (commit) =>
+          commit.rows.length > 0 || commit.controls > 0 || commit.sentences > 0 || paneSays(commit)
       ),
-      "the page drew a row, a control, the pane or a sentence while the names read was out"
+      "the page drew a row, a control, something in the pane or a sentence while the names read was out"
     ).toEqual([]);
     const before = page.commits.length;
 
@@ -363,12 +400,12 @@ test("with the names read out the page draws no row, no control, no Contents pan
     const first = after.find(({ rows }) => rows.length > 0);
     expect(
       after.filter(
-        ({ controls, pane, rows, sentences }) =>
-          rows.length > 0 !== controls > 0 ||
-          rows.length > 0 !== sentences > 0 ||
-          rows.length > 0 !== (pane !== undefined)
+        (commit) =>
+          commit.rows.length > 0 !== commit.controls > 0 ||
+          commit.rows.length > 0 !== commit.sentences > 0 ||
+          commit.rows.length > 0 !== paneSays(commit)
       ),
-      "a commit drew rows without the controls, the sentences or the pane, or the reverse"
+      "a commit drew rows without the controls, the sentences or the pane's content, or the reverse"
     ).toEqual([]);
     expect(
       first?.rows.some((row) => row.includes(STATEMENT_WORDS)),
@@ -379,18 +416,112 @@ test("with the names read out the page draws no row, no control, no Contents pan
   }
 });
 
-test("under Spec the pane draws nothing before the page's first frame, and its first commit draws the Statements index", async () => {
+// The pane's box - its width and its border - stands from the page's first paint, with nothing in
+// it, and the gate draws its content into that box. The whole pane drawn only at the gate took
+// its 280 to 420 px from the content column at once, which narrowed it and moved every box
+// beside it, Details' place among them. The box's width is `paneFit`'s for the window, and the
+// page's one box is the same element at the same width in every commit.
+test("the Contents pane's box stands from the first paint at its width, and the gate draws only its content into that same box", async () => {
+  const page = await drawWithNamesHeld("conversation");
+  try {
+    const width = `${paneFit(DESKTOP_WIDTH, 0).width}px`;
+    const standing = page.commits.filter(({ box }) => box !== null);
+    expect(standing.length, "the page drew no pane box before its gate opened").toBeGreaterThan(0);
+    expect(
+      standing.filter((commit) => commit.width !== width),
+      "the pane's box did not stand at its width before the gate"
+    ).toEqual([]);
+
+    await page.release();
+    await waitFor(() => expect(page.commits.at(-1)?.rows.length).toBeGreaterThan(0));
+    const drawn = page.commits.filter(({ box }) => box !== null);
+    expect(
+      drawn.filter(paneSays).length,
+      "the pane drew no content once the gate opened"
+    ).toBeGreaterThan(0);
+    expect(
+      new Set(drawn.map(({ box }) => box)).size,
+      "the gate drew the pane's box anew: the page's frame changed at its opening"
+    ).toBe(1);
+    expect(
+      new Set(drawn.map(({ width }) => width)),
+      "the gate changed the pane's width, and with it the content column's"
+    ).toEqual(new Set([width]));
+  } finally {
+    page.unmount();
+  }
+});
+
+// The pane's height is the window less its own top on the screen (`usePaneOnScreen`), which it
+// reads in an effect of its own, after the effects of what it holds. Drawn with its content at
+// the gate, it opened its list at the room its height left it before that read, and the list was
+// placed again once it was read, a frame after the first, which moved the content by the few
+// pixels it overflowed by at 3840 by 2160 px. With the box from the first paint, the top is read
+// before the content draws.
+test("the pane has read its top on the screen before its content draws, so its list opens at the pane's own height", async () => {
+  const page = await drawWithNamesHeld("conversation");
+  try {
+    const reads = page.commits.map(({ box }) => box?.style.getPropertyValue("--issue-pane-top"));
+    expect(
+      reads.filter((top) => top !== undefined && top !== ""),
+      "the pane had not read its top on the screen before the gate"
+    ).not.toEqual([]);
+    expect(page.commits.filter(paneSays), "the pane drew its content before the gate").toEqual([]);
+  } finally {
+    page.unmount();
+  }
+});
+
+// The observer of the rows answers a frame after it first sees them, and a long conversation's
+// frame took 133 to 150 ms, so the pane's mark of the reader's place drew a frame after its
+// entries. The reader stands at the page's top at a load: the column's first row is the place
+// from the commit that draws the rows, until the observer answers. The observer here never does,
+// and the spec holds no statement, which would stand before the first entry and leave no mark.
+test("under Conversation the pane marks the reader's place in the frame that draws its entries, before the observer of the rows has answered", async () => {
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class {
+    disconnect(): void {}
+    observe(): void {}
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+    unobserve(): void {}
+  } as unknown as typeof IntersectionObserver;
+  const page = await drawWithNamesHeld("conversation", { statements: false });
+  try {
+    const before = page.commits.length;
+    await page.release();
+    await waitFor(() => expect(page.commits.at(-1)?.rows.length).toBeGreaterThan(0));
+    const after = page.commits.slice(before);
+    const entries = after.find(paneSays);
+    const marked = after.find((commit) => commit.marked !== undefined);
+    expect(marked, "the pane marked no entry as the reader's place").toBeDefined();
+    expect(marked?.marked, "the pane marked an entry other than the first thread's").toBe("head-a");
+    expect(marked?.frame, "the mark drew in a later animation frame than the pane's entries").toBe(
+      entries?.frame
+    );
+  } finally {
+    page.unmount();
+    globalThis.IntersectionObserver = original;
+  }
+});
+
+test("under Spec the pane's box stands before the page's first frame with nothing in it, and its first commit of content draws the Statements index", async () => {
   const page = await drawWithNamesHeld("spec");
   try {
     expect(
-      page.commits.filter(({ pane }) => pane !== undefined),
-      "the pane drew while the names read was out"
+      page.commits.filter(paneSays),
+      "the pane drew something while the names read was out"
     ).toEqual([]);
+    expect(
+      page.commits.filter(({ box }) => box !== null).length,
+      "the pane's box did not stand before the gate"
+    ).toBeGreaterThan(0);
     const before = page.commits.length;
 
     await page.release();
-    await waitFor(() => expect(page.commits.at(-1)?.pane).toBeDefined());
-    const first = page.commits.slice(before).find(({ pane }) => pane !== undefined);
+    await waitFor(() => expect(page.commits.at(-1)?.pane).not.toBe(""));
+    const first = page.commits.slice(before).find(paneSays);
     expect(
       first?.pane,
       "the pane's first commit drew another view's index, or none, in the Statements' place"

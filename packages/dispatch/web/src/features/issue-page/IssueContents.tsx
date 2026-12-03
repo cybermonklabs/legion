@@ -477,10 +477,28 @@ function useScrollerPlace(
       if (typeof ResizeObserver === "undefined") return;
       const watch = abortOnReaderAct();
       above.current = watch;
-      const sizes = new ResizeObserver(placeScroller);
+      // A `ResizeObserver` reports each element it starts to watch once, at the size it has then,
+      // which the opening above has just read: placed again for that report, the scroller took
+      // the room the pane's own height left it a frame after the first one (the pane reads its
+      // top on the screen, which sets that height, after this effect), and the pane's content
+      // went up by the few pixels it overflowed by at 3840 by 2160 px. So only a section that
+      // has changed in size since the opening places it again.
+      const heights = new Map<Element, number>();
+      const sizes = new ResizeObserver((reports) => {
+        let changed = false;
+        for (const { borderBoxSize, contentRect, target } of reports) {
+          const height = borderBoxSize?.[0]?.blockSize ?? contentRect.height;
+          const kept = heights.get(target);
+          if (kept !== undefined && Math.abs(kept - height) < 0.5) continue;
+          heights.set(target, height);
+          changed = true;
+        }
+        if (changed) placeScroller();
+      });
       // The sections before the list: In short and the view's index.
       for (const before of element.parentElement?.children ?? []) {
         if (before === element) break;
+        heights.set(before, before.getBoundingClientRect().height);
         sizes.observe(before);
       }
       watch.signal.addEventListener("abort", () => sizes.disconnect());

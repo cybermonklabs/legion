@@ -251,3 +251,33 @@ test("a reading hands each address to readAddress at most twice and trims its ta
   expect(read.trimmedMention.calls).toBe(count + 1);
   expect(read.trimmedMention.characters).toBe(count * 65 + 1);
 });
+
+// A row of the issue page reads each of its texts against the page's one list of issue keys, which
+// `readTextReferences` made a set of for every text it read, whether or not the text held a bare
+// key to look up in it: about 12,000 texts of the largest issue, each making the page's whole list
+// a set again. The list is made a set once, where a text first holds a key, and every later text
+// is read against that set.
+test("a list of issue keys is made a set once, where a text first holds a bare key, and not for every text read against it", () => {
+  const issues = ["CORE-7", "CORE-8"];
+  let made = 0;
+  const own = issues[Symbol.iterator].bind(issues);
+  Object.defineProperty(issues, Symbol.iterator, {
+    value: () => {
+      made += 1;
+      return own();
+    },
+  });
+  for (let row = 0; row < 20; row += 1) {
+    expect(readTextReferences(`Row ${row} cites no key.`, { issues }).references).toEqual([]);
+  }
+  expect(made, "a text that holds no key made the list a set").toBe(0);
+  for (let row = 0; row < 20; row += 1) {
+    const [found] = readTextReferences(`Row ${row} cites CORE-7.`, { issues }).references;
+    expect(found?.reference, "a key the list holds was not read as the issue").toBe(
+      "dispatch://CORE-7"
+    );
+  }
+  expect(made, "each text that holds a key made the list a set again").toBe(1);
+  const [unknown] = readTextReferences("Row 21 cites CORE-9.", { issues }).references;
+  expect(unknown?.reference, "a key the list does not hold was read as an issue").toBeUndefined();
+});

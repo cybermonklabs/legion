@@ -432,7 +432,9 @@ function usePaneOnScreen(pane: RefObject<HTMLElement | null>, drawn: boolean): v
  * which `IssueOutlinePage.tsx` draws). It is one scroller from its head to its foot
  * (`CONTENTS_SCROLLER_ATTRIBUTE`): its head, Hide at the right, stays at its top, and under it
  * `slots/contents.tsx`'s sections, In short first, each under a heading line that sticks under
- * the head.
+ * the head. Its box - its width, its border and its foot - stands from the first paint, and its
+ * head and sections draw at the page's first frame (`useFirstFrame`), so the gate's opening
+ * changes no box of the page's frame.
  *
  * Hide takes it away for the reader (`usePaneHidden`) and hands the focus to the Outline control
  * that stands in its place; that control shows it again (`OutlineSheet`), with the focus on its
@@ -447,15 +449,18 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const pane = usePane();
   const drawn = drawsContents(address.preset) && pane.stands;
-  // The pane draws nothing before the page's first frame (`useFirstFrame`), the frame in which
-  // the view's rows first draw, and then draws the open view's own index in it. Drawn before, it
-  // stood 283 to 400 ms before the column under Spec, its first list Conversation's Contents
-  // with the Focus branch control, and became Statements, with In short's counts and sentences,
-  // once the reads that give them had answered.
+  // The pane's box - its width, its border, its foot - stands from the first paint, as the page's
+  // frame holds it, and what it holds draws at the page's first frame (`useFirstFrame`), the frame
+  // in which the view's rows first draw: the open view's own index, with In short's counts and
+  // sentences, and its Hide, which hands the focus to a control of the view row that draws in that
+  // frame too. The whole pane drawn only then took its 280 to 420 px from the content column at
+  // once, and every box beside it moved: the column narrowed and Details moved. Its content drawn
+  // before the frame stood 283 to 400 ms before the column under Spec, its first list
+  // Conversation's Contents with the Focus branch control, and became Statements, with In short's
+  // counts and sentences, once the reads that give them had answered.
   const firstFrame = useFirstFrame();
-  const shown = drawn && firstFrame;
   const box = useRef<HTMLElement>(null);
-  usePaneOnScreen(box, shown);
+  usePaneOnScreen(box, drawn);
   // Whether the pane gave way to Details while it stands open: its closing then draws the pane
   // again, which the reader's close opened, with the focus on its line.
   const detailsOpen = useMarginDrawer()?.open === true;
@@ -468,7 +473,7 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
     if (gaveWay.current && !detailsOpen) focusPaneLine();
     gaveWay.current = false;
   }, [detailsOpen, drawn, pane.fits]);
-  if (!shown) return null;
+  if (!drawn) return null;
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
@@ -478,24 +483,28 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
       style={{ width: `${pane.width}px` }}
       {...{ [CONTENTS_SCROLLER_ATTRIBUTE]: "" }}
     >
-      <div
-        className={`sticky top-0 z-[2] flex shrink-0 items-center justify-end gap-2 px-2 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
-        {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
-      >
-        <button
-          className={HEAD_CONTROL}
-          onClick={() => {
-            pane.setHidden(true);
-            focusNextFrame(OUTLINE_CONTROL_ATTRIBUTE);
-          }}
-          {...{ [HIDE_ATTRIBUTE]: "" }}
-          type="button"
-          {...pageChrome}
-        >
-          {CONTROL_LABELS.hide}
-        </button>
-      </div>
-      <ContentsSlot {...props} />
+      {firstFrame ? (
+        <>
+          <div
+            className={`sticky top-0 z-[2] flex shrink-0 items-center justify-end gap-2 px-2 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
+            {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
+          >
+            <button
+              className={HEAD_CONTROL}
+              onClick={() => {
+                pane.setHidden(true);
+                focusNextFrame(OUTLINE_CONTROL_ATTRIBUTE);
+              }}
+              {...{ [HIDE_ATTRIBUTE]: "" }}
+              type="button"
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.hide}
+            </button>
+          </div>
+          <ContentsSlot {...props} />
+        </>
+      ) : null}
     </aside>
   );
 }

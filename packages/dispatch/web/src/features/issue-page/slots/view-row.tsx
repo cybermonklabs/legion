@@ -18,6 +18,7 @@ import type { SlotProps } from "../slot-props";
 import { useWaitingCount, useWaitingSettled } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useOfferedFilter, useStateOn, useWriteState, useWriteWords } from "../view-row-tools";
+import { readerRowOf } from "./body";
 import { useFirstFrame, useOnceTrue } from "./first-frame";
 
 /**
@@ -83,10 +84,19 @@ import { useFirstFrame, useOnceTrue } from "./first-frame";
  */
 export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
-  const { hash, search } = useLocation();
+  const { hash, search, state } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
-  useWatchReaderPlace(useAddressTarget(root, address).reveal?.at(-1)?.id);
+  // The page's first frame (`useFirstFrame`), the one gate the view's own rows wait on too.
+  const firstFrame = useFirstFrame();
+  // The reader stands at the page's top in the frame in which the rows first draw, unless the
+  // address names a row or the entry of their history records the row they had (`ReaderRow`):
+  // the column's first row is then the place of the Contents pane's mark in that frame, and not
+  // a frame or more after it, once the observer has answered (`useWatchReaderPlace`).
+  useWatchReaderPlace(
+    useAddressTarget(root, address).reveal?.at(-1)?.id,
+    firstFrame && readerRowOf(state) === undefined
+  );
   // The reader's login: the tree marks no decision `waiting` until it answers.
   const login = useQuery(whoAmIQuery());
   const viewer = login.data?.login;
@@ -103,10 +113,8 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const waitingSettled = useWaitingSettled(issue.key, issue.project);
   const on = address.preset;
   // Dashboard and Threads draw their controls at the first paint, names alone, since the reader
-  // leaves them at once; the other views' rows wait for the first frame (`useFirstFrame`), the
-  // one gate the view's own rows wait on too, and draw the row in it.
+  // leaves them at once; the other views' rows wait for the first frame, and draw the row in it.
   const standsAtOnce = on === "dashboard" || on === "threads";
-  const firstFrame = useFirstFrame();
   const counted = useOnceTrue(firstFrame && (!standsAtOnce || waitingSettled));
   const pane = usePane();
   const row = useRef<HTMLDivElement | null>(null);

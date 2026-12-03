@@ -104,12 +104,15 @@ const KEY_SETS_KEPT = 64;
 /** Forgets every reading and every id of a list of keys: the unit-test preload, around each test.
  *  No caller passes one array in two tests: the page makes its list of keys anew for each draw,
  *  and each test makes its own. `listIds` starts afresh for a caller that would: its array would
- *  keep the id of a set the reset forgot, while a new array of the same keys took another. */
+ *  keep the id of a set the reset forgot, while a new array of the same keys took another. The
+ *  keys each names map holds an issue for are forgotten too (`knownIssueKeys`), so a test never
+ *  finds the list a map of its own made in the test before. */
 export function resetRowReferenceReadings(): void {
   readings.clear();
   readOrigins = undefined;
   listIds = new WeakMap();
   keySetIds.clear();
+  issueKeysOf = new WeakMap();
 }
 
 /** The small id of the list of keys `issues` holds: the same id for the same keys. */
@@ -208,13 +211,26 @@ export function addAskedReference(asked: Set<string>, reference: string): void {
 /** An issue's own reference, which is the form the batched read answers a bare key under. */
 const ISSUE_REFERENCE = /^dispatch:\/\/([A-Z][A-Z0-9]*-[1-9][0-9]*)$/u;
 
-/** The issue keys `names` holds an issue for: the keys a row may link where they stand bare. */
-export function knownIssueKeys(names: ReadonlyMap<string, string>): string[] {
+/** The keys `knownIssueKeys` found in each names map it was given, by the map itself. The page
+ *  publishes a names map whole, a new one for each answer of its batched read, and changes none
+ *  after it: a row asked it again for the same map gets the one list, so every row of a draw
+ *  holds the same array. */
+let issueKeysOf = new WeakMap<ReadonlyMap<string, string>, readonly string[]>();
+
+/** The issue keys `names` holds an issue for: the keys a row may link where they stand bare.
+ *  Read once for each map, however many rows ask: a row asked it for itself, so a conversation
+ *  of 1,161 rows read every name of the page 1,161 times, and held 1,161 lists of the same keys,
+ *  each of which `keyListId` then joined to find them the same (64 to 74 ms of the rows' first
+ *  draw). The list is shared, so no caller changes it. */
+export function knownIssueKeys(names: ReadonlyMap<string, string>): readonly string[] {
+  const kept = issueKeysOf.get(names);
+  if (kept !== undefined) return kept;
   const keys: string[] = [];
   for (const reference of names.keys()) {
     const key = ISSUE_REFERENCE.exec(reference)?.[1];
     if (key !== undefined) keys.push(key);
   }
+  issueKeysOf.set(names, keys);
   return keys;
 }
 

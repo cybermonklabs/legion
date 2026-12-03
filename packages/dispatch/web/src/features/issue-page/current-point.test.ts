@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import type { Actor } from "../../api/types";
 import {
   currentPath,
@@ -11,6 +12,7 @@ import {
   type PointMark,
   placeOnScreen,
   pointMarks,
+  readerPlaceNode,
   useCurrentPoint,
   useWatchReaderPlace,
 } from "./current-point";
@@ -500,5 +502,136 @@ test("the watch of the reader's place reads the band's and the box's heights fro
     page.remove();
     root.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
     root.style.removeProperty(FOOT_HEIGHT_PROPERTY);
+  }
+});
+
+/** The observer the watch makes, which answers only when the test says: `report` hands its
+ *  callback the rows on the screen, as the browser does a frame after it first sees them. */
+class HeldIntersectionObserver {
+  static latest: HeldIntersectionObserver | undefined;
+  constructor(readonly callback: IntersectionObserverCallback) {
+    HeldIntersectionObserver.latest = this;
+  }
+  disconnect(): void {}
+  observe(): void {}
+  report(...onScreen: Element[]): void {
+    this.callback(
+      onScreen.map((target) => ({ isIntersecting: true, target }) as IntersectionObserverEntry),
+      this as unknown as IntersectionObserver
+    );
+  }
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+  unobserve(): void {}
+}
+
+/** The column's rows `r1` and `r2` after a row of the Contents pane, which is no row of the
+ *  column, so it is no row the place is read from. */
+const ROWS =
+  '<aside data-testid="issue-contents"><div data-node-row data-node-id="in-pane"></div></aside>' +
+  '<div data-node-row data-node-id="r1"></div><div data-node-row data-node-id="r2"></div>';
+
+// The observer of the rows answers a frame after it first sees them, and a long conversation's
+// frame took 133 to 150 ms, so the pane's mark of the reader's place drew a frame after the rows.
+// Where the reader stands at the page's top, the column's first row is the row at its top, so it
+// is the place from the commit in which the caller says so, before the observer has answered;
+// once it answers, the rows it says are on the screen are.
+test("at the page's top the column's first row is the reader's place from the commit that draws the rows, until the observer answers", async () => {
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver =
+    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
+  const page = document.createElement("div");
+  page.setAttribute("data-issue-page", "");
+  document.body.append(page);
+  const watch = renderHook(
+    ({ atTop }) => {
+      useWatchReaderPlace(undefined, atTop);
+    },
+    { initialProps: { atTop: false } }
+  );
+  try {
+    // The rows draw: the commit in which the caller says the reader is at the top.
+    page.innerHTML = ROWS;
+    expect(
+      readerPlaceNode(),
+      "the place was a row before the caller said the page was at its top"
+    ).toBeUndefined();
+    watch.rerender({ atTop: true });
+    expect(
+      readerPlaceNode(),
+      "the place was not the column's first row in the commit that drew the rows"
+    ).toBe("r1");
+
+    // A frame on, the watch has found the rows, and the observer says the second is on the screen.
+    await afterFrameAndTasks();
+    expect(readerPlaceNode(), "the watch's pass over the rows took the place away").toBe("r1");
+    const row = page.querySelector('[data-node-id="r2"]');
+    if (row === null) throw new Error("the page holds no second row");
+    act(() => HeldIntersectionObserver.latest?.report(row));
+    expect(readerPlaceNode(), "the observer's answer did not replace the first row").toBe("r2");
+  } finally {
+    watch.unmount();
+    page.remove();
+    globalThis.IntersectionObserver = original;
+  }
+});
+
+// A page that lands the reader elsewhere than its top - at a row the address names, or at the row
+// their history entry recorded - has no first row for their place before the observer answers.
+test("a reader the page lands on a row has no place before the observer answers, not the column's first row", () => {
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver =
+    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
+  const page = document.createElement("div");
+  page.setAttribute("data-issue-page", "");
+  document.body.append(page);
+  page.innerHTML = ROWS;
+  try {
+    const named = renderHook(() => useWatchReaderPlace("r2", true));
+    expect(
+      readerPlaceNode(),
+      "an address that names a row left the first row the place"
+    ).toBeUndefined();
+    named.unmount();
+    const landed = renderHook(() => useWatchReaderPlace(undefined, false));
+    expect(
+      readerPlaceNode(),
+      "a page that lands the reader elsewhere left the first row the place"
+    ).toBeUndefined();
+    landed.unmount();
+  } finally {
+    page.remove();
+    globalThis.IntersectionObserver = original;
+  }
+});
+
+// Only the commit in which the caller says the reader is at the top seeds the place. A view turned
+// on later draws its rows with the reader down the page, and its first row is no row at the
+// column's top: the place is the observer's.
+test("a view turned on after the first frame takes its place from the observer, not from its first row", async () => {
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver =
+    HeldIntersectionObserver as unknown as typeof IntersectionObserver;
+  const page = document.createElement("div");
+  page.setAttribute("data-issue-page", "");
+  document.body.append(page);
+  const watch = renderHook(() => useWatchReaderPlace(undefined, true));
+  try {
+    // The first frame drew no row: the view is turned on afterwards.
+    page.innerHTML = ROWS;
+    await afterFrameAndTasks();
+    expect(
+      readerPlaceNode(),
+      "the first row of a view turned on later was the place before the observer answered"
+    ).toBeUndefined();
+    const row = page.querySelector('[data-node-id="r2"]');
+    if (row === null) throw new Error("the page holds no second row");
+    act(() => HeldIntersectionObserver.latest?.report(row));
+    expect(readerPlaceNode(), "the observer's answer was not the place").toBe("r2");
+  } finally {
+    watch.unmount();
+    page.remove();
+    globalThis.IntersectionObserver = original;
   }
 });

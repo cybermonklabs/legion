@@ -203,7 +203,9 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     names: known,
   } = useKnownReferences();
   const { author } = useAgentText();
-  const issues = useMemo(() => knownIssueKeys(known), [known]);
+  // The same list for every row of a draw: it is read once for each answer of the page's names
+  // (`knownIssueKeys`), and not once for each row.
+  const issues = knownIssueKeys(known);
   const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
   // A document's own read would answer only the name its chip never draws.
   const addresses = useMemo(

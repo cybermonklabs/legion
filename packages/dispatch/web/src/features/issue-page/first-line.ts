@@ -144,15 +144,56 @@ function abbreviationEndsAt(text: string, at: number): boolean {
  * sentence's end: the two are what the row draws its ellipsis by (`drawnLine`). A line the limit
  * cut, at a word or at the limit itself, ends at none, whatever its last character: a token cut
  * at the limit may end on a `.`, `!` or `?` of its own, as `x.yyyy` cut after its dot does.
+ *
+ * The answer depends on `text` and `lead` alone, so it is worked out once for each pair and every
+ * later ask is given that one answer, which no caller changes: a place that cuts a line to its
+ * width asks it for the same words again to cut them (`oneLineCut`), the Contents list asks it of
+ * each entry's words twice and again each time its box or its names change, and a chip asks it of
+ * the same target's line in every row that cites that target (`chipName`).
  */
-export function firstLineOf(
-  text: string,
-  lead = ""
-): {
+export function firstLineOf(text: string, lead = ""): FirstLine {
+  let ofLead = answers.get(lead);
+  if (ofLead === undefined) {
+    ofLead = new Map();
+    answers.set(lead, ofLead);
+  }
+  const kept = ofLead.get(text);
+  if (kept !== undefined) return kept;
+  if (answersKept >= ANSWERS_KEPT || answerChars + text.length > ANSWER_CHARS_KEPT) {
+    answers.clear();
+    answersKept = 0;
+    answerChars = 0;
+    ofLead = new Map();
+    answers.set(lead, ofLead);
+  }
+  const read = readFirstLine(text, lead);
+  ofLead.set(text, read);
+  answersKept += 1;
+  answerChars += text.length;
+  return read;
+}
+
+/** A text's first line, as `firstLineOf` answers it. */
+interface FirstLine {
   readonly cut: boolean;
   readonly line: string;
   readonly sentence: boolean;
-} {
+}
+
+/** How many answers `firstLineOf` keeps, and how many characters of the texts asked they hold
+ *  between them, which an answer's line keeps alive as well. A page draws one line for each of
+ *  its rows and each entry of its Contents list, and a line for each target its rows cite, which
+ *  a conversation of 1,161 rows holds well within these. A page past either forgets them all and
+ *  reads again: the answer is the same, only read anew. */
+const ANSWERS_KEPT = 8192;
+const ANSWER_CHARS_KEPT = 2 ** 21;
+
+/** The answers kept, by `lead` and then by the text asked. */
+const answers = new Map<string, Map<string, FirstLine>>();
+let answersKept = 0;
+let answerChars = 0;
+
+function readFirstLine(text: string, lead: string): FirstLine {
   const own = text.replace(/\s+/gu, " ").trim();
   const opening = lead === "" ? "" : `${lead} `;
   const whole = `${opening}${own}`.trimEnd();

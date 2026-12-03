@@ -19,7 +19,9 @@ import { NamesSettledContext } from "../useIssueTree";
  * "A count that comes after the first paint"). Under Conversation and the four filters the view
  * row draws its controls, with their counts, in the frame in which the view's rows first draw,
  * and until then both stand empty: the row's line holds no control (`slots/view-row.tsx`), the
- * Contents pane and the sheet draw nothing (`contents-frame.tsx`), and the view draws no row
+ * Contents pane holds none of its content and the sheet has no control to open it by
+ * (`contents-frame.tsx`; the pane's box, its width and its border, stands from the first paint,
+ * so the gate's opening moves no box of the page's frame), and the view draws no row
  * (each view's slot: `view-spec.tsx`, `view-plan.tsx`, `view-verification.tsx`,
  * `view-decisions.tsx` and, for Conversation, `body.tsx`). All of them wait on this one answer,
  * so none draws before another: a view whose body draws from fewer reads than the tree holds

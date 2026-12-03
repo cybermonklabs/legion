@@ -844,3 +844,98 @@ test("Contents folded stays folded in a list drawn again, and opens again on a p
     again.unmount();
   }
 });
+
+/** A `ResizeObserver` that reports nothing by itself: the test hands each one's callback the
+ *  sizes the browser would report. */
+class HeldResizeObserver {
+  static readonly made: HeldResizeObserver[] = [];
+  readonly targets: Element[] = [];
+  constructor(readonly report: ResizeObserverCallback) {
+    HeldResizeObserver.made.push(this);
+  }
+  disconnect(): void {}
+  observe(target: Element): void {
+    this.targets.push(target);
+  }
+  unobserve(): void {}
+}
+
+// The list opens the scroller it stands in once, and places it again as a section above the list
+// changes size (`useScrollerPlace`). A `ResizeObserver` reports each element it starts to watch
+// once, at the size it has then, which the opening has just read: placed again for that report,
+// the pane's content went up by the few pixels it overflowed by, a frame after its first, at
+// 3840 by 2160 px - the room the pane's own height left it was read after the pane set that
+// height. Only a section that has changed since the opening places the scroller again.
+test("the scroller is placed once as the list opens, and again only when a section above the list changes size, not for the observer's first report of the sizes the opening read", () => {
+  const writes: number[] = [];
+  const ownTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTop");
+  Object.defineProperty(HTMLElement.prototype, "scrollTop", {
+    configurable: true,
+    get: () => 0,
+    set(this: HTMLElement, top: number) {
+      if (this.hasAttribute("data-contents-scroller")) writes.push(top);
+    },
+  });
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = HeldResizeObserver as unknown as typeof ResizeObserver;
+  HeldResizeObserver.made.length = 0;
+  // In short, 150 px tall, stands above the list.
+  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches('[data-testid="in-short"]')
+      ? new DOMRect(0, 0, 300, 150)
+      : new DOMRect(0, 0, 0, 0);
+  });
+  const root = node("CORE-1", "issue", [node("ask-1", "ask")]);
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client: readerClient() },
+      createElement(
+        "div",
+        { "data-contents-scroller": "" },
+        createElement("section", { "data-testid": "in-short" }),
+        listOf(root, undefined)
+      )
+    )
+  );
+  try {
+    const inShort = view.container.querySelector('[data-testid="in-short"]');
+    // The list's other observer, of its own box (`useOneLineBox`), watches no section above it.
+    const observer = HeldResizeObserver.made.find(({ targets }) =>
+      inShort === null ? false : targets.includes(inShort)
+    );
+    if (observer === undefined || inShort === null) throw new Error("the list watched no section");
+    expect(writes, "the list did not place the scroller as it opened").toHaveLength(1);
+    expect(observer.targets, "the list watched more than the sections above it").toEqual([inShort]);
+    const report = (height: number) =>
+      act(() =>
+        observer.report(
+          [
+            {
+              borderBoxSize: [{ blockSize: height, inlineSize: 300 }],
+              contentRect: new DOMRect(0, 0, 300, height),
+              target: inShort,
+            } as unknown as ResizeObserverEntry,
+          ],
+          observer as unknown as ResizeObserver
+        )
+      );
+    report(150);
+    expect(
+      writes,
+      "the observer's first report of the size the opening read placed it again"
+    ).toHaveLength(1);
+    report(400);
+    expect(writes, "a section that grew did not place the scroller again").toHaveLength(2);
+    report(400);
+    expect(writes, "a report of the size it already held placed it again").toHaveLength(2);
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+    globalThis.ResizeObserver = original;
+    if (ownTop === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollTop");
+    else Object.defineProperty(HTMLElement.prototype, "scrollTop", ownTop);
+  }
+});

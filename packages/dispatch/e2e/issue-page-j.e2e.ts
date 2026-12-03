@@ -544,18 +544,21 @@ test("a Contents entry names an issue its words cite by key and title, as its ou
 
 // c-typeface, the typeface arriving late. The Contents list cuts each entry's first line at a word
 // to the room its box leaves it, measuring the words on a canvas in the face the list is drawn in
-// (`one-line.ts`), and `font-display: swap` (`styles.css`) draws the page's first frames in the
-// fallback while the typeface's file is on its way. This question is made of words the two faces
-// draw at very different widths - at 14 px a "1" is 5 px in Inter and 8 px in the DejaVu fallback
-// the browser suite's machines draw - so at the pane's width and at the sheet's the fallback's cut
-// holds two words or more fewer than the typeface's: an entry not cut again once the file arrives
-// leaves out words its box has room for.
+// (`one-line.ts`), and `font-display: swap` (`styles.css`) draws a page's first frames in the
+// fallback while the typeface's file is on its way. The page's first frame waits for the file
+// (`slots/first-frame.tsx`): until it has arrived the Contents pane draws its box and no entry, and
+// the view row draws no control, the Outline control that opens the sheet on a phone included, so
+// no entry is ever drawn in the fallback and cut again, on a desktop or on a phone. This question
+// is made of words the two faces draw at very different widths - at 14 px a "1" is 5 px in Inter
+// and 8 px in the DejaVu fallback the browser suite's machines draw - so at the pane's width and at
+// the sheet's the fallback's cut holds two words or more fewer than the typeface's: an entry cut
+// in the fallback would leave out words its box has room for.
 const FACE_MOVING_QUESTION =
   "Roll 1.1.11, 1.11.1, 11.1.1, 1.1.1, 11.11, 1.111, 111.1, 11.1.11 and 1.11.11 to the hosts first?";
 
-// SLOW(>=2s): two readers load the page, the second with the typeface's file held until its list
-// is drawn in the fallback, and each cut is waited for as the face arrives.
-test("a Contents entry is cut again in the typeface once its file arrives @phone", async ({
+// SLOW(>=2s): two readers load the page, the second with the typeface's file held while the page
+// is watched for an entry or an Outline control, and the cut is waited for as the face arrives.
+test("while the typeface's file is held the Contents pane draws no entry and a phone's Outline sheet cannot open, and once the file arrives the entry is cut to its box in the typeface @phone", async ({
   browser,
 }) => {
   // The list is in the pane at 1440 px, and on a phone in the Outline sheet.
@@ -578,13 +581,12 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
     await expectIssuePageDrawn(page);
     const address = await typefaceAddress(page);
 
-    // A reader whose request for the file is held until the list is drawn in the fallback. The
-    // page's root and the Contents pane, which the tree's reads fill, stand while the file is
-    // held; the outline and the view row draw once the face has arrived (design part 5: until
-    // then the row holds no control, the Outline control included). So the pane is read in the
-    // fallback and again in the typeface, and on a phone, where the list is in the Outline sheet
-    // that the control opens, the sheet is read as soon as the row draws the control once the
-    // face has arrived.
+    // A reader whose request for the file is held until the row lets it through. The page's root
+    // and, from 1024 px, the pane's box stand while the file is held; the pane's entries, the
+    // outline and the view row's controls draw once the face has arrived (design part 5: until
+    // then the row holds no control, the Outline control included). A record kept from before
+    // the page's first script says whether any Contents entry or Outline control was drawn while
+    // a face of the typeface was still on its way, which no read taken at one instant could.
     const reader = await asUser(browser, "alice");
     const arrives = Promise.withResolvers<void>();
     try {
@@ -597,6 +599,28 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
       });
       const late = await reader.newPage();
       await late.setViewportSize(size);
+      await late.addInitScript((family: string) => {
+        const early: string[] = [];
+        Object.defineProperty(window, "drawnBeforeTheFace", { value: early });
+        const marks = "[data-contents-entry], [data-outline-control]";
+        const arrived = () => {
+          const faces = [...document.fonts].filter(
+            (face) => face.family.replace(/["']/g, "") === family
+          );
+          return faces.length > 0 && faces.every((face) => face.status === "loaded");
+        };
+        new MutationObserver((records) => {
+          if (arrived()) return;
+          for (const { addedNodes } of records) {
+            for (const added of addedNodes) {
+              if (!(added instanceof Element)) continue;
+              if (added.matches(marks) || added.querySelector(marks) !== null) {
+                early.push(added.outerHTML.slice(0, 120));
+              }
+            }
+          }
+        }).observe(document, { childList: true, subtree: true });
+      }, TYPEFACE);
       // `commit`, because the page's load event waits on the held file.
       await late.goto(`/issues/${seeded.key}/conversation`, { waitUntil: "commit" });
       await expect(issuePage(late), "the page draws no [data-issue-page] root").toHaveCount(1);
@@ -606,34 +630,25 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
       expect(held, "no request for the typeface reached the hold").toBeGreaterThan(0);
       const entryOf = (list: Locator) => list.locator(`[data-contents-entry="${question.id}"]`);
       if (phone) {
+        // The view row holds no control, so the sheet has nothing to open it by.
         await expect(
           outlineControl(late),
           "the view row drew its Outline control before the typeface arrived"
         ).toHaveCount(0);
-        arrives.resolve();
-        await expect
-          .poll(() => typefaceStatuses(late), {
-            message: `the ${TYPEFACE} face did not load once its file was let through`,
-          })
-          .toEqual(["loaded"]);
-        await outlineControl(late).click();
-        const inSheet = entryOf(outlineSheet(late));
-        await expect(inSheet, "the Contents list does not list the question").toBeVisible();
-        await expect
-          .poll(() => contentsLineFaults(inSheet, FACE_MOVING_QUESTION), {
-            message: `the entry's line in the Outline sheet is not cut to its box in ${TYPEFACE}`,
-          })
-          .toEqual([]);
-        return;
+        await expect(
+          outlineSheet(late),
+          "the Outline sheet was open before the typeface arrived"
+        ).toHaveCount(0);
+      } else {
+        await expect(
+          contentsPane(late),
+          "the pane's box does not stand while the typeface's file is held"
+        ).toBeVisible();
+        await expect(
+          drawnContentsEntries(contentsPane(late)),
+          "the pane drew an entry before the typeface arrived"
+        ).toHaveCount(0);
       }
-      const entry = entryOf(contentsPane(late));
-      await expect(entry, "the Contents list does not list the question").toBeVisible();
-      await expect
-        .poll(() => contentsLineFaults(entry, FACE_MOVING_QUESTION), {
-          message: "the entry's line is not cut to its box in the fallback",
-        })
-        .toEqual([]);
-      const inFallback = await entry.locator("[data-contents-line]").textContent();
 
       arrives.resolve();
       await expect
@@ -641,15 +656,18 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
           message: `the ${TYPEFACE} face did not load once its file was let through`,
         })
         .toEqual(["loaded"]);
+      if (phone) await outlineControl(late).click();
+      const entry = entryOf(phone ? outlineSheet(late) : contentsPane(late));
+      await expect(entry, "the Contents list does not list the question").toBeVisible();
       await expect
         .poll(() => contentsLineFaults(entry, FACE_MOVING_QUESTION), {
-          message: `the entry's line is not cut again in ${TYPEFACE} once its file arrived`,
+          message: `the entry's line is not cut to its box in ${TYPEFACE}`,
         })
         .toEqual([]);
       expect(
-        await entry.locator("[data-contents-line]").textContent(),
-        "the typeface moved no word of the cut, so this row read nothing"
-      ).not.toBe(inFallback);
+        await late.evaluate(() => Reflect.get(window, "drawnBeforeTheFace")),
+        "the page drew a Contents entry or an Outline control while a face of the typeface was still on its way"
+      ).toEqual([]);
     } finally {
       arrives.resolve();
       await reader.close();
