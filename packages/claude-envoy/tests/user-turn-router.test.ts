@@ -18,6 +18,7 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
+import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { type ModSession, modSession } from "../src/mod-session"
 import {
   commandPrintedNothing,
@@ -25,6 +26,7 @@ import {
   modelPicked,
   thinkingPicked,
   type UserTurnRouter,
+  type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import {
   readUserTurnState,
@@ -157,11 +159,7 @@ async function harness(input: {
   readonly link: FakeModLink
   /** What the accept route answers; a throw is the route refusing. */
   readonly accept?: (id: string, attempt: number) => unknown
-  readonly inbox?: (line: {
-    readonly content: string
-    readonly blocks?: unknown
-    readonly eventId?: string
-  }) => Promise<void>
+  readonly inbox?: UserTurnRouterOptions["inbox"]
   readonly commandWaitingMs?: number
   /** How long a run whose echo row has been claimed waits for the output row behind it; short,
    *  so a test that drives that wait does not sit through the real bound. */
@@ -967,19 +965,20 @@ test("an accept that landed with no answer back keeps the card, saying the accep
 })
 
 test("in a Legion pane the person's message goes to the bridge's inbox and its row is recognised", async () => {
-  const lines: { content: string; blocks?: unknown; eventId?: string }[] = []
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
   const mod = fakeMod({})
   const session = await harness({
     link: mod.link,
     accept: () => accepted("have a look"),
     inbox: async (line) => {
       lines.push(line)
+      return "taken"
     },
   })
   try {
     expect(await session.router.route(frame(personSends("have a look")))).toBe(true)
 
-    expect(lines).toEqual([{ content: "have a look", eventId: MESSAGE }])
+    expect(lines).toEqual([{ content: "have a look", eventId: MESSAGE, messageId: MESSAGE }])
     // The pane's message never goes through the mod.
     expect(mod.calls).toEqual([])
 
@@ -1006,13 +1005,14 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
 test("in a Legion pane the row of a message embedding a picture is recognised without its markdown", async () => {
   const body =
     "What colour is this picture? ![blue](dispatch://agent/ses_claude/artifact/i3-blue96-png@v1)"
-  const lines: { content: string; blocks?: unknown; eventId?: string }[] = []
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
   const mod = fakeMod({})
   const session = await harness({
     link: mod.link,
     accept: () => accepted(body),
     inbox: async (line) => {
       lines.push(line)
+      return "taken"
     },
   })
   try {
@@ -1027,6 +1027,27 @@ test("in a Legion pane the row of a message embedding a picture is recognised wi
       message: { type: "user", content: [{ type: "text", text: "What colour is this picture? " }] },
     })
     expect(session.state.messageOf("row-picture")).toBe(MESSAGE)
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a withdrawn bridge delivery never claims a later row containing the same words", async () => {
+  const session = await harness({
+    link: fakeMod({}).link,
+    accept: () => accepted("same words"),
+    inbox: async () => "withdrawn",
+  })
+  try {
+    expect(await session.router.route(frame(personSends("untrusted envelope")))).toBe("withdrawn")
+    session.observe({
+      kind: "append",
+      uuid: "a-later-row",
+      door: "prompt",
+      origin: { kind: "user" },
+      message: { type: "user", content: [{ type: "text", text: "same words" }] },
+    })
+    expect(session.state.messageOf("a-later-row")).toBeUndefined()
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }

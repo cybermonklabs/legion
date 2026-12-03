@@ -1,8 +1,10 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test"
+import { once } from "node:events"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -14,7 +16,10 @@ import {
 } from "@legion/envoy-client/transport"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
+import { modSession } from "../src/mod-session"
+import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { createUserTurnRouter } from "../src/user-turn-router"
 import {
   FakeNats,
   FakeNotifier,
@@ -114,7 +119,12 @@ test("a terminal session answers a relay frame received at once and done only on
 
 /** `legion claude-bridge`'s inbox, which answers each line once the test lets it. */
 async function heldInbox(directory: string) {
-  const lines: { readonly id: string; answer(ok: boolean): void }[] = []
+  const lines: {
+    readonly id: string
+    readonly message?: string
+    readonly content: string
+    answer(outcome: boolean | "withdrawn"): void
+  }[] = []
   const sockets = new Set<Socket>()
   const path = join(directory, "inbox.sock")
   const server = createServer((socket: Socket) => {
@@ -124,21 +134,34 @@ async function heldInbox(directory: string) {
     socket.on("data", (chunk: string) => {
       buffered += chunk
       for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, end)) as { id: string }
+        const line = JSON.parse(buffered.slice(0, end)) as {
+          id: string
+          message?: string
+          content: string
+        }
         buffered = buffered.slice(end + 1)
         lines.push({
-          id: line.id,
-          answer: (ok) =>
+          ...line,
+          answer: (outcome) =>
             socket.write(
-              `${JSON.stringify(ok ? { id: line.id, ok: true } : { id: line.id, error: "Claude Code has exited" })}\n`,
+              `${JSON.stringify({
+                id: line.id,
+                ...(outcome === true
+                  ? { ok: true }
+                  : outcome === "withdrawn"
+                    ? { ok: false, code: "withdrawn", error: "withdrawn by a stop of turn test" }
+                    : { ok: false, error: "Claude Code has exited" }),
+              })}\n`,
             ),
         })
       }
     })
   })
-  await new Promise<void>((listening) => server.listen(path, listening))
+  server.listen(path)
+  await once(server, "listening")
   return {
     lines,
+    path,
     notifier: createInboxNotifier(path),
     close() {
       for (const socket of sockets) socket.destroy()
@@ -194,6 +217,105 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     await session.shutdown()
     inbox.close()
   }
+})
+
+test("bridge mode answers done for a delivery the bridge withdrew, and records no delivery", async () => {
+  const directory = scratchState()
+  const inbox = await heldInbox(directory)
+  const nats = new FakeNats()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const messageId = "33333333-3333-4333-8333-333333333333"
+  const envelopeId = "evt-withdrawn"
+  const actor = { id: "alice", kind: "user" }
+  const raw = JSON.stringify({
+    event_id: envelopeId,
+    source: "dispatch",
+    source_event_id: "source-withdrawn",
+    topic: DIRECT,
+    issued_at: 1_760_000_000_000,
+    payload_summary: "the untrusted envelope text",
+    payload: JSON.stringify({
+      event: {
+        actor,
+        issue_key: null,
+        type: "message.created",
+        payload: {
+          id: messageId,
+          author: actor,
+          body: "the untrusted envelope text",
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+  })
+  const accepted: string[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
+      connection: nats,
+      notifier: inbox.notifier,
+      capabilities: () => INBOX_CAPABILITIES,
+      claudeStop: { inboxSocket: inbox.path, stopSocket: inbox.path },
+      client,
+      router: (state, reply) =>
+        createUserTurnRouter({
+          state,
+          reply,
+          sessionId: () => SESSION,
+          dispatch: async () =>
+            ({
+              acceptMessageDelivery: async (id: string) => {
+                accepted.push(id)
+                return { message_id: id, body: "Dispatch's stored body", delivery: "steer" }
+              },
+            }) as unknown as DispatchClient,
+          session: modSession({
+            link: {
+              connected: () => false,
+              request: async () => {
+                throw new Error("the bridge must deliver the Send")
+              },
+            },
+            warn: () => undefined,
+          }),
+          inbox: inbox.notifier.notification,
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: () => undefined,
+        }),
+    }),
+  )
+  try {
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.withdrawn" })
+    await waitFor(async () => inbox.lines.length === 1, "the inbox line")
+    expect(inbox.lines[0]).toMatchObject({ message: messageId, content: "Dispatch's stored body" })
+    inbox.lines[0]?.answer("withdrawn")
+    expect(await nats.settled("_INBOX.withdrawn")).toBe("done")
+    expect(nats.repliesOn("_INBOX.withdrawn")).toEqual(["received", "done"])
+
+    // A lost done can send the same frame again even though Claude Code must not see a card.
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 1,
+      raw,
+      reply: "_INBOX.withdrawn-again",
+      delivered: 2,
+    })
+    expect(await nats.settled("_INBOX.withdrawn-again")).toBe("done")
+    expect(inbox.lines).toHaveLength(1)
+    expect(accepted).toEqual([messageId])
+    expect(session.delivery.inbox()).toEqual([])
+  } finally {
+    inbox.close()
+    await session.shutdown()
+  }
+  const saved = await readReplayState(replayStateFile(directory, SESSION))
+  expect(saved.ledger).toEqual([])
+  expect(saved.consumer?.resume).toEqual({ stream_id: STREAM, seq: 1 })
 })
 
 test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async () => {

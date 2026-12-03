@@ -27,7 +27,11 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
-import { type AcceptedUserTurnDelivery, acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import {
+  type AcceptedUserTurnDelivery,
+  acceptUserTurn,
+  isUserTurnCandidate,
+} from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
@@ -38,6 +42,7 @@ import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER } from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
+import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import type { ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
 
@@ -219,11 +224,7 @@ export interface UserTurnRouterOptions {
    * Where a person's own message goes in a Legion pane: the bridge's inbox, which makes it a user
    * turn (`./legion-inbox`). Undefined in a terminal session, where it goes to the mod.
    */
-  readonly inbox?: (input: {
-    readonly content: string
-    readonly blocks?: readonly ModContentBlock[]
-    readonly eventId?: string
-  }) => Promise<void>
+  readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
   /** Refreshes the live view's settings frame, so the header already shows a pick's new value
    *  when the reply naming it arrives. */
   readonly refreshSettings: () => void
@@ -238,14 +239,25 @@ export interface UserTurnRouterOptions {
   readonly commandWaitingMs?: number
 }
 
+/** Wait for a Stop to settle before handing off an already accepted person message. */
+type GuardPersonWrite = (
+  write: () => Promise<ChannelNotificationOutcome>,
+) => Promise<ChannelNotificationOutcome>
+
 export interface UserTurnRouter {
   /**
    * What one live frame becomes: `true` when the router took it - the person's own message, a
-   * command, a pick or a BTW - and `false` when it keeps today's card. It throws when a message
-   * Dispatch has accepted could not be put into the session, so the frame is not answered and the
-   * listener sends it again.
+   * command, a pick or a BTW - and `false` when it keeps today's card. `withdrawn` means the
+   * bridge took the message out of its queue: the frame is settled, not listed or retried.
+   * It throws for a refusal after acceptance, so the listener sends the frame again.
    */
-  route(rendered: RenderInboundResult): Promise<boolean>
+  route(
+    rendered: RenderInboundResult,
+    guardWrite?: GuardPersonWrite,
+  ): Promise<boolean | "withdrawn">
+  /** The unhandled direct Sends and Asides that may need a queue slot. The envelope does not
+   * authorize a turn; the accept still decides its body, mode, and whether it runs at all. */
+  withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
@@ -302,9 +314,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Expects the row a message is about to become, so the row is recorded as that message as soon
    *  as the session reports it - which it may do before the call that delivered it answers. */
-  const expectRow = (body: string, messageId: string): void => {
-    awaited.push({ body, messageId })
+  const expectRow = (body: string, messageId: string): AwaitedRow => {
+    const row = { body, messageId }
+    awaited.push(row)
     while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
+    return row
   }
 
   const record = (row: string, messageId: string): void => {
@@ -363,7 +377,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     delivery: DispatchDelivery,
     turn: AcceptedUserTurn,
     eventId: string | undefined,
-  ): Promise<void> => {
+    guardWrite: GuardPersonWrite | undefined,
+  ): Promise<ChannelNotificationOutcome> => {
     const pictures = await withDeliveredPictures(
       turn.body,
       pictureAddresses(turn.body),
@@ -371,34 +386,39 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       false,
       shownPictures,
     )
-    const blocks = claudeContentBlocks(pictures.content)
-    // Expected before the message is handed over: the session reports the row as an event of its
-    // own, which can reach this process before the call that delivered it answers.
-    expectRow(turn.body, turn.messageId)
-    if (!inPane) {
-      const row = await session.deliver({
-        content: blocks,
-        ...(eventId === undefined ? {} : { eventId }),
-        // The prompt at a row the turn never read carries both: the person's own words, and
-        // which Dispatch message they are (`unreadRowPrompt`, `./mod-session`).
-        messageId: turn.messageId,
-        text: turn.body,
-        // A prompt the session dropped is the one failure this path answers on Dispatch rather
-        // than throwing: the person's own words were refused, and Dispatch is where they wait
-        // (`deliver`, `./mod-session`).
-        failed: (error) => {
-          void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
-        },
-      })
-      if (row !== undefined) record(row, turn.messageId)
-    } else {
-      await options.inbox({
-        content: turn.body,
-        eventId: turn.messageId,
-        ...(blocks.length > 1 ? { blocks } : {}),
-      })
+    const write = async (): Promise<ChannelNotificationOutcome> => {
+      const blocks = claudeContentBlocks(pictures.content)
+      // Set the match before handing the message over: its transcript event may arrive before
+      // the delivery answers. A Stop can still withdraw it before this callback runs.
+      const expected = expectRow(turn.body, turn.messageId)
+      if (!inPane) {
+        const row = await session.deliver({
+          content: blocks,
+          ...(eventId === undefined ? {} : { eventId }),
+          messageId: turn.messageId,
+          text: turn.body,
+          failed: (error) => {
+            void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
+          },
+        })
+        if (row !== undefined) record(row, turn.messageId)
+      } else {
+        const outcome = await options.inbox({
+          content: turn.body,
+          eventId: turn.messageId,
+          messageId: turn.messageId,
+          ...(blocks.length > 1 ? { blocks } : {}),
+        })
+        if (outcome === "withdrawn") {
+          const index = awaited.indexOf(expected)
+          if (index >= 0) awaited.splice(index, 1)
+          return outcome
+        }
+      }
+      for (const address of pictures.shown) shownPictures.add(address)
+      return "taken"
     }
-    for (const address of pictures.shown) shownPictures.add(address)
+    return guardWrite === undefined ? write() : guardWrite(write)
   }
 
   /**
@@ -537,7 +557,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
-    async route(rendered) {
+    withdrawalCandidate(rendered) {
+      if (!isUserTurnCandidate(rendered)) return undefined
+      const { delivery } = rendered
+      return state.handled(handledAttemptKey(delivery.id, delivery.attempt)) ? undefined : delivery
+    },
+    async route(rendered, guardWrite) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         runBtw(btw)
@@ -549,15 +574,21 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (turn.body.startsWith("/")) {
         // The command runs for as long as it runs: the frame is answered now, and its output
         // reaches the person as a reply when it comes.
-        void runTyped(delivery, turn.body).catch((error: unknown) => {
-          warn(`a command from Dispatch failed — ${messageFor(error)}`)
-        })
-        return true
+        const run = async (): Promise<ChannelNotificationOutcome> => {
+          void runTyped(delivery, turn.body).catch((error: unknown) => {
+            warn(`a command from Dispatch failed — ${messageFor(error)}`)
+          })
+          return "taken"
+        }
+        return (await (guardWrite === undefined ? run() : guardWrite(run))) === "withdrawn"
+          ? "withdrawn"
+          : true
       }
       // The frame's own Envoy event id, which is what makes the person's write and the card
       // its resend becomes one write (`inject`).
-      await inject(delivery, turn, rendered.envelope?.event_id)
-      return true
+      return (await inject(delivery, turn, rendered.envelope?.event_id, guardWrite)) === "withdrawn"
+        ? "withdrawn"
+        : true
     },
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,

@@ -120,6 +120,13 @@ import {
   deliveryIdentity,
 } from "./channel-topics"
 import { claudeProjectDirectory, claudeSessionId, configuredValue } from "./claude-session"
+import {
+  bridgeSupportsStop,
+  type ClaudeStop,
+  type ClaudeStopHost,
+  createClaudeStop,
+  type StopQueueMark,
+} from "./claude-stop"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -132,7 +139,12 @@ import {
   startLegionClaim,
   stopPane,
 } from "./legion-claim"
-import { createInboxNotifier, INBOX_CAPABILITIES, INBOX_VARIABLE } from "./legion-inbox"
+import {
+  createInboxNotifier,
+  INBOX_CAPABILITIES,
+  INBOX_STOP_VARIABLE,
+  INBOX_VARIABLE,
+} from "./legion-inbox"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_TOOL_NAME,
@@ -258,13 +270,20 @@ export interface ChannelNotification {
   readonly content: string
   /** The envelope this line is, where it is one: the id the Legion bridge answers it by. */
   readonly eventId?: string
+  /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
+  readonly messageId?: string
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
    *  pictures); the text alone is still `content`, for a reader that does not know the field. */
   readonly blocks?: readonly ModContentBlock[]
 }
 
+export type ChannelNotificationOutcome = "taken" | "withdrawn"
+
 export interface ChannelNotifier {
-  notification(notification: ChannelNotification): Promise<void>
+  /** Notifiers that cannot withdraw a delivery may resolve without an outcome. */
+  notification(
+    notification: ChannelNotification,
+  ): Promise<ChannelNotificationOutcome> | Promise<void>
 }
 
 /** Why the heartbeat regained this session's role (`ChannelSession.onRoleRegained`). */
@@ -287,20 +306,27 @@ export interface ChannelDelivery {
    * `late` is a relay frame delivered before or stored before the current epoch
    * (`ConsumerFrame.late`): a late BTW is suppressed.
    */
-  enqueue(input: {
-    readonly subject: string
-    readonly raw: string
-    readonly late?: boolean
-  }): Promise<boolean>
+  enqueue(input: ChannelDeliveryFrame): Promise<boolean>
   /** Latest inbound metadata, most recent first; no envelope body is retained. */
   inbox(): readonly ChannelInboxEntry[]
 }
+
+interface ChannelDeliveryFrame {
+  readonly subject: string
+  readonly raw: string
+  readonly late?: boolean
+}
+
+type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
 
 /**
  * The delivery path of a running session, which also shows Envoy's own notices on the same
  * notifier as a live frame: the mod's write into the conversation, or the Legion bridge's inbox.
  */
 export interface ChannelDeliveryPath extends ChannelDelivery {
+  /** The relay must acknowledge withdrawals and refusals without recording a delivery. */
+  enqueueWithOutcome(input: ChannelDeliveryFrame): Promise<ChannelDeliveryOutcome>
+  markWaitingPersonMessages(): StopQueueMark
   /**
    * Shows a notice of Envoy's own; a rejection says it was not shown. `addressed` names the
    * session the notice is for: the notice waits its turn behind every frame queued before it,
@@ -313,6 +339,8 @@ export interface ChannelDeliveryPath extends ChannelDelivery {
 
 export interface ChannelSession {
   readonly delivery: ChannelDelivery
+  /** Claude Code turn control; omitted by other hosts of the channel session. */
+  readonly turnStop?: ClaudeStop
   /** Every subject this session follows, direct route included. */
   topics(): readonly string[]
   /** Follow Envoy topics and refresh the registry interest; returns the topics that were new. */
@@ -358,6 +386,7 @@ export interface ChannelSessionOptions {
   readonly identity: SessionIdentity
   readonly connection: ChannelConnection
   readonly notifier: ChannelNotifier
+  readonly claudeStop?: ClaudeStopHost
   /**
    * The delivery modes the session advertises to the listener, which Dispatch checks every
    * targeted delivery against. Read at each registration rather than once, because what the
@@ -608,6 +637,20 @@ export async function userTurnDispatchClient(
       })
 }
 
+/** An answer to Stop must fit every Dispatch message it could withdraw, at both ends of the
+ * socket. The core relay's window is 1024 (`SessionConsumerMaxAckPending`), not this bound. */
+const BRIDGE_PERSON_QUEUE_LIMIT = 100
+
+interface WaitingPersonDelivery {
+  readonly rendered: RenderInboundResult
+  readonly messageId: string
+  readonly result: PromiseWithResolvers<ChannelDeliveryOutcome>
+  marks?: Set<Promise<void>>
+  routing?: boolean
+  withdrawn: boolean
+  reserved: boolean
+}
+
 /**
  * Render inbound Envoy envelopes through the shared renderer and hand each one to the session,
  * one at a time, in the order they were queued.
@@ -630,6 +673,8 @@ export function createChannelDelivery(input: {
   readonly reply: UserTurnRouterOptions["reply"]
   /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
   readonly router?: () => UserTurnRouter | undefined
+  /** Count potential person turns before asking Dispatch, only for a stop-capable bridge. */
+  readonly bridgeQueue?: boolean
   /** Writes one stderr line of the queue's own: the session's tell gate (`gatedStderr`), so
    *  a notice queued before the stop that fails after it says nothing. */
   readonly stderr: (line: string) => void
@@ -640,6 +685,23 @@ export function createChannelDelivery(input: {
 }): ChannelDeliveryPath {
   const inbox: ChannelInboxEntry[] = []
   let tail = Promise.resolve()
+  const waiting = new Set<WaitingPersonDelivery>()
+  let reserved = 0
+  const releaseSlot = (entry: WaitingPersonDelivery): void => {
+    if (!entry.reserved) return
+    entry.reserved = false
+    reserved -= 1
+  }
+
+  const whileQueued = async <T>(
+    entry: WaitingPersonDelivery,
+    work: () => Promise<T>,
+  ): Promise<T | "withdrawn"> => {
+    while (!entry.withdrawn && entry.marks !== undefined && entry.marks.size > 0) {
+      await Promise.race(entry.marks)
+    }
+    return entry.withdrawn ? "withdrawn" : work()
+  }
 
   /** Runs `work` behind everything queued before it, keeping the frames in order. */
   const queued = <T>(work: () => Promise<T>): Promise<T> => {
@@ -702,58 +764,159 @@ export function createChannelDelivery(input: {
     return true
   }
 
-  return {
-    enqueue({ subject, raw, late }) {
-      const rendered = renderInbound(raw, input.identity.id, subject)
-      if (rendered.skip) return tail.then(() => false)
-      // A targeted Dispatch delivery the shared renderer could not validate is
-      // never shown to the model: it is answered on Dispatch when it names a
-      // message, and dropped with a log line when it does not. A report Dispatch
-      // made and gave no copy of its answer for (`DispatchWriteLandedError`)
-      // answered the attempt, and its line says it landed.
-      if (rendered.rejectedDelivery !== undefined) {
-        const rejected = rendered.rejectedDelivery
-        input.stderr(
-          `envoy-channel: rejecting malformed Dispatch targeted delivery ${rejected.id}\n`,
-        )
-        return input.reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }).then(
-          () => false,
+  const enqueueWithOutcome = ({
+    subject,
+    raw,
+    late,
+  }: ChannelDeliveryFrame): Promise<ChannelDeliveryOutcome> => {
+    const rendered = renderInbound(raw, input.identity.id, subject)
+    if (rendered.skip) return tail.then(() => false)
+    // A targeted Dispatch delivery the shared renderer could not validate is
+    // never shown to the model: it is answered on Dispatch when it names a
+    // message, and dropped with a log line when it does not. A report Dispatch
+    // made and gave no copy of its answer for (`DispatchWriteLandedError`)
+    // answered the attempt, and its line says it landed.
+    if (rendered.rejectedDelivery !== undefined) {
+      const rejected = rendered.rejectedDelivery
+      input.stderr(`envoy-channel: rejecting malformed Dispatch targeted delivery ${rejected.id}\n`)
+      return input.reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }).then(
+        () => false,
+        (error: unknown) => {
+          input.stderr(
+            error instanceof DispatchWriteLandedError
+              ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
+              : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
+          )
+          return false
+        },
+      )
+    }
+    if (rendered.malformedDelivery === true) {
+      input.stderr(
+        "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
+      )
+      return tail.then(() => false)
+    }
+    if (late === true && passOverLateBtw(rendered)) return tail.then(() => false)
+    const candidate = input.bridgeQueue
+      ? input.router?.()?.withdrawalCandidate?.(rendered)
+      : undefined
+    let entry: WaitingPersonDelivery | undefined
+    if (candidate !== undefined) {
+      if (reserved >= BRIDGE_PERSON_QUEUE_LIMIT) {
+        const reason = `This session already holds ${BRIDGE_PERSON_QUEUE_LIMIT} queued messages. Send again after the queue has space.`
+        return input.reply(candidate, { error: reason }).then(
+          () => "refused" as const,
           (error: unknown) => {
+            if (!(error instanceof DispatchWriteLandedError)) {
+              throw new Error(
+                `Could not report the queue-full refusal for ${candidate.id}: ${messageFor(error)}`,
+                { cause: error },
+              )
+            }
             input.stderr(
-              error instanceof DispatchWriteLandedError
-                ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
-                : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
+              `envoy-channel: the queue-full refusal landed on Dispatch, which gave no copy of its answer — ${error.message}\n`,
             )
-            return false
+            return "refused" as const
           },
         )
       }
-      if (rendered.malformedDelivery === true) {
-        input.stderr(
-          "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
-        )
-        return tail.then(() => false)
+      reserved += 1
+      entry = {
+        rendered,
+        messageId: candidate.id,
+        result: Promise.withResolvers<ChannelDeliveryOutcome>(),
+        withdrawn: false,
+        reserved: true,
       }
-      if (late === true && passOverLateBtw(rendered)) return tail.then(() => false)
-      return queued(async () => {
-        // A message Dispatch accepted as this session's own turn is never also a card. A failure
-        // after that acceptance throws, so the frame is not answered and the listener sends it
-        // again, rather than a person's message vanishing into a delivery nobody kept.
-        const routed = await input.router?.()?.route(rendered)
-        if (routed === true) {
-          list(rendered)
-          return true
-        }
-        // Written here rather than through another `queued` call: this already runs inside the
-        // queue, and a nested `queued` would wait on a tail this call is itself the end of. A write that failed
-        // throws, so the frame goes unanswered and Envoy sends the event again; the mod writes
-        // the message of one event id once, however many copies of it arrive
-        // (`../hooks/mod-writer.ts`, `writeOnce`), so the resend costs the model nothing and the
-        // listener's copy is the only one that can still reach it.
-        await input.notifier.notification(notification(rendered, rendered.content))
+      waiting.add(entry)
+    }
+    const deliver = async (
+      queuedPerson?: WaitingPersonDelivery,
+    ): Promise<ChannelDeliveryOutcome> => {
+      const routed = await input.router?.()?.route(
+        rendered,
+        queuedPerson === undefined
+          ? undefined
+          : (write) =>
+              whileQueued(queuedPerson, () => {
+                // Relay preparation may await Dispatch or fetch pictures. The message remains
+                // withdrawable until the same tick in which we actually hand it to the engine.
+                waiting.delete(queuedPerson)
+                return write()
+              }),
+      )
+      if (queuedPerson?.withdrawn || routed === "withdrawn") return "withdrawn"
+      if (routed === true) {
         list(rendered)
         return true
+      }
+      const writeCard = async (): Promise<ChannelDeliveryOutcome> => {
+        if (queuedPerson !== undefined) {
+          waiting.delete(queuedPerson)
+          releaseSlot(queuedPerson)
+        }
+        const outcome = await input.notifier.notification(notification(rendered, rendered.content))
+        if (outcome === "withdrawn") return outcome
+        list(rendered)
+        return true
+      }
+      return queuedPerson === undefined ? writeCard() : whileQueued(queuedPerson, writeCard)
+    }
+    const run = queued<ChannelDeliveryOutcome>(() => {
+      if (entry === undefined) return deliver()
+      const queuedPerson = entry
+      return whileQueued(queuedPerson, () => {
+        queuedPerson.routing = true
+        return deliver(queuedPerson)
       })
+    })
+    if (entry === undefined) return run
+    const reservedEntry = entry
+    void run.then(
+      (outcome) => {
+        waiting.delete(reservedEntry)
+        releaseSlot(reservedEntry)
+        reservedEntry.result.resolve(outcome)
+      },
+      (error: unknown) => {
+        waiting.delete(reservedEntry)
+        releaseSlot(reservedEntry)
+        reservedEntry.result.reject(error)
+      },
+    )
+    return reservedEntry.result.promise
+  }
+
+  return {
+    enqueueWithOutcome,
+    enqueue: (frame) => enqueueWithOutcome(frame).then((outcome) => outcome === true),
+    markWaitingPersonMessages() {
+      const router = input.router?.()
+      // An attempt that was spent while its next copy waited will now be a card.
+      const captured: WaitingPersonDelivery[] = []
+      const hold = Promise.withResolvers<void>()
+      for (const entry of waiting) {
+        if (!entry.routing && router?.withdrawalCandidate?.(entry.rendered) === undefined) continue
+        entry.marks ??= new Set()
+        entry.marks.add(hold.promise)
+        captured.push(entry)
+      }
+      return {
+        finish(stopped) {
+          const withdrawn: string[] = []
+          for (const entry of captured) {
+            if (!entry.marks?.delete(hold.promise) || !stopped || entry.withdrawn) continue
+            entry.withdrawn = true
+            waiting.delete(entry)
+            releaseSlot(entry)
+            entry.result.resolve("withdrawn")
+            withdrawn.push(entry.messageId)
+          }
+          hold.resolve()
+          return withdrawn
+        },
+      }
     },
     notice(content, addressed) {
       return queued(async () => {
@@ -954,9 +1117,21 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     notifier: options.notifier,
     reply,
     router: () => router,
+    bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     stderr: sessionStderr,
     stopping: () => shuttingDown,
   })
+  const turnStopLifetime = options.claudeStop === undefined ? undefined : new AbortController()
+  const turnStop =
+    options.claudeStop === undefined
+      ? undefined
+      : createClaudeStop({
+          ...options.claudeStop,
+          sessionId: () => identity.id,
+          markWaiting: delivery.markWaitingPersonMessages,
+          log: sessionStderr,
+          signal: turnStopLifetime?.signal,
+        })
   /** A notice card of Envoy's own (`ChannelDeliveryPath.notice`), through the tell gate: one the
    *  gate drops resolves at once, shown to nobody. A notice queued before the stop waits its turn
    *  behind the frames queued before it, and the queue reads the stop again when that turn comes
@@ -1195,16 +1370,27 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       frame.done()
       return
     }
-    let shown: boolean
+    let outcome: ChannelDeliveryOutcome
     try {
-      const queued = delivery.enqueue({ subject: frame.subject, raw: frame.data, late: frame.late })
+      const queued = delivery.enqueueWithOutcome({
+        subject: frame.subject,
+        raw: frame.data,
+        late: frame.late,
+      })
       frame.release()
-      shown = await queued
+      outcome = await queued
     } catch (error) {
       claim.release()
       throw error
     }
-    if (!shown) {
+    if (outcome === "withdrawn" || outcome === "refused") {
+      // A lost `done` can bring the frame back, but it never becomes a card or ledger entry.
+      claim.settle()
+      frame.done()
+      owner.delivery.persist()
+      return
+    }
+    if (!outcome) {
       claim.release()
       frame.done()
       return
@@ -2437,6 +2623,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   return {
     delivery,
+    ...(turnStop === undefined ? {} : { turnStop }),
     topics: () => followedTopics.topics(),
     async follow(topics) {
       // A topic no stream subject captures is followed but never registered, since the listener
@@ -2516,6 +2703,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (shutdownStarted) return
       shutdownStarted = true
       shuttingDown = true
+      turnStopLifetime?.abort()
       clearInterval(heartbeatTimer)
       // The extra call a failed tick scheduled goes too: nothing may register behind the DELETE,
       // and a timer still pending would hold this process open for the whole of its delay.
@@ -2824,10 +3012,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // In a Legion pane a person's message goes to the bridge's inbox, which makes it a user turn;
   // in a terminal session everything this server writes goes through the mod.
   const inboxSocket = configuredValue(process.env[INBOX_VARIABLE])
+  const stopSocket = process.env[INBOX_STOP_VARIABLE]
   // The plugin's own bundle, which Claude Code runs from its plugin cache when installed.
   const bundlePath = process.argv[1] ?? ""
-  // One connection to the bridge carries every line this server writes into the session: each
-  // Envoy delivery, and the reminders and notices the phase endpoint writes.
+  // One delivery connection carries Envoy deliveries, reminders and notices; Stop and its turn
+  // watch use separate connections so a delivery waiting behind a turn cannot hold them up.
   const inbox = inboxSocket === undefined ? undefined : createInboxNotifier(inboxSocket)
 
   const server = new Server(MCP_SERVER_INFO, {
@@ -2892,7 +3081,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
           firstTurnStarted: () => reportFirstTurn?.(),
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
-          inbox: inbox === undefined ? undefined : (text) => inbox.notification({ content: text }),
+          inbox:
+            inbox === undefined
+              ? undefined
+              : async (text) => {
+                  await inbox.notification({ content: text })
+                },
           publish: client.publish,
           env: process.env,
           log: phaseLog,
@@ -3064,7 +3258,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       state,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inboxSocket === undefined ? {} : { inbox: (input) => notifier.notification(input) }),
+      ...(inbox === undefined ? {} : { inbox: inbox.notification }),
     }
     return createUserTurnRouter(options)
   }
@@ -3153,6 +3347,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
         identity,
         connection,
         notifier,
+        claudeStop: {
+          inboxSocket,
+          stopSocket,
+          ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
+        },
         capabilities,
         router,
         client,
