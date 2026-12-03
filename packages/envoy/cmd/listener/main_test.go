@@ -160,17 +160,12 @@ func TestDependencyHealthStatus(t *testing.T) {
 		{name: "terminal watcher", terminal: true, statusCode: http.StatusServiceUnavailable, status: "unhealthy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := httptest.NewRecorder()
-			writeDependencyHealth(rr, "session kv", errors.New("probe failed"), tc.terminal, nil)
-			if rr.Code != tc.statusCode {
-				t.Fatalf("status code = %d, want %d", rr.Code, tc.statusCode)
+			answer := dependencyHealth("session kv", errors.New("probe failed"), tc.terminal)
+			if answer.code != tc.statusCode {
+				t.Fatalf("status code = %d, want %d", answer.code, tc.statusCode)
 			}
-			var body map[string]string
-			if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
-				t.Fatalf("decode response: %v", err)
-			}
-			if body["status"] != tc.status {
-				t.Fatalf("status = %q, want %q", body["status"], tc.status)
+			if answer.body.Status != tc.status {
+				t.Fatalf("status = %q, want %q", answer.body.Status, tc.status)
 			}
 		})
 	}
@@ -344,8 +339,15 @@ func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
 
 func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
+	return setupPublishTestClientOn(t, testnats.URL(t), options...)
+}
+
+// setupPublishTestClientOn is setupPublishTestClient on the server uri names, for a row with a
+// server of its own, rather than on the package's shared one (testnats.URL).
+func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
 	options = append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
+	client, err := bus.ConnectOwningStream([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -367,6 +369,7 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
 	delivery.relay = &recordingRelay{}
 	return delivery
 }
@@ -1249,14 +1252,14 @@ func TestSessionHealthFields_PopulatedAfterReady(t *testing.T) {
 	}
 
 	fields := sessionHealthFields(sessions)
-	if ready, _ := fields["session_cache_ready"].(bool); !ready {
-		t.Fatalf("expected session_cache_ready true, got %v", fields["session_cache_ready"])
+	if !fields.SessionCacheReady {
+		t.Fatalf("expected session_cache_ready true, got %v", fields.SessionCacheReady)
 	}
-	if size, _ := fields["session_cache_size"].(int); size != 1 {
-		t.Fatalf("expected session_cache_size 1, got %v", fields["session_cache_size"])
+	if fields.SessionCacheSize != 1 {
+		t.Fatalf("expected session_cache_size 1, got %v", fields.SessionCacheSize)
 	}
-	if we, _ := fields["session_watch_error"].(string); we != "" {
-		t.Fatalf("expected empty session_watch_error, got %q", we)
+	if fields.SessionWatchError != "" {
+		t.Fatalf("expected empty session_watch_error, got %q", fields.SessionWatchError)
 	}
 }
 
@@ -1407,7 +1410,7 @@ func TestAdminInterestsHandler_ListAll(t *testing.T) {
 		"ses_list_b": {"notifications.test.>"},
 		"ses_list_a": {"notifications.github.>"},
 	}, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1433,7 +1436,7 @@ func TestAdminInterestsHandler_GetBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_get_test": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/ses_get_test", nil)
 	rec := httptest.NewRecorder()
@@ -1473,7 +1476,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 	get := func(sessionID string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
@@ -1503,7 +1506,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_delete_target": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_delete_target", nil)
 	rec := httptest.NewRecorder()
@@ -1526,7 +1529,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_nonexistent", nil)
 	rec := httptest.NewRecorder()
@@ -1540,7 +1543,7 @@ func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 func TestAdminInterestsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1661,7 +1664,7 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 	registry, sessions := setupInterestLastSeenTest(t, []string{live, unknown})
 	beat := heartbeat(t, sessions, live)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(registry, sessions, nil, nil, logging.New("test")))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")))
 	wantLastSeen(t, "GET /v1/interests/", list[live], beat)
 	wantLastSeen(t, "GET /v1/interests/"+live, single[live], beat)
 	for route, row := range map[string]interestRowLastSeen{"GET /v1/interests/": list[unknown], "GET /v1/interests/" + unknown: single[unknown]} {
@@ -1698,7 +1701,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 	}
 	registryClock.Advance(stagedAhead + time.Millisecond)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(registry, sessions, nil, nil, logging.New("test")))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")))
 	wantLastSeen(t, "GET /v1/interests/", list[expired], beat)
 	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
 }
@@ -1712,7 +1715,14 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 // out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	return setupSessionsTestOn(t, testnats.URL(t), interests, live, options...)
+}
+
+// setupSessionsTestOn is setupSessionsTest on the server uri names, for a row with a server of its
+// own, rather than on the package's shared one (testnats.URL).
+func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -2638,8 +2648,7 @@ func awaitPushBound(t *testing.T, client *bus.Client, consumer string, want bool
 // bound; a row that really hangs still fails by name, inside it, and says what it waited for.
 //
 // A wait whose success is that nothing happens is not one of these: its span is what the row
-// asserts, so it keeps its own (the quiet windows, and the loop in
-// TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone whose only exit is its deadline).
+// asserts, so it keeps its own (the quiet windows).
 func waitFor(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
 	testwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
@@ -4032,7 +4041,7 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 	})
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:            client,
-		forwardRole:       startRoleForward(client),
+		forwardRole:       startRoleForward(client, clock.Real()),
 		registry:          registry,
 		sessions:          sessions,
 		machineID:         "test-machine",

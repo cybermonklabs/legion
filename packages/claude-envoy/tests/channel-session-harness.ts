@@ -8,7 +8,8 @@
  */
 import { randomBytes } from "node:crypto"
 import type { DeliveryCapability } from "@legion/contracts"
-import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { RelayHeader, TaskHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { EnvoyClient, SubscribeResult } from "@legion/envoy-client/transport"
@@ -291,9 +292,7 @@ export class FakeNats implements ChannelConnection {
 
   /** A message published on `subject` reaches the subscription `pattern`, which matches it. */
   emitOn(pattern: string, subject: string, raw: string, reply?: string): void {
-    const queue = this.subscriptions.get(pattern)
-    if (queue === undefined) throw new Error(`no subscription for ${pattern}`)
-    this.deliver(queue, {
+    this.enqueue(pattern, {
       subject,
       data: new TextEncoder().encode(raw),
       ...(reply === undefined ? {} : { reply }),
@@ -318,8 +317,6 @@ export class FakeNats implements ChannelConnection {
     },
   ): void {
     const subject = deliverSubject(sessionID)
-    const queue = this.subscriptions.get(subject)
-    if (queue === undefined) throw new Error(`no subscription for ${subject}`)
     const headers = new Map<string, string>([
       [RelayHeader.subject, frame.subject],
       [RelayHeader.streamSeq, String(frame.seq)],
@@ -328,10 +325,47 @@ export class FakeNats implements ChannelConnection {
       [RelayHeader.storedAt, frame.storedAt ?? new Date().toISOString()],
       ...(frame.gap === true ? [[RelayHeader.gap, "true"] as [string, string]] : []),
     ])
-    this.deliver(queue, {
+    this.enqueue(subject, {
       subject,
       data: new TextEncoder().encode(frame.raw),
       reply: frame.reply,
+      headers: { get: (name) => headers.get(name) },
+    })
+  }
+
+  /** Hands `message` to the subscription `subject`, or queues it until that subscription pulls. */
+  private enqueue(subject: string, message: ChannelBrokerMessage): void {
+    const queue = this.subscriptions.get(subject)
+    if (queue === undefined) throw new Error(`no subscription for ${subject}`)
+    this.deliver(queue, message)
+  }
+
+  /**
+   * The owning listener relays a write of the task bucket's key `claim` to `sessionID`'s relay
+   * subject: a put of task `task`, or, with none, a delete, at `revision` of the bucket's `epoch`,
+   * with no reply subject, since the listener's task relay asks nothing of the session.
+   */
+  emitTaskFrame(
+    sessionID: string,
+    frame: {
+      readonly claim: string
+      readonly epoch: string
+      readonly revision: number
+      readonly task?: number
+    },
+  ): void {
+    const subject = deliverSubject(sessionID)
+    const headers = new Map<string, string>([
+      [TaskHeader.claim, frame.claim],
+      [TaskHeader.epoch, frame.epoch],
+      [TaskHeader.revision, String(frame.revision)],
+      [TaskHeader.op, frame.task === undefined ? "delete" : "put"],
+    ])
+    this.enqueue(subject, {
+      subject,
+      data: new TextEncoder().encode(
+        frame.task === undefined ? "" : JSON.stringify({ task: frame.task }),
+      ),
       headers: { get: (name) => headers.get(name) },
     })
   }
@@ -419,14 +453,17 @@ export function settled(): Promise<void> {
  * server's own heartbeat performs, which no fake clock can advance. The
  * deadline is read from the monotonic clock, which `setSystemTime` leaves alone.
  *
- * The package's `test` script gives each test 60 s (`--timeout=60000`), above the longest chain of
+ * The package's `test` script gives each test 150 s (`--timeout=150000`), above the longest chain of
  * waits one test makes: a wait that succeeds can take up to its 5 s, so a stuck wait names its step
  * only once every wait before it has had its time. The longest is eleven, counting the waits of
  * `boot` and `reconnect` (envoy-channel-replay.test.ts, "a stored frame the channel never takes is
  * named in one notice…"): 11 × 5 s, and 5 s more covers startup and shutdown. A test that chains
- * more raises it, and so does one that gives a wait a longer deadline (a whole server process,
- * which a loaded machine starts slowly). Under bun's default of 5 s its own timeout fired first,
- * and a stuck wait never said which step it was.
+ * more, or gives a wait a longer deadline (a whole server process, which a loaded machine starts
+ * slowly), must still end before the command's wait deadline, the guard less 7.5 s: 142.5 s. The
+ * guard is the claude-envoy job's room for one hang (the package's `"//"` note), so it is not
+ * raised: a test that needs more takes a guard of its own (`useRowGuard`, docs/testing.md) only
+ * where that guard also fits that room, and otherwise it runs where a room has space for it. Under
+ * bun's default of 5 s its own timeout fired first, and a stuck wait never said which step it was.
  */
 export async function waitFor(
   condition: () => Promise<boolean>,

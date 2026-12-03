@@ -152,10 +152,12 @@ func ForConcurrentRead(ctx context.Context) (context.Context, error) {
 // ReadSideBySide runs reads at once and answers the first error. Each runs on a hold mark of its
 // own (ForConcurrentRead), so it takes at most one connection of the pool and one read's open
 // cursor refuses no other; a read holds no lock past its own statements and waits on no other
-// read, so none waits on another: a read opens no transaction, or reads in one that only reads,
-// which its caller opened before the group on a hold mark of its own and the read commits once
-// its statements end (legion/metrics' read opens it, and readSampled reads in it and commits it).
-// A caller that holds a connection is refused (ErrNestedAcquire) before any read starts.
+// read, so none waits on another: a read opens no transaction, or one of its own that only reads
+// and commits once its statements end (the board's reads of its stored facts,
+// legionfacts.ReadOpen and ReadShownClosed), or reads in one that only reads, which its caller
+// opened before the group on a hold mark of its own and the read commits once its statements end
+// (legion/metrics' read opens it, and readSampled reads in it and commits it). A caller that holds
+// a connection is refused (ErrNestedAcquire) before any read starts.
 func ReadSideBySide(ctx context.Context, reads ...func(ctx context.Context) error) error {
 	group, groupCtx := errgroup.WithContext(ctx)
 	for _, read := range reads {
@@ -308,6 +310,9 @@ const roomAppendsApplicationName = "dispatch-room-appends"
 // is Postgres reachable, and at which schema - and asks it on a connection nothing else can take,
 // so one is not a ration but the whole design.
 const healthPoolSize = 1
+
+// healthApplicationName is how a connection of the health pool names itself in pg_stat_activity.
+const healthApplicationName = "dispatch-health"
 
 // healthProbeTimeout bounds the health probe's own wait, dial and query together, and owns the
 // argument for why the probe is bounded at all. Every prober treats silence as a dead process:
@@ -515,20 +520,26 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // verify request to answer, beside a reconcile pass that holds its own for minutes), the
 // architecture import, the delivery reconcile, the edit-notice sweep, the
 // document settlement resumption (docs.Service.RunSettlementResumption), the repair of closed and
-// reopened issues' asks (api.RunIssueAskRepair), one per durable for its intake's take-over
+// reopened issues' asks (api.RunIssueAskRepair), the per-issue Legion facts (legionfacts.Lease, a
+// pass on each of its three feeds' wakes, one PassRetry after a pass that failed and one soon
+// after a pass whose safe horizon held an event back), one per durable for its intake's take-over
 // (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
 // intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
-// embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the display tree fill
+// embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
+// (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
 // merge-window-reconcile) and R25's one-time fix of parents' statuses at boot
 // (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
 // takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
-// at once. The fill is the one that is no loop of a cadence: it labels in a single pass of one
-// to two hours, holds its connection for the whole of it, tries for its lease again every five
-// minutes while another process makes that pass, and gives the connection back for good once
-// the rows stored before migration 20261109120000 are labelled, so it is counted here like any
-// other caller. The suggestion outcome sweep is not among them: it takes no lease, since the cursor row
-// each of its pages holds for update serialises two processes by itself
+// at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
+// in a single pass of one to two hours and the search items fill writes the row of every
+// searchable item in a single pass, each holds its connection for the whole of its pass, tries
+// for its lease again every five minutes while another process makes that pass, and gives the
+// connection back for good once its record reads done, so each is counted here like any other
+// caller. The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
+// lease, since the transaction lock each of its batches and each of the fill's batches takes
+// serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
+// cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
@@ -556,12 +567,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
-// one more and the merge window reconcile one more, and that is what they cost the instance: a
-// serving process opens at most 121 (ConnectionsPerProcess), where it opened 112 without them,
-// and the default tier's 500 connections less PostgreSQL's 3 reserved slots still admit four app
-// pods holding connections at once (484 of 497) and still refuse five (605), exactly as they did
-// at 112 (448 and 560), so none of them moves a replica boundary. A deployment on another tier
-// reads SHOW max_connections against its own roll, as sharedPoolSize's note says.
+// one more, the per-issue Legion facts one more, the merge window reconcile one more and the
+// search items fill one more, and that is what they cost the instance: a serving process opens at
+// most 123 (ConnectionsPerProcess), where it opened 112 without them, and the default tier's 500
+// connections less PostgreSQL's 3 reserved slots still admit four app pods holding connections at
+// once (492 of 497) and still refuse five (615), exactly as they did at 112 (448 and 560), so none
+// of them moves a replica boundary. A deployment on another tier reads SHOW max_connections
+// against its own roll, as sharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -575,7 +587,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 30
+const LeasePoolSize = 32
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -818,7 +830,7 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	if p.healthClosed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", "")
+	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName)
 }
 
 // openSeparateLocked is the pool held at field, opened when there is none, sized at size and

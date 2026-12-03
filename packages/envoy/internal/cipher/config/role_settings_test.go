@@ -116,7 +116,8 @@ var settingRoles = map[string]settingRole{
 		"a BROKER_SERVICES entry names its login service",
 		"a BROKER_SERVICES entry binds it",
 	),
-	"BROKER_SERVICE_LOGINS": givesARole("BROKER_SERVICE_LOGINS does not name it"),
+	"BROKER_SERVICE_LOGINS":    givesARole("BROKER_SERVICE_LOGINS does not name it"),
+	"BROKER_SERVICE_ENROLLERS": givesNone("pairs of services: an entry names no account, and a person's pod login never reads it (enroll.Service.podUnderTokenLogin, sameLauncher)"),
 	"BROKER_SESSION_ACCOUNT_PAIRS": givesARole(
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the first account",
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the second account",

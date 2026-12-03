@@ -843,7 +843,8 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return err
 	}
 	s.publish(ctx, appendedEvents(commented)...)
-	s.storeDisplayTrees(ctx, run.key, stored)
+	// stored is the comment's body as its row holds it (queueIssueComment), read in the body mode.
+	s.storeBodyDisplayTrees(ctx, run.key, stored)
 	return nil
 }
 

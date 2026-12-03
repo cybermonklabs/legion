@@ -701,8 +701,9 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 }
 
 // issueEventClaim reads an issue event's claim, `<kind>:<id>`, "" for null, and whether the event
-// showed it at all: an absent field, or a claim naming no actor, is unknown, the latter named in
-// unread.
+// showed it at all: an absent field is unknown, and so is a claim that is no claim object or one
+// naming no actor, each of those two named in unread. The daemon's decoder reads every claim an
+// event carries by it.
 func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 	if raw == nil {
 		return "", false
@@ -975,7 +976,8 @@ func pullRequestFact(repository ghrepo.Repository, branch string, raw map[string
 		merged, _ := rawString(raw, "merged")
 		if merged == "true" {
 			mergeSHA, _ := rawString(raw, "merge_commit_sha")
-			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha}, nil
+			mergedAt, _ := rawTimestamp(raw, "merged_at")
+			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}, nil
 		}
 		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt}, nil
 	case "dequeued":

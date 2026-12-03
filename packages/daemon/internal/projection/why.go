@@ -28,9 +28,9 @@ import (
 // what says the work of an issue in accepting, retro or merging is going on; stranded are the claims the
 // daemon judges nothing will wake, handed to Project because this package may not read
 // internal/workflow; rows is the Dispatch mirror this pass judged the links from, and facts the
-// pass's own (record.LineFacts): its children-first judgement (ChildWaits, record.ChildWaitsOf)
-// and each tree's design gate by its root (Gates), which the design gate's sentence reads
-// (heldReason).
+// pass's own (record.LineFacts): its children-first judgement (ChildWaits, record.ChildWaitsOf),
+// each tree's design gate by its root (Gates), which the design gate's sentence reads
+// (heldReason), and the slot rule the state is read under (Rule).
 //
 // The four states are read in one order, so no issue carries two answers: claim_stopped, then
 // waiting, then blocked, then unlisted. claim_stopped is first because its fact is about the
@@ -175,20 +175,32 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			links := blockers.Holds(rows, issue)
 			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, facts.ChildWaits[issue.Key], links)}
 		default:
-			// Neither the line nor `blocked` names it, so this arm reads out the two kinds
-			// that are working now before it names the rest unlisted: an issue holding one of
-			// the cap's slots, which `admission.active` names, and an issue whose work is
-			// running in accepting, retro or merging, which holds no slot and so stands in
-			// `admission.held` rather than in a list this pass reads (atWorkInSlotlessPhase). Each
-			// carries no answer, because `why` answers for an issue that is not working now and
-			// both of these are.
+			// Neither the line nor `blocked` names it, so this arm reads out the kinds that
+			// are working now before it names the rest, and reads the close of a merged issue
+			// in verifying. The two working kinds carry no answer, because `why` answers for an
+			// issue that is not working now: an issue holding one of the cap's slots, which
+			// `admission.active` names, and an issue whose work is running in accepting, retro or
+			// merging, which holds no slot and so stands in `admission.held` rather than in a
+			// list this pass reads (atWorkInSlotlessPhase).
 			if _, placed := active[issue.Key]; placed {
 				continue
 			}
-			if atWorkInSlotlessPhase(issue, running) {
+			if atWorkInSlotlessPhase(issue, running, facts) {
 				continue
 			}
-			reason, _ := heldReason(api.WhyUnlisted, causes[issue.Key], facts.Gates)
+			cause := causes[issue.Key]
+			// A merged issue in verifying, which no role works and which holds no slot, stands in
+			// none of the three lists: it waits for its close, and the sentence names the first
+			// thing the close waits for (closeWaitReason, over the view's closeWait). It reads
+			// this where its tree still runs. A parked or closed tree's word wins over it
+			// (treeStopped), the way an open link or child wins in the blocked arm above, so a
+			// reader of an issue whose tree will move nothing reads that word, which says so,
+			// rather than what the close waits for that nothing will reach.
+			if issue.Phase == phase.Verifying && !treeStopped(cause.Reason) {
+				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReason(view.CloseWait)}
+				break
+			}
+			reason, _ := heldReason(api.WhyUnlisted, cause, facts.Gates)
 			why = &api.WhyView{State: api.WhyUnlisted, Reason: reason}
 		}
 		// An issue whose sentence renders nothing is served no `why` at all, rather than a state
@@ -200,6 +212,14 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		view.Why = why
 		state.Issues[issue.Key] = view
 	}
+}
+
+// treeStopped is a held word that says the issue's whole tree will move nothing: its root stands
+// parked in backlog or icebox, or its tree is closed (record.HeldTreeParked, record.HeldTreeClosed).
+// `why` reads such a word in place of a verifying issue's close, since the close waits on what the
+// tree will not reach and the word is what says so.
+func treeStopped(reason record.HeldReason) bool {
+	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed
 }
 
 // claimStoppedReason is the sentence of an issue a stranded claim names (api.WhyClaimStopped):
@@ -273,9 +293,13 @@ func linkReason(waitsOn []string) string {
 // atWorkInSlotlessPhase is an issue whose work is running now in a phase that holds no slot:
 // accepting, where the architect that owns the issue reads the head the issue's worker built, its
 // retro, and its merge. Since dispatch://INFRA-2560 such an issue holds none of the cap's slots
-// (record.PhaseKeepsSlot), so `admission.active` does not name it and it reaches the last arm of
+// (record.SlotRule.PhaseKeepsSlot), so `admission.active` does not name it and it reaches the last arm of
 // whyStates standing in none of the three lists that place an issue: the held list names it
 // instead, under the ladder's at_work where no earlier word is true of it (record.HeldAtWork).
+// "Holds no slot because its phase keeps none" is read of the rule the state is read under
+// (record.LineFacts.InSlotlessPhase over facts): under the daemon's own those are
+// the three phases above, and under a rule that keeps a slot in one of them an issue standing
+// there without its slot is no issue at work this arm leaves alone, and is served `unlisted`.
 //
 // It is served no answer, which is the answer of every issue that is working now: holding a slot
 // and being at work were one thing until that change separated them, and the slot holder at work
@@ -312,14 +336,14 @@ func linkReason(waitsOn []string) string {
 // would tell a reader the work had stopped.
 //
 // A held issue answers false here whatever phase its hold came from, which is the first term of
-// the pair below and not a reading of the raw phase: record.InSlotlessPhase reads the phase a hold
+// the pair below and not a reading of the raw phase: the rule's complement reads the phase a hold
 // came from (record.StandsAt), so an issue held from its retro stands in its retro in every
 // rule the slot is judged by, and the term beside it is what puts the record's own `held` back
 // for this one question. A hold is what stops the work: no worker of a held issue runs, so it is
 // served `unlisted` with its held word's sentence — never at_work's, which the ladder refuses a
 // held issue (record.HeldReasonOf) — and the hold is what a reader of it asks about.
-func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}) bool {
-	if issue.Phase == phase.Held || !record.InSlotlessPhase(issue) {
+func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, facts record.LineFacts) bool {
+	if issue.Phase == phase.Held || !facts.InSlotlessPhase(issue) {
 		return false
 	}
 	_, runs := running[issue.Tree]

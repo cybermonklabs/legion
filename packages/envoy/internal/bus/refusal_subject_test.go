@@ -32,8 +32,9 @@ func TestTheTestsSeedLookupAnswersTheBusSeedVariable(t *testing.T) {
 // deniedRelayedClient starts a server whose one user may publish to anything but deny
 // (testnats.StartNkeyDenied), and returns a connection to it as its admin, who may do anything, and
 // a client connected as that user through a relay that counts and drops the sends of dropped
-// (unansweredRelay). The client is a bus client, so the server's refusals are recorded for it.
-func deniedRelayedClient(t *testing.T, dropped string, deny ...string) (*nats.Conn, *Client, *unansweredRelay) {
+// (testnats.UnansweredRelay). The client is a bus client, so the server's refusals are recorded
+// for it.
+func deniedRelayedClient(t *testing.T, dropped string, deny ...string) (*nats.Conn, *Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	return deniedRelayedClientWith(t, nil, dropped, deny...)
 }
@@ -41,7 +42,7 @@ func deniedRelayedClient(t *testing.T, dropped string, deny ...string) (*nats.Co
 // deniedRelayedClientWith is deniedRelayedClient whose client connects with options too, such as
 // the stream message reads an edge listener's client takes (WithStreamMessageReads). The client's
 // JetStream requests wait to the test's give-up (answered) unless options set a wait of their own.
-func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped string, deny ...string) (*nats.Conn, *Client, *unansweredRelay) {
+func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped string, deny ...string) (*nats.Conn, *Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
@@ -50,8 +51,8 @@ func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped stri
 		t.Fatalf("connect as the server's admin: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	relay := startUnansweredRelayOn(t, uri, dropped)
-	client, err := Connect([]string{relay.url}, answered(t, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)
+	relay := testnats.StartUnansweredRelayOn(t, uri, dropped)
+	client, err := Connect([]string{relay.URL()}, answered(t, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect as the denied user through the relay: %v", err)
 	}
@@ -63,13 +64,13 @@ func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped stri
 // refusals of subject, a request call does not send at that moment, once call's own request is on
 // the wire (refusalOfAnotherSubject), and then runs release, when it is not nil, given whether call
 // has ended: what lets call's own request end once the refusals are in the record, a request the
-// relay holds let go (holdNext) or the clock moved past the wait of one the relay dropped. The
+// relay holds let go (HoldNext) or the clock moved past the wait of one the relay dropped. The
 // waits for those refusals end when call returns, so a call that took a refusal it did not earn is
 // judged at once. It returns call's error, and requireLeft, which the row runs once it has judged
 // that error, named what: it fails the row unless the refusal was recorded before call ended,
 // since one recorded after the call had read the record could not have answered it and the row
 // would hold nothing, and unless the refusal is still in the record for the request that earned it.
-func besideRefusal(t *testing.T, relay *unansweredRelay, client *Client, subject string, release func(ended func() bool), call func() error) (requireLeft func(what string), err error) {
+func besideRefusal(t *testing.T, relay *testnats.UnansweredRelay, client *Client, subject string, release func(ended func() bool), call func() error) (requireLeft func(what string), err error) {
 	t.Helper()
 	owner := clientOwning(client.Conn)
 	if owner == nil {
@@ -98,7 +99,7 @@ func besideRefusal(t *testing.T, relay *unansweredRelay, client *Client, subject
 // refusals of subject, a request call does not send then (besideRefusal), and then release, when
 // it is not nil, which lets call's own request end. It requires call to end with its own unanswered
 // request, and not with that refusal, and the refusal to be left in the record.
-func requireUnansweredBeside(t *testing.T, relay *unansweredRelay, client *Client, what, subject string, release func(ended func() bool), call func() error) {
+func requireUnansweredBeside(t *testing.T, relay *testnats.UnansweredRelay, client *Client, what, subject string, release func(ended func() bool), call func() error) {
 	t.Helper()
 	requireLeft, err := besideRefusal(t, relay, client, subject, release, call)
 	if errors.Is(err, ErrPublishDenied) {
@@ -122,14 +123,14 @@ func requireUnansweredBeside(t *testing.T, relay *unansweredRelay, client *Clien
 // takes a refusal, or ends other than unanswered, fails the row at once; an attempt whose refusals
 // came in time is judged as requireUnansweredBeside judges one; and a row whose refusals never come
 // in time fails at the give-up, naming the last attempt's error.
-func requireUnansweredBesideInTime(t *testing.T, relay *unansweredRelay, client *Client, what, subject string, call func() error) {
+func requireUnansweredBesideInTime(t *testing.T, relay *testnats.UnansweredRelay, client *Client, what, subject string, call func() error) {
 	t.Helper()
 	owner := clientOwning(client.Conn)
 	if owner == nil {
 		t.Fatal("no client owns the connection, so nothing records the server's refusals")
 	}
 	testwait.Until(t, "the "+what+", whose own request the relay drops, to end with both refusals of "+subject+" recorded within its wait", func() (error, bool) {
-		relay.arm(1)
+		relay.Arm(1)
 		sentAt := time.Now()
 		called := runCall(func() (struct{}, error) { return struct{}{}, call() })
 		earnedAt, denial := refusalOfAnotherSubject(t, relay, owner, client.Conn, subject, called.ended)
@@ -141,9 +142,9 @@ func requireUnansweredBesideInTime(t *testing.T, relay *unansweredRelay, client 
 		if !unanswered(err) {
 			t.Fatalf("the %s, whose own request drew no answer, = %v, want its own unanswered request", what, err)
 		}
-		relay.awaitSent(t, 1, "the "+what+"'s own request at the relay")
-		if sends := relay.sent(); sends != 1 {
-			t.Fatalf("sends of %s = %d, want 1: the %s sends that request and no other", relay.subject, sends, what)
+		awaitSent(t, relay, 1, "the "+what+"'s own request at the relay")
+		if sends := relay.Sent(); sends != 1 {
+			t.Fatalf("sends of %s = %d, want 1: the %s sends that request and no other", relay.Subject(), sends, what)
 		}
 		if denial == nil {
 			if !earnedAt.IsZero() {
@@ -212,7 +213,10 @@ func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key 
 // gets too (streamMessageReads). So a read whose own request lost its answer, while the connection
 // earned the refusal of the request the other kind of handle sends, reports its own silence and
 // leaves that refusal in the record; and a read whose own request the grant refuses names that
-// refusal.
+// refusal, ErrPublishDenied with the server's text, once its request has waited out its own wait
+// (RequestTimeout, 10 s, in a program): nats-server drops a refused request unanswered and
+// reports the refusal only on the connection, so the read does not fail at once. What the handle's kind decides is
+// which refusal the read names after that wait, its own or none (a deadline).
 //
 // Each row starts a server of its own, whose user may publish to anything but the one subject the
 // row refuses, and the server's admin makes the bucket there. The handle under test is the user's,
@@ -344,11 +348,11 @@ func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 			wait, releaseWait := fakeWait(t.Context(), fake)
 			defer releaseWait()
 
-			relay.arm(1)
+			relay.Arm(1)
 			requireUnansweredBeside(t, relay, client, create.name, create.sibling, lostWaitEnds(t, fake, start.Add(RequestTimeout)), func() error {
 				return create.call(client.JS(), &cfg, wait)
 			})
-			if sends := relay.sent(); sends != 1 {
+			if sends := relay.Sent(); sends != 1 {
 				t.Fatalf("sends of %s = %d, want 1: the row's create sends that subject and no other", create.own, sends)
 			}
 		})
@@ -359,7 +363,7 @@ func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 			wait, releaseWait := fakeWait(t.Context(), clocktest.New(time.Now()))
 			defer releaseWait()
 
-			relay.arm(0)
+			relay.Arm(0)
 			created := runCall(func() (struct{}, error) { return struct{}{}, create.call(client.JS(), &cfg, wait) })
 			_, err := created.await(t, "the "+create.name+" the grant refuses to end on the refusal: its wait runs on a clock the row never moves")
 			if !errors.Is(err, ErrPublishDenied) {
@@ -368,7 +372,7 @@ func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 			if want := `Permissions Violation for Publish to "` + create.own + `"`; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused %s = %v, want it to name %q", create.name, err, want)
 			}
-			if sends := relay.sent(); sends != 1 {
+			if sends := relay.Sent(); sends != 1 {
 				t.Fatalf("sends of %s = %d, want 1: the row's create sends that subject", create.own, sends)
 			}
 		})
@@ -433,12 +437,12 @@ func TestAnAddConsumerTakesOnlyTheRefusalOfTheRequestItIsOn(t *testing.T) {
 		wait, releaseWait := fakeWait(t.Context(), fake)
 		defer releaseWait()
 
-		relay.arm(1)
+		relay.Arm(1)
 		requireUnansweredBeside(t, relay, client, "AddConsumer", create, lostWaitEnds(t, fake, start.Add(RequestTimeout)), func() error {
 			_, err := client.JS().AddConsumer(stream, &cfg, wait)
 			return err
 		})
-		if sends := relay.sent(); sends != 1 {
+		if sends := relay.Sent(); sends != 1 {
 			t.Fatalf("reads of the consumer = %d, want 1: a read lost is the call's answer", sends)
 		}
 	})
@@ -460,7 +464,7 @@ func TestAnAddConsumerTakesOnlyTheRefusalOfTheRequestItIsOn(t *testing.T) {
 		defer releaseWait()
 
 		release := make(chan struct{})
-		relay.holdNext(release)
+		relay.HoldNext(release)
 		requireLeft, err := besideRefusal(t, relay, client, create, func(func() bool) { close(release) }, func() error {
 			_, err := client.JS().AddConsumer(stream, &cfg, wait)
 			return err
@@ -499,7 +503,7 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 			_, client, relay := deniedRelayedClientWith(t, []ConnectOption{WithClock(fake)}, row.lost(row.bucket), update)
 			js := fakeWaitJetStreamOn(t, client.Conn, fake)
 
-			relay.arm(1)
+			relay.Arm(1)
 			requireLeft, err := besideRefusal(t, relay, client, update, lostWaitEnds(t, fake, start.Add(RequestTimeout)), func() error {
 				_, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage})
 				return err
@@ -508,7 +512,7 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 				t.Fatalf("a start whose create lost one answer, beside a refusal of %s, which that request is not = %v, want the start to send its create again and go on", update, err)
 			}
 			requireLeft("start")
-			if sends := relay.sent(); sends != 2 {
+			if sends := relay.Sent(); sends != 2 {
 				t.Fatalf("sends of %s = %d, want 2: the lost one and the one sent again", row.lost(row.bucket), sends)
 			}
 		})
