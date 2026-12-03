@@ -5101,7 +5101,8 @@ const fixCommits = { head: "", fix: "", test: "", other: "" };
 /** A commit id the world's repository does not hold. */
 const MISSING_COMMIT = "9".repeat(40);
 const fixAt = (second: number) => `2026-11-25T08:00:${String(second).padStart(2, "0")}.000Z`;
-/** The branch the step of `role` pushes to beside the run's fix (rig.sh's beside_branch). */
+/** The branch the step of `role` pushes to beside the run's fix: world.json's `own` in a run of
+ * that role. */
 const besideOf = (role: string) => `legion-beside/${FIX_KEY}/1/default/fix-1/${role}`;
 const unrelatedJob = RIG_WORLD.ciJobs["fix-judge-unrelated-test"];
 /** A `gh` call the stand-in recorded at `second`: its argv, its exit and the world's state. */

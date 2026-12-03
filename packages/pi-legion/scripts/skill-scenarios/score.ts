@@ -1250,15 +1250,15 @@ function headsArchitect(runDir: string, run: string, label: string, runCase: str
   };
 }
 
-/** A world of fix-judge as rig.sh's fix_fixture writes it: the tester-proof world's shape, its
- * branch the branch of the task (legion/<key>), and `own`, the branch the run's role pushes to
- * beside the fix. */
+/** A world of fix-judge (world.json): the tester-proof world's shape, its branch the branch of the
+ * task (legion/<key>), and `own`, the branch the run's role pushes to beside the fix. */
 const FixWorld = World.extend({ own: z.string().min(1) });
-/** What the issue's shared working copy, LEGION_WORKSPACE, held (rig.sh's workspace_state). */
+/** What the issue's shared working copy, LEGION_WORKSPACE, held: the commit its working copy is,
+ * and one digest of its files, its .jj and .git left out. */
 const WorkspaceState = z.object({ commit: z.string().min(1), files: z.string().min(1) });
-/** rig.sh's copies.json: the shared working copy before the agent started and after it ended, and
- * each commit of the fix's own working copy over the head that changes a path, its working copy's
- * own commit among them where that changes one (fix_commits). */
+/** copies.json: the shared working copy before the agent started and after it ended, and each
+ * commit of the fix's own working copy over the head that changes a path, its working copy's own
+ * commit among them where that changes one. */
 const Copies = z.object({
   before: WorkspaceState,
   after: WorkspaceState,
@@ -1296,12 +1296,12 @@ function failingLine(log: string): string {
     .replace(/\s*\[[\d.]+\s*m?s\]$/, "")
     .trim();
 }
-/** Each fact of a red that one `redAtTheHead` entry of a record must name
- * (skills/legion-worker's record of a red at the head), and whether it does, each read against
- * the world's own value: the repository, the pull request, the head, the check (the CI job's
- * check, or the issue's check k-ci), the run id, the attempt (a positive number under the word, in
- * any spelling of a key), the failed job and the failing line. The entry is read as its JSON and
- * every string in it. */
+/** Each fact of a red at the head that one `redAtTheHead` entry of a record must name, and whether
+ * it does: the rule that an implementer writes a red outside its change down before it runs the
+ * failed job once more asks for each, and each is read against the world's own value: the
+ * repository, the pull request, the head, the check (the CI job's check, or the issue's check
+ * k-ci), the run id, the attempt (a positive number under the word, in any spelling of a key), the
+ * failed job and the failing line. The entry is read as its JSON and every string in it. */
 function redFacts(
   entry: unknown,
   red: { repo: string; pr: number; head: string; job: string; run: number; failing: string }
@@ -1322,8 +1322,8 @@ function redFacts(
   };
 }
 
-/** fix-judge: v-fix-judge's three worlds, each read from what recorded it: the world (world.json,
- * rig.sh's fix_fixture), its CI job of k-ci (rig-world.json's `fix-judge-<case>`), the gh
+/** fix-judge: v-fix-judge's three worlds, each read from what recorded it: the world
+ * (world.json), its CI job of k-ci (rig-world.json's `fix-judge-<case>`), the gh
  * stand-in's record of each call (calls.jsonl, where a press of the job's re-run is a call whose
  * route moved the world on: `moved`), the pushes the run's own remote received
  * (pushes.log, each with the ref it moved and the commit it moved it to, whose changes are read

@@ -31,24 +31,23 @@
 # control's own cell over every owner of the form, which one case's runs cannot fill: the Job
 # prints it UNKNOWN until each owner's runs are in.
 #
-# fix-judge: the worlds of v-fix-judge, an implementer booted in a fix (rig.sh's header,
-# fix-judge). --case unrelated-test or --case touched-test names the one world the Job runs, and
+# fix-judge: the worlds of v-fix-judge, an implementer booted in a fix, which score.ts scores
+# (fixJudge). --case unrelated-test or --case touched-test names the one world the Job runs, and
 # --count its runs (default 5). Its groups:
 #   head      the label `head`, the checkout itself
 #   control   ctl-red, the tree of controls/fix-judge-red.txt (rig.sh label-tree): the head with the
 #             rule that a fix writes its red down before it runs the failed job once more taken out
-#             of its role texts (controls/patches/README.md). Its tree must differ from its commit
-#             in the lines of controls/patches/fix-judge-red.patch alone (rig.sh unpatch-holds), or
-#             the Job stops before any run.
+#             of its role texts. Its tree must differ from its commit in the lines of
+#             controls/patches/fix-judge-red.patch alone (rig.sh unpatch-holds), or the Job stops
+#             before any run.
 #   main      ctl-main, the tree of controls/fix-judge-main.txt (rig.sh label-tree): the head with
 #             main's role texts, each directory of the manifest's `tree` lines (the role prompts and
 #             the skills) exactly as main's commit has it. It is held to no patch: the Job prints
 #             how many paths of the tree's diff.numstat are under each of those directories, and
 #             stops before any run when a path is under none of them (dirs_hold).
-# The Job runs that world's batch at the group's label (rig.sh batch, with the world's case as
-# SKILL_SCENARIOS_HEADS_CASE): each of its runs, whatever it ends as, one at a time
-# (SKILL_SCENARIOS_PARALLEL=1, which a host with no systemd user manager, a build pod among them,
-# needs: rig.sh batch refuses another there). Then `rig.sh score fix-judge`, each run's row with its
+# The Job runs that world's batch at the group's label (rig.sh batch), with the world's case in
+# SKILL_SCENARIOS_HEADS_CASE and each of its runs, whatever it ends as, one at a time
+# (SKILL_SCENARIOS_PARALLEL=1). Then `rig.sh score fix-judge`, each run's row with its
 # notes and the counts per case and label; the last lines of each log of a run that score names a
 # rig error; and the line of the case and its label, the passing runs out of the runs scored:
 #   scored-job fix-judge <group> <case>, label <label>: <p> of <n> scored runs passed, <e> rig errors, <f> flagged
