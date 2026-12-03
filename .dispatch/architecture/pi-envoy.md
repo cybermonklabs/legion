@@ -20,9 +20,15 @@ The relay checks that it still owns the frame and that the host still has the re
 Closing a relay releases claims for queued handoffs before the new relay can receive their copies.
 An untargeted card already in preparation can still follow a host move.
 If the relay closes or the host leaves before handoff, the relay returns an accepted Send or Aside to the listener.
-The relay neither marks the message shown nor posts a “not sent” reply.
-When the addressed session resumes, the recorded accept prevents a second accept, and redelivery shows the frame once as a card.
-A `!` command that cannot run still reports why it did not run.
+A plain message returns as a card without another accept or a “not sent” reply.
+For a `!` or `/` command, the relay records a private receipt before it releases the accept queue.
+The receipt names the session, message and attempt and holds the body and mode Dispatch accepted, not the frame's text.
+Only the addressed session restores the receipt, even if a fork copied its history.
+On redelivery after a move or graceful stop, the session runs a pending `!` in its own directory and refuses a pending `/` with one “not sent” reply.
+Pi marks a command spent before running it, or after Dispatch records its refusal reply.
+Redelivery neither runs a spent command nor shows its raw line.
+A shell accept that answers after the host leaves instead gets a “not run” reply.
+If the addressed transcript is closed, Pi records that late refusal in the recipient's private state directory, without storing command text there.
 
 AskGate's rules check (`extensions/askgate/rules-check.ts`) reads the new asks out of a gated write's own arguments and judges each opener against its two rules. For an upload it leaves out the openers the current version of that document already holds: one naming a block id that version holds, and one naming no id whose question is word for word a question that version holds, because the server gives such a block the live block's id (`pmdoc`'s `carryBlockIDs`) and the upload opens no ask for it, so judging it would refuse a re-upload of an unchanged document for its own ask block. Both sides are read with one scan (`askBlocks`) over the markdown the check already fetched, so it makes no second read and a match means the same text, trimmed, on each side. An opener whose question matches none of them is judged as before.
 

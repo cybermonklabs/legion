@@ -175,6 +175,7 @@ import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import {
   type AcceptedUserTurn,
   HANDLED_ATTEMPT_ENTRY,
+  handledAttemptKey,
   handledAttempts,
   handledMessages,
   typedInputReply,
@@ -224,6 +225,14 @@ import { name as packageName, version as packageVersion } from "../package.json"
 };
 import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
 import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake";
+import {
+  COMMAND_RECEIPT_ENTRY,
+  type CommandAddress,
+  type CommandReceipt,
+  commandReceipts,
+  readLateCommandReceipt,
+  recordLateCommandReceipt,
+} from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
@@ -460,6 +469,8 @@ const LATE_BTW_NOTE =
 /** A BTW the addressed session could not answer. A `!` report uses the same reason for a
  *  command it did not run (`shellCommandMovedReport`). */
 const MOVED_SESSION_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
+const MOVED_COMMAND_REFUSAL =
+  "The message was not sent: this session closed before the command ran.";
 
 /**
  * Aside and Steer go through `pi.sendMessage` on every OMP build; BTW only where the host has a
@@ -1098,6 +1109,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // (`HANDLED_ATTEMPT_ENTRY`): read from every entry of the session file, so a resume, a switch to
   // another branch of the tree, or both keep a delivered attempt from being accepted again.
   let handledDispatchAttempts = new Set<string>();
+  let dispatchCommands = new Map<string, CommandReceipt>();
+  // A same-id return can receive the frame again before its former relay's accept answers.
+  // Wait for that answer to be classified before deciding whether this copy can become a card.
+  const acceptingDispatchAttempts = new Map<
+    string,
+    Promise<AcceptedUserTurnDelivery | undefined>
+  >();
   // The session ids this instance noted a person's turn under (`noteTypedUserTurn`,
   // `noteInjectedUserTurn`). The record is process-wide, and an ACP host serves several top-level
   // sessions in one process, each with its own instance: leaving an id forgets only the turns
@@ -1197,6 +1215,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     legionManagedTranscript = branch.some(isLegionManagedEntry);
     const entries = context.sessionManager.getEntries();
     handledDispatchAttempts = handledAttempts(entries);
+    dispatchCommands = commandReceipts(entries, sessionID);
     // The turns of the conversation the session's terminal shows, for a viewer who opens the
     // session: a process that takes a session up records none of them itself
     // (`restoreAgentStream`). That is its live context: Oh My Pi draws a resumed session from the
@@ -1816,7 +1835,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // that session was running. The kill is what the shutdown stops each of them with, since a
   // command's group is its own and would otherwise outlive the session (`stop`, set as the
   // command starts).
-  const runningShellCommands = new Map<string, { readonly command: string; stop: () => void }>();
+  const runningShellCommands = new Map<
+    string,
+    { readonly command: string; readonly finished: Promise<void>; stop: () => void }
+  >();
 
   // Posts the session's answer to a person's typed line, and falls back on Dispatch's own words
   // when Dispatch refuses it. Nothing cuts the reply here, so a reply Dispatch refuses - one
@@ -1857,7 +1879,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     owner: Relay,
     turn: AcceptedUserTurn,
     command: string,
-    taken: (() => Promise<void>) | undefined
+    taken: () => Promise<void>
   ): void => {
     // The host is handed nothing, so this message's pictures are released, as every other
     // non-submitted typed input releases them.
@@ -1908,8 +1930,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // this session in the same tick is answered naming this one, and claimed only for a command
     // that will run, so a refusal leaves none behind. The claim is this session's alone: a
     // command another session is running leaves this one free to run its own.
-    const claim = { command, stop: () => {} };
-    if (refusal === undefined) runningShellCommands.set(session, claim);
+    const finished = refusal === undefined ? Promise.withResolvers<void>() : undefined;
+    const claim =
+      finished === undefined ? undefined : { command, finished: finished.promise, stop: () => {} };
+    if (claim !== undefined) runningShellCommands.set(session, claim);
     const ran = async (): Promise<string> => {
       if (refusal !== undefined) return refusal;
       // No await stands between the `open` read above, the directory read for it, the refusal
@@ -1924,7 +1948,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           cwd,
           limitMs: SHELL_COMMAND_LIMIT_MS,
           started: (stop) => {
-            claim.stop = stop;
+            if (claim !== undefined) claim.stop = stop;
           },
         });
         // Whether the agent of the session the command was asked of is handed a copy: that
@@ -1970,6 +1994,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return report;
       } finally {
         if (runningShellCommands.get(session) === claim) runningShellCommands.delete(session);
+        finished?.resolve();
       }
     };
     const answer = async (): Promise<void> => {
@@ -1986,10 +2011,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           messageID: delivery.id,
         });
       } finally {
-        // A closed relay already returned this frame and no command ran. Otherwise the host
-        // writes nothing for this line: record it as taken even if the command or reply failed,
-        // so redelivery cannot rerun a command.
-        if (taken !== undefined) await taken();
+        // The receipt already prevents another run. Finish the ordinary frame settlement even
+        // if the command or reply failed.
+        await taken();
       }
     };
     // Held for the addressed session until the reply is posted (`underWay`): the command can
@@ -2183,6 +2207,97 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
     });
 
+  const rememberCommand = (key: string, mark: CommandReceipt): void => {
+    if (transcriptSessionID() === mark.session_id) {
+      // If a pending write fails, a retry still must not treat the command as a card.
+      if (mark.state === "pending") dispatchCommands.set(key, mark);
+      pi.appendEntry(COMMAND_RECEIPT_ENTRY, mark);
+      if (mark.state !== "pending") dispatchCommands.set(key, mark);
+    } else if (mark.state !== "pending") {
+      recordLateCommandReceipt(process.env, mark);
+    } else {
+      throw new Error("the accepted command's transcript is no longer open");
+    }
+  };
+
+  const spendCommand = (address: CommandAddress): void => {
+    rememberCommand(handledAttemptKey(address.message_id, address.attempt), {
+      session_id: address.session_id,
+      message_id: address.message_id,
+      attempt: address.attempt,
+      state: "spent",
+    });
+  };
+
+  const acceptForHandoff = async (
+    owner: Relay,
+    rendered: RenderInboundResult,
+    address: CommandAddress,
+    key: string
+  ): Promise<AcceptedUserTurnDelivery | undefined> => {
+    const accepted = await acceptedUserTurn(rendered, owner);
+    if (accepted === undefined) return undefined;
+    const { turn, delivery } = accepted;
+    if (turn.messageId !== address.message_id) {
+      logger.warn("envoy: Dispatch's accept answered for another message", {
+        messageID: address.message_id,
+      });
+      return undefined;
+    }
+    const shell = shellCommandFrom(turn.body) !== undefined;
+    if (!shell && !/^\/\S/u.test(turn.body)) return accepted;
+
+    if (relayOpen(owner)) {
+      // Record only the body and mode Dispatch confirmed, before releasing the accept queue.
+      // The receipt survives if an earlier handoff is still waiting when this relay closes.
+      rememberCommand(key, { ...address, state: "pending", body: turn.body, mode: turn.mode });
+      // A fresh host may still have no session file on disk while the earlier card is held.
+      await activeSessionContext?.sessionManager.ensureOnDisk();
+    } else {
+      // The accept was still out when this relay closed. That command cannot run on return.
+      rememberCommand(key, { ...address, state: "refuse" });
+      if (shell) {
+        // Keep the shell's explicit refusal, even when the host has already left. If this
+        // reply fails, the returned frame can retry the refusal, never the command.
+        try {
+          const body = shuttingDown
+            ? shellCommandShutdownReport(turn.body)
+            : shellCommandMovedReport(turn.body);
+          await postDispatchReply(delivery, { body }, address.session_id);
+          spendCommand(address);
+        } catch (error) {
+          logger.warn("envoy: a person's shell command from Dispatch was not answered", {
+            attempt: address.attempt,
+            error: messageFor(error),
+            messageID: address.message_id,
+          });
+        }
+      }
+    }
+    return accepted;
+  };
+
+  // The frame only names a candidate attempt. On return, the receipt, not this frame's body
+  // or mode, determines whether it may run and what it may run. Keep the same scope as
+  // acceptUserTurn, which is still the only authority for a first delivery.
+  const commandAddress = (
+    rendered: RenderInboundResult,
+    session: string
+  ): CommandAddress | undefined => {
+    const { delivery } = rendered;
+    if (
+      rendered.envelope?.source !== "dispatch" ||
+      delivery?.resource !== "message" ||
+      delivery.issueKey !== null ||
+      delivery.broadcastId !== undefined ||
+      rendered.dispatchActor?.kind !== "user" ||
+      (delivery.mode !== "aside" && delivery.mode !== "steer")
+    ) {
+      return undefined;
+    }
+    return { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+  };
+
   // Validate, deduplicate and authorize in consumer order, under the fixed relayed recipient.
   // The ordered host work stays in the promise returned to the consumer, so a throw still goes
   // through the consumer's failure handling rather than acknowledging an unwritten frame.
@@ -2198,13 +2313,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (held !== undefined) owner.waitingHandoffs.add(held);
     try {
       let accepted: AcceptedUserTurnDelivery | undefined;
-      if (
-        held !== undefined &&
-        !repeat &&
-        rendered.delivery !== undefined &&
-        rendered.delivery.mode !== "btw"
-      ) {
-        accepted = await acceptedUserTurn(rendered, owner);
+      let resumedCommand: CommandReceipt | undefined;
+      const address = held !== undefined && !repeat ? commandAddress(rendered, session) : undefined;
+      if (address !== undefined) {
+        const key = handledAttemptKey(address.message_id, address.attempt);
+        const scoped = `${session}\0${key}`;
+        const inFlight = acceptingDispatchAttempts.get(scoped);
+        if (inFlight !== undefined) await inFlight;
+        if (relayOpen(owner)) {
+          resumedCommand = dispatchCommands.get(key);
+          if (resumedCommand === undefined && handledDispatchAttempts.has(key)) {
+            resumedCommand = readLateCommandReceipt(process.env, address);
+          }
+          if (resumedCommand === undefined) {
+            const accepting = acceptForHandoff(owner, rendered, address, key);
+            acceptingDispatchAttempts.set(scoped, accepting);
+            try {
+              accepted = await accepting;
+            } finally {
+              acceptingDispatchAttempts.delete(scoped);
+            }
+          }
+        }
       }
       const handoff = owner.handoff.then(async () => {
         // A removal can change the local follows even if it renders no card. Do not apply
@@ -2216,8 +2346,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ) {
           await closeRemovedSubscriptions(relayed);
         }
-        // An accepted shell command can still report that it did not run.
-        if (accepted === undefined && !relayOpen(owner)) {
+        // An accepted turn or a returned command uses the ordered handoff's own move check.
+        if (accepted === undefined && resumedCommand === undefined && !relayOpen(owner)) {
           if (held !== undefined) {
             owner.waitingHandoffs.delete(held);
             held.release();
@@ -2233,14 +2363,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return;
         }
         // A card already being prepared can finish across a move. An accepted turn cannot.
-        if (accepted === undefined) owner.waitingHandoffs.delete(held);
+        if (accepted === undefined && resumedCommand === undefined)
+          owner.waitingHandoffs.delete(held);
         if (repeat) {
           held.settle();
           relayed.done();
           owner.delivery.persist();
           return;
         }
-        return handDelivery(owner, relayed, rendered, identity, held, accepted);
+        return handDelivery(owner, relayed, rendered, identity, held, accepted, resumedCommand);
       });
       owner.handoff = handoff.catch(() => undefined);
       // release() can invoke deliver() again synchronously. Install the tail first. This only
@@ -2267,7 +2398,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     initial: RenderInboundResult,
     identity: DedupeIdentity | undefined,
     held: DeliveryClaim,
-    accepted: AcceptedUserTurnDelivery | undefined
+    accepted: AcceptedUserTurnDelivery | undefined,
+    resumedCommand: CommandReceipt | undefined
   ): Promise<void> => {
     const session = owner.sessionID;
     let rendered = initial;
@@ -2381,6 +2513,73 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     };
     try {
+      const direct = rendered.delivery;
+      const commandKey =
+        (accepted !== undefined || resumedCommand !== undefined) && direct !== undefined
+          ? handledAttemptKey(direct.id, direct.attempt)
+          : undefined;
+      // A second frame could have queued behind the first with the same pending receipt.
+      // Read the current state again before handing anything to the host.
+      const command =
+        commandKey === undefined ? undefined : (dispatchCommands.get(commandKey) ?? resumedCommand);
+      if (command?.session_id === session && direct !== undefined) {
+        if (!relayOpen(owner)) {
+          owner.waitingHandoffs.delete(held);
+          goBack();
+          return;
+        }
+        const shell = command.state === "pending" ? shellCommandFrom(command.body) : undefined;
+        if (command.state === "spent") {
+          owner.waitingHandoffs.delete(held);
+          await taken();
+          return;
+        }
+        if (command.state === "refuse" || (resumedCommand !== undefined && shell === undefined)) {
+          owner.waitingHandoffs.delete(held);
+          // A refusal has no local side effect. Settle only once Dispatch records its reply;
+          // an unsuccessful post leaves the command available for redelivery, not execution.
+          await underWay(session, async () => {
+            await postDispatchReply(direct, { body: MOVED_COMMAND_REFUSAL }, session);
+            spendCommand(command);
+            await taken();
+          });
+          return;
+        }
+        if (command.state === "pending" && shell !== undefined) {
+          if (resumedCommand !== undefined) {
+            // A confirmed command returning to its session waits for an earlier shell there.
+            // Live Sends still get the existing busy reply.
+            const running = runningShellCommands.get(session);
+            if (running !== undefined) {
+              await running.finished;
+              if (!relayOpen(owner)) {
+                owner.waitingHandoffs.delete(held);
+                goBack();
+                return;
+              }
+            }
+          }
+          spendCommand(command);
+          owner.waitingHandoffs.delete(held);
+          if (envelope !== undefined) noteInbox(envelope);
+          const { body, mode, message_id: messageId } = command;
+          if (pi.sendUserInput === undefined) {
+            offWorker(async () => {
+              await postDispatchReply(
+                direct,
+                {
+                  body: `${body}\n\nThe command was not run: this session's agent, version ${VERSION}, cannot run commands sent from Dispatch.`,
+                },
+                session
+              );
+              await taken();
+            });
+          } else {
+            runShellCommandTurn(direct, owner, { body, mode, messageId }, shell, taken);
+          }
+          return;
+        }
+      }
       // Only a card or BTW needs the full body read. An accepted Send or Aside already has the
       // stored body from Dispatch. A read that fails leaves the card with what the event carried.
       const cut = accepted === undefined ? rendered.cutItem : undefined;
@@ -2539,18 +2738,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const open = relayOpen(owner);
           if (open && envelope !== undefined) noteInbox(envelope);
           const sendUserInput = pi.sendUserInput;
-          // A `!command` is the session's own to run: nothing is written for it and the host
-          // never sees it, which is why it is read here rather than inside the send, where the
-          // wait for the host's own message of this turn is armed. A host without typed input
-          // runs none, and its lines reach the model as they always did.
-          const command = sendUserInput === undefined ? undefined : shellCommandFrom(turn.body);
-          if (command !== undefined) {
-            if (!open) claim.release();
-            runShellCommandTurn(accepted.delivery, owner, turn, command, open ? taken : undefined);
-          } else if (delivery === undefined || !open) {
-            // The accept stays recorded, so the original session sees the returned frame as a card.
+          if (delivery === undefined || !open) {
+            // The original session sees a plain Send as a card; a command keeps its receipt.
             goBack();
-          } else if (sendUserInput === undefined) {
+            return;
+          }
+          // Keep the existing live-host slash routing, but consume its receipt before calling
+          // the host. A replay must not run a command the host was already handed.
+          if (command?.state === "pending") spendCommand(command);
+          if (sendUserInput === undefined) {
             // On a host without typed input, commands cannot run. Plain text still reaches the
             // model as before.
             const refusal = typedInputReply(turn.body, { hostVersion: VERSION });
@@ -2607,8 +2803,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     } finally {
       handing = false;
+      if (releasedWhileHanding) relayed.nak();
     }
-    if (releasedWhileHanding) relayed.nak();
   };
 
   const RESUBSCRIBE_DELAY_MS = Number(process.env.ENVOY_RESUBSCRIBE_DELAY_MS ?? "") || 5_000;

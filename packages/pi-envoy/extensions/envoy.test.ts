@@ -101,6 +101,7 @@ import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
@@ -1265,6 +1266,8 @@ function withSelfCheck(context: SessionContext): SessionContext {
 }
 
 describe("envoy OMP extension", () => {
+  const makeCommandDirectory = temporaryDirectories("envoy-queued-command-");
+
   test("discovers the bundled envoy skill from the repository root", async () => {
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?resources-discover");
     const fixture = createPi();
@@ -1767,6 +1770,195 @@ describe("envoy OMP extension", () => {
     expect(
       replies.filter(({ body }) => JSON.stringify(body).includes("The message was not sent"))
     ).toEqual([]);
+  });
+
+  async function queueConfirmedCommand(slug: string, body: string, cwd?: string) {
+    const readingAsks = Promise.withResolvers<void>();
+    const releaseAsks = Promise.withResolvers<void>();
+    let hold = true;
+    const first = await bootDirectSession(slug, {
+      accept: acceptOnce(body),
+      ...(cwd !== undefined && { cwd }),
+      dispatch: async (url) => {
+        if (url.pathname !== "/api/v1/asks/open") return undefined;
+        if (hold) {
+          hold = false;
+          readingAsks.resolve();
+          await releaseAsks.promise;
+        }
+        return noOpenAsks("ses_delivery");
+      },
+      idle: () => true,
+      sideTurn: () => "PROCEEDING",
+      sendUserInput: async () => ({ handled: "prompt" }),
+    });
+    const inbox = `_INBOX.${slug}`;
+    const frame = (text = body, key = slug) => directDispatchEnvelope("steer", key, { body: text });
+    const answers = (subject: string) =>
+      natsState.published
+        .filter((published) => published.subject === subject)
+        .map(({ data }) => new TextDecoder().decode(data));
+    try {
+      first.agent.push(targetedCommentEnvelope("aside", `${slug}-held-card`));
+      await settled("the preceding card's Open Asks request", readingAsks.promise);
+      first.agent.push(frame(), inbox);
+      // The accept callback alone signals that the request arrived, not that Pi got its
+      // answer. This is the receipt of that answer, while the prior card still holds handoff.
+      await until("Pi to record the confirmed command as pending", () =>
+        first.fixture.entries.some(
+          ({ customType, data }) =>
+            customType === "envoy-dispatch-command-receipt" &&
+            typeof data === "object" &&
+            data !== null &&
+            "state" in data &&
+            data.state === "pending"
+        )
+      );
+      expect(first.sends).toEqual([]);
+      expect(answers(inbox)).toEqual(["received"]);
+      return { session: first, answers, frame, inbox, release: releaseAsks.resolve };
+    } catch (error) {
+      releaseAsks.resolve();
+      throw error;
+    }
+  }
+
+  for (const [transition, kind] of [
+    ["an ordinary session move", "move"],
+    ["a graceful restart", "restart"],
+  ] as const) {
+    test(`runs a confirmed queued shell Send once after ${transition}`, async () => {
+      const cwd = makeCommandDirectory();
+      const slug = `confirmed-queued-shell-${kind}`;
+      const body = "!printf 'once\\n' >> runs; printf canonical";
+      const forged = "!printf 'wrong\\n' >> runs";
+      const output = join(cwd, "runs");
+      const {
+        session: original,
+        answers,
+        frame,
+        inbox,
+        release,
+      } = await queueConfirmedCommand(slug, body, cwd);
+      let resumed = original;
+      try {
+        if (kind === "restart") {
+          await original.fixture.handlers.get("session_shutdown")?.({}, original.context);
+          release();
+          // Load serialized file entries, not the old extension instance or its active branch.
+          const entries = JSON.parse(
+            JSON.stringify(original.fixture.entries)
+          ) as readonly unknown[];
+          resumed = await bootDirectSession(`${slug}-resumed`, {
+            accept: () => ({ status: 409, code: "ACCEPT_ALREADY_ACCEPTED" }),
+            entries,
+            branch: [],
+            cwd,
+            sendUserInput: async () => ({ handled: "prompt" }),
+          });
+        } else {
+          await original.fixture.handlers.get("session_switch")?.(
+            { reason: "new" },
+            sessionContext("ses_after_queued_shell")
+          );
+          release();
+          expect(existsSync(output)).toBe(false);
+          await original.fixture.handlers.get("session_switch")?.(
+            { reason: "resume" },
+            original.context
+          );
+        }
+        expect(answers(inbox)).toEqual(["received", "nak"]);
+        expect(original.replies).toEqual([]);
+        expect(existsSync(output)).toBe(false);
+        const agent = natsState.controls.get("notifications.agent.ses_delivery");
+        if (agent === undefined || agent === original.agent) throw new Error("no resumed relay");
+
+        agent.push(frame(forged), `${inbox}.returned`);
+        await until("the resumed shell frame to settle", () =>
+          answers(`${inbox}.returned`).includes("done")
+        );
+        // A different event identity cannot run the same accepted attempt again.
+        agent.push(frame(forged, `${slug}-copy`), `${inbox}.copy`);
+        await until("the repeated command attempt to settle", () =>
+          answers(`${inbox}.copy`).includes("done")
+        );
+
+        expect(readFileSync(output, "utf8")).toBe("once\n");
+        expect(resumed.replies).toEqual([
+          {
+            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+            body: {
+              actor: { kind: "session", id: "ses_delivery" },
+              attempt: 1,
+              body: `${body}\n\n\`\`\`\ncanonical\n\`\`\``,
+            },
+          },
+        ]);
+        expect(original.accepts.map(({ path }) => path)).toEqual([
+          `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        ]);
+        if (resumed !== original) expect(resumed.accepts).toEqual([]);
+        expect(resumed.inputs).toEqual([]);
+        expect(resumed.fixture.userMessages).toEqual([]);
+        const cards = resumed.fixture.deliveries.filter(({ content }) => content.includes(body));
+        expect(cards.map(({ content }) => content)).toEqual([
+          expect.stringContaining("A person ran this shell command"),
+        ]);
+        expect(resumed.fixture.deliveries.some(({ content }) => content.includes(forged))).toBe(
+          false
+        );
+      } finally {
+        release();
+        await resumed.fixture.handlers.get("session_shutdown")?.({}, resumed.context);
+      }
+    });
+  }
+
+  test("refuses a confirmed queued slash Send once after a session move without showing it", async () => {
+    const body = "/unknown-queued-command";
+    const {
+      session: original,
+      answers,
+      frame,
+      inbox,
+      release,
+    } = await queueConfirmedCommand("confirmed-queued-slash-move", body);
+    try {
+      await original.fixture.handlers.get("session_switch")?.(
+        { reason: "new" },
+        sessionContext("ses_after_queued_slash")
+      );
+      release();
+      expect(answers(inbox)).toEqual(["received", "nak"]);
+      await original.fixture.handlers.get("session_switch")?.(
+        { reason: "resume" },
+        original.context
+      );
+      const agent = natsState.controls.get("notifications.agent.ses_delivery");
+      if (agent === undefined || agent === original.agent) throw new Error("no resumed relay");
+      agent.push(frame(), `${inbox}.returned`);
+      await until("the refused slash frame to settle", () =>
+        answers(`${inbox}.returned`).includes("done")
+      );
+      expect(original.replies).toEqual([
+        {
+          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+          body: {
+            actor: { kind: "session", id: "ses_delivery" },
+            attempt: 1,
+            body: "The message was not sent: this session closed before the command ran.",
+          },
+        },
+      ]);
+      expect(original.accepts).toHaveLength(1);
+      expect(original.inputs).toEqual([]);
+      expect(original.fixture.userMessages).toEqual([]);
+      expect(original.fixture.deliveries.some(({ content }) => content.includes(body))).toBe(false);
+    } finally {
+      release();
+      await original.fixture.handlers.get("session_shutdown")?.({}, original.context);
+    }
   });
 
   test("does not POST a queued Send when the host moves during its credential trade", async () => {

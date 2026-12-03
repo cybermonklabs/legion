@@ -262,6 +262,12 @@ record of handled attempts keys on the attempt a frame names, so a client on the
 the `message.created` event and names that attempt first spends it, and the person's own frame
 then stays a card: that is the record's limit, which `acceptUserTurn`'s doc comment explains.
 
+If Dispatch confirms a `!` command before the host leaves or stops but the command has not run,
+the original session runs it once on return and replies with its result.
+An unstarted `/` command is instead refused on return.
+A `!` accept that answers after the host leaves is refused, not run on return.
+None of these commands returns to the agent as a raw line.
+
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page
 shows an untagged turn twice: once from the stream and once as the message Dispatch stored. A
