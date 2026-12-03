@@ -912,7 +912,7 @@ func (i Issue) WorkingPhase() phase.Phase {
 // acceptance), or the role itself where it runs as step, a role the deployment defines; the
 // implementer at a retro and the merger at a merge. Agent is the name of the agent that does the
 // work: at a step the step's agent as PlanStep.AgentName reads it, none for a step of the key
-// owner, whose claim is the tree's architect's and names no agent of the issue; at a retro the
+// owner, whose claim is the issue's own architect's (OwnerClaim) and names no agent of the issue; at a retro the
 // agent of the task's last step of the type implementation; and the role's own name where no
 // step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
 // as the role's own claim token names it (claim.Agent). Whether a step is held is its issue's
