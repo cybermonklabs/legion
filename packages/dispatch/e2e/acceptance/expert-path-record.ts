@@ -66,7 +66,9 @@ const LEGACY_V3_STEPS = {
 const LEGACY_V3_STEP_IDS = Object.keys(LEGACY_V3_STEPS) as (keyof typeof LEGACY_V3_STEPS)[];
 const ALL_STEPS = { ...STEPS, ...LEGACY_STEPS, ...LEGACY_V3_STEPS };
 const ASK_ANSWER_PARTS = { [ROUTES.askAnswer]: `Server POST ${ROUTES.askAnswer}` } as const;
-const ISSUE_COMMENT_PARTS = { [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}` } as const;
+const ISSUE_COMMENT_PARTS = {
+  [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}`,
+} as const;
 const PRESS_SERVER_PARTS = {
   "inbox-open": {
     [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
@@ -843,7 +845,9 @@ export function makeReport(
       continue;
     const part = requestReadPart(row, input.issues);
     const press =
-      input.build === undefined ? historicalPressStep(row, input.issues, input.askIssues) : undefined;
+      input.build === undefined
+        ? historicalPressStep(row, input.issues, input.askIssues)
+        : undefined;
     if (input.build === undefined && row.askId !== undefined && press === undefined) {
       ++unjoinedAnswers;
       if (row.caller === input.login) ++unjoinedConfiguredAnswers;

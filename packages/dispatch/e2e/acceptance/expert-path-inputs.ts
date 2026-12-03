@@ -318,7 +318,10 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
     kind = "read";
   } else if (method === "POST" && fields.caller_kind === "user") {
     if (route === ROUTES.askAnswer && status === 200) {
-      askId = text(/^\/api\/v1\/asks\/([^/]+)\/answer$/.exec(path)?.[1], uuidPattern)?.toLowerCase();
+      askId = text(
+        /^\/api\/v1\/asks\/([^/]+)\/answer$/.exec(path)?.[1],
+        uuidPattern
+      )?.toLowerCase();
       if (askId === undefined) return;
       kind = "write";
     } else if (route === ROUTES.issueComments && status === 201) {

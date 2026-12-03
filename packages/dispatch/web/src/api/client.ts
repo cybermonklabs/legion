@@ -1874,7 +1874,12 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/messages`: every root message of the issue, oldest first, each
    *  with its deliveries and its replies. */
   async listIssueMessages(key: string, press?: NamedPress): Promise<MessageRead[]> {
-    const answer = await this.#inboxRead("/api/v1/issues/{key}/messages", { key }, undefined, press);
+    const answer = await this.#inboxRead(
+      "/api/v1/issues/{key}/messages",
+      { key },
+      undefined,
+      press
+    );
     // The route pages only under `order=activity`, never sent here; a page reads as its rows.
     return Array.isArray(answer) ? answer : (answer.threads ?? []);
   }

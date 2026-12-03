@@ -153,9 +153,27 @@ const firstScreens = [
 const namedPresses = [
   ["inbox-open", "dispatch.inbox.open", "/", ROUTES.ask, "GET", 200, 20, undefined],
   ["issue-a-answer", "dispatch.issue.answer", issue, ROUTES.askAnswer, "POST", 200, 40, issues[0]],
-  ["issue-a-comment", "dispatch.issue.comment", issue, ROUTES.issueComments, "POST", 201, 60, issues[0]],
+  [
+    "issue-a-comment",
+    "dispatch.issue.comment",
+    issue,
+    ROUTES.issueComments,
+    "POST",
+    201,
+    60,
+    issues[0],
+  ],
   ["issue-b-answer", "dispatch.issue.answer", issue, ROUTES.askAnswer, "POST", 200, 70, issues[1]],
-  ["issue-b-comment", "dispatch.issue.comment", issue, ROUTES.issueComments, "POST", 201, 95, issues[1]],
+  [
+    "issue-b-comment",
+    "dispatch.issue.comment",
+    issue,
+    ROUTES.issueComments,
+    "POST",
+    201,
+    95,
+    issues[1],
+  ],
   ["live-send", "dispatch.agent-live.send", live, ROUTES.live, "POST", 201, 110, undefined],
 ] as const;
 
@@ -190,65 +208,67 @@ function pressServerBase(step: (typeof namedPresses)[number][0]): number {
 
 function pressExamples(n: number, inboxRoute: (typeof INBOX_PRESS_ROUTES)[number] = ROUTES.ask) {
   const at = window.from + 5000 * n;
-  return namedPresses.flatMap(([step, name, view, defaultRoute, method, status, offset, key], i) => {
-    if (
-      (step === "issue-a-comment" && n > 38) ||
-      (step === "issue-b-answer" && n > 39) ||
-      (step === "issue-b-comment" && (n === 1 || n > 38))
-    )
-      return [];
-    const user = n <= (key === issues[1] ? 22 : 20) ? login : other;
-    const send = step === "live-send";
-    const route = step === "inbox-open" ? inboxRoute : defaultRoute;
-    const requestId = uuid(1000 + 100 * i + n);
-    const serverMs = send ? 80 : pressServerBase(step) + n;
-    const mark = markEnvelope(
-      `${step}-${n}`,
-      at + offset + n,
-      name,
-      view === "/" && n % 2 === 0 ? "/credentials/*" : view,
-      user,
-      {
-        issue_key: key,
-        request_id: requestId,
-        request_route: route,
-        request_ms: send ? 90 : serverMs + 5,
-        duration_ms: offset + n,
-        render_source: "element",
-        event_duration_ms: 8 + n,
-        input_delay_ms: 1,
-        processing_ms: 2,
-        presentation_ms: 5 + n,
-      }
-    );
-    return [
-      {
-        step,
-        issueKey: key,
-        mark,
-        request: {
-          timestamp: stamp(at + serverMs),
-          insertId: `press-${step}-${n}`,
-          jsonPayload: {
-            msg: "dispatch: request",
-            caller: user,
-            caller_kind: "user",
-            method,
-            status,
-            route,
-            path: route
-              .replace("{id}", uuid(2000 + 100 * i + n))
-              .replace("{key}", key ?? required(issues[n % 2]))
-              .replace("{session_id}", `session-${n}`),
-            elapsed_ms: serverMs,
-            web_build: build,
-            request_id: requestId,
-            message_id: send ? uuid(n) : undefined,
+  return namedPresses.flatMap(
+    ([step, name, view, defaultRoute, method, status, offset, key], i) => {
+      if (
+        (step === "issue-a-comment" && n > 38) ||
+        (step === "issue-b-answer" && n > 39) ||
+        (step === "issue-b-comment" && (n === 1 || n > 38))
+      )
+        return [];
+      const user = n <= (key === issues[1] ? 22 : 20) ? login : other;
+      const send = step === "live-send";
+      const route = step === "inbox-open" ? inboxRoute : defaultRoute;
+      const requestId = uuid(1000 + 100 * i + n);
+      const serverMs = send ? 80 : pressServerBase(step) + n;
+      const mark = markEnvelope(
+        `${step}-${n}`,
+        at + offset + n,
+        name,
+        view === "/" && n % 2 === 0 ? "/credentials/*" : view,
+        user,
+        {
+          issue_key: key,
+          request_id: requestId,
+          request_route: route,
+          request_ms: send ? 90 : serverMs + 5,
+          duration_ms: offset + n,
+          render_source: "element",
+          event_duration_ms: 8 + n,
+          input_delay_ms: 1,
+          processing_ms: 2,
+          presentation_ms: 5 + n,
+        }
+      );
+      return [
+        {
+          step,
+          issueKey: key,
+          mark,
+          request: {
+            timestamp: stamp(at + serverMs),
+            insertId: `press-${step}-${n}`,
+            jsonPayload: {
+              msg: "dispatch: request",
+              caller: user,
+              caller_kind: "user",
+              method,
+              status,
+              route,
+              path: route
+                .replace("{id}", uuid(2000 + 100 * i + n))
+                .replace("{key}", key ?? required(issues[n % 2]))
+                .replace("{session_id}", `session-${n}`),
+              elapsed_ms: serverMs,
+              web_build: build,
+              request_id: requestId,
+              message_id: send ? uuid(n) : undefined,
+            },
           },
         },
-      },
-    ];
-  });
+      ];
+    }
+  );
 }
 
 function allSteps() {
@@ -468,7 +488,10 @@ test("each issue press below 20 samples shows its own count and no figures in ei
     ["issue-b-comment", ROUTES.issueComments, 2, 3],
   ] as const) {
     for (const part of ["Whole step", `Server POST ${route}`]) {
-      for (const [cohort, count] of [["configured", configured], ["all", all]] as const) {
+      for (const [cohort, count] of [
+        ["configured", configured],
+        ["all", all],
+      ] as const) {
         expect(figures(rows, step, cohort, part)).toEqual({
           count,
           median: undefined,
@@ -521,9 +544,7 @@ test("missing, duplicate or mismatched exact press joins give no browser or serv
         max: offset + 38,
       });
     }
-    expect(notes.join("\n")).toMatch(
-      /Configured login Issue A post comment, .* 19 joined/
-    );
+    expect(notes.join("\n")).toMatch(/Configured login Issue A post comment, .* 19 joined/);
   }
 });
 
@@ -1934,7 +1955,9 @@ test("archived format 3 and formatless v1 require explicit selection without sou
     .replaceAll("| Issue A post comment |", "| Issue post comment |");
   checkRecord(archived, "legacy-v3");
   expect(() => checkRecord(archived)).toThrow("Unsupported timing report format.");
-  expect(() => checkRecord(current.stdout, "legacy-v3")).toThrow("Unsupported timing report format.");
+  expect(() => checkRecord(current.stdout, "legacy-v3")).toThrow(
+    "Unsupported timing report format."
+  );
   expect(() => checkRecord(archived.replace("format: 3.", "format: 4."))).toThrow(
     "Timing table: invalid row."
   );

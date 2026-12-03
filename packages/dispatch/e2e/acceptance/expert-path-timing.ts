@@ -162,10 +162,7 @@ interface ReadOptions {
 function args(
   argv: string[],
   now: number
-):
-  | ReadOptions
-  | { mode: "help" }
-  | { mode: "check"; path: string; format: RecordFormat } {
+): ReadOptions | { mode: "help" } | { mode: "check"; path: string; format: RecordFormat } {
   const options = {
     ...Object.fromEntries(stringFlags.map((name) => [name, { type: "string" as const }])),
     help: { type: "boolean" as const, short: "h" },
@@ -182,10 +179,11 @@ function args(
   }
   if (values.help) return { mode: "help" } as const;
   if (typeof values["check-record"] === "string") {
-    if (Object.keys(values).some((key) => !["check-record", "legacy-v1", "legacy-v3"].includes(key)))
+    if (
+      Object.keys(values).some((key) => !["check-record", "legacy-v1", "legacy-v3"].includes(key))
+    )
       fail("Use --check-record without read options.");
-    if (values["legacy-v1"] && values["legacy-v3"])
-      fail("Select only one archived record format.");
+    if (values["legacy-v1"] && values["legacy-v3"]) fail("Select only one archived record format.");
     return {
       mode: "check",
       path: values["check-record"],
@@ -660,7 +658,11 @@ async function readAskIssues(
   const askIssues = new Map<string, string>();
   for (const issue of issues) {
     const url = new URL(`/api/v1/issues/${issue}/asks?state=all`, origin);
-    addIssueAskAttribution(await readAPI(url, request, "Dispatch issue ask list"), issue, askIssues);
+    addIssueAskAttribution(
+      await readAPI(url, request, "Dispatch issue ask list"),
+      issue,
+      askIssues
+    );
     queries.push(`- Issue ask attribution: GET ${url.href}. Used only \`id\` and \`issue_key\`.`);
   }
   return askIssues;
