@@ -369,8 +369,9 @@ func seedReleaseFill(t *testing.T, db *store.Store, documents int) {
 	migrateSQL(t, db, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select 'REL-1', n, 'comment.created', jsonb_build_object('kind','session','id','ses_' || n,
 			'origin', jsonb_build_object('session_title','Title ' || n)), '{}', false, '2026-10-01 UTC'
-		from generate_series(1, 2) n;
-		delete from session_titles;
+		from generate_series(1, 2) n`)
+	// The events' deferred trigger writes titles at commit. Clear them only after it has run.
+	migrateSQL(t, db, `delete from session_titles;
 		delete from session_titles_backfill;
 		insert into session_titles_backfill default values;
 		update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false;`)

@@ -387,11 +387,11 @@ one has exited, `loadgen run` still writes `summary.json`, with `stack_exits` (e
 pid and the time it was first seen gone), and the other files that it can take. Then it exits with
 status 1: `loadgen run: dispatch (pid N) exited during the step (first seen gone at T); this row
 does not measure the load`. `run-step.sh` renders `TABLES.md` for diagnosis, with the mark
-`(dispatch exited)` after the step name, and exits with status 1, pointing at `loadgen run`'s
-message and at `run.log`. A Dispatch crash or out-of-memory kill at a high step thus never reads as
-the overload that the series measures. A restart that fails (for example, `/readyz` times out
-on a build that supports the migrate step, or `/healthz` does not report `ok` and `nats` within
-120 s) is such a failure.
+`(dispatch exited)` after the step name, and exits with status 1, pointing at `loadgen run`'s message and at `run.log`.
+A Dispatch crash or out-of-memory kill at a high step thus never reads as the overload that the series measures.
+If `stack.sh restart-dispatch` times out waiting for `/readyz` or `/healthz`, `loadgen` records the command's failure in `restart.error` in `summary.json`.
+The timeout does not stop the new Dispatch process: the stack starts it in a separate session with `setsid`.
+The timeout alone does not count as a process exit or make `loadgen run` exit nonzero.
 
 **A step whose commit rows cannot be read fails.** The committed counts, the receipts and the
 delivery latencies all come from the run's rows of `public.loadtest_event_commits` (Delivery latency,

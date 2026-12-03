@@ -36,7 +36,7 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | Need | Setting | Notes |
 | --- | --- | --- |
 | Postgres | `DATABASE_URL` | Required. Dispatch keeps everything here. Leave `pool_max_conns` out of the URL; Dispatch refuses it. Dispatch also refuses a URL holding an `@` after its user name and password, naming the variable alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`. A database name holding an `@` is refused however it is written. |
-| A separate migration step | `DISPATCH_MIGRATE_STEP` | Set to `on` to run release work before starting the server. With `off` (the default), the server runs that work at startup. See [Migrations](#migrations). |
+| A separate migration step | `DISPATCH_MIGRATE_STEP` | With `on`, the server waits for release work done by `envoy-dispatch migrate`; with `off` (the default), the server runs that work at startup (see [Migrations](#migrations)). |
 | A shared agent token | `DISPATCH_AGENT_TOKEN` | Required to start. A fallback credential for agents; agents normally sign in through the secrets broker, as a person's sign-in on a box (`agent-secrets login`) or a Dispatch sign-in its person approves for chosen scopes (`dispatch login --device --scope`), and otherwise use personal tokens made in Settings. To change it without locking agents out, set the new value followed by the old one, separated by a space, until every agent has moved, then the new one alone. |
 | Google sign-in | `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET`, and `DISPATCH_SIGNIN_GROUP` or `DISPATCH_SIGNIN_DOMAIN` | The OpenID Connect issuer people sign in through, Dispatch's client there and that client's secret, and exactly one of: the group a person must be in, through a Cognito sign-in pool; or the Google Workspace domain whose people may sign in, with Google itself as the issuer. Required for the default cookie sign-in. [Signing people in](#signing-people-in) covers both. |
 | The browser address | `DISPATCH_SERVER_URL` | Dispatch's canonical address: the exact address people type, such as `https://dispatch.internal.example`. Dispatch's client at the issuer lists this address followed by `/auth/callback` as a callback URL, and does the same for each served address. Dispatch answers a request whose `Host` names none of its other addresses as this one. |
@@ -813,12 +813,13 @@ What a reader sees while two servers are serving:
   asks into their documents as resolved, and a reopen writes them open again. The earlier server's
   session of such a document falls behind, so it closes, and its browsers reconnect with the
   access the issue now allows.
-- A page of either version keeps loading. Each server stores its version of the dashboard's files
-  in the database when it starts, before it takes traffic, and serves the other version's files
-  from there, so a page one server sent finds its files whichever server answers next. A server
-  that cannot store them does not start, and the roll keeps the servers it would have replaced. A
-  version older than the first that stores them stores nothing, so a roll away from one of those
-  versions can still leave a page asking for files no server has.
+
+- A page of either version keeps loading.
+  With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
+  With the step off, each server stores its version's files at startup and does not start if it cannot store them.
+  Each server serves both versions' files from the database, so a page one server sent finds its files whichever server answers next.
+  A version older than the first that stores files stores nothing, so a roll away from one of those versions can still leave a page asking for files no server has.
+
 - A document that a server of the earlier version removes or makes again during the rollout can
   leave this version's record of it out of step: `envoy-dispatch census --store` then names it
   `orphaned` or `gone`. Once the rollout is done, run `envoy-dispatch backfill-graph-store` for

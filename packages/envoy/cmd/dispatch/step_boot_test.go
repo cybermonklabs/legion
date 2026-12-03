@@ -264,9 +264,6 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 				env["DISPATCH_MIGRATE_STEP"] = mode
 			}
 			seedReleaseFill(t, db, 1)
-			// The session title trigger can refill the rows at the fixture transaction's
-			// commit. Clear them afterward so only the serving boot can fill them.
-			migrateSQL(t, db, `delete from session_titles`)
 			migrateSQL(t, db, `drop table release_pass_receipts;
 				delete from schema_migrations where version = 20261203123505;`)
 			p := stepProcess(t, db, env)

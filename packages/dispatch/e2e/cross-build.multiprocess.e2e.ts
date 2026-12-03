@@ -475,6 +475,29 @@ for (const pageProcess of dispatchProcesses) {
       expect(await crossBuild.text()).toBe(
         readFileSync(resolve(webDistOf(pageProcess), `.${entry}`), "utf8")
       );
+
+      // This page is pinned to the peer for asset requests. Even when the browser accepts
+      // HTML, an unpublished asset must answer with JSON, not the app's index page.
+      const missing = await page.evaluate(async () => {
+        const response = await fetch("/assets/unpublished-cross-build.js", {
+          headers: { accept: "text/html" },
+        });
+        return {
+          status: response.status,
+          contentType: response.headers.get("content-type"),
+          text: await response.text(),
+        };
+      });
+      expect(missing.status, builds[peer]).toBe(404);
+      expect(missing.contentType, builds[peer]).toMatch(/^application\/json\b/);
+      const body: unknown = JSON.parse(missing.text);
+      if (peer === "a" || binaryB === undefined) {
+        expect(body).toEqual({ code: "STATIC_NOT_FOUND", error: "not found" });
+      } else if (firstRolloutCommit !== undefined) {
+        expect(body).toEqual({ error: "not found" });
+      } else {
+        expect(body).toMatchObject({ error: "not found" });
+      }
     } finally {
       await context.close();
     }
@@ -486,24 +509,6 @@ async function proxyRequests(): Promise<ProxiedRequest[]> {
   expect(response.status).toBe(200);
   return (await response.json()) as ProxiedRequest[];
 }
-
-test("both builds answer an unpublished asset with JSON 404, never a page", async () => {
-  for (const target of dispatchProcesses) {
-    const response = await fetch(new URL("/assets/unpublished-cross-build.js", baseUrl), {
-      headers: { accept: "text/html", ...pinnedTo(target) },
-    });
-    expect(response.status, builds[target]).toBe(404);
-    expect(response.headers.get("content-type"), builds[target]).toMatch(/^application\/json\b/);
-    const body: unknown = await response.json();
-    if (target === "a" || binaryB === undefined) {
-      expect(body).toEqual({ code: "STATIC_NOT_FOUND", error: "not found" });
-    } else if (firstRolloutCommit !== undefined) {
-      expect(body).toEqual({ error: "not found" });
-    } else {
-      expect(body).toMatchObject({ error: "not found" });
-    }
-  }
-});
 
 // A newer build writes an element this one does not know into a document both serve. Each page
 // opening it says so, and offers no upload to replace it: a replacement deletes that element.

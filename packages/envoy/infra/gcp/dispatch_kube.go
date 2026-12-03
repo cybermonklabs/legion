@@ -1015,8 +1015,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appPod := dispatchAppPod(s, appContainer, appVolumes, database.connectionName, priorityClassName)
 	// Both workloads read the Dispatch Secret and ENVOY_TOKEN from the listener's. Their
 	// resource versions roll both templates, so a change runs the Job before rolling the app.
-	appPodAnnotations := dispatchPodAnnotations(s.disruption.appPDBMinAvailable,
-		map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret})
+	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
+	appPodAnnotations := dispatchPodAnnotations(s.disruption.appPDBMinAvailable, appSecrets)
 	appGrantWait := pulumi.DependsOn(appGrants)
 	appOpts := []pulumi.ResourceOption{appGrantWait}
 	if s.migrateStep {
@@ -1028,6 +1028,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// Keep the migration pod out of the app Service and PDB. Job names are auto-generated
 		// so changes to the immutable pod template can replace the Job without a name collision.
 		jobLabels := map[string]string{"dispatch-migrate": s.hostname}
+		jobPodAnnotations := dispatchPodAnnotations(0, appSecrets)
 		// The app's policy does not select the Job. Fence the proxy's health port on its pod
 		// too, without blocking health checks from the node that runs it.
 		jobPolicy, err := networkPolicy(ctx, jobName, s.namespace, jobLabels, nil, child...)
@@ -1048,7 +1049,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 				BackoffLimit:          pulumi.Int(2),
 				ActiveDeadlineSeconds: pulumi.Int(1800),
 				Template: corev1.PodTemplateSpecArgs{
-					Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: appPodAnnotations},
+					Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: jobPodAnnotations},
 					Spec:     jobPod,
 				},
 			},

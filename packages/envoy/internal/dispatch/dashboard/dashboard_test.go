@@ -570,10 +570,6 @@ func TestPruneReadsTheLiveBuildsUnderTheRegistryLock(t *testing.T) {
 	if err := processes.LockRegistry(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
-	var blocker int
-	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
-		t.Fatal(err)
-	}
 	done := make(chan error, 1)
 	go func() {
 		_, err := Prune(ctx, pool)
@@ -585,8 +581,11 @@ func TestPruneReadsTheLiveBuildsUnderTheRegistryLock(t *testing.T) {
 			t.Fatalf("Prune finished without waiting for the registry lock: %v", err)
 		default:
 		}
-		return count(t, pool, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid))`, blocker) == 1
+		waiters, err := storetest.LockWaiters(ctx, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiters == 1
 	})
 	// Commit the admission row in the session that held the registry lock. The build's old
 	// retention timestamp is unchanged, so only the newly visible live process can save it.

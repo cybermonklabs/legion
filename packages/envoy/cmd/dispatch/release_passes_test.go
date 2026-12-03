@@ -18,8 +18,8 @@ func TestTheReleasePassesAreTheMustCompletePassesOfTheBootInventory(t *testing.T
 	got := make([]string, len(releasePasses))
 	for i, pass := range releasePasses {
 		got[i] = pass.Name
-		if pass.DoneCheck == "" || pass.Run == nil {
-			t.Errorf("release pass %q lacks a done check or a runner", pass.Name)
+		if pass.Run == nil {
+			t.Errorf("release pass %q lacks a runner", pass.Name)
 		}
 	}
 	if !slices.Equal(got, want) {

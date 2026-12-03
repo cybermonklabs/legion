@@ -725,8 +725,12 @@ launch_dispatch() {
     mkdir -p -- "$(dirname -- "$log")" "$ROOT/tmp"
     if [ "${#append[@]}" = 0 ]; then : >"$log"; fi
     note "running $binary migrate on database $db; log: $log"
-    env -i "${dispatch_env[@]}" "${pin[@]}" "$binary" migrate >>"$log" 2>&1 ||
-      die "$binary migrate failed (exit $?); log: $log"
+    local status=0
+    env -i "${dispatch_env[@]}" "${pin[@]}" "$binary" migrate >>"$log" 2>&1 </dev/null 9>&- || status=$?
+    if ((status != 0)); then
+      tail -n 40 -- "$log" >&2 || true
+      die "$binary migrate failed (exit $status); log: $log"
+    fi
     dispatch_env+=("DISPATCH_MIGRATE_STEP=on")
     append=(--append)
     note "starting $binary with DISPATCH_MIGRATE_STEP=on"

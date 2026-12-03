@@ -1208,7 +1208,8 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   the person's request answers `401 NO_IDENTITY`, and their next sign-in replaces the value.
 
 - A refresh token stored in plain text (by the release before sealing, or by a task of it still serving during a roll or after a rollback) can be redeemed by anyone holding a copy of the row and the app client's secret until it expires, and forgetting it does not end it, so Dispatch retires it:
-  after the listener opens, a leased job revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
+  a leased job revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
+  The job starts after registration and the serving gate opens with the migrate step on, or after the listener binds and the process registers with it off.
   A sign-in that replaces a plain-text token retires it the same way first.
   A sealed value is never sent to the pool, and a redirect from the revocation endpoint is a failure, never followed.
   A token the job cannot revoke, including when the issuer's discovery document has not yet been read, stays in its row for the next attempt and logs `msg="dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.
@@ -3007,8 +3008,8 @@ Each document's settlement runs the same statement over its own decided asks bef
 
 A close by a release before the withdrawal left its issue's asks open, and a reopen by one left the asks a close withdrew resolved.
 No migration writes the withdrawals, since the census refuses one that rewrites rows (Pre-deploy census, below);
-code repairs them instead (`api.RepairIssueAsks`).
-The first leased pass starts after the process registers and opens application routes, and sweeps without a time window.
+code repairs them instead (`api.RunIssueAskRepair`).
+Each process sweeps without a time window on its first leased pass, after the serving gate opens with the migrate step on or after the listener binds and registration finishes with it off.
 Then one process runs a pass every 10 minutes (`api.IssueAskRepairInterval`) under the same lease, `issue-ask-repair`.
 Both kinds of pass are bounded at 5 minutes.
 Each issue is repaired in its own transaction holding the issue's row:
@@ -4209,7 +4210,8 @@ The server reads the pairs once, at boot, after it migrates (`store.ReadRepoRena
 It gives that one value, which nothing changes after the read (`refs.Renames`), to every reader of a repository name, so no other statement names `repo_projects` for a rename.
 A read that fails is logged at ERROR and counted as a failure of the pass below, and the server then serves with no pairs.
 
-Once the listener opens, a leased job writes the new name of each pair in place of the old name in every stored repository field of Dispatch (`store.RewriteRenamedRepositories`), but for the fields it never writes (below).
+A leased job writes the new name of each pair in place of the old name in every stored repository field of Dispatch (`store.RewriteRenamedRepositories`), but for the fields it never writes (below).
+It starts after registration and the serving gate opens with the migrate step on, or after the listener binds and the process registers with it off.
 It writes twenty-two lines of fields in this order, each line in one transaction:
 `issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
 A `pull_request_texts` row names its head row by a foreign key with `on update cascade` and `on delete cascade`, so it follows that row's new name, and goes with a head row the pass deletes.
@@ -4784,10 +4786,11 @@ order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
 ```
 
 So a migration that changes values readers already had, whose census counts the rows it rewrites, cannot pass the census wherever such a row exists, and a release that must repair existing rows does so in code instead:
-an idempotent leased pass after the server listens, and on the path that reads the rows, so a task of the earlier release still running during the roll cannot undo it.
+an idempotent leased pass and a repair on the path that reads the rows, so a task of the earlier release still running during the roll cannot undo it.
+With the migrate step on, the pass starts after registration and the serving gate opens; with it off, the pass starts after the listener binds and the process registers.
 The restoration of decided asks' wordings (`docs.Service.RestoreDecidedWordings`, Database migrations above) is one.
-The repair of closed and reopened issues' asks (`api.RepairIssueAsks`, Database migrations above) is the exception:
-it repairs in a leased pass after listening and then every 10 minutes (`api.IssueAskRepairInterval`), never on a read, because those rows are read by every issue, ask, Inbox and count route, and a read that repaired them would put a close's document writes on all of them.
+The repair of closed and reopened issues' asks (`api.RunIssueAskRepair`, Database migrations above) is the exception:
+it repairs in a leased pass at the same point in startup and then every 10 minutes (`api.IssueAskRepairInterval`), never on a read, because those rows are read by every issue, ask, Inbox and count route, and a read that repaired them would put a close's document writes on all of them.
 During a roll a close or reopen by a process of the earlier release stays unconverged for at most one interval and one pass, and the Inbox, `GET /api/v1/asks/open` and the counts keep leaving out the open asks of a closed issue to cover that window.
 
 A migration declares its census in `<version>_<name>.census.sql` beside it:

@@ -278,7 +278,9 @@ func TestTheMigrateJobsEnvironmentIsTheAppsEnvironment(t *testing.T) {
 func TestTheMigrateJobsPodIsOutsideTheAppSelectors(t *testing.T) {
 	m := runDispatchWithMigrateStep(t, func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(1) })
 	job := renderedPodTemplate(m.One(t, dispatchMigrateJobType))
-	labels := job["metadata"].(map[string]any)["labels"].(map[string]any)
+	metadata := job["metadata"].(map[string]any)
+	labels := metadata["labels"].(map[string]any)
+	require.Equal(t, "false", metadata["annotations"].(map[string]any)["cluster-autoscaler.kubernetes.io/safe-to-evict"])
 	service := m.Named(t, "kubernetes:core/v1:Service", "example-dispatch").Inputs["spec"].ObjectValue()["selector"]
 	budget := m.Named(t, "kubernetes:policy/v1:PodDisruptionBudget", "example-dispatch").Inputs["spec"].ObjectValue()["selector"].ObjectValue()["matchLabels"]
 	for _, selector := range []resource.PropertyValue{service, budget} {

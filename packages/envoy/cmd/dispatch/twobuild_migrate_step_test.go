@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -127,7 +128,8 @@ func TestTheAsksNodeMigrationAppliesThroughMigrateWhileReadsOverlapThenStop(t *t
 	ticker := time.NewTicker(sampleEvery)
 	defer ticker.Stop()
 	missing := 0
-	for range int(overlap / sampleEvery) {
+	samples := int(overlap / sampleEvery)
+	for range samples {
 		<-ticker.C
 		holders := laneAsksHolders(t, b.database, apps)
 		t.Logf("asks ACCESS SHARE sample +%s: %v", time.Since(begin).Round(time.Millisecond), holders)
@@ -136,7 +138,7 @@ func TestTheAsksNodeMigrationAppliesThroughMigrateWhileReadsOverlapThenStop(t *t
 		}
 	}
 	if missing > 0 {
-		t.Errorf("%d of the 200 samples had no earlier reader holding ACCESS SHARE on asks", missing)
+		t.Errorf("%d of the %d samples had no earlier reader holding ACCESS SHARE on asks", missing, samples)
 	}
 	if applied() {
 		t.Errorf("%s applied before the earlier readers stopped", migration)
@@ -208,12 +210,23 @@ func measureAsksRead(t *testing.T, db *store.Store, p *dispatchProcess, path, ap
 func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T) {
 	b := unmigratedPair(t, openPreviousBuild(t))
 	binary := candidateWithLaneMigration(t, "blocked", `alter table projects add column twobuild_pending int;`)
-	old := []*dispatchProcess{b.startPrevious(t, nil), b.startPrevious(t, nil)}
-	instances := laneRegistry(t, b.database)
-	if len(instances) != len(old) {
-		t.Fatalf("initial registry = %v, want both earlier processes", instances)
+	var old [2]*dispatchProcess
+	var pids [len(old)]int
+	var instances [len(old)]string
+	for i := range old {
+		old[i] = b.startPrevious(t, nil)
+		pids[i] = old[i].Cmd.Process.Pid
+		registered := testwait.Until(t, fmt.Sprintf("PID %d to join the registry", pids[i]), func() ([]string, bool) {
+			instances := laneRegistry(t, b.database)
+			return instances, len(instances) == i+1
+		})
+		for _, instance := range registered {
+			if !slices.Contains(instances[:i], instance) {
+				instances[i] = instance
+				break
+			}
+		}
 	}
-	pids := []int{old[0].Cmd.Process.Pid, old[1].Cmd.Process.Pid}
 	ctx := testwait.Context(t)
 	holder, err := b.database.Pool.Begin(ctx)
 	if err != nil {
@@ -259,13 +272,19 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 			t.Fatalf("earlier process %d exited: %s", pids[i], old[i].Output)
 		default:
 		}
-		if got := old[i].Cmd.Process.Pid; got != pids[i] {
-			t.Errorf("earlier process PID = %d, want %d", got, pids[i])
+		if err := syscall.Kill(pids[i], 0); err != nil {
+			t.Errorf("original PID %d (registry instance %s) is not running: %v", pids[i], instances[i], err)
 		}
 		getJSON(t, old[i], laneReadProjects, nil)
 	}
-	if got := laneRegistry(t, b.database); !slices.Equal(got, instances) {
-		t.Errorf("registry after failed migrate = %v, want the same instances %v", got, instances)
+	registered := laneRegistry(t, b.database)
+	if len(registered) != len(instances) {
+		t.Errorf("registry after failed migrate = %v, want exactly %v", registered, instances)
+	}
+	for i, instance := range instances {
+		if !slices.Contains(registered, instance) {
+			t.Errorf("registry no longer names instance %s of PID %d: %v", instance, pids[i], registered)
+		}
 	}
 }
 

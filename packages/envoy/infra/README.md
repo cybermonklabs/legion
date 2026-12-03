@@ -1440,8 +1440,8 @@ without a header IAP signed for `iapAudience` is refused by that check, and noth
 app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call Dispatch, and
 `loadBalancerSourceRanges` to the load balancer's own ranges; a `/0` range is refused.
 
-Remove `outsideOrigin`, `signInOutside`, `signInPasskey` and `signInWorkspaceDomains` from existing
-stacks. The server never read these settings, and the component now refuses them.
+The component refuses `outsideOrigin`, `signInOutside`, `signInPasskey` and
+`signInWorkspaceDomains`; remove them from existing stacks.
 
 `databaseVersion` defaults to `POSTGRES_18`; envoy-infra v2.9.1 and every release before this
 change defaulted to `POSTGRES_16`. A stack that leaves `databaseVersion` unset is upgraded in place
@@ -1716,7 +1716,7 @@ before updating the app Deployment and sets `DISPATCH_MIGRATE_STEP=on` on both w
 Set it only with an `envoyImage` that contains the migrate command.
 `mergeWindowImage` still makes the component set `DISPATCH_MERGE_WINDOW_WORKER_URL`.
 Until the server reads that setting ([#6695](https://github.com/cybermonklabs/legion/pull/6695)),
-`envoy-dispatch config check` refuses it as unknown, which fails the Job.
+`migrate` runs the same validation as `envoy-dispatch config check`, which refuses the unknown setting and fails the Job.
 Wait for a server image that includes that change before setting both inputs.
 The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
 The Job can use up to one app pod's Postgres connections while the existing pods still serve:
@@ -2253,12 +2253,12 @@ on port 9801: its startup probe (`/startup`, once a second for up to a minute) g
 restarts a hung proxy rather than leaving the pod unready for ever. The kubelet probes from the
 pod's own node, which the app's NetworkPolicy does not fence, and no other pod reaches port 9801.
 
-With `migrateStep` on, the app Deployment waits for the Job to complete. The Job shares the
-app's environment, image, secret checksums, volumes and service account. It has no app probes or
-pre-stop hook, and the native proxy sidecar shuts down after `migrate` exits. A change to the
-image, environment or secret checksums replaces the Job; an unchanged apply does not run it
-again. The Job has a 30-minute deadline and a backoff limit of two. If it fails, Pulumi does not
-update the app Deployment and replaces the failed Job on the next apply.
+With `migrateStep` on, the app Deployment waits for the Job to complete.
+The Job shares the app's environment, image, secret checksums, volumes and service account.
+It has no app probes or pre-stop hook, and the native proxy sidecar shuts down after `migrate` exits.
+Any change to the shared part of the pod template replaces the Job; an unchanged apply does not run it again.
+The Job has a 30-minute deadline and a backoff limit of two.
+If it fails, Pulumi does not update the app Deployment and replaces the failed Job on the next apply.
 
 The front door's `tailscale` container's liveness probe runs
 `tailscale --socket=<socket> version --daemon`, which asks tailscaled's LocalAPI for its status,
