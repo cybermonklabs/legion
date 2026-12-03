@@ -1,5 +1,7 @@
 package going
 
+import _ "github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+
 import (
 	"context"
 	"encoding/json"
