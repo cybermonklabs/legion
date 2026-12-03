@@ -1996,13 +1996,13 @@ function InboxBody({
     }
     stepInMode(delta);
   };
-  /** `j` or `k` with the range carried from the anchor to the row the step reaches. It sets no
-   *  anchor: with none the list draws, the step only moves. The step moves the selection or the
-   *  focus at once, so the row it reached is read from there rather than from this render. */
+  /** `j` or `k` with Shift carries the range only if the step reaches another row. The step
+   *  moves the selection or focus at once, so compare the live row before and after it. */
   const moveInRange = (delta: 1 | -1) => {
+    const at = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
     move(delta);
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
-    if (id !== undefined && byId.has(id)) markRange(id, false);
+    if (id !== undefined && id !== at && byId.has(id)) markRange(id, false);
   };
   /** What the keys act on, for the bindings' labels: the row the column is showing, or the row
    *  holding the focus. */

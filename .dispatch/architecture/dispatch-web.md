@@ -20,7 +20,10 @@ The browser tests check what each surface mounts; the source inventory does not 
 
 The Inbox, its drawer and the Dismissed view share range selection.
 `useInboxSelection` anchors the range at the last row marked or unmarked without Shift.
-A shift-click or `Shift+X` takes the range to the row in hand; `Shift+J` and `Shift+K` move one row and extend or shrink it.
+A shift-click or `Shift+X` takes the range to the row in hand.
+`Shift+J` and `Shift+K` move one row and extend or shrink the range.
+A blocked step changes neither marks nor range history.
+A step back to the anchor shrinks the range to that row and restores its marked or unmarked state from when the anchor was set.
 `selection-range.ts` works on the list's current drawn order, including off-screen Dismissed rows already loaded, and the Inbox announces the selection count in a status region.
 Filtering, folding and scrolling keep the marks and the range anchor for rows still in the candidates.
 A row removed from the candidates loses its mark and its range history, including its anchor if it was the anchor, so it returns unmarked and cannot restore an earlier mark when the range shrinks.

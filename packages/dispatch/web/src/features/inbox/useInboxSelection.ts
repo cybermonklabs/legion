@@ -137,11 +137,11 @@ export interface InboxSelection {
   readonly lastMarked: () => string | null;
   /** Every row the reader has marked, by `rowId`, a folded one's included. */
   readonly marked: ReadonlySet<string>;
-  /** The range from the anchor to row `id`, every row of it taking the state `id` moves to: a
-   *  shift-click on its checkbox, and `Shift+X`, `Shift+J` and `Shift+K` on it. Where the list
-   *  does not draw the anchor, or there is none, `startsAnchor` decides: a shift-click and
-   *  `Shift+X` mark or unmark that row alone, which becomes the anchor; `Shift+J` and `Shift+K`,
-   *  which set no anchor, change nothing. */
+  /** The range from the anchor to row `id`, every row of it taking the state `id` moves to.
+   *  A `Shift+J` or `Shift+K` step back to the anchor restores the anchor's own mark instead.
+   *  Where the list does not draw the anchor, or there is none, `startsAnchor` decides: a
+   *  shift-click and `Shift+X` mark or unmark that row alone, which becomes the anchor.
+   *  `Shift+J` and `Shift+K` set no anchor and change no marks in that case. */
   readonly markRange: (id: string, startsAnchor: boolean) => void;
   /** A mark or an unmark of row `id` without the shift key, by its checkbox or by `x`, which
    *  makes it the anchor of the next range. */
@@ -323,7 +323,8 @@ export function useInboxSelection({
         return;
       }
       const run = rangeOf(drawn, start.anchor, id);
-      const marking = !start.atAnchor.has(id);
+      const wasMarked = start.atAnchor.has(id);
+      const marking = !startsAnchor && id === start.anchor ? wasMarked : !wasMarked;
       range.current = { ...start, last: run };
       setAllRows(false);
       setMarked((current) => withRange(current, run, marking, start));
