@@ -39,7 +39,7 @@ func eventPayloads(t *testing.T, handler http.Handler, issueKey, eventType strin
 // does not know on an event that carries everything.
 func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "EVB", "Event body", "A spec")
 
 	long := paragraphBody(3, 15_000)
@@ -48,6 +48,7 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 		t.Fatalf("the stored comment is %d units, want the %d sent: the event's share is not the item's",
 			itemblocks.Units16(comment.Body), itemblocks.Units16(long))
 	}
+	requireStoredBodyTree(t, database, "the full comment whose event carries only its beginning", long)
 	whole := createThreadComment(t, handler, issue.Key,
 		map[string]any{"body": strings.Repeat("b", contracts.DispatchEventBodyMax)}, "alice")
 
