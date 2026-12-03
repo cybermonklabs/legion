@@ -1108,25 +1108,54 @@ run_dispatch_seed() {
 # (loadgen seed), its references (loadgen seed-refs), with CORPUS the list seed and the people's
 # tokens (loadgen seed-lists), and last loadgen seed-finish, which waits for the outbox and the
 # block index and installs the commit recorder; then Dispatch stops. Each step but the corpus's is
-# seed_step NAME [SECONDS], which stack.sh defines (a test defines its own), and so is
+# seed_step NAME [ARG], which stack.sh defines (a test defines its own), and so is
 # seed_database_url, the URL of that database.
+#
+# The corpus can come from a dump instead (README.md, "The ten-times corpus and the list seed"):
+# with LOADTEST_CORPUS_DUMP_OUT, the database cmd/dispatch-seed filled is dumped there before
+# Dispatch's first boot on it (seed_step dump-corpus); with LOADTEST_CORPUS_DUMP_IN, such a dump
+# is restored into the new database (seed_step restore-corpus) in place of the first boot and
+# cmd/dispatch-seed, so the selected build's boot migrates a corpus an older build made and runs
+# its fills over it, as a deploy onto production's database does. Each is refused without the
+# corpus, and the two together.
 seed_writes() {
-  local corpus=$1 tree boot
-  seed_step start-dispatch
-  if [ "$corpus" = dispatch-seed ]; then
+  local corpus=$1 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" != dispatch-seed ] && [ -n "$dump_in$dump_out" ]; then
+    die "LOADTEST_CORPUS_DUMP_IN and LOADTEST_CORPUS_DUMP_OUT are a corpus's; seed --corpus dispatch-seed takes them"
+  fi
+  [ -z "$dump_in" ] || [ -z "$dump_out" ] ||
+    die "LOADTEST_CORPUS_DUMP_IN restores a corpus and LOADTEST_CORPUS_DUMP_OUT keeps one cmd/dispatch-seed made; set one"
+  if [ -n "$dump_in" ]; then
+    boot=$(corpus_boot_seconds) || exit 1
+    seed_step restore-corpus "$dump_in"
+    corpus_boot "$boot"
+  else
+    seed_step start-dispatch
+  fi
+  if [ "$corpus" = dispatch-seed ] && [ -z "$dump_in" ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
     boot=$(corpus_boot_seconds) || exit 1
     seed_step stop-dispatch
-    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (3 h 24 min in a 12-CPU Job; cmd/dispatch/README.md estimates 80 minutes); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
-    seed_step start-dispatch "$boot"
+    [ -z "$dump_out" ] || seed_step dump-corpus "$dump_out"
+    corpus_boot "$boot"
   fi
   seed_step seed
   seed_step seed-refs
   [ "$corpus" != dispatch-seed ] || seed_step seed-lists
   seed_step seed-finish
   seed_step stop-dispatch
+}
+
+# corpus_boot SECONDS: Dispatch's first boot on the corpus, which migrates it and runs the boot
+# passes and fills over it, waiting up to SECONDS for /healthz, and the line that says how long it
+# took: the time a deploy of this build onto a database of the corpus's size would be unready.
+corpus_boot() {
+  local began=$SECONDS
+  seed_step start-dispatch "$1"
+  note "the first boot on the corpus reported /healthz ok after $((SECONDS - began)) s"
 }
 
 # corpus_boot_seconds: how long the boot after the ten-times corpus may take to report /healthz

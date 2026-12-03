@@ -32,6 +32,13 @@
 #   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
 #                             the node's other pods (README.md, "A quiet box before each step"); the
 #                             step still records box_busy_before in meta.json
+#   LISTS_CORPUS_DUMP_IN      empty, or the gs:// URL of a corpus dump an earlier run kept
+#                             (LISTS_CORPUS_DUMP_OUT): the run restores it in place of
+#                             cmd/dispatch-seed, and this run's build migrates it and runs its
+#                             boot's fills over it (stack.sh seed, LOADTEST_CORPUS_DUMP_IN)
+#   LISTS_CORPUS_DUMP_OUT     empty, or 1: the run keeps the corpus cmd/dispatch-seed made,
+#                             before any boot on it, at LISTS_BUCKET/LISTS_RUN/corpus-dump with
+#                             its record corpus-dump.json beside it (LOADTEST_CORPUS_DUMP_OUT)
 #
 # It exits 0 when every route met the read limits, 3 when the run completed and at least one route
 # failed them (the report says which: at the base, the agents lists are c-limits' negative control
@@ -69,6 +76,12 @@ hex40='^[0-9a-f]{40}$'
 [[ ${LISTS_RUN:-} =~ ^[A-Za-z0-9._-]+$ ]] || fail "LISTS_RUN='${LISTS_RUN:-}' may hold only letters, digits, '.', '_' and '-'"
 [[ ${LISTS_CPUS:-} =~ ^[1-9][0-9]*$ ]] || fail "LISTS_CPUS='${LISTS_CPUS:-}' is not a whole number of CPUs"
 [[ ${LISTS_BUCKET:-} =~ ^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$ ]] || fail "LISTS_BUCKET='${LISTS_BUCKET:-}' is not a gs://<bucket>/<prefix> to write the results under"
+dump_in=${LISTS_CORPUS_DUMP_IN:-}
+dump_out=${LISTS_CORPUS_DUMP_OUT:-}
+[[ -z $dump_in || $dump_in =~ ^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)+$ ]] ||
+  fail "LISTS_CORPUS_DUMP_IN='$dump_in' is not the gs:// URL of a kept corpus dump"
+[[ -z $dump_out || $dump_out == 1 ]] || fail "LISTS_CORPUS_DUMP_OUT='$dump_out' is neither empty nor 1"
+[[ -z $dump_in || -z $dump_out ]] || fail "LISTS_CORPUS_DUMP_IN restores a corpus and LISTS_CORPUS_DUMP_OUT keeps a new one; set one"
 repo=${LISTS_REPO:-https://github.com/cybermonklabs/legion.git}
 work=${LISTS_WORK:-/scratch}
 bucket=$LISTS_BUCKET/$LISTS_RUN
@@ -104,9 +117,9 @@ logged() {
 }
 
 note "run $LISTS_RUN: harness $LISTS_HARNESS_COMMIT, Dispatch $LOADTEST_DISPATCH_COMMIT, $LISTS_CPUS CPUs, results to $bucket"
-printf 'run=%s\nharness_commit=%s\ndispatch_commit=%s\ncpus=%s\nsessions=%s\npad=%s\nevents=%s\nwarmup=%s\nduration=%s\nstarted=%s\n' \
+printf 'run=%s\nharness_commit=%s\ndispatch_commit=%s\ncpus=%s\nsessions=%s\npad=%s\nevents=%s\nwarmup=%s\nduration=%s\ncorpus_dump_in=%s\ncorpus_dump_out=%s\nstarted=%s\n' \
   "$LISTS_RUN" "$LISTS_HARNESS_COMMIT" "$LOADTEST_DISPATCH_COMMIT" "$LISTS_CPUS" "$sessions" "$pad" "$events" "$warmup" "$duration" \
-  "$(date -u +%FT%TZ)" >"$out/run.txt"
+  "$dump_in" "$dump_out" "$(date -u +%FT%TZ)" >"$out/run.txt"
 upload "$out/run.txt"
 
 # The clone: the two commits alone, each whole (--depth 1, no history): stack.sh builds Dispatch
@@ -134,12 +147,33 @@ pg=$(jq -r '.postgres_version // ""' "$LOADTEST_ROOT/stack.json")
 [[ $pg == *"(PostgreSQL) 18"* ]] || fail "the stack runs '$pg', not PostgreSQL 18"
 logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
 
+# The corpus: a dump an earlier run kept, copied onto the claim, or cmd/dispatch-seed's, kept
+# for a later run when LISTS_CORPUS_DUMP_OUT asks.
+if [ -n "$dump_in" ]; then
+  mkdir -p -- "$work/dump-in"
+  gcloud storage cp --quiet -r "$dump_in" "$dump_in.json" "$work/dump-in/" >/dev/null ||
+    fail "could not copy the corpus dump $dump_in and $dump_in.json"
+  export LOADTEST_CORPUS_DUMP_IN=$work/dump-in/${dump_in##*/}
+  note "the corpus comes from $dump_in: $(jq -c . "$LOADTEST_CORPUS_DUMP_IN.json")"
+fi
+[ -z "$dump_out" ] || export LOADTEST_CORPUS_DUMP_OUT=$work/corpus-dump
 logged seed "$lt/stack.sh" seed --corpus dispatch-seed || fail "stack.sh seed --corpus dispatch-seed failed (seed.log)"
 grep -q 'seed done in' "$out/seed.log" || fail "stack.sh seed --corpus dispatch-seed did not say the seed was done (seed.log)"
 grep -q 'seed-lists: 7 personal agent tokens' "$LOADTEST_ROOT/logs/seed-lists.log" ||
   fail "loadgen seed-lists did not say it minted the seven people's tokens ($LOADTEST_ROOT/logs/seed-lists.log)"
+boot=$(grep -o 'the first boot on the corpus reported /healthz ok after [0-9]* s' "$out/seed.log" | tail -n 1) ||
+  fail "stack.sh seed did not say how long the first boot on the corpus took (seed.log)"
+note "$boot"
 cp -- "$LOADTEST_ROOT/seed.meta.json" "$out/seed.meta.json"
-upload "$out/setup.log" "$out/seed.log" "$out/seed.meta.json"
+cp -- "$LOADTEST_ROOT/logs/dispatch-seed.log" "$out/dispatch-seed.log"
+upload "$out/setup.log" "$out/seed.log" "$out/seed.meta.json" "$out/dispatch-seed.log"
+if [ -n "$dump_out" ]; then
+  gcloud storage cp --quiet -r "$LOADTEST_CORPUS_DUMP_OUT" "$LOADTEST_CORPUS_DUMP_OUT.json" "$bucket/" >/dev/null ||
+    fail "could not copy the corpus dump to $bucket"
+  note "the corpus is kept at $bucket/corpus-dump ($(jq -c . "$LOADTEST_CORPUS_DUMP_OUT.json")); a later run takes it as LISTS_CORPUS_DUMP_IN"
+  rm -rf -- "$LOADTEST_CORPUS_DUMP_OUT"
+fi
+[ -z "${LOADTEST_CORPUS_DUMP_IN:-}" ] || rm -rf -- "$LOADTEST_CORPUS_DUMP_IN"
 
 # The roster front, on a port outside the root's block of stack ports (10000 to 11999) and below
 # the ephemeral range: the stack's Postgres port plus 2000. Dispatch's ENVOY_URL names it through
@@ -204,6 +238,7 @@ logged report "$lt/stack.sh" loadgen accesslog -log "$step/dispatch.log" -from "
   printf '# c-limits run %s\n\n' "$LISTS_RUN"
   printf 'Harness %s, Dispatch %s, %s, %s CPUs (request = limit), %s sessions registered and %s in the roster, %s writes/s and %s requests/s, %s warm-up and %s window (%s to %s).\n\n' \
     "$LISTS_HARNESS_COMMIT" "$LOADTEST_DISPATCH_COMMIT" "$pg" "$LISTS_CPUS" "$sessions" "$pad" "$events" "$requests" "$warmup" "$duration" "$from" "$to"
+  printf 'The corpus: %s; %s.\n\n' "${dump_in:-made by cmd/dispatch-seed at $LOADTEST_DISPATCH_COMMIT}" "$boot"
   cat "$out/report.log"
 } >"$out/report.md"
 upload "$out/report.md"

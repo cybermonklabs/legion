@@ -8,7 +8,8 @@
 #
 # Placeholders the submitter fills before the dry run and the create, envsubst-style, each by its
 # name alone (envsubst '${OMP_SESSION_ID} ${OMP_SESSION_TITLE} ${LISTS_HARNESS_COMMIT}
-# ${LISTS_DISPATCH_COMMIT} ${LISTS_RUN} ${LISTS_IMAGE} ${LISTS_BUCKET}', or the bash lines the
+# ${LISTS_DISPATCH_COMMIT} ${LISTS_RUN} ${LISTS_IMAGE} ${LISTS_BUCKET} ${LISTS_CORPUS_DUMP_IN}
+# ${LISTS_CORPUS_DUMP_OUT}', or the bash lines the
 # README gives, since the script below holds $-words of its own). The repository is public, so the
 # deployment's image and bucket are named at render, never here:
 #   ${OMP_SESSION_ID}        the submitting session's 36-character id, so a failed or OOM-killed pod
@@ -23,6 +24,11 @@
 #                            /usr/lib/postgresql/18/bin (LOADTEST_PG_BINDIR)
 #   ${LISTS_BUCKET}          the build bucket's output prefix for this issue,
 #                            gs://<build bucket>/out/infra-7293, which LISTS_RUN is appended to
+#   ${LISTS_CORPUS_DUMP_IN}  empty, or the gs:// URL of a corpus dump an earlier run kept
+#                            (<bucket prefix>/<run>/corpus-dump): the run restores it in place of
+#                            cmd/dispatch-seed, and this run's build boots on it (lists-run.sh)
+#   ${LISTS_CORPUS_DUMP_OUT} empty, or 1: the run keeps the corpus cmd/dispatch-seed made, before
+#                            any boot on it, at <bucket prefix>/<run>/corpus-dump
 # Create on the manager only after a server dry run prints kueue.x-k8s.io/multikueue in
 # spec.managedBy (SKILL.md §2). Never use apply. No token, Secret or credential is in this file:
 # the clone is of the public repository, and the bucket is reached with the namespace's own
@@ -124,6 +130,10 @@ spec:
           value: "${LISTS_RUN}"
         - name: LISTS_BUCKET
           value: "${LISTS_BUCKET}"
+        - name: LISTS_CORPUS_DUMP_IN
+          value: "${LISTS_CORPUS_DUMP_IN}"
+        - name: LISTS_CORPUS_DUMP_OUT
+          value: "${LISTS_CORPUS_DUMP_OUT}"
         - name: LISTS_CPUS             # the CPU limit: Dispatch's GOMAXPROCS
           valueFrom:
             resourceFieldRef: {resource: limits.cpu}

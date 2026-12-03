@@ -1019,6 +1019,18 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
 6. Dispatch stops, `seed.meta.json` records `corpus: "dispatch-seed"`, and the database becomes
    the template.
 
+The corpus can be kept and used again, since `cmd/dispatch-seed` takes hours and the corpus is the
+same at any commit that does not change `cmd/dispatch-seed`: with `LOADTEST_CORPUS_DUMP_OUT=<path>`,
+the database step 2 filled is dumped there (`pg_dump -Fd`, one job a CPU) before step 3's boot, with
+`<path>.json` beside it naming the Dispatch commit whose tree made it and its highest migration;
+with `LOADTEST_CORPUS_DUMP_IN=<path>`, such a dump is restored into the new database
+(`pg_restore -j`, log `$LOADTEST_ROOT/logs/corpus-restore.log`) in place of steps 1 and 2, and
+step 3's boot migrates it to the selected build's schema and runs that build's boot passes and
+fills over it, as a deploy onto a database of that size does. Either is refused without
+`--corpus dispatch-seed`, and the two together. `seed.meta.json`'s `corpus_dump_in` is the
+restored dump's record (null for a corpus this seed made), and the seed's log says how long the
+first boot on the corpus took (`the first boot on the corpus reported /healthz ok after N s`).
+
 `stack.sh seed` asks the loadgen at `$BIN` for `seed-lists -h` and the build record for its
 tree before it drops anything, so a loadgen or a build that cannot finish the corpus seed is
 refused with the old seed in place. Each step's reset clones the template, so `reset`,
@@ -3345,7 +3357,11 @@ never in an issue pod: `job/lists-job.yaml` runs `job/lists-run.sh`, which
 1. clones the public repository at the harness commit (`LISTS_HARNESS_COMMIT`) with the Dispatch
    commit beside it (`LOADTEST_DISPATCH_COMMIT`), each commit alone;
 2. runs `stack.sh setup` with `LOADTEST_PG_BINDIR=/usr/lib/postgresql/18/bin` and Dispatch's
-   `GOMAXPROCS` at the container's CPU limit, `start`, and `seed --corpus dispatch-seed`;
+   `GOMAXPROCS` at the container's CPU limit, `start`, and `seed --corpus dispatch-seed`, which
+   keeps the corpus at `$LISTS_BUCKET/<run>/corpus-dump` when `LISTS_CORPUS_DUMP_OUT=1`, or
+   restores the kept dump `LISTS_CORPUS_DUMP_IN` names in place of `cmd/dispatch-seed` (The
+   ten-times corpus and the list seed, above); the report names the corpus and how long the first
+   boot on it took;
 3. starts `loadgen roster-front -pad 22890` on the stack's Postgres port plus 2000, checks that it
    answers 22,890 sessions, and points Dispatch's `ENVOY_URL` at it;
 4. runs `run-step.sh lists --probe` with the INFRA-7293 mix at 297.4 requests a second, 1,000

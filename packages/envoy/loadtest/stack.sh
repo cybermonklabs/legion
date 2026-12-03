@@ -1047,6 +1047,26 @@ seed_step() {
         die "loadgen seed-finish failed; see $LOGS/dispatch-seed.log"
       ;;
     stop-dispatch) stop_one dispatch ;;
+    dump-corpus)
+      # The database cmd/dispatch-seed filled, before any server's boot on it, as a directory
+      # dump (pg_dump -Fd, one job a CPU) at $2, and beside it $2.json: the Dispatch build whose
+      # tree made it and the highest migration it holds, which restore-corpus records.
+      [ ! -e "$2" ] || die "the corpus dump $2 exists; name a path that does not"
+      note "dumping the corpus to $2 ($(nproc) jobs)"
+      "$PGBIN/pg_dump" -Fd -j "$(nproc)" -f "$2" -d "$(seed_database_url)" ||
+        die "pg_dump of the corpus to $2 failed"
+      jq -n --slurpfile b "$BIN/envoy-dispatch.json" --argjson migration "$(sql dispatch 'select max(version) from schema_migrations')" \
+        '{dispatch_commit: $b[0].dispatch_commit, migration: $migration}' >"$2.json"
+      note "corpus dump $2: $(du -sh -- "$2" | cut -f1), $(jq -c . "$2.json")"
+      ;;
+    restore-corpus)
+      # A dump dump-corpus made, restored into the empty database the seed builds, so the boot
+      # that follows migrates it to this build's schema and runs this build's fills over it.
+      [ -d "$2" ] && [ -f "$2.json" ] || die "no corpus dump at $2 with its $2.json beside it"
+      note "restoring the corpus from $2 ($(jq -c . "$2.json"), $(nproc) jobs); log $LOGS/corpus-restore.log"
+      "$PGBIN/pg_restore" --no-owner --no-privileges --exit-on-error -j "$(nproc)" -d "$(seed_database_url)" "$2" \
+        >"$LOGS/corpus-restore.log" 2>&1 || die "pg_restore of the corpus from $2 failed; see $LOGS/corpus-restore.log"
+      ;;
     *) die "seed_step: no step '$1'" ;;
   esac
 }
@@ -1139,18 +1159,21 @@ cmd_seed() {
   migrations=$(sql dispatch "select coalesce(json_agg(version order by version), '[]'::json) from schema_migrations")
   # The seed is made by the Dispatch in $BIN, which is the checkout's build only when setup ran
   # without LOADTEST_DISPATCH_COMMIT, so the record names both: build_commit is the Dispatch
-  # checkout's, dispatch_commit and dispatch_build the binary's.
+  # checkout's, dispatch_commit and dispatch_build the binary's. corpus_dump_in is the record of
+  # the dump the corpus was restored from (restore-corpus), null for a corpus this seed made.
   [ -f "$BIN/envoy-dispatch.json" ] || die "no Dispatch build record at $BIN/envoy-dispatch.json; run stack.sh setup"
+  local dump_in=null
+  [ -z "${LOADTEST_CORPUS_DUMP_IN:-}" ] || dump_in=$(jq -c . "$LOADTEST_CORPUS_DUMP_IN.json")
   jq -n --argjson migration "$migration" --argjson migrations "$migrations" --arg commit "$(build_commit)" \
-    --argjson dirty "$(build_dirty)" --arg corpus "$corpus" \
+    --argjson dirty "$(build_dirty)" --arg corpus "$corpus" --argjson dumpin "$dump_in" \
     --argjson counts "$(seed_counts dispatch)" --arg at "$(date -u +%FT%TZ)" --arg pg "$("$PGBIN/postgres" --version)" \
     --argjson seconds "$((SECONDS - started))" --argjson extension "$extension" \
     --slurpfile build "$BIN/envoy-dispatch.json" \
     '$build[0] as $b |
      {migration: $migration, migrations: $migrations, build_commit: $commit, build_dirty: $dirty,
       dispatch_commit: $b.dispatch_commit, dispatch_binary_sha256: $b.dispatch_binary_sha256,
-      dispatch_build: $b, corpus: (if $corpus == "" then null else $corpus end), created_at: $at,
-      seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension}' >"$SEED_META"
+      dispatch_build: $b, corpus: (if $corpus == "" then null else $corpus end), corpus_dump_in: $dumpin,
+      created_at: $at, seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension}' >"$SEED_META"
   sql postgres 'alter database dispatch rename to dispatch_seed' >/dev/null
   note "seed done in $((SECONDS - started)) s: template database dispatch_seed; $(jq -c 'del(.dispatch_build)' "$SEED_META")"
 }

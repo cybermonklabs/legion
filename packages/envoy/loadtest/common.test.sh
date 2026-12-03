@@ -515,16 +515,19 @@ printf 'go cwd=%s GOWORK=%s GOTOOLCHAIN=%s %s\n' "$PWD" "${GOWORK-unset}" "${GOT
 EOF
   chmod +x "$dir/fakebin/go"
   printf '{"dispatch_commit":"0123abcd","dispatch_src":"%s"}\n' "$tree" >"$dir/root/bin/envoy-dispatch.json"
+  # seed_order CORPUS [NAME=VALUE...]: seed_writes CORPUS with the recording seed_step, in a shell
+  # that holds none of the corpus's variables but the ones given.
   seed_order() {
-    local boot=${2-}
+    local corpus=$1
+    shift
     : >"$dir/calls"
     # shellcheck disable=SC2016 # $1, $2 and $* are the inner bash's own
-    out=$(env -u GOWORK -u GOTOOLCHAIN -u LOADTEST_CORPUS_BOOT_SECONDS ${boot:+LOADTEST_CORPUS_BOOT_SECONDS=$boot} \
-      PATH="$dir/fakebin:$PATH" SEED_TEST_CALLS="$dir/calls" LOADTEST_ROOT="$dir/root" \
+    out=$(env -u GOWORK -u GOTOOLCHAIN -u LOADTEST_CORPUS_BOOT_SECONDS -u LOADTEST_CORPUS_DUMP_IN -u LOADTEST_CORPUS_DUMP_OUT \
+      "$@" PATH="$dir/fakebin:$PATH" SEED_TEST_CALLS="$dir/calls" LOADTEST_ROOT="$dir/root" \
       bash -c 'source "$1"; resolve_paths
         seed_step() { printf "step %s\n" "$*" >>"$SEED_TEST_CALLS"; }
         seed_database_url() { printf "postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable\n"; }
-        seed_writes "$2"' _ "$helper" "$1" 2>&1) && rc=0 || rc=$?
+        seed_writes "$2"' _ "$helper" "$corpus" 2>&1) && rc=0 || rc=$?
   }
   seed_order dispatch-seed
   want="step start-dispatch
@@ -542,14 +545,55 @@ step stop-dispatch"
   fi
   # The boot after the corpus waits LOADTEST_CORPUS_BOOT_SECONDS, and a wait out of bounds is
   # refused before Dispatch stops for the corpus, not after hours of it.
-  seed_order dispatch-seed 600
+  seed_order dispatch-seed LOADTEST_CORPUS_BOOT_SECONDS=600
   if ((rc != 0)) || [[ $(sed -n 4p "$dir/calls") != "step start-dispatch 600" ]]; then
     fail "(u) LOADTEST_CORPUS_BOOT_SECONDS=600 did not bound the boot after the corpus: $(<"$dir/calls")"
     return
   fi
-  seed_order dispatch-seed 86401
+  seed_order dispatch-seed LOADTEST_CORPUS_BOOT_SECONDS=86401
   if ((rc == 0)) || [[ $out != *"LOADTEST_CORPUS_BOOT_SECONDS must be"* || $(<"$dir/calls") != "step start-dispatch" ]]; then
     fail "(u) LOADTEST_CORPUS_BOOT_SECONDS=86401 was not refused before the corpus: rc=$rc $out $(<"$dir/calls")"
+    return
+  fi
+  # LOADTEST_CORPUS_DUMP_OUT keeps the corpus cmd/dispatch-seed made, before any boot on it;
+  # LOADTEST_CORPUS_DUMP_IN restores such a dump in place of the first boot and cmd/dispatch-seed,
+  # and the boot after it is the corpus's boot. Both at once, or either without the corpus, is
+  # refused before any step.
+  seed_order dispatch-seed LOADTEST_CORPUS_DUMP_OUT=/scratch/corpus-dump
+  want="step start-dispatch
+step stop-dispatch
+go cwd=$tree GOWORK=off GOTOOLCHAIN=local run ./cmd/dispatch-seed --database-url postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable --scale 1 --no-migrate
+step dump-corpus /scratch/corpus-dump
+step start-dispatch 10800
+step seed
+step seed-refs
+step seed-lists
+step seed-finish
+step stop-dispatch"
+  if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
+    fail "(u) LOADTEST_CORPUS_DUMP_OUT did not dump the corpus between cmd/dispatch-seed and the boot on it: $(<"$dir/calls")"
+    return
+  fi
+  seed_order dispatch-seed LOADTEST_CORPUS_DUMP_IN=/scratch/corpus-dump
+  want="step restore-corpus /scratch/corpus-dump
+step start-dispatch 10800
+step seed
+step seed-refs
+step seed-lists
+step seed-finish
+step stop-dispatch"
+  if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
+    fail "(u) LOADTEST_CORPUS_DUMP_IN did not restore the corpus in place of the first boot and cmd/dispatch-seed: $(<"$dir/calls")"
+    return
+  fi
+  seed_order dispatch-seed LOADTEST_CORPUS_DUMP_IN=/scratch/a LOADTEST_CORPUS_DUMP_OUT=/scratch/b
+  if ((rc == 0)) || [[ $out != *"set one"* || -s "$dir/calls" ]]; then
+    fail "(u) LOADTEST_CORPUS_DUMP_IN beside LOADTEST_CORPUS_DUMP_OUT was not refused before any step: rc=$rc $out $(<"$dir/calls")"
+    return
+  fi
+  seed_order "" LOADTEST_CORPUS_DUMP_IN=/scratch/corpus-dump
+  if ((rc == 0)) || [[ $out != *"seed --corpus dispatch-seed takes them"* || -s "$dir/calls" ]]; then
+    fail "(u) LOADTEST_CORPUS_DUMP_IN without the corpus was not refused before any step: rc=$rc $out $(<"$dir/calls")"
     return
   fi
   seed_order ""
@@ -569,7 +613,7 @@ step stop-dispatch"
     return
   fi
   out=""
-  printf 'PASS: seed --corpus dispatch-seed starts Dispatch, runs cmd/dispatch-seed --scale 1 --no-migrate from the build'"'"'s tree, starts Dispatch again with the corpus boot wait (LOADTEST_CORPUS_BOOT_SECONDS, refused out of bounds before the corpus), then seed, seed-refs, seed-lists and seed-finish, in that order\n'
+  printf 'PASS: seed --corpus dispatch-seed starts Dispatch, runs cmd/dispatch-seed --scale 1 --no-migrate from the build'"'"'s tree, keeps it with LOADTEST_CORPUS_DUMP_OUT or restores one with LOADTEST_CORPUS_DUMP_IN in place of both, starts Dispatch again with the corpus boot wait (LOADTEST_CORPUS_BOOT_SECONDS, refused out of bounds before the corpus), then seed, seed-refs, seed-lists and seed-finish, in that order\n'
 }
 
 # ports_for ROOT [NAME=VALUE...]: ROOT's ports, "KEY PORT" a line, from common.sh, in a shell that
