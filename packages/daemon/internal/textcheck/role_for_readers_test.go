@@ -116,11 +116,18 @@ var roleForReaders = map[readerSite]roleForReader{
 	// The role the hooks of a task's line work, read on the phases of its steps, its retro and its
 	// merge, which admitted never is (taskWorks).
 	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, test: "TestTwoTasksOfTwoRolesKeepTheirOwnCounts"},
+	// Whether the task the per-issue read judges stands in implementing, for an issue with plan
+	// rows: an unheld running step of that task at implementing, which no step at admitted is.
+	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, test: "TestAHeldTaskIsNotToldItsPullRequestIsMissing"},
+	// The roles of the running steps of the settled pull request's task where its copy stands
+	// (settlementReach, ownSteps), which a pull request at admitted has none of.
+	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, test: "TestASettlementMovesNothingAndTellsTheThreeRoles"},
 	// The role of the step at a task's place, of the phase's role on a run with no plan rows: what
 	// R9's exemption reads (samePhaseExempt) only past record.OpenChildHolds, the role whose step a
 	// move of the task ends and the role it starts (Engine.transition), whose notice of the move out
-	// of admitted names no role (noticeFor), and the role a return out of awaiting_children starts
-	// (Engine.goBack), which is never admitted's.
+	// of admitted names no role (noticeFor), the role a return out of awaiting_children starts
+	// (Engine.goBack), and the role of the step a freed agent starts (Engine.handOn), a step place,
+	// none of which is admitted's.
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 1, test: "TestParentWaitsHoldsEveryPhaseStart"},
 	// The role of the held step at the phase the hold is from, a held task's own step there first
 	// (RunningAt); a held phase is never admitted.

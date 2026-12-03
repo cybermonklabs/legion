@@ -269,6 +269,7 @@ test("declares the six phase-worker operations under one op, and names the Envoy
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
       reason: { type: "string" },
+      task: { type: "string" },
       round: { type: "string" },
     },
     required: ["op"],
@@ -475,6 +476,56 @@ test("read_record answers the issue's record, and request_backward_move posts wi
       body: { grantId: "grant-for-one-command", to: "planning", reason: "The plan misses X." },
     },
   ])
+})
+
+test("request_backward_move sends task when given, sends none when omitted, and refuses blank", async () => {
+  const { client, requests } = await daemon()
+  const runtime = {
+    daemon: client,
+    claim: () => implementer,
+    handoffReport: async (): Promise<never> => {
+      throw new Error("no handoff report expected")
+    },
+    branchHead: noBranchHead,
+  }
+  await expect(
+    executeLegionTool(runtime, {
+      op: "request_backward_move",
+      to: "planning",
+      reason: "Task a's plan misses X.",
+      task: "a",
+    }),
+  ).resolves.toEqual({})
+  expect(requests.at(-1)).toEqual({
+    method: "POST",
+    path: "/legion/v1/phase/backward",
+    body: {
+      grantId: "grant-for-one-command",
+      to: "planning",
+      reason: "Task a's plan misses X.",
+      task: "a",
+    },
+  })
+  await expect(
+    executeLegionTool(runtime, {
+      op: "request_backward_move",
+      to: "planning",
+      reason: "No task named.",
+    }),
+  ).resolves.toEqual({})
+  expect(requests.at(-1)?.body).not.toHaveProperty("task")
+  const before = requests.length
+  await expect(
+    executeLegionTool(runtime, {
+      op: "request_backward_move",
+      to: "planning",
+      reason: "r",
+      task: " ",
+    }),
+  ).rejects.toThrow(
+    "request_backward_move's task must be the non-blank id of a task of the issue's plan",
+  )
+  expect(requests).toHaveLength(before)
 })
 
 test("read_release_records posts the claim's own credential and counts the window; a refusal is the caller's", async () => {
