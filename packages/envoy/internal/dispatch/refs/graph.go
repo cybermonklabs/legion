@@ -908,15 +908,24 @@ const RetiredDecisionsSlug = "decisions-md"
 // DecisionsDocumentOf is the FROM and WHERE of a read of the issue's decisions document while it
 // stands, issue the SQL that names the issue's key (a parameter, or a column of an outer query),
 // with the document's artifacts row aliased `a`: of the documents decisions_documents() answers
-// for the issue, the oldest, by created_at and then id. Every read that names the issue's decisions
-// document - the issue's decisions_artifact_id, the Decisions read's `document` and the decisions
-// step's restore - selects through it, so for an issue that holds two they name the same one.
-// It spells the function's predicate (migration 20261117093337) over `artifacts`,
-// `artifact_retirements` and `artifact_versions` by their bare names rather than calling it:
-// a statement read at a past time uses their shadows (asof), while a function's body reads the
-// tables themselves. The two copies are one rule: a change to one is a change to both.
+// for the issue, the oldest, by created_at and then id. The present lookup spells the function's
+// rule (migration 20261117093337) over bare table names. At a past cut (atCut), the store binds
+// artifacts, retirements and versions to their shadows. Leave out the update and checkpoint
+// tests there: doc_updates and doc_checkpoints keep no history that a past cut can read.
 // kept for one release: decisions-documents-fn
-func DecisionsDocumentOf(issue string) string {
+func DecisionsDocumentOf(issue string, atCut bool) string {
+	var updates string
+	if !atCut {
+		updates = `
+			  and not exists (
+				select 1 from doc_updates u
+				where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed
+			  )
+			  and not exists (
+				select 1 from doc_checkpoints c
+				where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through
+			  )`
+	}
 	return `from artifacts a
 		where a.issue_key = ` + issue + ` and a.kind = 'doc'
 		  and (a.role = 'decisions' or (a.role is null and a.slug = '` + RetiredDecisionsSlug + `'))
@@ -924,8 +933,8 @@ func DecisionsDocumentOf(issue string) string {
 			select 1 from artifact_retirements r where r.artifact_id = a.id
 			  and not exists (
 				select 1 from artifact_versions v
-				where v.artifact_id = r.artifact_id and v.created_at > r.retired_at
-			  )
+				where v.artifact_id = r.artifact_id and v.created_at > r.last_retired_at
+			  )` + updates + `
 		  )
 		order by a.created_at, a.id limit 1`
 }

@@ -55,10 +55,18 @@ func artifactsShadow(cut string) string {
 	where a.created_at <= ` + cut
 }
 
-// artifactRetirementsShadow is decision 2's artifact_retirements: each retirement recorded at or
-// before the cut (retired_at, the retiring transaction's now()). A document retired after the cut
-// has no row here, so it stands at the cut and every list at the cut holds it. Every column is the
-// row's own, and nothing updates a retirement row.
+// artifactRetirementsShadow includes each document first retired at or before the cut.
+// If the latest retirement follows the cut, read the last retirement event at the cut.
+// Only the decisions step retires a document again, so those events belong to the issue.
+// No past-time reader uses updates_through: old retirement events hold no update mark.
 func artifactRetirementsShadow(cut string) string {
-	return "select * from public.artifact_retirements where retired_at <= " + cut
+	return `select r.artifact_id, r.retired_at,
+		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce((
+			select max(e.created_at)
+			from public.artifacts a join public.events e on e.issue_key = a.issue_key
+			where a.id = r.artifact_id and e.type = 'document.retired'
+				and e.payload->>'artifact_id' = a.id::text and e.created_at <= ` + cut + `
+		), r.retired_at) end as last_retired_at,
+		case when r.last_retired_at <= ` + cut + ` then r.updates_through end as updates_through
+	from public.artifact_retirements r where r.retired_at <= ` + cut
 }

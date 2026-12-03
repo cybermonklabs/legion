@@ -371,6 +371,48 @@ func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	}
 }
 
+// writeDuringRollback writes an edit as the release before does, with a version when versioned.
+// Hide the retirement only inside the fixture's transaction so the current writer can write it.
+func (issue *restoreIssue) writeDuringRollback(document, markdown string, versioned bool) documentRetirement {
+	t := issue.t
+	t.Helper()
+	base := liveDocumentToken(t, issue.service, document)
+	var prior documentRetirement
+	if err := joinedWrite(issue.service, func(ctx context.Context) error {
+		tx, _ := txFromContext(ctx)
+		if err := tx.QueryRow(ctx, `
+			delete from artifact_retirements where artifact_id = $1
+			returning retired_at, last_retired_at, updates_through
+		`, document).Scan(&prior.first, &prior.latest, &prior.updatesThrough); err != nil {
+			return err
+		}
+		ctx = WithPersonScope(ctx)
+		if _, err := issue.service.ReplaceText(ctx, document, markdown, agentOfTheReleaseBefore, base); err != nil {
+			return err
+		}
+		if versioned {
+			version, err := issue.service.SnapshotVersion(ctx, document, agentOfTheReleaseBefore)
+			if err != nil {
+				return err
+			}
+			if !version.Wrote || !version.Version.CreatedAt.After(prior.latest) {
+				return fmt.Errorf("the rollback edit wrote version %d at %v, want a new version after %v",
+					version.Version.Number, version.Version.CreatedAt, prior.latest)
+			}
+			if err := causeInWritePhase(ctx, tx, version.Blocks, graphstore.NoEvent); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `
+			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through) values ($1, $2, $3, $4)
+		`, document, prior.first, prior.latest, prior.updatesThrough)
+		return err
+	}); err != nil {
+		t.Fatalf("write during rollback: %v", err)
+	}
+	return prior
+}
+
 // A version written during an image rollback makes the retired decisions document owed again.
 // The next pass converts the new section and the retirement it writes ends that debt.
 func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testing.T) {
@@ -384,38 +426,8 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
 
-	const title = "Check the replica before switching"
 	const words = "We check the replica before moving traffic."
-	base := liveDocumentToken(t, issue.service, decisions)
-	var firstRetirement time.Time
-	// The release before ignores the retirement. Hide its row only inside the fixture's write
-	// transaction so the current writer can save both the live edit and its version.
-	if err := joinedWrite(issue.service, func(ctx context.Context) error {
-		tx, _ := txFromContext(ctx)
-		if err := tx.QueryRow(ctx, `delete from artifact_retirements where artifact_id = $1 returning retired_at`,
-			decisions).Scan(&firstRetirement); err != nil {
-			return err
-		}
-		ctx = WithPersonScope(ctx)
-		if _, err := issue.service.ReplaceText(ctx, decisions, "# Decisions\n\n## "+title+"\n\n"+words+"\n", agentOfTheReleaseBefore, base); err != nil {
-			return err
-		}
-		version, err := issue.service.SnapshotVersion(ctx, decisions, agentOfTheReleaseBefore)
-		if err != nil {
-			return err
-		}
-		if !version.Wrote || !version.Version.CreatedAt.After(firstRetirement) {
-			return fmt.Errorf("the rollback edit wrote version %d at %v, want a new version after %v",
-				version.Version.Number, version.Version.CreatedAt, firstRetirement)
-		}
-		if err := causeInWritePhase(ctx, tx, version.Blocks, graphstore.NoEvent); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `insert into artifact_retirements (artifact_id, retired_at) values ($1, $2)`, decisions, firstRetirement)
-		return err
-	}); err != nil {
-		t.Fatalf("write a version during rollback: %v", err)
-	}
+	prior := issue.writeDuringRollback(decisions, "# Decisions\n\n## Check the replica before switching\n\n"+words+"\n", true)
 
 	if census, err := ReadDecisionsCensus(ctx, issue.database.Pool); err != nil || census.Documents != 1 || census.UnconvertedSections != 1 {
 		t.Fatalf("after the rollback edit the census reads %+v (%v), want one document holding one section", census, err)
@@ -454,10 +466,59 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 		t.Errorf("the converted node at %s is %+v (%v), want a live decision", address, node, err)
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
-	var retiredAt time.Time
-	if err := issue.database.Pool.QueryRow(ctx, `select retired_at from artifact_retirements where artifact_id = $1`,
-		decisions).Scan(&retiredAt); err != nil || !retiredAt.After(firstRetirement) {
-		t.Errorf("after the second pass the retirement is %v (%v), want it later than %v", retiredAt, err, firstRetirement)
+	var got documentRetirement
+	if err := issue.database.Pool.QueryRow(ctx, `select retired_at, last_retired_at from artifact_retirements where artifact_id = $1`,
+		decisions).Scan(&got.first, &got.latest); err != nil || !got.first.Equal(prior.first) || !got.latest.After(prior.latest) {
+		t.Errorf("the second retirement reads %+v (%v), want first %v and latest after %v", got, err, prior.first, prior.latest)
+	}
+}
+
+// A pass may leave a rollback edit's section for later when its version holds an ask block
+// the index does not hold. Even when the pass converts another section, it keeps the earlier
+// retirement row unchanged and the document's node gone.
+func TestTheConversionKeepsTheRetirementWhenALaterSectionIsLeft(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	issue := newRestoreIssue(t, "# Spec\n\nThe store holds the corpus.\n")
+	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions",
+		"# Decisions\n\n## Start with one region\n\nWe start in the east.\n")
+	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
+		t.Fatalf("the first pass did %+v, want one decision and the document retired", result)
+	}
+	issue.writeDuringRollback(decisions, "# Decisions\n\n## Check the replica\n\nWe check its lag before switching.\n", true)
+	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
+		t.Fatalf("the second pass did %+v, want one decision and the document retired again", result)
+	}
+
+	const ready = "# Decisions\n\n## Fail over by region\n\nWe switch one region at a time.\n"
+	const left = "\n## Which region goes first\n\n:::ask{#q-late urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n:::\n\nWe lean east until someone rules.\n"
+	prior := issue.writeDuringRollback(decisions, ready+left, true)
+	// This version is settled, but its block index has not recorded the ask. The pass's
+	// settlement writes no new version and cannot move that block without the index.
+	if cleared, err := issue.database.Pool.Exec(ctx,
+		`delete from document_blocks where artifact_id = $1 and block_id = 'q-late' and type = 'ask'`,
+		decisions); err != nil || cleared.RowsAffected() != 1 {
+		t.Fatalf("leave the rollback ask out of the block index: %v (%v), want one deleted row", cleared, err)
+	}
+	if !prior.latest.After(prior.first) {
+		t.Fatalf("the fixture has first retirement %v and latest %v, want a second retirement", prior.first, prior.latest)
+	}
+	if result := issue.run(true); result.Decisions != 1 || result.Left != 1 || result.Retired {
+		t.Fatalf("the partial pass did %+v, want one decision, one left, and no new retirement", result)
+	}
+	var got documentRetirement
+	if err := issue.database.Pool.QueryRow(ctx, `
+		select retired_at, last_retired_at, updates_through from artifact_retirements where artifact_id = $1
+	`, decisions).Scan(&got.first, &got.latest, &got.updatesThrough); err != nil ||
+		!got.first.Equal(prior.first) || !got.latest.Equal(prior.latest) || got.updatesThrough != prior.updatesThrough {
+		t.Fatalf("the partial pass left retirement %+v (%v), want %+v unchanged", got, err, prior)
+	}
+	node, found, err := graphstore.ReadNode(ctx, issue.database.Pool, graphstore.KindArtifact, issue.refKey(decisions))
+	if err != nil || !found || node.State != graphstore.StateGone {
+		t.Errorf("the partial pass left the document's node %+v (%v), want it gone", node, err)
+	}
+	if census, err := ReadDecisionsCensus(ctx, issue.database.Pool); err != nil || census.Documents != 1 || census.UnconvertedSections != 1 {
+		t.Errorf("after the partial pass the census reads %+v (%v), want one document holding one section", census, err)
 	}
 }
 

@@ -5,16 +5,16 @@
 -- decisions.md into a node, then retires that document (docs.RetireDocument). It finds the
 -- documents it owes that work through this one function, and so do its count of what it owes,
 -- the census's lines and the two commands that run it by hand (graphcensus.ReadRestoreWork).
--- The rule is written twice: here, and in refs.DecisionsDocumentOf, which spells the same
--- predicate over artifacts, artifact_retirements and artifact_versions by their bare names.
--- A statement read at a past time uses their shadows (asof), while a function's body reads the
--- tables themselves. A change to one is a change to both.
+-- refs.DecisionsDocumentOf spells the same predicate over bare table names for present reads.
+-- At a past cut it omits the update and checkpoint tests: those tables keep no history the
+-- cut can read. The version test still uses the artifacts, retirements and versions shadows.
 --
 -- decisions_documents() answers (id, issue_key, ref_key) of each document of an issue that plays
 -- the role decisions or has no role and uses the legacy slug decisions-md. It leaves retired
--- documents out unless a version was written after the retirement, as can happen after an image
--- rollback. The step's own last version and its retirement use the same transaction time, so
--- that version does not make the document owed again. A project's document and a file are neither.
+-- documents out unless a version was written after the latest retirement, a content-changing
+-- update is above the retirement's update mark, or a prune checkpoint is above that mark.
+-- The step's own version and retirement have the same transaction time, and the mark covers
+-- the step's own updates. A project's document and a file are neither.
 --
 -- Rolling deploy. A new function and nothing else: it writes no row, reads no row while it
 -- applies (a sql function's body is checked against the catalog, not run), and changes no table.
@@ -35,7 +35,15 @@ create function decisions_documents()
         select 1 from artifact_retirements r where r.artifact_id = a.id
           and not exists (
             select 1 from artifact_versions v
-            where v.artifact_id = r.artifact_id and v.created_at > r.retired_at
+            where v.artifact_id = r.artifact_id and v.created_at > r.last_retired_at
+          )
+          and not exists (
+            select 1 from doc_updates u
+            where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed
+          )
+          and not exists (
+            select 1 from doc_checkpoints c
+            where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through
           )
       )
   $$;

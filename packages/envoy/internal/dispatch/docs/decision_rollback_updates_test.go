@@ -1,0 +1,137 @@
+package docs
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+func newRetiredDecisionsDocument(t *testing.T) (*restoreIssue, string) {
+	t.Helper()
+	issue := newRestoreIssue(t, "# Spec\n\nThe store holds the corpus.\n")
+	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions",
+		"# Decisions\n\n## Store the corpus in Postgres\n\nWe write the corpus in one transaction.\n")
+	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
+		t.Fatalf("the first pass did %+v, want one decision and the document retired", result)
+	}
+	issue.requireRetiredAndOwedNothing(decisions)
+	return issue, decisions
+}
+
+func (issue *restoreIssue) retirementUpdateMark(document string) int64 {
+	issue.t.Helper()
+	var mark int64
+	if err := issue.database.Pool.QueryRow(context.Background(),
+		`select updates_through from artifact_retirements where artifact_id = $1`, document).Scan(&mark); err != nil {
+		issue.t.Fatalf("read the retirement's update mark: %v", err)
+	}
+	return mark
+}
+
+func (issue *restoreIssue) requireOneDecisionsDocumentOwed() {
+	issue.t.Helper()
+	ctx := context.Background()
+	if census, err := ReadDecisionsCensus(ctx, issue.database.Pool); err != nil || census.Documents != 1 {
+		issue.t.Fatalf("the rollback updates leave census %+v (%v), want one decisions document", census, err)
+	}
+	if owed, err := countDecisionStepOwed(ctx, issue.database.Pool); err != nil || owed.DecisionsDocuments != 1 || owed.Total != 1 {
+		issue.t.Fatalf("the step owes %+v (%v) after the rollback updates, want one decisions document", owed, err)
+	}
+}
+
+// A rollback edit stores updates but shuts down before writing a version. The next pass writes
+// the settled version, then converts that section and includes its own updates in the retirement.
+func TestTheDecisionsStepSettlesStoredRollbackUpdates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	issue, decisions := newRetiredDecisionsDocument(t)
+	before, _, _ := latestDocumentVersion(t, issue.database, decisions)
+	const words = "We check the replica before moving traffic."
+	prior := issue.writeDuringRollback(decisions, "# Decisions\n\n## Check the replica\n\n"+words+"\n", false)
+	if latest, _, _ := latestDocumentVersion(t, issue.database, decisions); latest != before {
+		t.Fatalf("the rollback edit wrote version %d, want the latest still at %d", latest, before)
+	}
+	var rollbackHead int64
+	if err := issue.database.Pool.QueryRow(ctx, `
+		select coalesce(max(version), 0) from doc_updates
+		where artifact_id = $1 and version > $2 and content_changed
+	`, decisions, prior.updatesThrough).Scan(&rollbackHead); err != nil || rollbackHead <= prior.updatesThrough {
+		t.Fatalf("the rollback edit's stored head is %d (%v), want it above retirement mark %d", rollbackHead, err, prior.updatesThrough)
+	}
+	issue.requireOneDecisionsDocumentOwed()
+
+	if result := issue.run(true); result.Decisions != 1 || result.Left != 0 || !result.Retired || result.DecisionsVersion != before+2 {
+		t.Fatalf("the next pass did %+v, want one decision and retirement after the settlement and conversion versions", result)
+	}
+	if settled := versionMarkdown(t, issue.database, decisions, before+1); !strings.Contains(settled, words) {
+		t.Errorf("the settled version does not hold %q:\n%s", words, settled)
+	}
+	if spec := issue.latest(issue.spec); !strings.Contains(spec, words) || !strings.Contains(spec, ":::decision{") {
+		t.Errorf("the spec has no converted decision with %q:\n%s", words, spec)
+	}
+	issue.requireRetiredAndOwedNothing(decisions)
+	step := NewDecisionStep(issue.database, "", nil)
+	if err := step.recountOwed(ctx, false); err != nil {
+		t.Fatalf("refresh the health count after the pass: %v", err)
+	}
+	if got := step.OwedTotal(); got == nil || *got != 0 {
+		t.Errorf("the health count after the pass is %+v, want zero", step.Owed())
+	}
+	var head int64
+	if err := issue.database.Pool.QueryRow(ctx, `select max(version) from doc_updates where artifact_id = $1`, decisions).Scan(&head); err != nil {
+		t.Fatalf("read the stored head after the pass: %v", err)
+	}
+	if mark := issue.retirementUpdateMark(decisions); mark != head || mark <= rollbackHead {
+		t.Errorf("the new retirement marks updates through %d, want the committed head %d above the rollback head %d", mark, head, rollbackHead)
+	}
+}
+
+// Changing text and changing it back stores content changes, but the final Markdown already
+// has a version. Advancing the retirement's update mark ends that debt without a new version.
+func TestTheDecisionsStepClearsDebtForARollbackEditThatRestoresTheSameText(t *testing.T) {
+	t.Parallel()
+	issue, decisions := newRetiredDecisionsDocument(t)
+	before, markdown, _ := latestDocumentVersion(t, issue.database, decisions)
+	issue.writeDuringRollback(decisions, markdown+"\n## A temporary section\n\nThis edit will be undone.\n", false)
+	prior := issue.writeDuringRollback(decisions, markdown, false)
+	issue.requireOneDecisionsDocumentOwed()
+
+	if result := issue.run(true); result.Decisions != 0 || result.DecisionsVersion != 0 || !result.Retired {
+		t.Fatalf("the pass did %+v, want retirement, no decision and no version", result)
+	}
+	if latest, _, _ := latestDocumentVersion(t, issue.database, decisions); latest != before {
+		t.Errorf("the pass wrote version %d, want the latest still at %d", latest, before)
+	}
+	issue.requireRetiredAndOwedNothing(decisions)
+	if mark := issue.retirementUpdateMark(decisions); mark <= prior.updatesThrough {
+		t.Errorf("the new retirement marks updates through %d, want it above the old mark %d", mark, prior.updatesThrough)
+	}
+}
+
+// The checkpoint can outlive the rows above the retirement mark. The checkpoint's ceiling
+// alone makes the document owed, and the next retirement records at least that ceiling.
+func TestTheDecisionsStepOwesARetiredDocumentWithOnlyACheckpointAboveItsMark(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	issue, decisions := newRetiredDecisionsDocument(t)
+	mark := issue.retirementUpdateMark(decisions)
+	ceiling := mark + 1
+	if _, err := issue.database.Pool.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling) values ($1, $2)`, decisions, ceiling); err != nil {
+		t.Fatalf("store the checkpoint: %v", err)
+	}
+	var afterMark int
+	if err := issue.database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1 and version > $2`,
+		decisions, mark).Scan(&afterMark); err != nil || afterMark != 0 {
+		t.Fatalf("the document holds %d updates above the mark (%v), want the checkpoint alone", afterMark, err)
+	}
+	issue.requireOneDecisionsDocumentOwed()
+	if result := issue.run(true); !result.Retired {
+		t.Fatalf("the pass did %+v, want it to retire the document again", result)
+	}
+	issue.requireRetiredAndOwedNothing(decisions)
+	if got := issue.retirementUpdateMark(decisions); got != ceiling {
+		t.Errorf("the new retirement marks updates through %d, want the checkpoint's ceiling %d", got, ceiling)
+	}
+}

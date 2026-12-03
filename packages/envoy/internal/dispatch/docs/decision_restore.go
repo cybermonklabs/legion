@@ -428,21 +428,26 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	if _, _, err := lockArtifactOwner(ctx, tx, spec.id); err != nil {
 		return result, err
 	}
-	decisions, found, err := readIssueDocument(ctx, tx, `select `+issueDocumentColumns+` `+refs.DecisionsDocumentOf("$1"), issue)
+	decisions, found, err := readIssueDocument(ctx, tx, `select `+issueDocumentColumns+` `+refs.DecisionsDocumentOf("$1", false), issue)
 	if err != nil {
 		return result, fmt.Errorf("read the decisions document of %s: %w", issue, err)
 	}
+	var prior *documentRetirement
 	if found {
 		retired, err := documentRetired(ctx, tx, decisions.id)
 		if err != nil {
 			return result, err
 		}
 		if retired {
-			// A rollback edit made this retired document owed again. Clear its retirement
-			// under the owner lock so the pass can read and write it. The conversion, this
-			// delete and the new retirement share the transaction and lock, so once the
-			// document is retired again and the transaction commits, new reads see it retired.
-			if _, err := tx.Exec(ctx, `delete from artifact_retirements where artifact_id = $1`, decisions.id); err != nil {
+			// A rollback edit made this retired document owed again. Clear the row under the
+			// owner lock so the pass can write the document. Before this transaction commits,
+			// the pass either retires it again, keeping the first time and advancing the
+			// update mark, or restores the old row unchanged if it leaves work.
+			prior = new(documentRetirement)
+			if err := tx.QueryRow(ctx, `
+				delete from artifact_retirements where artifact_id = $1
+				returning retired_at, last_retired_at, updates_through
+			`, decisions.id).Scan(&prior.first, &prior.latest, &prior.updatesThrough); err != nil {
 				return result, fmt.Errorf("clear the retirement of the decisions document of %s: %w", issue, err)
 			}
 		}
@@ -460,7 +465,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	if owing != "" {
 		return result, fmt.Errorf("%w: %s owes its block index", errBlockIndexOwed, owing)
 	}
-	if err := r.readState(ctx); err != nil {
+	if err := r.readState(ctx, prior != nil && convert); err != nil {
 		return result, err
 	}
 	if r.decisions != nil {
@@ -510,8 +515,8 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		return result, err
 	}
 	if r.convert && r.decisions != nil && r.sectionsLeft == 0 && !r.decisionsHoldAsks {
-		retirement, err := RetireDocument(ctx, tx, r.decisions.id, DecisionStepActor,
-			"The decisions step converted every section of the issue's decisions document into the spec's decisions and readings, and moved every ask block it held into the spec.")
+		retirement, err := retireDocument(ctx, tx, r.decisions.id, DecisionStepActor,
+			"The decisions step converted every section of the issue's decisions document into the spec's decisions and readings, and moved every ask block it held into the spec.", prior)
 		if err != nil {
 			return result, err
 		}
@@ -522,6 +527,12 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 			})
 		}
 		result.Retired = true
+	} else if prior != nil {
+		if _, err := tx.Exec(ctx, `
+			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through) values ($1, $2, $3, $4)
+		`, r.decisions.id, prior.first, prior.latest, prior.updatesThrough); err != nil {
+			return result, fmt.Errorf("put back the retirement of the decisions document of %s: %w", issue, err)
+		}
 	}
 	return result, nil
 }
@@ -533,7 +544,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 // the blocks their block indexes hold: every block of the spec, and every ask block of each.
 //
 // kept for one release: decisions-step
-func (r *issueRestore) readState(ctx context.Context) error {
+func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
 	rows, err := r.tx.Query(ctx, `
 		select `+AskColumns+` from asks a
 		where a.issue_key = $1 and a.kind = 'question'
@@ -555,6 +566,16 @@ func (r *issueRestore) readState(ctx context.Context) error {
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the asks of %s: %w", r.issue, err)
+	}
+	if settleDecisions {
+		// The owner and ask rows are already locked. Open the same live write the conversion
+		// uses; settling now makes the new version and block index visible to the planner.
+		if err := r.service.JoinWrite(ctx, r.decisions.id); err != nil {
+			return err
+		}
+		if _, err := r.writeVersion(ctx, *r.decisions, &r.result.DecisionsVersion, true); err != nil {
+			return fmt.Errorf("settle rollback edits of the decisions document of %s: %w", r.issue, err)
+		}
 	}
 	removed, err := r.tx.Query(ctx, `
 		select k.id::text from asks k
@@ -712,8 +733,14 @@ func (r *issueRestore) moveRows(ctx context.Context) error {
 // where no version was written.
 //
 // kept for one release: decisions-step
-func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument, number *int) (int64, error) {
-	written, err := r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))
+func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument, number *int, settles bool) (int64, error) {
+	var written VersionResult
+	var err error
+	if settles {
+		written, err = r.service.SettleVersion(ctx, document.id, DecisionStepActor)
+	} else {
+		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))
+	}
 	if err != nil {
 		return graphstore.NoEvent, err
 	}

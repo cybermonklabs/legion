@@ -1688,13 +1688,14 @@ func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[
 // priority terms are package-level values of their own, so the concatenation is work a request
 // would repeat for a statement that never differs, and pgx caches a prepared plan per statement
 // text.
-var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms)
+var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, false)
 
 // issueRowStatementAtCut is issueRowStatement for a read at a cut (asof): it reads which
 // priorities were live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which
-// keeps only the present state, and reads no component member (issueComponentsTermsAtCut).
+// keeps only the present state, reads no component member (issueComponentsTermsAtCut), and
+// excludes updates and checkpoints from the decisions document lookup.
 var issueRowStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
-		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut)
+		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, true)
 
 // issueRowStatementAt is the issue row's statement for a read under ctx: issueRowStatementAtCut
 // when ctx carries a cut, else issueRowStatement.
@@ -1714,7 +1715,7 @@ func issueRowStatementAt(ctx context.Context) string {
 // issues reads every payload in one round trip (loadIssues). A write reads no cut, so it has no
 // form for one.
 var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
-		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms)
+		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, false)
 
 // issueRowLinksColumn is the external links of the issue aliased `i` as one JSON array, in the
 // order issueExternalLinksStatement reads them, '[]' for none: the column issueRowsStatement,
@@ -1726,8 +1727,9 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 // and of its key-array form, issueRowsStatement, so the three read every column alike: subjects
 // is the term of the keys whose chains the terms climb, links the columns after every one
 // scanIssueRow scans ("" for none), where the issues the statement answers, advances the terms
-// that answer `advances`, and components the terms that answer `comp`.
-func issueRowSelect(subjects, links, where, advances, components string) string {
+// that answer `advances`, components the terms that answer `comp`, and atCut selects the
+// historical decisions document predicate.
+func issueRowSelect(subjects, links, where, advances, components string, atCut bool) string {
 	return `
 		with recursive subjects as (` + subjects + `),
 		` + advances + `,
@@ -1742,7 +1744,7 @@ func issueRowSelect(subjects, links, where, advances, components string) string 
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
-		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key") + `), ''), -- kept for one release: compat-objects
+		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + issueClaimColumns + `,
 		       ` + issueProgressColumns + `,
 		       ` + issueComponentsColumns + `,

@@ -611,7 +611,7 @@ var indexPasses = map[string]string{
 	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
 	// A document's retirement states its artifact node gone, keeping every other fact of the
 	// node, and appends that fact under the document.retired event it appends (graphstore.Caused).
-	"docs/retire.go#RetireDocument":   "the document the caller retires and the document.retired event it appended",
+	"docs/retire.go#retireDocument":   "the document the caller retires and the document.retired event it appended",
 	"docs/retire.go#writeRetiredNode": "the retired document's row and the node the store holds of it",
 	// A person's Keep of an agent's decision states its kept_by and kept_text_sum on the decision's
 	// node and writes their projection row, decision_keeps, from the request and the decision the

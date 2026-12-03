@@ -177,8 +177,9 @@ func (s *DecisionStep) OwedTotal() *int64 {
 // third phase itself reads (DecisionStep.RestoreAndConvert), so the count and the step read one
 // finder each:
 //
-//   - a decisions document is one decisions_documents() answers: an issue's unretired document
-//     whose role is decisions, or, stored before the role existed, whose slug is that document's;
+//   - a decisions document is one decisions_documents() answers: an issue's document with the
+//     decisions role or its legacy slug. A retired document needs a newer version or a
+//     content-changing update or checkpoint above its retirement mark;
 //   - an answer whose block left its spec is the main shape of the restore's work
 //     (graphcensus.ReadRestoreWork, graphcensus.RestoreReturns): an answered `question` ask, as
 //     its node holds it, whose row names its issue's spec and whose block id no `document_blocks`
@@ -516,16 +517,12 @@ const decisionStepOwedMovers = `('artifact.created', 'artifact.version', 'ask.an
 // decisionStepOwedMoved is whether the event log holds an event above $1 that can move the count:
 // one of decisionStepOwedMovers, and of those an artifact.version only where the document it names
 // (its payload's artifact_id, ArtifactVersionEventPayload) is an issue's spec. The read runs only
-// where the last count stood at zero (recountOwed), so decisions_documents() listed no document
-// then, and no version lists one: a document enters that list only as its row is stored, under
-// its artifact.created, a mover of its own. No write changes a stored document's slug, issue or
-// kind or undoes its retirement, and the repair that gives a stored document the role it lacks
-// gives the one its slug names (api's documentRole), which leaves a decisions document listed
-// as it was, by its slug. So the version of a decisions document a count of zero can meet follows
-// that document's artifact.created, which moves the count already, and the one document whose
-// version can move a zero count is an issue's spec, which can leave an answered ask's block out
-// of it. Every settled edit, upload and doc-edit of any document appends an artifact.version, so a
-// version of any other document leaves the count standing. It reads the events through their
+// where the last count stood at zero (recountOwed). The first tick after a rollback counts
+// directly, including versions and updates the rolled-back release wrote. A tick that finds
+// another build live also recounts. While this build serves alone, a new decisions document
+// has an artifact.created, the step counts again after its own writes, and no document writer
+// adds a version to a retired document. An issue's spec can leave an answered ask's block out
+// in a new version. The probe reads the events through their
 // primary key from $1 on, so it reads the events appended since and stops at the first that can
 // move the count, and the document of each version among them by its key. The document is looked
 // for by a scalar subquery, `(select … limit 1) is not null`, rather than by EXISTS, which

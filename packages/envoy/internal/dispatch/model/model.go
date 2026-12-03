@@ -1011,8 +1011,8 @@ type Issue struct {
 	VerificationArtifactID string `json:"verification_artifact_id"`
 	PlanArtifactID         string `json:"plan_artifact_id"`
 	// DecisionsArtifactID is the id of the issue's decisions document while it stands
-	// (decisions_documents()), "" once it is retired or where the issue holds none. A page of the
-	// release before reads it.
+	// (decisions_documents()), "" where none stands. A retired document needs a newer version or,
+	// on a present read, stored changes above its retirement mark. A page of the release before reads it.
 	// kept for one release: compat-objects
 	DecisionsArtifactID string `json:"decisions_artifact_id"`
 	LastSeq             int    `json:"last_seq"`

@@ -49,10 +49,10 @@ type RestoreWork struct {
 // decisionsDocuments is each issue's decisions document that stands, as a FROM item of (id,
 // issue_key, ref_key): the catalog function decisions_documents()
 // (20261117093337_decisions_documents.up.sql), which spells a decisions document by its role or,
-// for one stored before the role existed, by its slug. A retired document is none of them
-// (artifact_retirements): it holds nothing the restore owes. refs.DecisionsDocumentOf spells the
-// same predicate over artifacts by its bare name, for a statement read at a past time (asof), and
-// refs' TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments holds the two equal.
+// for one stored before the role existed, by its slug. It leaves out a retired document unless a
+// version follows its latest retirement or a content-changing update or checkpoint is above its
+// retirement mark. refs.DecisionsDocumentOf spells the same present predicate over bare table
+// names, leaving out the update and checkpoint tests at a past cut (asof).
 // kept for one release: decisions-documents-fn
 const decisionsDocuments = `decisions_documents()`
 

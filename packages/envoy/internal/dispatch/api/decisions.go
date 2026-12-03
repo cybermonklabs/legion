@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -31,12 +32,14 @@ import (
 // still holds. document and decisions are the members the release before answers, and they
 // answer from the store (R11, ruling F4): decisions is each decision node and each answered ask
 // in model.Decision's shape, in the order of entries, and document is the address of the issue's
-// decisions document while it stands (decisions_documents()), null once it is retired or where
-// the issue holds none. A link of an entry's shaped and of a decision's links is one value
-// (model.DecisionLink): its stale is the release before's rule, which compares text sums - the
-// decision's own words differ from those at the version the tie was written in and from those at
-// the version that stood when the spec node last changed, as the page of the release before reads
-// it too - and its changed_since_tie is R5's, the spec node's text changed after the tie.
+// decisions document while it stands (decisions_documents()), null where none stands. A retired
+// document stands only with a version written after its latest retirement or, on a present read,
+// with stored changes above its retirement mark. A link of an entry's shaped and of a
+// decision's links is one value (model.DecisionLink): its stale is the release before's rule,
+// which compares text sums - the decision's own words differ from those at the version the tie
+// was written in and from those at the version that stood when the spec node last changed, as
+// the page of the release before reads it too - and its changed_since_tie is R5's, the spec
+// node's text changed after the tie.
 // entries and open_questions stay. document and decisions go once no page of the release before
 // reads them (compat-objects).
 type issueDecisions struct {
@@ -85,18 +88,19 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 }
 
 // standingDecisionsDocument is the dispatch:// address of issue key's decisions document while it
-// stands (decisions_documents()), and nil once it is retired or where the issue holds none: the
-// Decisions read's old `document` member. Nothing reads
-// the document's text.
+// stands (decisions_documents()). Its retired documents need a newer version or, on present
+// reads, stored changes above the retirement mark. It returns nil where none stands and reads
+// no document text. It serves the Decisions read's old `document` member.
 //
 // kept for one release: compat-objects
 func (s *server) standingDecisionsDocument(ctx context.Context, key string) (*string, error) {
 	var issueKey, session *string
 	var project, slug, kind string
 	var primary bool
+	_, atCut := asof.CutFrom(ctx)
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary
-		`+refs.DecisionsDocumentOf("$1"), key).Scan(&issueKey, &project, &session, &slug, &kind, &primary)
+		`+refs.DecisionsDocumentOf("$1", atCut), key).Scan(&issueKey, &project, &session, &slug, &kind, &primary)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
@@ -252,7 +253,7 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		values ('ASOF-1', 'ASOF', 'retired-md', 'retired.md', 'doc', $1, $2) returning id::text`, w.encode(alice), made).Scan(&retiredDoc); err != nil {
 		t.Fatalf("insert a retired document: %v", err)
 	}
-	w.exec(`insert into artifact_retirements (artifact_id, retired_at) values ($1, $2)`, retiredDoc, made)
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, retiredDoc, made)
 	w.exec(`insert into artifact_reviews (artifact_id, version, state, actor, created_at) values ($1, 1, 'approved', $2, $3)`,
 		spec, w.encode(alice), made)
 	var result string
@@ -1056,7 +1057,7 @@ func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
 		t.Fatalf("insert the plan document: %v", err)
 	}
 	retired := when(t, "2026-11-10T12:00:00Z")
-	w.exec(`insert into artifact_retirements (artifact_id, retired_at) values ($1, $2)`, id, retired)
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, id, retired)
 	w.exec(`update artifacts set role = null where id = $1`, id)
 	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, model.DocumentRetiredEventPayload{
 		ArtifactID: id, RefKey: key, Name: "plan.md", Role: "plan", Reason: "folded into the spec",
@@ -1083,6 +1084,57 @@ func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
 			}
 			if got := read[0]["retired"]; got != row.retired {
 				t.Errorf("the document is retired at the cut: %v, want %t", got, row.retired)
+			}
+		})
+	}
+}
+
+func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	const key = "ASOF-2"
+	made := when(t, "2026-11-10T09:00:00Z")
+	first, second, latest := made.Add(time.Hour), made.Add(3*time.Hour), made.Add(5*time.Hour)
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", 2, "Retired decisions", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	var id string
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ($1, 'ASOF', $2, 'decisions.md', 'doc', $3, $4) returning id::text
+	`, key, refs.RetiredDecisionsSlug, w.encode(alice), made).Scan(&id); err != nil {
+		t.Fatalf("insert the decisions document: %v", err)
+	}
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $3)`, id, first, latest)
+	for _, at := range []time.Time{first, second, latest} {
+		w.event(issueOwned(key), model.DocumentRetiredEventType, alice, model.DocumentRetiredEventPayload{
+			ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Reason: "Converted into the spec.",
+		}, at)
+	}
+	edited := second.Add(time.Hour)
+	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`, id, edited)
+	for _, row := range []struct {
+		cut, last time.Time
+		owed      bool
+	}{
+		{first.Add(time.Minute), first, false},
+		{second.Add(time.Minute), second, false},
+		{edited, second, true},
+		{latest, latest, false},
+	} {
+		cut := row.cut.Format(time.RFC3339)
+		t.Run(cut, func(t *testing.T) {
+			var gotFirst, gotLast time.Time
+			var owed bool
+			if err := w.database.Pool.QueryRow(atCut(t, cut), `
+				select retired_at, last_retired_at, (select a.id `+refs.DecisionsDocumentOf("$2", true)+`) is not null
+				from artifact_retirements where artifact_id = $1
+			`, id, key).Scan(&gotFirst, &gotLast, &owed); err != nil {
+				t.Fatalf("read the retirement at the cut: %v", err)
+			}
+			if !gotFirst.Equal(first) || !gotLast.Equal(row.last) || owed != row.owed {
+				t.Errorf("the cut reads first %v, last %v, owed %t; want %v, %v, %t",
+					gotFirst, gotLast, owed, first, row.last, row.owed)
 			}
 		})
 	}
