@@ -548,21 +548,29 @@ the_run() {
   printf '%s\n' "$record" >"$evidence/answers/hostile-flooded.json"
   written=$(pane_rig_at "$record" lines)
   error=$(pane_rig_at "$record" error)
-  [ "$written" -gt "$lines_relayed" ] ||
-    fail "the hostile stub wrote $written lines on the gate helper's output (${error:-it stopped with no error}), and the flood must write more than the $lines_relayed the daemon relays of one act"
-  observed "the hostile stub wrote $written lines, each with $pane_rig_flood_bytes bytes of filler, on the output of its own user's gate helper, pid $(pane_rig_at "$record" pid), through /proc/<pid>/fd/1${error:+, and stopped there: $error}"
   until_true 30 "the daemon to list the claim on planner of $flooded_issue" claim_on "$flooded_issue" planner
   flooded_claim=$(claim_on "$flooded_issue" planner)
   until_true 180 "the launch of $flooded_claim to start its pane" pane_rig_report "$flooded_claim"
   spawn_answered_or_refused_by_its_gate "$flooded_issue" planner
   failure=$(pane_rig_at "$(pane_rig_claim "$flooded_claim")" lastStartFailure)
-  observed "the launch of $flooded_claim started its pane${failure:+, after a try that failed: $failure}, and $spawn_answer"
-  until_true 30 "the daemon's log to hold the line that counts the flood's dropped lines" \
-    logged_since "$flood_offset" '"dropped_lines"'
-  lines=$(the_flood_in_the_log "$flood_offset" "$written") ||
-    fail "the daemon's log does not hold the flood to its bounds:"$'\n'"$lines"
-  observed "the daemon's log holds the flood to its bounds:"
-  printf '%s\n' "$lines"
+  # The helper's output is a pipe the daemon's user made, which the kernel lets no other user
+  # open through /proc/<pid>/fd: a pane's write there is refused, and the bound on what the daemon
+  # relays of a helper is held by the Go rows, whose same-user stand-in helper can write it
+  # (TestAHelperThatFloodsItsLogIsRelayedWithinTheBound).
+  if [ "$written" = 0 ] && [[ $error == *"Permission denied"* ]]; then
+    observed "the hostile stub, as the pane user, could not open its own user's gate helper's output, pid $(pane_rig_at "$record" pid), through /proc/<pid>/fd/1: $error; the pipe is the daemon's user's, and the launch of $flooded_claim started its pane${failure:+, after a try that failed: $failure}, and $spawn_answer"
+  else
+    [ "$written" -gt "$lines_relayed" ] ||
+      fail "the hostile stub wrote $written lines on the gate helper's output (${error:-it stopped with no error}), and the flood must write more than the $lines_relayed the daemon relays of one act"
+    observed "the hostile stub wrote $written lines, each with $pane_rig_flood_bytes bytes of filler, on the output of its own user's gate helper, pid $(pane_rig_at "$record" pid), through /proc/<pid>/fd/1${error:+, and stopped there: $error}"
+    observed "the launch of $flooded_claim started its pane${failure:+, after a try that failed: $failure}, and $spawn_answer"
+    until_true 30 "the daemon's log to hold the line that counts the flood's dropped lines" \
+      logged_since "$flood_offset" '"dropped_lines"'
+    lines=$(the_flood_in_the_log "$flood_offset" "$written") ||
+      fail "the daemon's log does not hold the flood to its bounds:"$'\n'"$lines"
+    observed "the daemon's log holds the flood to its bounds:"
+    printf '%s\n' "$lines"
+  fi
   the_daemon_answers "after the flood"
   pass
 
