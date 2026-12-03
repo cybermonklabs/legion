@@ -145,8 +145,6 @@ names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installe
 `packages/envoy`; `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
 publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
 root `package.json`.
-The daemon's module resolves `../envoy` through `go.work`, so never export `GOWORK=off` in a
-checkout you test in, a Legion workspace included.
 
 ```sh
 bun install                                                  # every workspace
@@ -188,9 +186,9 @@ name another place for a heavy run, or send a compile out of the pod, which take
 and the vet out too, those instructions win.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
-of `$LEGION_TEST_PG_DSN`, the pod's own server. `packages/envoy/internal/cipher/store`,
-`packages/envoy/internal/dispatch/{store,delivery,redeliver}` and the stage scripts'
-`LEGION_E2E_PG_DSN` migrate the database their URL names, so give each a database of its own.
+of `$LEGION_TEST_PG_DSN`, the pod's own server.
+The stage scripts migrate the database `LEGION_E2E_PG_DSN` names.
+Give each run its own database.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
 run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
@@ -225,7 +223,7 @@ environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the 
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`). In a Legion issue pod, which has neither Docker nor a nats-server, start one with
+(`go test -p 1`). In a Legion issue pod, which has no nats-server, start one with
 `go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`
 on ports no other role of the pod holds. That server's JetStream store must be on this host,
 writable by the user running the tests, and named by an absolute path

@@ -62,7 +62,7 @@ When the head's checks have settled and no run of the name answers:
    The check's name is right: the implementer adds the label and starts a run as the repository's documents specify.
    Each other role sends the issue back to the implementer for it, as for any check with no pass.
 
-3. Otherwise the check's words are wrong, as a called workflow's job named without its caller is (`<job>` for `<caller> / <job>`).
+3. Otherwise the check's name is wrong, as a called workflow's job named without its caller is (`<job>` for `<caller> / <job>`).
    Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro.
    No role fails the round or requests changes for it.
 

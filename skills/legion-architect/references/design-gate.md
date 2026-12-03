@@ -34,8 +34,7 @@ A `run` that names tests names specific tests or files; a whole suite is the CI 
 
 2. Name it as GitHub writes it: `<caller> / <job>` for a job of a called workflow.
 
-3. Name a held-back job only when a test that job alone runs is the proof.
-   Keep its label while a check names the job, or the check reads `absent` or `skipped`.
+3. Name a held-back job only when a test that job alone runs is the proof: while a check names it, its label runs the job again in each run of the pull request's workflow, and without the label the check reads `absent` or `skipped`.
 
 4. Write in `negative_control` the case inside that job that fails when the property breaks: a
    step with `continue-on-error` keeps its job green.
