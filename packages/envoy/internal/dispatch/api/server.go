@@ -577,6 +577,7 @@ type server struct {
 	// own, rendered once at mount (register).
 	routeIndex   []routeIndexEntry
 	routeIndexV2 []routeIndexV2Entry
+	openAPI      servedOpenAPI
 	// searchLogKey is the key a search's request line hashes its request under
 	// (searchRequestKey): 32 bytes from crypto/rand that register makes once, kept here and never
 	// logged or written, so no setting names it and no deploy can pin it, and a reader of the log
@@ -961,7 +962,7 @@ type RouteMux interface {
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
-		PostSystemMessage: s.postSystemMessage}
+		PostSystemMessage: s.postSystemMessage, PrepareOpenAPI: s.openAPI.load}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
@@ -990,6 +991,9 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
+	// A server that does not call it waits to render until the first document request.
+	PrepareOpenAPI func() error
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
@@ -1252,7 +1256,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		panic("api.Register: the route table holds a route whose request declarations the decoder cannot read: " + strings.Join(undecodable, "; "))
 	}
 	s.routeIndex = routeIndexEntries(servedAt(apiV1, routes))
-	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, routes))
+	v2Routes := servedAt(apiV2, routes)
+	s.routeIndexV2 = routeIndexV2Entries(v2Routes)
+	s.openAPI.routes = v2Routes
 	for _, route := range routes {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
