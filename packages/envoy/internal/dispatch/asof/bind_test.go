@@ -237,6 +237,12 @@ func namedShadowsRows(cut asof.Cut) []boundRow {
 			sql:  "select 1 -- n\rfrom events",
 			want: "with " + asof.Shadows(cut, "events") + "\nselect 1 -- n\rfrom events",
 		},
+		{
+			// PostgreSQL's lexer reads B'...' and X'...' each as one literal.
+			name: "B'...' and X'...' literals",
+			sql:  "select B'101' as b, X'1F' as x from events",
+			want: "with " + asof.Shadows(cut, "events") + "\nselect B'101' as b, X'1F' as x from events",
+		},
 	}
 }
 
@@ -376,6 +382,52 @@ var unicodeIdentifierStatements = []string{`select * from U&"\0065vents"`, `sele
 // U&'...' string.
 const unicodeLiteral = `select U&'\0065vents' as a from people`
 
+// PostgreSQL's lexer refuses a text that holds a literal, a quoted identifier, a dollar-quoted
+// body or a comment that it does not close, a number or a parameter with trailing junk
+// ($1events, 1.from, 123abc), or an escape that spells no character (e'\uD800'). Bind reads a
+// text as that lexer does, so it cannot tell which tables such a text was meant to name
+// ($1events holds no word events to the lexer): it refuses the text rather than send it unbound,
+// a setting that it would pass unchanged and a text of comments alone too. The refusal names the
+// byte of the text, leading comments counted, where the lexer refuses it.
+func TestBindRefusesATextPostgreSQLsLexerRefuses(t *testing.T) {
+	cut := mustCut(t, "2026-11-10T00:00:00Z")
+	for _, row := range lexerRefusedRows {
+		t.Run(row.sql, func(t *testing.T) {
+			bound, err := asof.Bind(row.sql, cut)
+			var refused *asof.RefusedError
+			if !errors.As(err, &refused) {
+				t.Fatalf("Bind(%q) = %q, %v; want an *asof.RefusedError", row.sql, bound, err)
+			}
+			if refused.Statement != row.statement {
+				t.Errorf("Bind(%q) refusal names %q, want %q", row.sql, refused.Statement, row.statement)
+			}
+			if want := "PostgreSQL's lexer refuses it at byte " + strconv.Itoa(row.at) + " of its text"; refused.Reason != want {
+				t.Errorf("Bind(%q) refusal says %q, want %q", row.sql, refused.Reason, want)
+			}
+		})
+	}
+}
+
+// lexerRefusedRows are the rows of TestBindRefusesATextPostgreSQLsLexerRefuses: a text, the
+// statement its refusal names, and the byte of the text where PostgreSQL's lexer refuses it.
+var lexerRefusedRows = []struct {
+	sql       string
+	statement string
+	at        int
+}{
+	{sql: "select $1events", statement: "select $1events", at: 7},
+	{sql: `select e'\uD800' from events`, statement: `select e'\uD800' from events`, at: 7},
+	{sql: "select 1.from events", statement: "select 1.from events", at: 7},
+	{sql: "select 123abc from events", statement: "select 123abc from events", at: 7},
+	{sql: "select 'abc from events", statement: "select 'abc from events", at: 7},
+	{sql: `select * from "events`, statement: `select * from "events`, at: 14},
+	{sql: "select $q$ x from events", statement: "select $q$ x from events", at: 7},
+	{sql: "select id from events /* the open ones", statement: "select id from events /* the open ones", at: 22},
+	{sql: "set local statement_timeout = '15s", statement: "set local statement_timeout = '15s", at: 30},
+	{sql: "-- the events\nselect $1events", statement: "select $1events", at: 21},
+	{sql: "/* events", statement: "", at: 0},
+}
+
 // bindStatementCorpus is the file of the statements that the tests of Bind and BenchmarkBind
 // bind. Its first lines say how a line holds a statement.
 const bindStatementCorpus = "testdata/bind-statements.txt"
@@ -434,5 +486,8 @@ func boundStatements(t *testing.T) []string {
 	}
 	statements = append(statements, unicodeIdentifierStatements...)
 	statements = append(statements, unicodeLiteral)
+	for _, row := range lexerRefusedRows {
+		statements = append(statements, row.sql)
+	}
 	return append(statements, benchmarkStatements...)
 }

@@ -3,6 +3,8 @@ package asof
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // refusedStatementLength is how many characters of a refused statement RefusedError names.
@@ -59,30 +61,32 @@ func (e *RefusedError) Error() string {
 //     passes.
 //
 // Other settings pass, such as set local statement_timeout = '15s', and so do savepoint and
-// release. Keywords are case-insensitive. Bind reads sql with a tokenizer that reads a string
-// literal, a quoted identifier and a dollar-quoted body each as one token and skips comments, so
-// a word inside a literal, a body or a comment is not SQL to it and names no table. It reads them
-// as PostgreSQL's lexer does where a table's name depends on it: a literal goes on after
-// whitespace that holds a newline and a second quote, an E'...' literal with its backslash
-// escapes in each part; a -- comment ends at a newline or a carriage return; and /* */ comments
-// nest. It reads no setting: a backslash in a plain literal is a character, as under
-// standard_conforming_strings on, the default.
+// release; pgmigrate.LeavesReadOnly gives the reason of each refusal above. Keywords are
+// case-insensitive. Bind reads sql through internal/pgmigrate's transcription of PostgreSQL's
+// lexer, scan.l (pgmigrate.Tokens), with standard_conforming_strings on, the default: a string
+// literal, a quoted identifier and a dollar-quoted body are each one token and a comment is
+// none, so a word inside any of them is not SQL to Bind and names no table. Bind refuses a text
+// that scan.l refuses, such as a literal or a comment it does not close, $1events or e'\uD800',
+// rather than send it unbound, and the refusal names the byte of sql where scan.l refuses it.
 func Bind(sql string, cut Cut) (string, error) {
-	scan := scanner{sql: sql}
-	first := scan.next()
-	if first.kind == tokenEnd {
-		return sql, nil
-	}
-	head := scan.head(first)
-	if reason := scan.single(); reason != "" {
+	r := reader{sql: sql, tokens: pgmigrate.Tokens(sql)}
+	first := r.next()
+	head := r.head(first)
+	if reason := r.single(); reason != "" {
 		return "", refuse(sql, first, reason)
 	}
-	if scan.unicodeIdentifier {
+	if at := r.tokens.FailAt(); at >= 0 {
+		return "", refuse(sql, first, fmt.Sprintf("PostgreSQL's lexer refuses it at byte %d of its text", at))
+	}
+	// A text of space and comments only holds no statement.
+	if first.Kind == pgmigrate.TokenEnd {
+		return sql, nil
+	}
+	if r.tokens.UnicodeIdentifier() {
 		return "", refuse(sql, first, `it holds a U&"..." identifier, whose escapes can spell the name of any table`)
 	}
-	if !head.with && head.main.kind == tokenWord && passes(sql[head.main.start:head.main.end]) {
-		rest := scanner{sql: sql, pos: head.main.end}
-		if reason := rest.leavesReadOnly(head.main); reason != "" {
+	if !head.with && head.main.Kind == pgmigrate.TokenWord && passes(sql[head.main.Start:head.main.End]) {
+		if reason := pgmigrate.LeavesReadOnly(sql[head.main.Start:]); reason != "" {
 			return "", refuse(sql, first, reason)
 		}
 		return sql, nil
@@ -93,14 +97,14 @@ func Bind(sql string, cut Cut) (string, error) {
 	if !head.reads(sql) {
 		return "", refuse(sql, first, head.notARead(sql))
 	}
-	if scan.named == ([len(shadows)]bool{}) {
+	if r.named == ([len(shadows)]bool{}) {
 		return sql, nil
 	}
-	list := shadowList(cut, &scan.named)
+	list := shadowList(cut, &r.named)
 	if head.with {
 		return sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:], nil
 	}
-	return sql[:first.start] + "with " + list + "\n" + sql[first.start:], nil
+	return sql[:first.Start] + "with " + list + "\n" + sql[first.Start:], nil
 }
 
 // passes reports whether a statement that begins with word reads and sets no table: Bind
@@ -114,42 +118,9 @@ func passes(word string) bool {
 	return false
 }
 
-// leavesReadOnly says how a statement that passes Bind unchanged (passes) can take a read at a
-// cut out of its read-only transaction, or "" when it cannot. first is the statement's first
-// word, and the scanner reads the tokens after it.
-func (s *scanner) leavesReadOnly(first token) string {
-	switch {
-	case s.isWord(first, "set"):
-		// set [ session | local ] { transaction mode, ... | session characteristics as
-		// transaction mode, ... | parameter { to | = } value }
-		t := s.next()
-		for s.isWord(t, "session") || s.isWord(t, "local") {
-			t = s.next()
-		}
-		if s.isWord(t, "transaction") || s.isWord(t, "characteristics") {
-			return "it sets the modes of a transaction, and read write can make a read at a cut read-write"
-		}
-		for _, parameter := range [...]string{"transaction_read_only", "default_transaction_read_only"} {
-			if s.isWord(t, parameter) || s.isQuoted(t, parameter) {
-				return "it sets " + parameter + ", and off can make a read at a cut read-write"
-			}
-		}
-	case s.isWord(first, "rollback"):
-		// rollback [ work | transaction ] to [ savepoint ] name
-		t := s.next()
-		if s.isWord(t, "work") || s.isWord(t, "transaction") {
-			t = s.next()
-		}
-		if !s.isWord(t, "to") {
-			return "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction of the cut"
-		}
-	}
-	return ""
-}
-
 // refuse is the refusal of sql for reason, naming the statement from its first token.
-func refuse(sql string, first token, reason string) *RefusedError {
-	statement := sql[first.start:]
+func refuse(sql string, first pgmigrate.Token, reason string) *RefusedError {
+	statement := sql[first.Start:]
 	characters := 0
 	for index := range statement {
 		if characters == refusedStatementLength {
@@ -168,7 +139,7 @@ type statementHead struct {
 	with      bool
 	headerEnd int
 	// main is the first token after the WITH list, or the first token when there is none.
-	main token
+	main pgmigrate.Token
 	// write is the keyword of a data-modifying member of the WITH list (insert, update, delete
 	// or merge), or empty when the list holds none.
 	write string
@@ -176,11 +147,11 @@ type statementHead struct {
 
 // reads reports whether the statement's first token after its WITH list begins a read.
 func (h statementHead) reads(sql string) bool {
-	switch h.main.kind {
-	case tokenOpen:
+	switch h.main.Kind {
+	case pgmigrate.TokenOpen:
 		return true
-	case tokenWord:
-		word := sql[h.main.start:h.main.end]
+	case pgmigrate.TokenWord:
+		word := sql[h.main.Start:h.main.End]
 		return strings.EqualFold(word, "select") || strings.EqualFold(word, "values") || strings.EqualFold(word, "table")
 	}
 	return false
@@ -189,8 +160,8 @@ func (h statementHead) reads(sql string) bool {
 // notARead says how a statement that does not begin a read begins.
 func (h statementHead) notARead(sql string) string {
 	word := "nothing"
-	if h.main.kind != tokenEnd {
-		word = strings.ToLower(sql[h.main.start:h.main.end])
+	if h.main.Kind != pgmigrate.TokenEnd {
+		word = strings.ToLower(sql[h.main.Start:h.main.End])
 	}
 	if h.with {
 		return "after its WITH list it goes on with " + word + ", not with select, values, table or ("
@@ -198,106 +169,134 @@ func (h statementHead) notARead(sql string) string {
 	return "it begins with " + word + ", not with select, values, table or ("
 }
 
+// reader reads a statement's tokens with pgmigrate's TokenReader and marks each shadowed table
+// that a word or a quoted identifier among them names.
+type reader struct {
+	sql    string
+	tokens pgmigrate.TokenReader
+	// named marks each shadowed table that a word or a quoted identifier of the tokens read so
+	// far names, by its place in shadows.
+	named [len(shadows)]bool
+}
+
+// next is the next token of the statement: a TokenEnd at its end. A word marks the shadowed
+// table it names, and a quoted identifier the one its name names (shadowNamed). A U&"..."
+// identifier has no name to the reader, and Bind refuses it.
+func (r *reader) next() pgmigrate.Token {
+	t := r.tokens.Next()
+	index := -1
+	switch t.Kind {
+	case pgmigrate.TokenWord:
+		index = shadowNamed(r.sql[t.Start:t.End], false)
+	case pgmigrate.TokenQuoted:
+		index = shadowNamed(t.Identifier, true)
+	}
+	if index >= 0 {
+		r.named[index] = true
+	}
+	return t
+}
+
 // head reads a statement's WITH list, when it has one, from its first token, and leaves the
-// scanner after the first token that follows the list. A list that does not follow
-// PostgreSQL's grammar ends at the token where it stops following it: PostgreSQL refuses that
-// statement in any case.
-func (s *scanner) head(first token) statementHead {
-	if !s.isWord(first, "with") {
+// reader after the first token that follows the list. A list that does not follow PostgreSQL's
+// grammar ends at the token where it stops following it: PostgreSQL refuses that statement in
+// any case.
+func (r *reader) head(first pgmigrate.Token) statementHead {
+	if !r.isWord(first, "with") {
 		return statementHead{main: first}
 	}
-	head := statementHead{with: true, headerEnd: first.end}
-	t := s.next()
-	if s.isWord(t, "recursive") {
-		head.headerEnd = t.end
-		t = s.next()
+	head := statementHead{with: true, headerEnd: first.End}
+	t := r.next()
+	if r.isWord(t, "recursive") {
+		head.headerEnd = t.End
+		t = r.next()
 	}
 	for {
 		// name [ ( column, ... ) ] as [ [ not ] materialized ] ( statement )
-		if t.kind != tokenWord && t.kind != tokenQuoted {
+		if t.Kind != pgmigrate.TokenWord && t.Kind != pgmigrate.TokenQuoted {
 			head.main = t
 			return head
 		}
-		t = s.next()
-		if t.kind == tokenOpen {
-			s.skipTo(t.depth)
-			t = s.next()
+		t = r.next()
+		if t.Kind == pgmigrate.TokenOpen {
+			r.skipTo(t.Depth)
+			t = r.next()
 		}
-		if !s.isWord(t, "as") {
+		if !r.isWord(t, "as") {
 			head.main = t
 			return head
 		}
-		t = s.next()
-		if s.isWord(t, "not") {
-			t = s.next()
+		t = r.next()
+		if r.isWord(t, "not") {
+			t = r.next()
 		}
-		if s.isWord(t, "materialized") {
-			t = s.next()
+		if r.isWord(t, "materialized") {
+			t = r.next()
 		}
-		if t.kind != tokenOpen {
+		if t.Kind != pgmigrate.TokenOpen {
 			head.main = t
 			return head
 		}
-		member := s.head(s.next())
+		member := r.head(r.next())
 		if head.write == "" {
 			head.write = member.write
 		}
-		if member.main.kind == tokenWord && head.write == "" {
-			word := s.sql[member.main.start:member.main.end]
+		if member.main.Kind == pgmigrate.TokenWord && head.write == "" {
+			word := r.sql[member.main.Start:member.main.End]
 			for _, keyword := range [...]string{"insert", "update", "delete", "merge"} {
 				if strings.EqualFold(word, keyword) {
 					head.write = keyword
 				}
 			}
 		}
-		if member.main.kind != tokenClose || member.main.depth != t.depth {
-			s.skipTo(t.depth)
+		if member.main.Kind != pgmigrate.TokenClose || member.main.Depth != t.Depth {
+			r.skipTo(t.Depth)
 		}
-		t = s.next()
+		t = r.next()
 		// [ search { breadth | depth } first by column, ... set column ]
-		if s.isWord(t, "search") {
-			s.next() // breadth or depth
-			s.next() // first
-			s.next() // by
-			s.columns()
-			s.next() // the sequence column
-			t = s.next()
+		if r.isWord(t, "search") {
+			r.next() // breadth or depth
+			r.next() // first
+			r.next() // by
+			r.columns()
+			r.next() // the sequence column
+			t = r.next()
 		}
 		// [ cycle column, ... set column [ to value default value ] using column ]
-		if s.isWord(t, "cycle") {
-			s.columns()
-			s.next() // the mark column
-			t = s.next()
-			if s.isWord(t, "to") {
-				for t.kind != tokenEnd && !s.isWord(t, "using") {
-					t = s.next()
+		if r.isWord(t, "cycle") {
+			r.columns()
+			r.next() // the mark column
+			t = r.next()
+			if r.isWord(t, "to") {
+				for t.Kind != pgmigrate.TokenEnd && !r.isWord(t, "using") {
+					t = r.next()
 				}
 			}
-			s.next() // the path column
-			t = s.next()
+			r.next() // the path column
+			t = r.next()
 		}
-		if t.kind != tokenComma {
+		if t.Kind != pgmigrate.TokenComma {
 			head.main = t
 			return head
 		}
-		t = s.next()
+		t = r.next()
 	}
 }
 
 // columns reads a list of column names, one or more separated by commas, and the set that
 // follows the list in a search or cycle clause.
-func (s *scanner) columns() {
-	s.next()
-	for s.next().kind == tokenComma {
-		s.next()
+func (r *reader) columns() {
+	r.next()
+	for r.next().Kind == pgmigrate.TokenComma {
+		r.next()
 	}
 }
 
 // skipTo reads tokens until the ")" that closes the "(" opened at depth, or the end.
-func (s *scanner) skipTo(depth int) {
+func (r *reader) skipTo(depth int) {
 	for {
-		t := s.next()
-		if t.kind == tokenEnd || (t.kind == tokenClose && t.depth == depth) {
+		t := r.next()
+		if t.Kind == pgmigrate.TokenEnd || (t.Kind == pgmigrate.TokenClose && t.Depth == depth) {
 			return
 		}
 	}
@@ -305,16 +304,16 @@ func (s *scanner) skipTo(depth int) {
 
 // single reads the rest of the statement and gives why it is more than one statement, or ""
 // when it is one: a ";" followed by any token.
-func (s *scanner) single() string {
-	for t := s.next(); t.kind != tokenEnd; t = s.next() {
-		if t.kind != tokenSemicolon {
+func (r *reader) single() string {
+	for t := r.next(); t.Kind != pgmigrate.TokenEnd; t = r.next() {
+		if t.Kind != pgmigrate.TokenSemicolon {
 			continue
 		}
-		t = s.next()
-		for t.kind == tokenSemicolon {
-			t = s.next()
+		t = r.next()
+		for t.Kind == pgmigrate.TokenSemicolon {
+			t = r.next()
 		}
-		if t.kind != tokenEnd {
+		if t.Kind != pgmigrate.TokenEnd {
 			return "it holds more than one statement"
 		}
 		return ""
@@ -322,312 +321,8 @@ func (s *scanner) single() string {
 	return ""
 }
 
-func (s *scanner) isWord(t token, keyword string) bool {
-	return t.kind == tokenWord && strings.EqualFold(s.sql[t.start:t.end], keyword)
-}
-
-// isQuoted reports whether t is a quoted identifier that holds name in any case, as PostgreSQL
-// matches the name of a parameter.
-func (s *scanner) isQuoted(t token, name string) bool {
-	return t.kind == tokenQuoted && t.end-t.start == len(name)+2 && s.sql[t.end-1] == '"' &&
-		strings.EqualFold(s.sql[t.start+1:t.end-1], name)
-}
-
-type tokenKind uint8
-
-const (
-	tokenEnd tokenKind = iota
-	// tokenWord is a keyword or an identifier that is not quoted.
-	tokenWord
-	// tokenQuoted is a quoted identifier.
-	tokenQuoted
-	// tokenString is a string literal or a dollar-quoted body.
-	tokenString
-	tokenOpen
-	tokenClose
-	tokenComma
-	tokenSemicolon
-	// tokenOther is a number, an operator, a parameter or other punctuation.
-	tokenOther
-)
-
-// token is one token of a statement: sql[start:end]. depth is the depth of parentheses that
-// holds the token; a "(" and the ")" that closes it have the same depth.
-type token struct {
-	kind       tokenKind
-	start, end int
-	depth      int
-}
-
-// scanner splits a statement into tokens. It knows of PostgreSQL's lexical structure only what
-// Bind needs: where a token begins and ends, so that no word inside a literal, a quoted
-// identifier, a dollar-quoted body or a comment is read as SQL.
-type scanner struct {
-	sql   string
-	pos   int
-	depth int
-	// named marks each shadowed table that a word or a quoted identifier of the tokens read so
-	// far names, by its place in shadows.
-	named [len(shadows)]bool
-	// unicodeIdentifier is whether the tokens read so far hold a U&"..." identifier.
-	unicodeIdentifier bool
-}
-
-// mark marks the shadowed table that identifier names (shadowNamed), when it names one.
-func (s *scanner) mark(identifier string, quoted bool) {
-	if index := shadowNamed(identifier, quoted); index >= 0 {
-		s.named[index] = true
-	}
-}
-
-// next is the next token after whitespace and comments. At the end it gives a tokenEnd at
-// len(sql).
-func (s *scanner) next() token {
-	s.skipSpaceAndComments()
-	start := s.pos
-	if start >= len(s.sql) {
-		return token{kind: tokenEnd, start: start, end: start, depth: s.depth}
-	}
-	c := s.sql[start]
-	kind := tokenOther
-	depth := s.depth
-	switch {
-	case c == '(':
-		s.pos++
-		s.depth++
-		kind = tokenOpen
-	case c == ')':
-		s.pos++
-		if s.depth > 0 {
-			s.depth--
-		}
-		depth = s.depth
-		kind = tokenClose
-	case c == ',':
-		s.pos++
-		kind = tokenComma
-	case c == ';':
-		s.pos++
-		kind = tokenSemicolon
-	case c == '\'':
-		s.skipString(false)
-		kind = tokenString
-	case c == '"':
-		s.skipQuoted()
-		kind = tokenQuoted
-		// An unterminated identifier runs to the end, and PostgreSQL refuses the statement.
-		if s.pos-start >= 2 && s.sql[s.pos-1] == '"' {
-			s.mark(s.sql[start+1:s.pos-1], true)
-		}
-	case c == '$':
-		if tag := s.dollarTag(); tag != "" {
-			s.skipDollarQuoted(tag)
-			kind = tokenString
-		} else {
-			// A parameter ($1) or a stray dollar sign.
-			s.pos++
-			for s.pos < len(s.sql) && isDigit(s.sql[s.pos]) {
-				s.pos++
-			}
-		}
-	case isIdentifierStart(c):
-		s.pos++
-		for s.pos < len(s.sql) && isIdentifierPart(s.sql[s.pos]) {
-			s.pos++
-		}
-		kind = tokenWord
-		// E'...' is a string with backslash escapes. B'...', X'...', N'...' and U&'...' end
-		// as a plain string does, so the next token reads them. U&"..." is an identifier whose
-		// escapes Bind does not read (unicodeIdentifier).
-		switch {
-		case s.pos-start == 1 && (c == 'e' || c == 'E') && s.at(s.pos, '\''):
-			s.skipString(true)
-			kind = tokenString
-		case s.pos-start == 1 && (c == 'u' || c == 'U') && s.at(s.pos, '&') && s.at(s.pos+1, '"'):
-			s.unicodeIdentifier = true
-		default:
-			s.mark(s.sql[start:s.pos], false)
-		}
-	case isDigit(c):
-		for s.pos < len(s.sql) && (isIdentifierPart(s.sql[s.pos]) || s.sql[s.pos] == '.') {
-			s.pos++
-		}
-	default:
-		s.pos++
-	}
-	return token{kind: kind, start: start, end: s.pos, depth: depth}
-}
-
-// skipSpaceAndComments moves past whitespace, -- comments and /* */ comments, which nest in
-// PostgreSQL.
-func (s *scanner) skipSpaceAndComments() {
-	for s.pos < len(s.sql) {
-		switch c := s.sql[s.pos]; {
-		case isSpace(c):
-			s.pos++
-		case c == '-' && s.at(s.pos+1, '-'):
-			s.pos = s.commentEnd(s.pos)
-		case c == '/' && s.at(s.pos+1, '*'):
-			s.pos += 2
-			for nested := 1; nested > 0 && s.pos < len(s.sql); {
-				switch {
-				case s.sql[s.pos] == '/' && s.at(s.pos+1, '*'):
-					nested++
-					s.pos += 2
-				case s.sql[s.pos] == '*' && s.at(s.pos+1, '/'):
-					nested--
-					s.pos += 2
-				default:
-					s.pos++
-				}
-			}
-		default:
-			return
-		}
-	}
-}
-
-// commentEnd is where the -- comment that begins at start ends: at the newline or the carriage
-// return after it, which is not part of it, or at the end.
-func (s *scanner) commentEnd(start int) int {
-	end := strings.IndexAny(s.sql[start+2:], "\n\r")
-	if end < 0 {
-		return len(s.sql)
-	}
-	return start + 2 + end
-}
-
-// skipString moves past a string literal whose opening quote is at the scanner's position. A
-// doubled quote is a quote inside the string; with escapes (an E'...' string), a backslash takes
-// the next byte too. The literal goes on where its quote is followed by a quote after whitespace
-// that holds a newline (continuedAt), with escapes as before. An unterminated string runs to the
-// end.
-func (s *scanner) skipString(escapes bool) {
-	s.pos++
-	for s.pos < len(s.sql) {
-		switch s.sql[s.pos] {
-		case '\\':
-			if escapes {
-				s.pos++
-			}
-		case '\'':
-			if !s.at(s.pos+1, '\'') {
-				next := s.continuedAt(s.pos + 1)
-				if next < 0 {
-					s.pos++
-					return
-				}
-				s.pos = next
-			} else {
-				s.pos++
-			}
-		}
-		s.pos++
-	}
-	s.pos = len(s.sql)
-}
-
-// continuedAt is the place of the quote that goes on with a string literal whose part ended
-// before from, or -1 where none does: scan.l's {quotecontinue}, whitespace that holds a newline,
-// then a quote. Before the newline the whitespace holds no other newline and may hold a --
-// comment; after it, any whitespace and -- comments that a newline ends.
-func (s *scanner) continuedAt(from int) int {
-	at := from
-	for at < len(s.sql) {
-		if c := s.sql[at]; c == ' ' || c == '\t' || c == '\f' || c == '\v' {
-			at++
-		} else if c == '-' && s.at(at+1, '-') {
-			at = s.commentEnd(at)
-		} else {
-			break
-		}
-	}
-	if at >= len(s.sql) || !isNewline(s.sql[at]) {
-		return -1
-	}
-	for at++; at < len(s.sql); {
-		c := s.sql[at]
-		if isSpace(c) {
-			at++
-			continue
-		}
-		if c == '-' && s.at(at+1, '-') {
-			if end := s.commentEnd(at); end < len(s.sql) {
-				at = end + 1
-				continue
-			}
-		}
-		break
-	}
-	if !s.at(at, '\'') {
-		return -1
-	}
-	return at
-}
-
-// skipQuoted moves past a quoted identifier; a doubled quote is a quote inside it.
-func (s *scanner) skipQuoted() {
-	s.pos++
-	for s.pos < len(s.sql) {
-		if s.sql[s.pos] == '"' {
-			if !s.at(s.pos+1, '"') {
-				s.pos++
-				return
-			}
-			s.pos++
-		}
-		s.pos++
-	}
-}
-
-// dollarTag is the opening tag of a dollar-quoted body at the scanner's position ($$ or
-// $name$), or "" when the dollar sign opens none.
-func (s *scanner) dollarTag() string {
-	end := s.pos + 1
-	if end < len(s.sql) && isIdentifierStart(s.sql[end]) {
-		for end < len(s.sql) && isIdentifierPart(s.sql[end]) && s.sql[end] != '$' {
-			end++
-		}
-	}
-	if !s.at(end, '$') {
-		return ""
-	}
-	return s.sql[s.pos : end+1]
-}
-
-// skipDollarQuoted moves past a dollar-quoted body that tag opens, to the end of the same tag. An
-// unterminated body runs to the end.
-func (s *scanner) skipDollarQuoted(tag string) {
-	s.pos += len(tag)
-	end := strings.Index(s.sql[s.pos:], tag)
-	if end < 0 {
-		s.pos = len(s.sql)
-		return
-	}
-	s.pos += end + len(tag)
-}
-
-func (s *scanner) at(index int, c byte) bool {
-	return index < len(s.sql) && s.sql[index] == c
+func (r *reader) isWord(t pgmigrate.Token, keyword string) bool {
+	return t.Kind == pgmigrate.TokenWord && strings.EqualFold(r.sql[t.Start:t.End], keyword)
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
-
-// isSpace reports whether c is whitespace to PostgreSQL (scan.l's {space}).
-func isSpace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
-}
-
-// isNewline reports whether c ends a line to PostgreSQL (scan.l's {newline}).
-func isNewline(c byte) bool { return c == '\n' || c == '\r' }
-
-// isIdentifierStart reports whether c begins an identifier or a keyword: a letter, an
-// underscore, or a byte of a non-ASCII character.
-func isIdentifierStart(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 0x80
-}
-
-// isIdentifierPart reports whether c continues an identifier or a keyword.
-func isIdentifierPart(c byte) bool {
-	return isIdentifierStart(c) || isDigit(c) || c == '$'
-}
