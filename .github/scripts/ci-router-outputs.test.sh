@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests for the label terms of `.github/workflows/ci.yaml#changes` outputs, through ci_router_outputs.py, which
 # evaluates this repository's own ci.yaml as GitHub would: on a pull request the slow suites'
-# outputs are false whatever their paths say, `full-ci` turns every one of them on, a
-# `lane:<output>` label turns on that one output and no other, still only where its paths
-# matched, and a label that names no such output turns on nothing
+# outputs are false whatever their paths say, a `lane:<output>` label turns on that one output
+# and no other, still only where its paths matched, and every other label, `full-ci` among them,
+# turns on nothing, since a pull-request push no longer honours `full-ci`
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). On an
 # approval's pull_request_review run, the event .github/workflows/large-pr-lanes.yaml calls
 # ci.yaml under, every output reads as a merge group's with the same paths verdicts, whatever the
@@ -15,7 +15,7 @@
 # below would then pass over nothing. Each of them is on
 # in a merge group but download_retry, which no merge group runs
 # (.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group),
-# so a pull request runs that one only under its label or full-ci. Two copies of ci.yaml, each
+# so a pull request runs that one only under its label. Two copies of ci.yaml, each
 # with one label literal broken, show that a broken term fails its case rather than leaving the
 # set.
 #
@@ -139,9 +139,11 @@ check "a push leaves none off" \
 echo "case: each of them is held off on an unlabelled pull request"
 check "none is on" "$(is "$(not_value "$repo/.github/workflows/ci.yaml" false --event pull_request | tr '\n' ' ')" "")"
 
-echo "case: full-ci turns each of them on"
-check "no one stays off under full-ci" \
-  "$(is "$(off_under "$repo/.github/workflows/ci.yaml" full-ci | tr '\n' ' ')" "")"
+echo "case: full-ci turns none of them on, since a pull-request push no longer honours it"
+check "every one of them stays off under full-ci" \
+  "$(is "$(off_under "$repo/.github/workflows/ci.yaml" full-ci | tr '\n' ' ')" "$(printf '%s ' "${held[@]}")")"
+check "and every output reads as an unlabelled pull request has it" \
+  "$(is "$(outputs --event pull_request --label full-ci)" "$baseline")"
 
 echo "case: a lane label turns on its own output and no other"
 for name in "${held[@]}"; do
@@ -159,20 +161,18 @@ check "${held[0]} is true" "$(is "$(value "$got" "${held[0]}")" true)"
 check "${held[-1]} is true" "$(is "$(value "$got" "${held[-1]}")" true)"
 check "and nothing else moves" "$(others_equal "$got" "$baseline" "${held[0]}" "${held[-1]}")"
 
-echo "case: a lane label still needs its paths, as full-ci does"
+echo "case: a lane label still needs its paths"
 got=$(outputs --event pull_request --label "lane:${held[0]}" --verdict "${held[0]}=false")
 check "${held[0]} stays false when its filter says no" "$(is "$(value "$got" "${held[0]}")" false)"
-got=$(outputs --event pull_request --label full-ci --verdict "${held[0]}=false")
-check "and so it does under full-ci" "$(is "$(value "$got" "${held[0]}")" false)"
 
 echo "case: a label that names no held-back output turns on nothing"
-for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x" "${held[0]}" lane:; do
+for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x" "${held[0]}" lane: full-ci; do
   got=$(outputs --event pull_request --label "$label")
   check "$label leaves every output as an unlabelled pull request has it" "$(is "$got" "$baseline")"
 done
 
 echo "case: the full browser lane replaces its pull-request subset on the same head"
-for label in full-ci lane:dispatch_browser LANE:DISPATCH_BROWSER; do
+for label in lane:dispatch_browser LANE:DISPATCH_BROWSER; do
   got=$(outputs --event pull_request --label "$label")
   check "$label selects the full lane" "$(is "$(value "$got" dispatch_browser)" true)"
   check "$label does not run the pull-request subset twice" "$(is "$(value "$got" dispatch_browser_pr)" false)"
@@ -180,13 +180,13 @@ for label in full-ci lane:dispatch_browser LANE:DISPATCH_BROWSER; do
   check "$label keeps the subset when the full lane's filter did not match" \
     "$(is "$(value "$got" dispatch_browser_pr)" true)"
 done
-for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_extra; do
+for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_extra full-ci; do
   got=$(outputs --event pull_request --label "$label")
   check "$label keeps the ordinary pull-request lane" "$(is "$(value "$got" dispatch_browser_pr)" true)"
 done
 got=$(outputs --event pull_request --label lane:dispatch_browser --verdict dispatch_browser_pr=false)
 check "the full lane does not need the subset's filter" "$(is "$(value "$got" dispatch_browser)" true)"
-got=$(outputs --event pull_request --label full-ci --verdict dispatch_browser=false --verdict dispatch_browser_pr=false)
+got=$(outputs --event pull_request --label lane:dispatch_browser --verdict dispatch_browser=false --verdict dispatch_browser_pr=false)
 check "neither lane runs when neither filter matches" "$(is "$(value "$got" dispatch_browser)" false)"
 check "nor does the subset" "$(is "$(value "$got" dispatch_browser_pr)" false)"
 
@@ -231,19 +231,21 @@ PY
   echo "$dir/.github/workflows/ci.yaml"
 }
 
-echo "case: an output whose full-ci literal is broken stays in the set and fails the full-ci case"
-broken=$(copy_with "$work/no-full-ci" ci.yaml \
-  "contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')" \
-  "contains(github.event.pull_request.labels.*.name, 'full-cj') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')")
+echo "case: an output that carries a full-ci term again stays in the set and fails the full-ci case"
+broken=$(copy_with "$work/full-ci-back" ci.yaml \
+  "contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')" \
+  "contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
-check "full-ci leaves exactly envoy_go_race_api off" "$(is "$(off_under "$broken" full-ci | tr '\n' ' ')" "envoy_go_race_api ")"
+check "full-ci leaves every one of them off but envoy_go_race_api" \
+  "$(is "$(off_under "$broken" full-ci | tr '\n' ' ')" "$(printf '%s ' "${held[@]}" | sed 's/envoy_go_race_api //')")"
 
 echo "case: an output whose lane literal is broken fails its lane row"
 broken=$(copy_with "$work/no-lane" ci.yaml "'lane:envoy_smoke'" "'lane:envoy_smokx'")
 check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
 check "lane:envoy_smoke leaves it off" "$(is "$(off_under "$broken" lane:envoy_smoke | grep -c '^envoy_smoke$')" 1)"
-check "full-ci still turns it on" "$(is "$(off_under "$broken" full-ci | tr '\n' ' ')" "")"
+check "every other lane label still turns its own output on" \
+  "$(is "$(off_under "$broken" lane:envoy_go | grep -c '^envoy_go$')" 0)"
 
 # The changes job's step "Say what decided each slow suite on this run" prints one line for each
 # gated output (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whether a
@@ -377,7 +379,7 @@ check "  and all ${#held[@]} say their paths matched and that they do not run on
 check "  all but download_retry in the queue's own words" "$(is "$(lines_with "$queue_text")" "$((${#held[@]} - 1))")"
 check "  and download_retry's says no merge group runs it, since its own term turns it off there" \
   "$(contains "$said" "^download-retry: does not run on this head: its paths matched and the pull request does not carry lane:download_retry, so changes holds it back, and no merge group runs it: output download_retry's own term turns it off there\$")"
-check "  naming no full-ci, which runs nothing a need names" "$(is "$(lines_with 'full-ci')" 0)"
+check "  naming full-ci nowhere, since it runs nothing" "$(is "$(lines_with 'full-ci')" 0)"
 check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)" 0)"
 statement_of "$ci_yaml" pull_request --label lane:envoy_go_race
 check "a pull request with lane:envoy_go_race: every line is its output" \
@@ -387,7 +389,9 @@ check "  and the race suite's says it runs under that label" \
 statement_of "$ci_yaml" pull_request --label full-ci
 check "a pull request with full-ci: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request --label full-ci)")" "")"
-check "  and all ${#held[@]} run on this head" "$(is "$(lines_with ': runs on this head: ')" "${#held[@]}")"
+check "  and all ${#held[@]} say they do not run on this head, as without it" \
+  "$(is "$(lines_with ": does not run on this head: its paths matched and the pull request does not carry lane:")" "${#held[@]}")"
+check "  naming full-ci nowhere" "$(is "$(lines_with 'full-ci')" 0)"
 statement_of "$ci_yaml" merge_group
 check "a merge group: the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
@@ -492,8 +496,8 @@ check "an output false on a merge group with no term to hold it off: its line is
   "$(contains "$said" '^::error::pi-legion: its paths matched, and output pi_legion is false on this merge_group run$')"
 check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
 broken=$(copy_with "$work/statement-term-reads-filter" ci.yaml \
-  "github.event_name == 'pull_request_review') && 'false' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:download_retry'))" \
-  "github.event_name == 'pull_request_review') && steps.filter.outputs.download_retry && 'false' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:download_retry'))")
+  "github.event_name == 'pull_request_review') && 'false' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:download_retry'))" \
+  "github.event_name == 'pull_request_review') && steps.filter.outputs.download_retry && 'false' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:download_retry'))")
 statement_of "$broken" merge_group
 check "an output held off on a merge group by a term that reads more than the event: its line is an ::error::" \
   "$(contains "$said" '^::error::download-retry: its paths matched, and output download_retry is false on this merge_group run$')"
@@ -529,8 +533,8 @@ check "a run in a fresh copy with PYTHONDONTWRITEBYTECODE unset: the script exit
 
 echo "case: an output whose event term is broken stays in the set and fails the merge-group case"
 broken=$(copy_with "$work/no-event" ci.yaml \
-  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))" \
-  "(github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))")
+  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))" \
+  "(github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race'))")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
 check "a merge group leaves exactly envoy_go_race off, beside download_retry, which no merge group runs" \
@@ -1156,8 +1160,8 @@ check "full-ci on the pull request turns on no suite its paths did not select" \
 
 echo "case: an output whose event term admits only the merge group fails the approval case"
 broken=$(copy_with "$work/merge-group-only" ci.yaml \
-  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))" \
-  "(github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))")
+  "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))" \
+  "(github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
 check "a merge group still turns it on, and leaves download_retry off, which no merge group runs" \
   "$(is "$(not_value "$broken" true --event merge_group | tr '\n' ' ')" "download_retry ")"
@@ -1267,4 +1271,4 @@ check "  the race suite's line says its filter was widened" \
   "$(contains "$said" '^envoy-go-race: does not run on this head: its filter was widened to every path')"
 check "  and the other $((${#held[@]} - 1)) say their paths matched" "$(is "$(lines_with ': does not run on this head: its paths matched')" "$((${#held[@]} - 1))")"
 
-summary "ci.yaml's changes outputs turn on what full-ci, the lane labels and a dispatch's ref and diff name, the statement step says what decided each slow suite, its filter generation is measured against each diff's base, its cancel key cancels only a branch's older dispatch, and the test job's steps run on what their filters name"
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref and diff name, the statement step says what decided each slow suite, its filter generation is measured against each diff's base, its cancel key cancels only a branch's older dispatch, and the test job's steps run on what their filters name"

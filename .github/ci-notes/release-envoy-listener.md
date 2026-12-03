@@ -179,10 +179,13 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   (91 min there).
 
 `docker_push` and `merge_window_push` have no line above: each downloads its leg's two artifacts,
-logs in to ghcr.io and pushes the archive with skopeo, and no step of either holds a retried
-call, so each carries 10 minutes. Their `skopeo copy` and `skopeo inspect` reach the registry
-with no retry, and dispatch://INFRA-6158 holds them, as it holds the same calls of
-.github/workflows/image-candidate.yaml.
+logs in to ghcr.io and pushes the archive with skopeo, and no step of either holds a call of
+`.github/scripts/ci-retry.sh`, so each carries 10 minutes. Their `skopeo copy` and
+`skopeo inspect` retry in a shell loop of their own rather than through retry_fetch, three
+attempts each, 1 s and 2 s apart and with no bound on an attempt (main's #6850 and #6917, [the
+push](#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) says why), so no ladder of
+this note's arithmetic prices them, and dispatch://INFRA-6158 holds them, as it holds the same
+calls of .github/workflows/image-candidate.yaml.
 
 A step that runs `.github/scripts/release-push.sh` carries 46 minutes, the whole minute above that
 script's 6 x 450 = 2700 s, and one that runs it twice carries 91, the whole minute above
@@ -332,15 +335,17 @@ the ref job says the run is on main: a workflow_dispatch from another branch bui
 and pushes nothing, and .github/workflows/image-candidate.yaml pushes that branch's image once the
 run has ended green (.github/ci-notes/image-candidate.md).
 
-The push is `skopeo copy --all --preserve-digests` from the oci-archive to `<image>@<digest>`,
-by digest and with no tag, as each leg pushed before, and image_index adds the tag. skopeo is the
-runner image's own (Skopeo 1.13.3 on ubuntu-24.04), which the credentials check does not count as
-dependency code; crane would need `./.github/actions/install-crane`, which it does. `--all` copies
-the archive's index, its platform manifest and its attestation manifest; `--preserve-digests`
-refuses any conversion, so the bytes pushed are the bytes the leg built. A destination by digest
-makes skopeo refuse an archive whose manifest has another digest ("Digest of source image's manifest
-would not match destination reference"), and the job then reads the manifest back from the
-registry and hashes it, failing by name when the registry holds other bytes at that digest.
+The job uses the runner's Skopeo to copy the archive to `<image>@<digest>` without a tag.
+The credential check permits the runner's Skopeo but does not allow `./.github/actions/install-crane` in a job that holds credentials.
+`--all --preserve-digests` copies the platform and attestation manifests and their index without changing their bytes.
+Skopeo refuses an archive whose manifest does not match the destination digest.
+The job tries the copy at most three times, waiting one second after the first failure and two seconds after the second.
+The shell retries the whole copy because Skopeo 1.13.3 can replace a manifest-list upload error with a format-conversion error that its copy retry does not recognize.
+Skopeo can report `manifest unknown` immediately after a successful copy, so the shell retries the read separately without copying again.
+The job then reads the manifest back with up to two retries and refuses bytes whose hash differs from the expected digest.
+On a digest mismatch, the log says `the registry holds sha256:<actual hash> at <image>@sha256:<expected hash>`.
+Both operations remain within the ten-minute job limit.
+The index job adds the tag only after the push and the digest check succeed.
 
 ## Why the digest artifact is not named legion-envoy
 

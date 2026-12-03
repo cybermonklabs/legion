@@ -10,8 +10,7 @@ name: CI job download-retry
 # (`-f every-job=true`, a dispatch of main or a tag, or ci.yaml's daily scheduled run), 'false'
 # in a merge group and on any other dispatch of a branch since main's #5231, and otherwise the
 # download_retry filter, which is both lanes' filters together, read on a pull request only under
-# its `full-ci` or
-# `lane:download_retry` label (ci.yaml's changes job). Each lane of this file runs behind an input of its own, which the caller fills
+# its `lane:download_retry` label (ci.yaml's changes job). Each lane of this file runs behind an input of its own, which the caller fills
 # from the `changes` output of that lane's own filter (download_retry_sites,
 # download_retry_images), so each lane runs on exactly the changes its own filter selects, once
 # the caller runs; the two images jobs are one lane and read the one input. A job of a called

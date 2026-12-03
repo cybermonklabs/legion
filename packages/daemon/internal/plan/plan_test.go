@@ -90,12 +90,12 @@ func TestStepsOfOneKeyHaveOneAgent(t *testing.T) {
 // The default steps walk today's line: the five steps' phases in order, then Legion's own retro
 // and merge.
 func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
-	if got := Line(defaultSteps(t), Deployment{Roles: BuiltinRoles()}); !reflect.DeepEqual(got, phase.Order) {
+	if got := Line(defaultSteps(t)); !reflect.DeepEqual(got, phase.Order) {
 		t.Fatalf("Line(default steps) = %v, want %v", got, phase.Order)
 	}
 	steps, _ := ParseSteps("implementer reviewer")
 	want := []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}
-	if got := Line(steps, Deployment{Roles: BuiltinRoles()}); !reflect.DeepEqual(got, want) {
+	if got := Line(steps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Line(implementer reviewer) = %v, want %v", got, want)
 	}
 }
@@ -121,8 +121,8 @@ func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 }
 
 // How a step runs is decided by its role alone: each of Legion's five roles of a step runs as its
-// own phase, and every other role, a role of the deployment, runs as the phase step. No type is
-// read, so a role of the deployment whose type is review still runs as step.
+// own phase, and every other role, a role of the deployment, runs as the phase step, in the line
+// too. No type is read, so a role of the deployment whose type is review still runs as step.
 func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	for role, want := range map[string]phase.Phase{
 		"planner": phase.Planning, "implementer": phase.Implementing, "tester": phase.Testing,
@@ -132,6 +132,11 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 		if got := RunsAs(role); got != want {
 			t.Errorf("RunsAs(%q) = %q, want %q", role, got, want)
 		}
+	}
+	steps, _ := ParseSteps("implementer checker reviewer")
+	want := []phase.Phase{phase.Implementing, phase.Step, phase.Reviewing, phase.Retro, phase.Merging}
+	if got := Line(steps); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Line(implementer checker reviewer) = %v, want %v", got, want)
 	}
 }
 
@@ -279,11 +284,12 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-// CanMoveBack holds every pair of two different workflow phases but the 14 no line of a task
-// Supported takes makes as a move back, written out here rather than read from the checks: each
-// step phase to retro or to merging, and retro to merging, since the retro and the merge end every
-// line, and implementing to testing, reviewing or accepting, since the steps that read the
-// implementer's pull request come after it. Among the 28: a move back of another order than
+// CanMoveBack holds every pair MovePairs holds but the 28 no line of a task Supported takes makes
+// as a move back, written out here rather than read from the checks: each step phase to retro or
+// to merging, and retro to merging, since the retro and the merge end every line, and
+// implementing to testing, reviewing or accepting, since the steps that read the implementer's
+// pull request come after it; and the 14 pairs of step, since no task this release takes holds a
+// step of a role the deployment defines. Among the 28 it holds: a move back of another order than
 // today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
 // implementer (planning-implementing, on implementer planner), and the merge's move back to the
 // retro.
@@ -292,6 +298,8 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
 		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
+		"step-planning", "step-implementing", "step-testing", "step-reviewing", "step-accepting", "step-retro", "step-merging",
+		"planning-step", "implementing-step", "testing-step", "reviewing-step", "accepting-step", "retro-step", "merging-step",
 	}
 	for _, pair := range phase.MovePairs() {
 		from, to, _ := phase.ParsePair(pair)

@@ -15,7 +15,7 @@ name: CI job pi-legion
 # runs. pi-legion-build typechecks the plugin and packs it as the release does, which a pull
 # request runs. pi-legion runs the plugin's test suite, a slow suite (the one job took 14.8
 # minutes at the 90th percentile of the pull-request runs of 2026-11-22): its `pi_legion` output
-# is held back on a pull request without the label full-ci or lane:pi_legion, so it runs in the
+# is held back on a pull request without the label lane:pi_legion, so it runs in the
 # merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
@@ -53,27 +53,25 @@ jobs:
     runs-on: ubuntu-24.04
     # The budget added up part by part, and where its ceiling came from: .github/ci-budgets.md,
     # "The pi-legion job's ceiling", which adds the job up as it was when it also ran the
-    # typecheck and the pack that pi-legion-build runs now, so its 596 s is a floor this job,
-    # without them, stays under. Its key is the larger sum of .github/ci-budgets.md#the-budgets-note.
-    # The first: 596 s, the slowest run that section adds up since main's #5461 put a child
-    # owner's whole run in the test step, which is above its 374 s measured maximum, plus its
-    # slowest retried step alone - install-jj's two `ci_tools_fetch` calls and its `mise install`
-    # of the jj release, 3416 + 450 = 3866 s, above setup-bun's 3416 s, the ci-ok report's 2460 s
-    # and the workspace install's 1050 s. 596 + 3866 = 4462 s -> 75 min. The second, the 17 s
-    # before install-jj (the set-up and the checkout, 15 s, and setup-bun, 2) plus install-jj's
-    # 65 minutes, is 3917 s, under it. It carried 72 from 396 + 3866 until main's #5461 took the
-    # test step from 300 s to 500, 78 from 804 + 3866 until #5096 took it from 708 s to 300, 61
-    # from 600 + 3012 until round 35 read the section's own sum against it, and 64 from
-    # 804 + 3012 until main's #4214 gave each `ci_tools_fetch` a fourth ladder.
-    timeout-minutes: 75
+    # typecheck and the pack that pi-legion-build runs now. Its key is the larger sum of
+    # .github/ci-budgets.md#the-budgets-note. The first: 2400 s, the 40 minutes main's #6254 gives
+    # this job for test:score's guard (package.json's test:score note), above the 1 085 s of the
+    # longest job of that note's record and the section's 616 s sum, plus its slowest retried
+    # step alone - install-jj's two `ci_tools_fetch` calls and its `mise install` of the jj
+    # release, 3416 + 450 = 3866 s, above setup-bun's 3416 s, the ci-ok report's 2460 s and the
+    # workspace install's 1050 s. 2400 + 3866 = 6266 s -> 105 min. The second, the 17 s before
+    # install-jj (the set-up and the checkout, 15 s, and setup-bun, 2) plus install-jj's 65
+    # minutes, is 3917 s, under it.
+    timeout-minutes: 105
     env:
-      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 105 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller
-    # needs (LEGION_TEST_NATS_URL on the test step), on the image the envoy-client job pulls.
+    # needs (LEGION_TEST_NATS_URL on the test step), on the copy of nats:2.15.1 the pi-envoy job's
+    # service runs.
     services:
       nats:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
         ports: ["4222:4222"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,8 +133,20 @@ jobs:
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts
+      # The wrapper records one bun test command per run. Run the two scripts separately and
+      # check that their order matches the package's test script.
       - name: Test pi-legion
-        run: ../../.github/scripts/bun_test_run.py test bun run test
+        run: |
+          main=test:main
+          score=test:score
+          want="bun run $main && bun run $score"
+          got=$(jq -r .scripts.test package.json)
+          if [ "$got" != "$want" ]; then
+            echo "::error::packages/pi-legion/package.json's test script is '$got', but this step runs '$want'." >&2
+            exit 1
+          fi
+          ../../.github/scripts/bun_test_run.py test bun run "$main"
+          ../../.github/scripts/bun_test_run.py score bun run "$score"
         working-directory: packages/pi-legion
         env:
           LEGION_TEST_NATS_URL: nats://127.0.0.1:4222

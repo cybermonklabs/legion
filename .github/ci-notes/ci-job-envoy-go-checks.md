@@ -54,3 +54,70 @@ pool, below.
 Neither is its job's slowest retried step: setup-bun's 3416 s is, in both jobs, and the keys are
 envoy-go-checks' 1980 + 3416 = 5396 s -> 90 min and envoy-go-build's 900 + 3416 = 4316 s -> 72 min,
 each above its own budget for the cluster harness or the pack step.
+
+## The base the edited-migrations check compares with
+
+envoy-go-build's step "Check that no migration a database may have run is edited without its
+replaces line". A migration a database may already have run must keep its identity, or accept
+what such a database records of it, its first identity, the base's text and every identity and
+text the base's replaces lines name, in `-- replaces:` lines that begin with the base's, in their
+order, then one naming the base's file itself: each runner refuses a database whose version table
+records what its file does not accept (internal/pgmigrate, Reconcile), so an edit of an applied
+file, a comment included, is caught here, before any database boots it. The base is what this
+run's tree lands onto, and .github/scripts/edited-migrations-base.sh picks it, fetches it into
+this checkout, which is one commit deep, and prints it. On a pull request and in the merge queue
+it is the first parent of the commit the run checked out: of the pull request's merge commit, and
+of a merge-group entry's commit (main, or the entry before it, whose own run checks its change).
+On the bypass check's dispatch at main's tip after a push the queue never tested, which can carry
+several commits, it is the commit main pointed at before that push (migration-base), and a
+dispatch on main that names none fails here rather than compare the tip with its parent alone. On
+a dispatch of any other branch that names none, it is the branch's merge base with main. On
+ci.yaml's daily scheduled run it is the first parent of main's tip, as on any event but a
+dispatch. A push whose `before` is the all-zero commit, or a commit GitHub no longer serves, fails
+the base's fetch, so the check fails closed: an operator then dispatches the run again by hand
+with a base GitHub serves, the newest commit of main the queue tested before the push, as
+`gh workflow run ci.yaml --ref main -f migration-base=<that commit>`. The assignment of the base
+is a line of its own, so under bash -e the script's exit, 2 included, is the step's. The step
+writes the base to its `base` output, which the pmdoc differential reads. The command is built
+and then run, not run through `go run`, which turns its exit 2, a check that could not be taken,
+into an exit 1.
+
+## The pmdoc differential and the modules it builds
+
+envoy-go-build's step "Compare pmdoc's reading with the browser editor's" runs
+`packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`: Go's reading of pmdoc's corpus
+against the browser editor's, the base against the head, and the head's display reads against the
+editor's read-only engine. A nonzero GATE count fails the step. It runs in envoy-go-build because
+Bun is installed there and the edited-migrations step fetches the base and passes it as its
+`base` output. Both builds compile pmdoc and its dependencies cold, and GOWORK=off makes each use
+packages/envoy's own module versions, which differ from the workspace's (golang.org/x/sys,
+google.golang.org/grpc and others stand lower in packages/envoy/go.mod than in
+packages/daemon/go.mod, and the workspace selects the higher). The differential took 48 s on two
+CPUs; 3 minutes leaves room for the two cold compiles on a slower runner (main's #6801).
+
+The job's step "Download the Go modules this job builds" fetches the workspace's versions, so the
+differential's builds would fetch the modules at packages/envoy's own versions inside its
+`go test -c`, which no retry covers. The step "Download the Go modules the pmdoc differential
+builds", just before it, fetches them first through `.github/scripts/ci-retry.sh` at the module
+bound (the Retries note of `.github/ci-budgets.md`): `GOWORK=off go mod download` in packages/envoy
+for the head, and the same over the base's packages/envoy/go.mod and go.sum, which `git archive`
+takes from the base the edited-migrations step fetched, for the base build. Each is one ladder of
+5 x 180 + 150 = 1050 s, and the step's limit is the next whole minute strictly above the two,
+2 x 1050 = 2100 s -> 36 min. Neither step is the job's slowest retried step, which stays
+setup-bun's 3416 s, and both come after it, so the key stays 900 + 3416 = 4316 s -> 72 min, where
+the 15 minutes, 900 s, hold the differential's own 3 (the comment above the key).
+
+## The darwin vet and its build cache
+
+envoy-go-build's step "Vet envoy for darwin, its tagged tests included" vets every package of the
+module, its tests included, as macOS compiles it: the agent-secrets command ships for darwin
+(.github/agent-secrets-client-targets.json), and a file with no build constraint that uses a
+symbol only a `//go:build linux` file defines compiles on this runner and nowhere else. The vet
+runs once per tag set .github/scripts/go_build_tags.py reads off the module's own build
+constraints, so a file under a tag that lands later, or under a negated one, is vetted too rather
+than passed over in silence. One darwin architecture is enough: no file of the module tells amd64
+from arm64 on darwin. Its objects go to a build cache of their own, the GOCACHE in the step's
+env, which the go-envoy-darwin-vet family holds (.github/workflows/ci-caches.yaml fills it again
+on every push to main): restored from nothing, the vet compiled the standard library and every
+dependency for darwin on every run, 137.9 s of job 137308591036 and 172 s at the median of 550
+pull request runs. It is kept out of go-envoy, whose entry every envoy job downloads.

@@ -61,7 +61,7 @@ func (s *session) runFaultsWhenReady(ctx context.Context, m manifest.Model, task
 			ordered, when = append(ordered, task), append(when, ready[f.Name])
 		}
 	}
-	runCheckPoolWhenReady(ctx, s.options.Jobs, workers, when, func(ctx context.Context, i int) []faultCheck {
+	runCheckPoolWhenReady(ctx, s.options.Jobs, workers, when, nil, func(ctx context.Context, i int) []faultCheck {
 		return ordered[i](ctx)
 	}, unfinishedChecks, s.recordFaultChecks(m))
 }

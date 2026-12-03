@@ -15,7 +15,7 @@ name: CI job envoy-infra-go
 # runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it
 # and runs its unit tests under the race detector, which a pull request runs. envoy-infra-go runs
 # the live tests against nats-server and Postgres, a slow suite: its `envoy_infra_go` output is
-# held back on a pull request without the label full-ci or lane:envoy_infra_go, so it runs in
+# held back on a pull request without the label lane:envoy_infra_go, so it runs in
 # the merge queue (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
