@@ -44,19 +44,19 @@ import (
 // read belongs with those three; every write that changes what the record knows of the pull
 // request belongs here.
 //
-// The row the record holds is read first, by its own key in the caller's transaction, so the
-// test has both sides. That read is the cost of never mistaking a repeat for news: GitHub
-// redelivers a webhook, and the daemon's own passes rebuild a push or a settlement whose webhook
-// was lost, so the same fact reaches this code twice as a matter of course. It is read as its
-// row alone (record.Store.PullRequestRow), with none of what the pull request remembers of its
-// settled heads: the test reads none of that, and the record written is pr, never this one.
+// The row the write replaces is read first, by its own key in the caller's transaction
+// (record.Store.PullRequestRowOnBranch), so the test has both sides. That read is the cost of
+// never mistaking a repeat for news: GitHub redelivers a webhook, and the daemon's own passes
+// rebuild a push or a settlement whose webhook was lost, so the same fact reaches this code twice
+// as a matter of course. It is read as its row alone, with none of what the pull request remembers
+// of its settled heads: the test reads none of that, and the record written is pr, never this one.
 //
-// The issue is the row's own (record.PullRequest.Issue), so the helper needs no second argument
-// and cannot be handed the wrong key. The moment is the engine's clock, as every other site's
-// is: the fact is being applied now, whatever clock GitHub stamped it with, and the mark says
-// when the daemon saw the issue move.
+// The issue and its branch are the row's own (record.PullRequest.Issue and Branch, the table's
+// key), so the helper needs no second argument and cannot be handed the wrong key. The moment is
+// the engine's clock, as every other site's is: the fact is being applied now, whatever clock
+// GitHub stamped it with, and the mark says when the daemon saw the issue move.
 func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
-	recorded, err := e.store.PullRequestRow(ctx, tx, pr.Issue)
+	recorded, err := e.store.PullRequestRowOnBranch(ctx, tx, pr.Issue, pr.Branch)
 	if err != nil {
 		return err
 	}
@@ -164,15 +164,41 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // deletes a pull request that is not open, and all of them with it. An issue that waits to close on
 // its recorded merge (awaitsMerge) keeps that merge: GitHub never sends the merge again, so a pull
 // request opened from its branch is not recorded, while an issue set back to todo reruns and its
-// branch's new pull request replaces the merged one.
+// branch's new pull request replaces the merged one. The pull request is the row of its branch
+// (record.Store.PutPullRequest), so it is recorded for the task whose branch it is
+// (record.PullRequest.Task), and the row it is judged against is the one it replaces, its branch's,
+// read whole (record.Store.PullRequestOnBranch): the pull request of one task of an issue never
+// takes the place of another's.
+//
+// It is recorded only on the issue's own branch (claim.IssueBranch) or on a branch that a task of
+// the issue's plan at its generation holds (record.StoredPlan.TaskOfBranch). A branch of a task's
+// shape that no task holds is still the issue's (issueForBranch), but a pull request on it is no
+// task's: recorded, every later event of it would find the row by its number and act on the issue
+// with it, a merge closing an issue of one task while its own pull request is open. So it is
+// logged and records nothing, and no later event of it finds a row.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
 	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	if fact.Branch != claim.IssueBranch(issue.Key) {
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		held := false
+		if stored != nil {
+			_, held = stored.TaskOfBranch(issue.Key, fact.Branch)
+		}
+		if !held {
+			e.logOnCommit(ctx, "workflow: a pull request opened on a branch no task of its issue holds is not recorded",
+				"issue", issue.Key, "generation", issue.Generation, "branch", fact.Branch, "pull_request", fact.Number)
+			return intake.Result{}, nil
+		}
+	}
 	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
 		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: record.PullRequestOpen}
-	recorded, err := e.store.PullRequest(ctx, tx, issue.Key)
+	recorded, err := e.store.PullRequestOnBranch(ctx, tx, issue.Key, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -587,7 +613,9 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // openStackedChecks advances only closes waiting for the branch that merged. An intermediate
-// merge can move the wait to another branch; a merge into the default branch spends it.
+// merge can move the wait to another branch; a merge into the default branch spends it. Each wait
+// is moved or spent on the row that holds it (StackedCheckWait.Branch), the issue's merged pull
+// request, and on no other task's.
 func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
 	if merged.Branch == "" || merged.Base == "" || merged.MergedAt.IsZero() {
 		return nil
@@ -622,7 +650,7 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		if path.carrier == nil && path.waitFor == "" {
 			continue
 		}
-		if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, path.waitFor, path.after); err != nil {
+		if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, wait.Branch, path.waitFor, path.after); err != nil {
 			return err
 		}
 		if path.carrier == nil {

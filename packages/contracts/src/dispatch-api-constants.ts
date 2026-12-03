@@ -2,7 +2,7 @@
  * Constants and plain functions of Dispatch's HTTP and WebSocket contract that a reader may need
  * without the schemas: header names, idempotency codes, limits, the event types, the search
  * operators and the small rules over them. Most constants of the contract that the dashboard
- * reads are here; the five it reads of `dispatch-api-limits.ts` stay there, a module that builds
+ * reads are here; the seven it reads of `dispatch-api-limits.ts` stay there, a module that builds
  * no schema either, and the dashboard reads them through that module's own subpath. Not every
  * constant of the contract is here: others that the dashboard does not read stay in the area
  * modules, most of those in `dispatch-api-limits.ts` (among them the codes and header names of a
@@ -46,11 +46,12 @@ import { outage } from "./http-status";
  *  The project's registered Legion controller can make all four writes in its own project
  *  without `p0` when its broker credential proves the registered session.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
- *  A browser sign-in holds all three. A personal token holds `p0` only where its maker gave it,
- *  and may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds
- *  `person` too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its
- *  person ticked it (`DISPATCH_SIGN_IN_SCOPES`), and only the approve-only token, which no
- *  machine holds, holds `approve`. No shared token or service-account token holds `p0`. */
+ *  A browser sign-in holds all three. A personal token holds `p0` only where its maker gave it, and
+ *  may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds `person`
+ *  too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its person ticked
+ *  it (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's token holds `approve` but creates and
+ *  approves no credential. The approve-only token calls only the approve list's routes, spent by
+ *  the broker's proxy and never given to the box. No shared or service-account token holds `p0`. */
 export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
@@ -387,16 +388,6 @@ export const KNOWN_SESSIONS_MAX = 100;
  * enforces, so the server's refusal and the client's batches are one number.
  */
 export const REFERENCE_TARGETS_MAX = 256;
-
-/**
- * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
- * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
- * in one request: the entries within one screen of the view on its first load, and the next ones
- * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
- * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
- * one number.
- */
-export const HANDOFF_BODIES_MAX_IDS = 20;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and

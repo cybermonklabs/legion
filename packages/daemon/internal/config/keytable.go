@@ -316,7 +316,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: rolesKey, Default: "the deployment defines no role of its own", RequiredBy: "no",
-			Description: "The roles the deployment defines of its own, which the loader and `legion config check` judge and the state's settings show, and which `worker_backends` and `worker_stall_backstop_hours` take; nothing runs such a role yet. Each key is a role's name, " + roleGrammarWords + ", and none of Legion's own names (" + codeWords(legionNames) + "), nor the name Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`; each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
+			Description: "The roles the deployment defines of its own, which the loader and `legion config check` judge and the state's settings show, and which `worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take; no claim of such a role is launched yet. Each key is a role's name, " + roleGrammarWords + ", and none of Legion's own names or the names an issue pod uses for itself (" + codeWords(legionNames) + "), nor the name Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`; each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
 			Read:        reads(readRoles, func(f *fileConfig, v []Role) { f.Roles = v }),
 		},
 		{

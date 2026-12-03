@@ -39,9 +39,10 @@ func runCheckPoolInOrder[T any](ctx context.Context, jobs, workers, tasks int, o
 }
 
 // runCheckPoolWhenReady is runCheckPool that starts task i once ready[i] is closed: each time one
-// more task is ready, it starts the ready ones in declaration order. It still collects in
-// declaration order. After an interrupt it starts no task, so one that was not ready never starts.
-func runCheckPoolWhenReady[T any](ctx context.Context, jobs, workers int, ready []<-chan struct{}, run func(context.Context, int) T, unfinished func(T) bool, collect func(int, T, report.Usage)) {
+// more task is ready, it starts the ready ones in the order order gives, every index once, or in
+// declaration order where order is nil. It still collects in declaration order. After an
+// interrupt it starts no task, so one that was not ready never starts.
+func runCheckPoolWhenReady[T any](ctx context.Context, jobs, workers int, ready []<-chan struct{}, order []int, run func(context.Context, int) T, unfinished func(T) bool, collect func(int, T, report.Usage)) {
 	tasks := len(ready)
 	queue := make(chan int, tasks)
 	changed := make(chan struct{}, 1)
@@ -56,9 +57,12 @@ func runCheckPoolWhenReady[T any](ctx context.Context, jobs, workers int, ready 
 	}
 	go func() {
 		defer close(queue)
-		pending := make([]int, tasks)
-		for i := range pending {
-			pending[i] = i
+		pending := slices.Clone(order)
+		if pending == nil {
+			pending = make([]int, tasks)
+			for i := range pending {
+				pending[i] = i
+			}
 		}
 		for len(pending) != 0 && interruptErr(ctx) == nil {
 			waiting := make([]int, 0, len(pending))

@@ -598,6 +598,25 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	}
 }
 
+// An adoption names its working copy only as a branch of an issue or of a task of one, the issue's
+// own working copy being "": a branch of any other shape is refused, since the shim decides from it
+// which working copy the adoption is of.
+func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
+	frame := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
+	for _, branch := range []string{"", "legion/INFRA-1", "legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
+		frame.Branch = branch
+		if err := frame.Validate(); err != nil {
+			t.Errorf("an adoption of branch %q: Validate = %v, want none", branch, err)
+		}
+	}
+	for _, branch := range []string{"main", "legion/INFRA-1.d/../x", "legion/infra-1", "legion/INFRA-1.D"} {
+		frame.Branch = branch
+		if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("an adoption of branch %q: Validate = %v, want ErrMalformedFrame", branch, err)
+		}
+	}
+}
+
 // The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
 // so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
 // daemon reads each as a commit id and nothing else (runtime.StartedAt).
@@ -645,6 +664,20 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
+	}
+}
+
+// An adoption of the issue's own working copy, branch "", is byte for byte the frame the release
+// before the branch wrote, with no branch key, so a shim built before the key reads it as it always
+// has. releaseBefore is that release's line: its four members, in their order.
+func TestAFrameWithNoBranchIsTheFrameOfTheReleaseBefore(t *testing.T) {
+	const releaseBefore = `{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000}`
+	line, err := json.Marshal(AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "legion@example.com", TimeoutMs: 30_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(line) != releaseBefore {
+		t.Fatalf("the adoption with no branch encodes as %s, want the frame of the release before, %s", line, releaseBefore)
 	}
 }
 

@@ -456,6 +456,138 @@ test("ProofDocument starts the refusal backoff again once a socket syncs", async
   }
 });
 
+/** The answer of the text read, whose `delete_count` the connection it admits sends. */
+function textAnswered(deleteCount: number | undefined): ArtifactText {
+  return {
+    delete_count: deleteCount,
+    markdown: "The live document",
+    token: "sha256:spec-text",
+    unsettled: true,
+    version: null,
+  };
+}
+
+// The text read that admits a document answers the document's count of deletes, and the
+// connection it opens sends that count with every socket, so the server closes a socket whose page
+// read the document before a delete. A read that answers none, as a server of the build before
+// does, leaves the connection sending none.
+test.each([
+  ["the count the read answered", 3, 3],
+  ["a count of 0, which is a count", 0, 0],
+  ["no count, as a server of the build before answers", undefined, undefined],
+] as const)("ProofDocument connects with %s", async (_name, answered, carried) => {
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(textAnswered(answered));
+  try {
+    const { callbacks, connections, view } = renderProofDocument();
+    await waitFor(() => expect(connections).toHaveLength(1));
+    expect(callbacks[0]?.deleteCount).toBe(carried);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+// The server closed the socket because the document was deleted after this page read it, or
+// because the room it joined did not hold the document that read answered. The editor and its
+// connection go, and the admission reads the text again, whose answer carries the count the new
+// connection sends. The page drops no saved edit itself, the rows of a tab opened after the
+// restore, written at the count the next read answers, among them: the new connection's sweep
+// drops the rows written at a lower count than that read answered, and no other
+// (`deleteStalePendingEdits`).
+test("ProofDocument reads the document again when its socket is closed as opened before a delete, and leaves the saved edits to the next connection's sweep", async () => {
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+  ] as const) {
+    const stored = await openPendingEdits(artifact.id, client, count);
+    if (stored === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    await stored.record(Uint8Array.of(0)).written;
+    stored.close();
+  }
+  const getArtifactText = spyOn(api, "getArtifactText")
+    .mockResolvedValueOnce(textAnswered(0))
+    .mockResolvedValue(textAnswered(1));
+  try {
+    const { callbacks, connections, editors, sync, view } = renderProofDocument();
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(callbacks[0]?.deleteCount).toBe(0);
+    expect(await pendingEditCount(artifact.id)).toBe(2);
+
+    act(() => callbacks[0]?.onDeletedSinceOpened());
+
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(await pendingEditCount(artifact.id)).toBe(2);
+    expect(getArtifactText).toHaveBeenCalledTimes(2);
+    expect(connections[0]?.destroyed).toBe(true);
+    expect(editors[0]?.destroyed).toBe(true);
+    expect(connections[1]?.destroyed).toBe(false);
+    expect(callbacks[1]?.deleteCount).toBe(1);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    await deletePendingEdits(artifact.id);
+  }
+});
+
+// Nothing new is shown to the reader: the page reads again as it does after any other refusal,
+// and a read that finds the document still deleted draws what a reload would draw, and drops every
+// edit the browser kept of the document, as any read that finds it deleted or gone does.
+test("ProofDocument shows the deleted document's page and drops its saved edits when the read after a delete close finds it still deleted", async () => {
+  const stored = await openPendingEdits(artifact.id, 1, 1);
+  if (stored === undefined) {
+    throw new Error("fake-indexeddb refused to open");
+  }
+  await stored.record(Uint8Array.of(0)).written;
+  stored.close();
+  const getArtifactText = spyOn(api, "getArtifactText")
+    .mockResolvedValueOnce(textAnswered(0))
+    .mockRejectedValue(
+      new ApiError(410, {
+        code: "ARTIFACT_DELETED",
+        error: "artifact spec.md was deleted by user bob",
+      })
+    );
+  try {
+    const { callbacks, connections, editors, sync, view } = renderProofDocument();
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(await pendingEditCount(artifact.id)).toBe(1);
+
+    act(() => callbacks[0]?.onDeletedSinceOpened());
+
+    await screen.findByText(
+      "This document could not load: artifact spec.md was deleted by user bob"
+    );
+    await waitFor(async () => expect(await pendingEditCount(artifact.id)).toBe(0));
+    expect(connections).toHaveLength(1);
+    expect(connections[0]?.destroyed).toBe(true);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    await deletePendingEdits(artifact.id);
+  }
+});
+
+// A close of this kind and a socket the server refuses as outside the schema end in one read of
+// the text, so one run of refusals counts both, and a server that keeps closing the sockets is
+// given up on after the same five tries.
+test("ProofDocument counts a delete close in the run of refusals it backs off by", async () => {
+  const { callbacks, connections, refuse, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    const deleted = refuseHoldingTimers(() => callbacks.at(-1)?.onDeletedSinceOpened());
+    expect(deleted.delays).toEqual([0]);
+    act(() => deleted.release());
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(refuseHoldingTimers(refuse).delays).toEqual([1_000]);
+  } finally {
+    view.unmount();
+  }
+});
+
 // Only a stored history that cannot load is rebuilt: the page offers the rebuild for the code the
 // server answers that state with, and the read after the rebuild admits the editor again.
 test("ProofDocument offers a rebuild for a history that cannot load and reconnects after it", async () => {

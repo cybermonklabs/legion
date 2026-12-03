@@ -4,11 +4,11 @@ package main
 // mounts it behind that gate (v1API), and /readyz, which reads that gate and the bus.
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -125,7 +125,7 @@ func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) htt
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), healthzBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
 		defer cancel()
 		if err := busAnswers(ctx, d); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "nats unavailable"})

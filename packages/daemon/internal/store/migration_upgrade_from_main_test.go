@@ -216,15 +216,19 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
 // state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240), the removal
 // of the merge holds (20261129041016), the controller publication (20261201022639, beside
-// 20261201022640, which adds controllers.publication_revision) and the done-by-checks and
-// merged-new-work migrations, whose lists, written after the controller publication's, are the
-// last word of the check. Main has recorded none of the ten, and the upgrade applies all of them
-// whatever main's newest version is: Store.apply asks each migration whether its own version is
-// recorded.
+// 20261201022640, which adds controllers.publication_revision), the done-by-checks and
+// merged-new-work migrations and then the task copies (20261202072600), whose list, written after
+// every other, is the last word of the check. Main has recorded none of the eleven, and the
+// upgrade applies all of them whatever main's newest version is: Store.apply asks each migration
+// whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
-	dropMergeHoldsVersion: true, doneByChecksVersion: true, mergedNewWorkVersion: true,
-	20261201022639: true, 20261201022640: true,
+	dropMergeHoldsVersion: true,
+	20261201022639:        true,
+	20261201022640:        true,
+	doneByChecksVersion:   true,
+	mergedNewWorkVersion:  true,
+	migrations.TaskCopies: true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
@@ -240,15 +244,16 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
 // holds change (20261126110259), the state events (20261126163320), the run retros
 // (20261126164240), the removal of the merge holds (20261129041016), the controller publication
-// (20261201022639) and the done-by-checks and merged-new-work migrations over those rows, and
-// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the
-// eight kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. After
-// the upgrade the outbox refuses a merge_holds_changed row, the kind 20261126110259 adds: the
-// removal's list, the controller publication's and the done-by-checks and merged-new-work lists
-// above them leave it out, and the merged-new-work migration's list is the last word of the
-// check. The negative controls are each of the eight kinds taken out of any of the seven lists,
-// where the Migrate below then fails on that pending row, and merge_holds_changed put back in the
-// last one, where the row queued after the upgrade is taken.
+// (20261201022639), the done-by-checks and merged-new-work migrations and then the task copies
+// (20261202072600) over those rows, and `ADD CONSTRAINT … CHECK` validates the rows the table
+// holds, so a list that left any of the eight kinds out would fail Migrate (SQLSTATE 23514) and
+// leave the daemon unable to boot. After the upgrade the outbox refuses a merge_holds_changed row,
+// the kind 20261126110259 adds: the removal's list, the controller publication's, the
+// done-by-checks and merged-new-work lists and the task copies' above them leave it out, and the
+// task copies' list is the last word of the check. The negative controls are each of the eight
+// kinds taken out of any of the eight lists, where the Migrate below then fails on that pending
+// row, and merge_holds_changed put back in the last one, where the row queued after the upgrade
+// is taken.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -441,9 +446,9 @@ const mainsAppliedSequence = 20261121170714
 // two basis seeds as well. Main's database at dc18a1fed31c holds a row of each of the thirty-six
 // kinds its check admits, the three state kinds among them, which its daemon queues on each
 // project's state lane, and the upgrade rewrites the check over them with the run retros' list,
-// the list of the removal of the merge holds, the controller publication's (20261201022639), and
-// then the done-by-checks and merged-new-work lists: each state row stands through all five, and
-// after them the outbox takes a row of each state kind and of
+// the list of the removal of the merge holds, the controller publication's (20261201022639), the
+// done-by-checks and merged-new-work lists, and then the task copies' (20261202072600): each
+// state row stands through all six, and after them the outbox takes a row of each state kind and of
 // retro_bound. Main's database at e0d5db543e06 holds a row of each of the thirty-seven kinds its
 // check admits and two architect's notices, one of the merge holds and one of another kind, and
 // the upgrade applies the removal of the merge holds (20261129041016) and the migrations above it:

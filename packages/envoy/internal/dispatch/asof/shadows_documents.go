@@ -21,6 +21,12 @@ import "slices"
 //     (model.ArtifactMarkOf), which a read at a cut takes from artifact_versions' shadow, the rows
 //     as they stand now (createdByTheCut), so a file or a version deleted after the cut reads
 //     deleted at the cut, as a post deleted after the cut does (decision 14): its bytes are gone.
+//   - delete_count: a document's artifact.removed events at or before the cut. Each delete of a
+//     document adds one to the row's count in the transaction that appends its artifact.removed,
+//     a second delete of a deleted document appends none and adds none, and the restore changes
+//     no count. A file's or an image's row keeps its count, which no delete of a file or of a
+//     version adds to, although each appends artifact.removed: a file has no room for the count
+//     to fence.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id; role is set from the slug, at the insert or at the
 //     first version a release with the column writes (api/artifacts.go).
@@ -50,7 +56,10 @@ func artifactsShadow(cut string) string {
 		a.session_id as session_id,
 		a.role as role,
 		case when a.kind = 'doc' then ` + artifactDeletedMark("created_at", cut) + ` end as deleted_at,
-		case when a.kind = 'doc' then ` + artifactDeletedMark("actor", cut) + ` end as deleted_by
+		case when a.kind = 'doc' then ` + artifactDeletedMark("actor", cut) + ` end as deleted_by,
+		case when a.kind = 'doc' then (select count(*) from public.events d where d.type = 'artifact.removed'
+			and d.payload->'artifact'->>'id' = a.id::text and d.created_at <= ` + cut + `)
+			else a.delete_count end as delete_count
 	from public.artifacts a
 	where a.created_at <= ` + cut
 }

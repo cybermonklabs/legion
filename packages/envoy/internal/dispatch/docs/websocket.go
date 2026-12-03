@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -33,6 +34,19 @@ type connectionState struct {
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
 	// revokes it (RunSchemaAdmission), and ServeHTTP forgets it once the socket has ended.
 	admission *schemaAdmission
+	// fence is what the socket's admission knew of the document's count of deletes
+	// (artifacts.delete_count): the count the page carried on its request, as the query's
+	// delete_count, and the row's own as the admission read it (deleteFence). A page of the build
+	// before this one sends no count, and is admitted whatever the document's. ServeHTTP refuses a
+	// socket whose count is below the row's, or whose room is stale, before any sync
+	// (admitDeleteFence), and the answer to the socket's token closes one whose room is not the
+	// room its count names (authorizeSchemaVersion, closeSocketBehindRoom).
+	fence deleteFence
+	// closeAfter is the close of the stale room this socket joined (closeSocketBehindRoom), which
+	// ServeHTTP runs once the socket has ended, so that the room's close does not reach the socket
+	// before its own close frame does. It is set from ygo's goroutine for the socket and read on
+	// the request's, hence the atomic.
+	closeAfter atomic.Pointer[func()]
 }
 
 type connectionContextKey struct{}
@@ -672,6 +686,20 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
+	// The document's count of deletes, read from a live row, is the instance's own from here: the
+	// gate refuses every run of an instance that recorded a count below the row's, so a room that
+	// is open when the document is deleted stores nothing after it, whether or not the room's
+	// close has run by the time a restore commits. A document deleted since the issue was read
+	// above, or since the admission read it, fails this load as the issue's read fails the load of
+	// a deleted document (issueOpen). No browser types into the room before this hook returns, so
+	// none types before the instance holds the count.
+	deletes, err := readLiveDeletes(ctx, rooms, room)
+	if err != nil {
+		return err
+	}
+	if s.afterLoadDeletesRead != nil {
+		s.afterLoadDeletesRead(room)
+	}
 	// The room is still loading: ygo hands its document to no peer or caller until this hook
 	// returns (sjawhar/ygo v1.55.1-sami.2, provider/websocket/server.go:1903-1994: loadRoom closes
 	// the room's ready barrier after it), so nothing writes the tree while this walks it. Its
@@ -784,7 +812,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// on from the first update (renderedReplica.verdict).
 	replica := s.keepReplica(doc, doc.OpenUpdateLog(), rendered.rendering)
 	replica.recordVerdict(renderErr)
-	instance := s.keepInstance(room, doc, counted, retired)
+	instance := s.keepInstance(room, doc, counted, retired, deletes)
 	replica.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks func() map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}

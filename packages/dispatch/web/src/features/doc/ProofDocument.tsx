@@ -877,20 +877,50 @@ export function ProofDocument({
         }
       };
     };
-    // Each admission - this mount, a socket the server refused as outside the Proof schema, and a
-    // blocked admission's re-admission - opens a connection only once its own fresh `/text` read
-    // succeeds, and that read alone decides: a browser editor normalizes a tree it cannot
-    // represent and writes the result back. A read that fails closes nothing already open, since
-    // only an admission opens anything, so a later refetch that fails - an outage during an
-    // artifact event's invalidation, say - leaves a connected editor and its unsent edits alone.
-    // A blocked admission waits for the next successful read of the text, which a repair upload
-    // or a rebuild brings about, and is admitted again (`readmitRef`). An admission that found
-    // content this build cannot read yet reads the text again on its own timer instead.
+    // What a socket the server closed in place of any sync leaves to do: the server closes one for
+    // a document outside the Proof schema (`onOutsideSchema`), and one whose page read the document
+    // before a delete that has committed since (`onDeletedSinceOpened`). The editor and its
+    // connection go, and the admission reads the text again on the refusal schedule. The run of
+    // refusals ends when a socket syncs (`onSynced`), so a server that keeps closing the sockets
+    // of either kind is given up on after the same five tries.
+    const readAfterRefusal = () => {
+      if (!mounted) {
+        return;
+      }
+      teardown();
+      const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
+      refusals += 1;
+      if (delay === undefined) {
+        reportLoadFailure(
+          new Error("the server keeps refusing its connection; reload the page to try again")
+        );
+        return;
+      }
+      setConnection("connecting");
+      refusalTimer = window.setTimeout(admit, delay);
+    };
+    // Each admission - this mount, a socket the server closed as outside the Proof schema or as
+    // opened before a delete, and a blocked admission's re-admission - opens a connection only
+    // once its own fresh `/text` read succeeds, and that read alone decides: a browser editor
+    // normalizes a tree it cannot represent and writes the result back. A read that fails closes
+    // nothing already open, since only an admission opens anything, so a later refetch that fails
+    // - an outage during an artifact event's invalidation, say - leaves a connected editor and its
+    // unsent edits alone. A blocked admission waits for the next successful read of the text, which
+    // a repair upload or a rebuild brings about, and is admitted again (`readmitRef`). An
+    // admission that found content this build cannot read yet reads the text again on its own
+    // timer instead. The read's answer carries the document's count of deletes, which the
+    // connection it opens sends with every socket, so the server closes a socket whose page read
+    // the document before a delete (`DOCUMENT_DELETED_CLOSE_CODE`).
     const admit = () => {
+      let deleteCount: number | undefined;
       const textRead = queryClient
         .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
         .then(
-          () => undefined,
+          (text) => {
+            // A server of the build before the count answers none, and the socket sends none.
+            deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
+            return undefined;
+          },
           async (error: unknown) => {
             // The server's answer that the document is gone, or deleted: either way no room
             // takes what this browser kept of it, and a restore would bring the document back
@@ -936,6 +966,7 @@ export function ProofDocument({
           newerReads = 0;
           setAdmission(undefined);
           const connection = connect(artifact.id, {
+            deleteCount,
             schemaCreatable: compiledSchemaCreatable,
             schemaVersion: compiledBlockSchema.version,
             onAdmission: (readOnly) => {
@@ -943,24 +974,15 @@ export function ProofDocument({
               setSchemaReadOnly(readOnly);
               editor?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
             },
-            onOutsideSchema: () => {
-              if (!mounted) {
-                return;
-              }
-              teardown();
-              const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
-              refusals += 1;
-              if (delay === undefined) {
-                reportLoadFailure(
-                  new Error(
-                    "the server keeps refusing its connection; reload the page to try again"
-                  )
-                );
-                return;
-              }
-              setConnection("connecting");
-              refusalTimer = window.setTimeout(admit, delay);
-            },
+            onOutsideSchema: () => readAfterRefusal(),
+            // The document was deleted after this connection's read of it, or this connection
+            // joined a room that did not hold the document the read answered. The editor and its
+            // connection go, and the read that follows answers the count the next connection
+            // sends, which sweeps the edits this browser kept at a lower one before it restores
+            // any (`deleteStalePendingEdits`): what was typed while the document was deleted goes,
+            // and what a tab opened after the restore kept, at the count it answers, stays. A read
+            // that finds the document deleted or gone drops every edit of it (`admit`).
+            onDeletedSinceOpened: () => readAfterRefusal(),
             onStatus: (status) => {
               if (!failed) {
                 setConnection(status);

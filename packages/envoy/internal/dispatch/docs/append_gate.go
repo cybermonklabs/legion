@@ -16,11 +16,13 @@ import (
 // through: a room instance's cursor for an update made in a room, or a transaction's own view of
 // it (liveWrite.heldThrough), which adds the versions that transaction has appended itself and no
 // room holds until it publishes. droppedRefusal is the mark of the room instance the update was
-// made in (roomCursor.refusalDropped), which the gate reads for every run it judges
-// (gateAppend).
+// made in (roomCursor.refusalDropped), and outlivedDelete says whether that instance was loaded
+// before a delete the document has had since (roomCursor.outlivedDelete); the gate reads both for
+// every run it judges (gateAppend).
 type documentCursor interface {
 	heldThrough() int64
 	droppedRefusal() bool
+	outlivedDelete(deletes int64) bool
 }
 
 // ErrRoomBehindHead refuses an append the gate cannot admit from the room it was made in
@@ -33,11 +35,15 @@ type documentCursor interface {
 // a replaced history until it reloads.
 var ErrRoomBehindHead = fmt.Errorf("%w: the document's room is behind its durable head", ErrServiceUnavailable)
 
-// ErrDocumentDeleted refuses a browser's update to a document its delete marked (gateAppend): a
-// room of this build that a person held open when the delete committed, on a process that has
-// not closed it yet - the delete's announcement on its way, or its listener redialing - stores
-// nothing after the delete. Its room is closed (Service.refuseDeletedDocumentAppend), as the
-// announcement closes it (Service.documentRemoved).
+// ErrDocumentDeleted refuses an update of a room to a document its delete marked, and every
+// update of a room instance that was loaded before a delete the document has had since, whether
+// or not the document's restore has cleared the mark by then (gateAppend,
+// roomCursor.outlivedDelete): a room of this build that a person held open when the delete
+// committed, on a process that has not closed it yet - the delete's announcement on its way, or
+// its listener redialing - stores nothing after the delete, nothing it took while the document
+// was deleted among it, and what it holds is not stored after the restore either. Its room is
+// closed (Service.refuseDeletedDocumentAppend), as the announcement closes it
+// (Service.documentRemoved).
 var ErrDocumentDeleted = errors.New("docs: the document is deleted")
 
 // errRoomDroppedRefusal refuses a run of a room instance that has dropped an update the gate
@@ -72,7 +78,10 @@ const (
 	// a room whose update the gate refused (endOnRefusedUpdate). Nor for a deleted document: every
 	// route that writes a document refuses a deleted one first (410 ARTIFACT_DELETED), a
 	// settlement of one ends before it writes (settlement.documentRemoved), and the restore's own
-	// write into it, made while its row still reads deleted, is one (WriteDocumentAskStates).
+	// write into it, made while its row still reads deleted, is a write of no room instance: a room
+	// open when the delete committed is behind the row's count of deletes, so the write forks the
+	// stored document instead (readFork), and the gate refuses every run of such an instance, of
+	// this kind as of the other (gateAppend).
 	appendDerived
 )
 
@@ -96,11 +105,12 @@ const closeMargin = 2 * time.Second
 // 0 for none), which tells a room behind an intact history from one whose history a rebuild, a
 // prune or a compaction replaced (appendGateRead.historyIntact, historyReplaced), how long ago
 // the document's issue closed, in microseconds on the database's clock, null while it is open and
-// for a document of no issue (as issueOpen has it open), and whether the document is deleted
-// (deleted_at; false for a row that has gone, which the doc_updates foreign key refuses itself). It
-// is one indexed scan of one document's rows at each end and one primary-key lookup in artifacts
-// and in issues, the artifacts row read once for both the issue and the mark (the lateral join,
-// which leaves both null for a row that has gone). The age is read at clock_timestamp(), the
+// for a document of no issue (as issueOpen has it open), whether the document is deleted
+// (deleted_at; false for a row that has gone, which the doc_updates foreign key refuses itself)
+// and how many times it has been deleted (delete_count; 0 for a row that has gone). It is one
+// indexed scan of one document's rows at each end and one primary-key lookup in artifacts and in
+// issues, the artifacts row read once for the issue, the mark and the count (the lateral join,
+// which leaves them null for a row that has gone). The age is read at clock_timestamp(), the
 // moment of the read, not now(), the start of the appending transaction.
 //
 // The room's cursor is no parameter of it: the bound comes back and the comparison is made in Go,
@@ -122,7 +132,7 @@ const closeMargin = 2 * time.Second
 // the rows above it go on the transaction's write phase, so the read that follows it has to
 // leave those rows out itself.
 const appendGateStatement = `
-	select h.latest, h.oldest, d.closed_micros, h.ceiling, coalesce(d.deleted, false)
+	select h.latest, h.oldest, d.closed_micros, h.ceiling, coalesce(d.deleted, false), coalesce(d.deletes, 0)
 	from (
 		select coalesce(max(version), 0) as latest, coalesce(min(version), 0) as oldest,
 			(select ceiling from doc_checkpoints where artifact_id = $1) as ceiling
@@ -130,21 +140,23 @@ const appendGateStatement = `
 	) h
 	left join lateral (
 		select (extract(epoch from clock_timestamp() - i.closed_at) * 1000000)::bigint as closed_micros,
-			a.deleted_at is not null as deleted
+			a.deleted_at is not null as deleted, a.delete_count as deletes
 		from artifacts a left join issues i on i.key = a.issue_key where a.id = $1
 	) d on true`
 
 // appendGateRead is what one appendGateStatement read says about a document: latest, its head
 // (0 for an empty history); oldest, the lowest stored version (0 for an empty history); closedFor,
 // how long ago its issue closed on the database's clock, nil while it is open and for a document
-// of no issue; pruneCeiling, a crashed prune's checkpoint, nil while none stands; and deleted,
-// whether its delete marked it.
+// of no issue; pruneCeiling, a crashed prune's checkpoint, nil while none stands; deleted,
+// whether its delete marked it; and deletes, how many deletes it has had, the one that marks it
+// now among them (artifacts.delete_count).
 type appendGateRead struct {
 	latest       int64
 	oldest       int64
 	closedFor    *time.Duration
 	pruneCeiling *int64
 	deleted      bool
+	deletes      int64
 }
 
 // after is the read as the writes the appending transaction has already queued to the document's
@@ -171,7 +183,7 @@ func (read appendGateRead) historyIntact(through int64) bool {
 // scan reads one appendGateStatement row into read.
 func (read *appendGateRead) scan(row pgx.Row) error {
 	var closedMicros *int64
-	if err := row.Scan(&read.latest, &read.oldest, &closedMicros, &read.pruneCeiling, &read.deleted); err != nil {
+	if err := row.Scan(&read.latest, &read.oldest, &closedMicros, &read.pruneCeiling, &read.deleted, &read.deletes); err != nil {
 		return fmt.Errorf("read the document's head for the append gate: %w", err)
 	}
 	if closedMicros != nil {
@@ -278,9 +290,21 @@ func updateAge(observed time.Time) time.Duration {
 // no instance - the update the room's observer recorded no class for, a cold write's own update
 // (coldFork) - has no cursor, is not gated and has no mark to read.
 //
-// An appendBrowser run to a deleted document is refused whole (ErrDocumentDeleted), before any
-// other rule but the instance's mark: nothing a person types into a room of it is stored after
-// the delete commits.
+// A run, of either kind, of a room instance that was loaded before a delete the document has had
+// since is refused whole as well (ErrDocumentDeleted), whether the document's restore has
+// cleared the mark by now or not, and before any rule but the instance's mark
+// (roomCursor.outlivedDelete): the delete's count (artifacts.delete_count) is read here with the
+// mark, and the instance recorded the count when its room loaded, so a count above the instance's
+// says the instance was open when a delete committed. The room's close for the delete may not
+// have run yet - the announcement on its way, the deleting process's own close behind a restore
+// that committed first, which finds the document live and closes nothing - and the mark alone
+// cannot tell, since the restore cleared it. Such an instance holds what its browsers typed while
+// the document was deleted, and that is stored never, whatever the mark reads. An appendBrowser
+// run to a deleted document is refused whole too (ErrDocumentDeleted), whatever the instance
+// recorded: nothing a person types into a room of it is stored after the delete commits. The
+// refusal starts the instance's close (Service.refuseDeletedDocumentAppend) and marks it
+// (roomCursor.dropRefused) where the append drops the update (appendRoomTx), as the delete's
+// does.
 //
 // An appendBrowser run is cut at the first update the document's closed issue no longer admits
 // (observedBeforeClose): the admitted updates are a prefix, because the run ascends in the order
@@ -308,6 +332,10 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string
 	}
 	if cursor.droppedRefusal() {
 		return 0, 0, false, fmt.Errorf("%w: room %s", errRoomDroppedRefusal, room)
+	}
+	if cursor.outlivedDelete(read.deletes) {
+		return 0, 0, false, fmt.Errorf("%w: room %s was loaded before the document's delete number %d",
+			ErrDocumentDeleted, room, read.deletes)
 	}
 	through := cursor.heldThrough()
 	latest, admitted = read.latest, len(updates)

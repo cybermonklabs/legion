@@ -565,12 +565,15 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
 // queued to it leave it. A transaction that queues a write to it holds its document lock from
 // before it read the history to the end, so nothing else changes it meanwhile, and these are
-// exact: head is the version the history stands at; recovered, the ceiling of an interrupted prune
+// exact: head is the version the history stands at; deletes, the document's count of deletes
+// (artifacts.delete_count) as read under that lock, which no write of this transaction changes
+// and nothing else can while it holds the lock; recovered, the ceiling of an interrupted prune
 // whose recovery the transaction queued, above which the table's rows are deleted first; rebuilt
 // says a queued rebuild deleted every row the table holds; appended counts the rows queued since,
 // appends and a rebuild's seed, and changed says one of them changed the document's content.
 type pendingRoom struct {
 	head      int64
+	deletes   int64
 	recovered *int64
 	rebuilt   bool
 	appended  int64

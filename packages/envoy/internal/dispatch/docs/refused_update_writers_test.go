@@ -208,7 +208,11 @@ func TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack(t *testing.T) {
 			if err := restoreDocumentIn(ctx, tx, "DOC-1", artifactID); err != nil {
 				return err
 			}
-			return service.WriteDocumentAskStates(ctx, artifactID, []model.Ask{withdrawnAsk(region, restorer)}, restorer)
+			withdrawn := withdrawnAsk(region, restorer)
+			if err := writeAskRowIn(ctx, tx, withdrawn); err != nil {
+				return err
+			}
+			return service.WriteDocumentAskStates(ctx, artifactID, []model.Ask{withdrawn}, restorer)
 		})
 	}()
 	if err := testwait.Receive(t, "the restore with a withdrawn ask to commit while the worker is held", restored); err != nil {

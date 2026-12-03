@@ -227,6 +227,13 @@ func socketRoom(r *http.Request) string {
 // warm room walks no rooms and renders nothing, and a cold one renders its document once
 // (admitDocument).
 //
+// A socket is held to the document's count of deletes once the document is found live, before it
+// takes any place (admitDeleteFence): a page that sends a count (the query's delete_count) below
+// the document's is closed with documentDeletedCloseCode, a malformed one is refused 400, and a
+// page that sends none is admitted as before; a resident room instance that is behind the
+// document's count, or that has dropped an update the gate refused, is closed, and the socket
+// with it, so that it connects again to a room loaded from the store.
+//
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
 // refused 503 before the upgrade. Each place is taken in the same step that checks the cap, so
@@ -285,6 +292,15 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found", http.StatusNotFound)
 		return
 	}
+	// A document whose delete is still standing was answered not found just above, which the page
+	// reads as a document that is gone. Once its restore has committed, a page that read the
+	// document before the delete is closed with documentDeletedCloseCode, and a room instance that
+	// is behind the document's count of deletes or has dropped an update is closed and kept from
+	// the socket (admitDeleteFence), before anything else is taken for it.
+	fence, refused := s.admitDeleteFence(w, r, room)
+	if refused {
+		return
+	}
 	if err := s.awaitRoomRecovery(r.Context(), room); err != nil {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
@@ -308,7 +324,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// is how a re-check closes the socket (RunSchemaAdmission).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel}}
+	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel}, fence: fence}
+	// Last of all, once the socket has ended: the close of a stale room the socket joined, whose
+	// own close frame the room's close must not overtake (closeSocketBehindRoom).
+	defer func() {
+		if closeStale := connection.closeAfter.Load(); closeStale != nil {
+			(*closeStale)()
+		}
+	}()
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
 		s.releaseRoom(room)
@@ -567,10 +590,19 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // when this socket was admitted writable, no re-check has revoked it, and the room and token are
 // the ones it was admitted with (schemaAdmissions.writable); read-only in every other case. It
 // never refuses: a refusal closes the socket with 4401, after which the provider never reconnects.
+//
+// A socket whose page carried a count of the document's deletes (admitDeleteFence) is closed here
+// with documentDeletedCloseCode, and answered read-only meanwhile, when its room loaded at a higher
+// count, or at a lower one, or has dropped an update (closeSocketBehindRoom): a delete and its
+// restore that committed between the admission and the room's load, or a room that was marked
+// after the admission looked.
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
 	var admission *schemaAdmission
 	if connection, ok := ctx.Value(connectionContextKey{}).(*connectionState); ok {
 		admission = connection.admission
+		if s.closeSocketBehindRoom(connection, room) {
+			return websocket.ConnectionConfig{ReadOnly: true}, nil
+		}
 	}
 	return websocket.ConnectionConfig{ReadOnly: !s.schemaAdmissions.writable(admission, room, token)}, nil
 }

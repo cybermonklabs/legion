@@ -99,16 +99,41 @@ var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another proj
 // sub-owner's.
 func IsRoleName(name string) bool { return roleName.MatchString(name) }
 
+// PodNames are the names of the role grammar that an issue pod uses for itself, which no role a
+// deployment defines may take, since a role of that name would be mistaken for them:
+//   - `launcher`, `legion-testpg`, `panic` and `runtime` begin lines of the pod's one log that no
+//     role wrote: the launcher's own lines (`launcher: `), the test database program's
+//     (`legion-testpg: `, the launcher's testPGProgram) and the Go runtime's crash lines of the
+//     launcher, PID 1 (`panic: `, `runtime: `). The pod's log puts each role's line behind
+//     `<role>: `, and a death report takes every line without a role's prefix as the launcher's own
+//     (internal/runtime/sandbox's containerLines), so a role of one of these names would empty the
+//     lines that say why the container ended.
+//   - `testpg`, `workload-identity` and `session-writer` are directories of the pod's roles
+//     directory beside each role's own (launcher.TestPGDirName, WorkloadIdentityDirName and
+//     SessionWriterDirName; a role's own is `<roles dir>/<role>`, sandbox's roleDir), so a role of
+//     one of these names would be given the pod's test database, its metadata token or its
+//     session writer token as its own directory.
+//
+// Two sites read this list: IsRole, so no token, no `Legion-Role` trailer and no probe flag of
+// such a name is taken, and config's legionNames, which `roles` refuses as it refuses Legion's own
+// names and its key table lists. isStepRole in packages/contracts/src/legion-roles.ts holds the
+// same list (POD_NAMES). Envoy's legionclaim.IsRole and Dispatch's step write keep the bare grammar:
+// since the loader refuses each of these names, no deployment defines one, so no claim, no plan
+// step (register_plan judges a step against the roles the deployment defines, plan.Deployment) and
+// no session of such a role exists for them to read.
+var PodNames = []Role{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"}
+
 // IsRole reports whether a claim of an issue can be on role: a name of the role grammar
-// (IsRoleName) but the controller's and the sub-owner's (RoleSubOwner). The controller's claim holds
-// no issue, and no pod's role list holds the sub-owner, which writes the parts of a task in
-// Dispatch, so NewToken builds a token of neither. Envoy's legionclaim.IsRole reads the same grammar
-// and refuses the controller alone, so it takes the sub-owner, which this refuses. IsRole is the
-// grammar and no list: it takes Legion's six (IsBuiltin) and every other name of the grammar
-// (IsDeploymentRole), `acceptance`, the name of Legion's own step of acceptance, which the
-// architect works, among them. Which of those names a deployment defines is its settings' to say.
+// (IsRoleName) but the controller's, the sub-owner's (RoleSubOwner) and the names an issue pod uses
+// for itself (PodNames). The controller's claim holds no issue, and no pod's role list holds the
+// sub-owner, which writes the parts of a task in Dispatch, so NewToken builds a token of neither.
+// Envoy's legionclaim.IsRole reads the same grammar and refuses the controller alone, so it takes
+// the sub-owner and PodNames, which this refuses. IsRole is the grammar and those exceptions: it
+// takes Legion's six (IsBuiltin) and every other name of the grammar (IsDeploymentRole),
+// `acceptance`, the name of Legion's own step of acceptance, which the architect works, among them.
+// Which of those names a deployment defines is its settings' to say.
 func IsRole(role Role) bool {
-	return role != RoleController && role != RoleSubOwner && IsRoleName(string(role))
+	return role != RoleController && role != RoleSubOwner && !slices.Contains(PodNames, role) && IsRoleName(string(role))
 }
 
 // IsBuiltin reports whether role is one of Legion's six (Roles).
@@ -118,6 +143,28 @@ func IsBuiltin(role Role) bool { return slices.Contains(Roles, role) }
 // of Legion's six: the shape of a role a deployment defines. Whether the deployment defines it is
 // the deployment's to say (plan.Deployment.Defines).
 func IsDeploymentRole(role Role) bool { return IsRole(role) && !IsBuiltin(role) }
+
+// InRoleOrder is roles in the one order Legion lists the roles of an issue: each of Legion's six
+// that roles holds, in the order of Roles, then each other role it holds, a role the deployment
+// defines, by name; each once, whatever order or repeats roles gives. The sandbox runtime's issue
+// pods (its issue roles), each launch's LEGION_ROLE_IDENTITIES (internal/daemon's
+// specs.roleIdentities) and `legion jj`'s push step (setAuthors) read it.
+func InRoleOrder(roles []Role) []Role {
+	ordered := make([]Role, 0, len(roles))
+	for _, role := range Roles {
+		if slices.Contains(roles, role) {
+			ordered = append(ordered, role)
+		}
+	}
+	builtin := len(ordered)
+	for _, role := range roles {
+		if !IsBuiltin(role) {
+			ordered = append(ordered, role)
+		}
+	}
+	slices.Sort(ordered[builtin:])
+	return slices.Compact(ordered)
+}
 
 // NewToken is the token of the agent named for role on issue, AgentToken(project, issue,
 // Agent(role)): `legion-<project>-<issue project, lowercased>-<number>-<role>`, byte for byte the

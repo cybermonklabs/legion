@@ -2409,7 +2409,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	// The head under the document's advisory lock, which this transaction holds from here to its
 	// end: every append, this process's own included, waits for it, so no room's cursor moves and
 	// the head stays where it is read until this transaction's own appends move it.
-	head, err := headUnderDocumentLock(ctx, tx, room)
+	head, deletes, err := headUnderDocumentLock(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2425,7 +2425,9 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	// a comment's anchor on a closed issue (closedIssueCommentAnchor), decided before the room is
 	// read at all, since such a version reads none of it, a room standing behind the durable
 	// head, which only that read can tell, and a room whose instance dropped an update the gate
-	// refused (roomCursor.refusalDropped), whose state holds what the store never will.
+	// refused (roomCursor.refusalDropped) or was loaded before a delete the document has had
+	// since, which the count read with the head tells (Service.dropOutlivedInstance): the state of
+	// either holds what the store never will.
 	fromStore, err := s.closedIssueCommentAnchor(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2435,6 +2437,10 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if !fromStore {
 		var readErr error
 		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
+			if s.dropOutlivedInstance(room, s.instanceOf(live), deletes) {
+				fromStore = true
+				return
+			}
 			if cursor := s.cursorOf(live); cursor != nil && (cursor.heldThrough() != head || cursor.droppedRefusal()) {
 				fromStore = true
 				return

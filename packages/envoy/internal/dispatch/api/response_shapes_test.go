@@ -124,10 +124,11 @@ func TestResponseShapes(t *testing.T) {
 			before: map[string]any{"result": result, "line": "- Check b-1 (before_merge): pass."},
 		},
 		{
-			// unsettled is a member of the text read, false for a text a version holds.
+			// unsettled is a member of the text read, false for a text a version holds; delete_count
+			// is one too, the document's count of deletes, 0 for one never deleted.
 			name:   "artifactText",
-			named:  artifactText{Asks: []model.TextAsk{}, Markdown: "# Spec", Token: "tok-1", Version: new(7)},
-			before: map[string]any{"asks": []model.TextAsk{}, "markdown": "# Spec", "version": new(7), "token": "tok-1", "unsettled": false},
+			named:  artifactText{Asks: []model.TextAsk{}, DeleteCount: new(int64(2)), Markdown: "# Spec", Token: "tok-1", Version: new(7)},
+			before: map[string]any{"asks": []model.TextAsk{}, "delete_count": int64(2), "markdown": "# Spec", "version": new(7), "token": "tok-1", "unsettled": false},
 		},
 		{
 			name: "editArtifactResponse",

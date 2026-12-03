@@ -61,6 +61,7 @@ var (
 	brokerApproverIsGroupRefusal          = apicode.Refusal{Condition: apicode.BrokerApproverIsGroup, Code: apicode.ApproverIsGroup}
 	brokerApproverReplacedRefusal         = apicode.Refusal{Condition: apicode.BrokerApproverReplaced, Code: apicode.ApproverReplaced}
 	brokerApproverRequiredRefusal         = apicode.Refusal{Condition: apicode.BrokerApproverRequired, Code: apicode.ApproverRequired}
+	brokerBrowserSignInRequiredRefusal    = apicode.Refusal{Condition: apicode.BrokerBrowserSignInRequired, Code: apicode.BrowserSignInRequired}
 	brokerCodeMismatchRefusal             = apicode.Refusal{Condition: apicode.BrokerCodeMismatch, Code: apicode.CodeMismatch}
 	brokerCodeRequiredRefusal             = apicode.Refusal{Condition: apicode.BrokerCodeRequired, Code: apicode.CodeRequired}
 	brokerCredentialIDInputRefusal        = apicode.Refusal{Condition: apicode.BrokerCredentialIDInput, Code: apicode.CredentialIDInput}
@@ -194,6 +195,7 @@ var (
 		Routes: []string{"POST /v1/credential-requests/{record}/approve", "POST /v1/credential-requests/{record}/deny"},
 		Refusals: []apicode.Refusal{
 			brokerApproverAccountInputRefusal, brokerApproverIsGroupRefusal, brokerApproverReplacedRefusal, brokerApproverRequiredRefusal,
+			brokerBrowserSignInRequiredRefusal,
 			brokerCodeMismatchRefusal, brokerCodeRequiredRefusal,
 			brokerDecideOnBrokerPageRefusal, brokerDispatchSigninOffRefusal, brokerInternalRefusal, brokerInvalidDecisionRefusal,
 			brokerJudgeDecidesRefusal, brokerKeyBindsReadTokenRefusal, brokerKeyHoldsLiveCredentialRefusal,
@@ -218,6 +220,7 @@ var (
 	brokerLookupCall = brokerCall{
 		Routes: []string{"POST /v1/machine-logins/lookup"},
 		Refusals: []apicode.Refusal{
+			brokerBrowserSignInRequiredRefusal,
 			brokerCodeRequiredRefusal, brokerInternalRefusal, brokerInvalidLookupRefusal, brokerNoSuchCodeRefusal,
 			brokerRequestTooLargeRefusal,
 		},
@@ -497,11 +500,12 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	input, id, login := v2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
+	browser := brokerApproverAtBrowser(r)
 	// standing is a service's login the code read already denied, which a deny sent again leaves
 	// as it stands once the broker admits its caller.
 	var standing json.RawMessage
 	if input.Code != nil {
-		record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code)
+		record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
 		if err != nil {
 			s.writeBrokerLookupError(w, r, err)
 			return
@@ -523,7 +527,7 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	if input.State == "approved" {
 		decide = client.Approve
 	}
-	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code})
+	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code}, browser)
 	if err != nil {
 		var brokerErr *cipher.Error
 		if standing != nil && errors.As(err, &brokerErr) &&
@@ -538,7 +542,7 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		relayBrokerResponse(w, r, decided, nil)
 		return
 	}
-	record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code)
+	record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
 	switch {
 	case err != nil:
 		s.writeBrokerLookupError(w, r, err)
@@ -597,12 +601,12 @@ func (s *server) writeBrokerLookupError(w http.ResponseWriter, r *http.Request, 
 // record and its bytes as the broker answered them, or neither where the broker holds no login of
 // that code (404 NO_SUCH_CODE). A failed call of the broker is a brokerLookupError, and any other
 // error Dispatch's own.
-func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string) (wire.RecordResponse, json.RawMessage, error) {
+func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string, browser bool) (wire.RecordResponse, json.RawMessage, error) {
 	request, err := json.Marshal(wire.MachineLookupRequest{Code: code})
 	if err != nil {
 		return wire.RecordResponse{}, nil, fmt.Errorf("encode a machine-login lookup: %w", err)
 	}
-	raw, err := client.MachineLookup(ctx, request)
+	raw, err := client.MachineLookup(ctx, request, browser)
 	var brokerErr *cipher.Error
 	if errors.As(err, &brokerErr) && brokerErr.Status == apicode.NoSuchCode.Status() && brokerErr.Code == apicode.NoSuchCode.Name() {
 		return wire.RecordResponse{}, nil, nil
@@ -662,7 +666,7 @@ func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("encode a machine-login lookup: %w", err))
 		return
 	}
-	body, err := client.MachineLookup(r.Context(), request)
+	body, err := client.MachineLookup(r.Context(), request, brokerApproverAtBrowser(r))
 	if err != nil {
 		relayBrokerRefusalV2(w, r, err, brokerLookupCall)
 		return

@@ -101,7 +101,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 				return 0, 0, err
 			}
 		}
-		pending = recordPendingRoom(ctx, tx, room, read.latest, recovered)
+		pending = recordPendingRoom(ctx, tx, room, read.latest, read.deletes, recovered)
 	}
 	read = read.after(pending)
 	cursor := appendingCursor(ctx, room, flush)

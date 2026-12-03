@@ -365,14 +365,21 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // lock waited for. A transaction that has queued an append of the document holds the lock from
 // that append's own read and knows the head its queue leaves, so it reads nothing here
 // (transactionHead).
-func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (int64, error) {
+//
+// It answers the document's count of deletes beside the head (artifacts.delete_count), read in
+// the same statement and so under the same lock, which the delete takes before it writes its mark
+// (LockDocumentRoom): the count stands where it is read until tx ends, so a writer that renders
+// from a room instance tells one that was loaded before a delete from one that was not
+// (roomCursor.outlivedDelete, Service.dropOutlivedInstance). The count of a transaction that has
+// queued an append is the one that append's gate read (pendingRoom).
+func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (head, deletes int64, err error) {
 	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
-		return pending.head, nil
+		return pending.head, pending.deletes, nil
 	}
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return currentUpdateCursor(ctx, tx, room)
+	return currentHeadAndDeletes(ctx, tx, room)
 }
 
 // headAfterPrune finishes an interrupted prune of room (recoverPruneTx) and reads, under the
@@ -392,28 +399,30 @@ func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room string
 		return 0, nil, err
 	}
 	recovered := ceilingOf(ceiling, recovering)
-	var latest int64
+	var latest, deletes int64
 	if err := tx.QueryRow(ctx, `
-		select coalesce(max(version), 0) from doc_updates
+		select coalesce(max(version), 0), (select coalesce(max(delete_count), 0) from artifacts where id = $1)
+		from doc_updates
 		where artifact_id = $1 and ($2::bigint is null or version <= $2)
-	`, room, recovered).Scan(&latest); err != nil {
+	`, room, recovered).Scan(&latest, &deletes); err != nil {
 		return 0, nil, fmt.Errorf("read latest document update: %w", err)
 	}
-	return latest, recordPendingRoom(ctx, tx, room, latest, recovered), nil
+	return latest, recordPendingRoom(ctx, tx, room, latest, deletes, recovered), nil
 }
 
 // recordPendingRoom records room's stored history, as the writes tx has queued to it leave it, on
-// the ledger that queues them (pendingRoom), and returns it: head is the version it stands at and
-// recovered the ceiling of an interrupted prune whose recovery the transaction queued. Every
+// the ledger that queues them (pendingRoom), and returns it: head is the version it stands at,
+// deletes the document's count of deletes as the transaction read it under the document's lock,
+// and recovered the ceiling of an interrupted prune whose recovery the transaction queued. Every
 // caller reads the ledger's entry for room first (pendingRoomOf) and records only where there is
 // none, so a room is recorded once. Nil for a transaction whose writes are not queued, which has
 // nothing pending.
-func recordPendingRoom(ctx context.Context, tx pgx.Tx, room string, head int64, recovered *int64) *pendingRoom {
+func recordPendingRoom(ctx context.Context, tx pgx.Tx, room string, head, deletes int64, recovered *int64) *pendingRoom {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
 		return nil
 	}
-	pending := &pendingRoom{head: head, recovered: recovered}
+	pending := &pendingRoom{head: head, deletes: deletes, recovered: recovered}
 	if ledger.rooms == nil {
 		ledger.rooms = make(map[string]*pendingRoom)
 	}
@@ -753,7 +762,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		return RebuildReport{}, err
 	}
 	if pending != nil {
-		*pending = pendingRoom{head: report.Head, rebuilt: true, appended: 1, changed: true}
+		*pending = pendingRoom{head: report.Head, deletes: pending.deletes, rebuilt: true, appended: 1, changed: true}
 	}
 	return report, nil
 }

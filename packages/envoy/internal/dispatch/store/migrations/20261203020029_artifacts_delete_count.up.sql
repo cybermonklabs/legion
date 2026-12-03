@@ -1,0 +1,25 @@
+-- 20261203020029_artifacts_delete_count.up.sql
+--
+-- A room of a document that outlived the document's delete stores nothing after it, whether or
+-- not the document's restore has committed by the time the room's next append reaches the store
+-- (artifacts_deleted, 20261130142332). The mark alone cannot say so: the restore clears it, and a
+-- room that has not heard of the delete yet, or has not closed over it, then finds a live
+-- document, and would store the keystroke a browser typed while the document was deleted.
+--
+-- artifacts.delete_count is how many times the document has been deleted. Each delete adds one
+-- in the transaction that sets the mark (DELETE /api/v1/artifacts/{id} and its /api/v2 row); the
+-- restore leaves it alone. A room instance records the count when its room loads, and the append
+-- gate refuses an append of a room that recorded a lower count than the row holds, as it refuses
+-- one to a document whose mark is set: the room was open when the delete committed, so it holds
+-- whatever its browsers typed after it, which the store must not take.
+--
+-- One `not null` column with a constant default, as server_processes.owner_lock_protocol
+-- (20261115100924) is: Postgres records the default in the catalog and rewrites no row, so the
+-- statement holds ACCESS EXCLUSIVE on artifacts only for the catalog write, bounded by the
+-- runner's lock_timeout, and every document stored before this migration reads 0. The release
+-- before this one names every column of its inserts into artifacts, so a row it inserts takes the
+-- default, and it neither reads nor writes this column, so the deploy is a rolling one
+-- (cmd/dispatch/README.md, "Database migrations"). That release removes the row of a document it
+-- deletes and marks none, so it has no count of deletes to keep.
+alter table artifacts
+    add column delete_count bigint not null default 0;

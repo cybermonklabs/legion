@@ -90,10 +90,10 @@ func TestARolesRowNowIsTheRowWithTheHighestEntry(t *testing.T) {
 	}
 }
 
-// phaseRowsStore is a Store whose Phases answers rows for every issue and which records no pull
-// request, so a reader of an issue's phases rows can be handed several rows of one role, which the
-// phases table, keyed by issue and role, does not hold. Every other method is the embedded
-// store's, nil here: a reader that calls one fails the test.
+// phaseRowsStore is a Store whose Phases answers rows for every issue and whose MergePullRequestRow
+// answers no pull request, so a reader of an issue's phases rows can be handed several rows of one
+// role, which the phases table, keyed by issue and role, does not hold. Every other method is the
+// embedded store's, nil here: a reader that calls one fails the test.
 type phaseRowsStore struct {
 	Store
 	rows []PhaseRow
@@ -103,7 +103,7 @@ func (s phaseRowsStore) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, err
 	return s.rows, nil
 }
 
-func (phaseRowsStore) PullRequestRow(context.Context, pgx.Tx, string) (*PullRequest, error) {
+func (phaseRowsStore) MergePullRequestRow(context.Context, pgx.Tx, string) (*PullRequest, error) {
 	return nil, nil
 }
 

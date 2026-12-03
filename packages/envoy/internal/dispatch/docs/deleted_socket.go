@@ -1,0 +1,220 @@
+package docs
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+// documentDeletedCloseCode closes a document websocket whose page carries a lower count of deletes
+// than the document's (DOCUMENT_DELETED_CLOSE_CODE in packages/contracts), which the dashboard
+// reads as "this document was deleted since you opened it": it stops the provider, drops the
+// edits its browser kept of the document and reads the document again, whose answer carries the
+// count the next connection takes. The pinned @hocuspocus/provider 2.15 reconnects on every code
+// but 4401, 4403 and 1009, so the page's own stop is what ends the reconnect with the stale count.
+const documentDeletedCloseCode = contracts.DocumentDeletedCloseCode
+
+// deleteCountParameter is the query parameter of a document socket's URL that carries the count of
+// the document's deletes (artifacts.delete_count) the page read with the document's text
+// (artifactText.DeleteCount in the API). A page of the build before this one sends none.
+const deleteCountParameter = "delete_count"
+
+// documentAdmissionRevokedCloseCode closes a document websocket the server will not let join the
+// room that is resident for its document (DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE in
+// packages/contracts): the provider reconnects on it, and the reconnect is admitted again.
+const documentAdmissionRevokedCloseCode = contracts.DocumentAdmissionRevokedCloseCode
+
+// admitDeleteFence is the part of a document socket's admission that holds the socket to the
+// document's count of deletes (artifacts.delete_count): the page's, and the room's it would join.
+// It runs once the document is found live, before the socket takes a place under any cap or loads
+// anything, so a refusal has nothing to give back. It answers refused true when it has answered the
+// request, and fence otherwise, which the socket keeps for the answer to its token.
+//
+// A writer takes part only while its count equals the row's current count, and one with a lower
+// count is stale: it is dropped or closed, and never synced with. Two writers meet here.
+//
+// The page. A request that carries no count is admitted as every request was before the parameter
+// existed. A carried count that is not a whole number from 0 is refused 400. One below the row's
+// (readLiveDeletes) is refused with documentDeletedCloseCode before anything of the document is
+// sent (refuseDeletedSinceOpened), since the page read the document before a delete that has
+// committed since: what the page holds of it, and what it typed while the document was deleted, is
+// no longer the document's, and a restore that cleared the mark would leave nothing else to refuse
+// it by. A count at the row's, or above it, is the count of a page that read the document after the
+// delete.
+//
+// The room. A resident room instance that loaded at a lower count than the row's, or that has
+// dropped an update the gate refused and not closed yet, holds what its browsers typed while the
+// document was deleted, or what the store never will, and it is about to close. A page that joined
+// it would be handed that text by the room's first frames, and would send it to the room that
+// loads next, whose gate has no count to refuse it by. So such an instance is closed here, as a
+// writer that finds it outlived closes it (dropOutlivedInstance), and the socket is closed before
+// anything of it is sent, with a code on which the provider reconnects (refuseStaleRoom): its
+// reconnect, with the document the page held before, is admitted to an instance loaded from the
+// store. This holds for a page that sent no count as well, since the room is stale whoever joins
+// it, and the row is read for it only where a room is resident.
+func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room string) (fence deleteFence, refused bool) {
+	query := r.URL.Query()
+	var count int64
+	if query.Has(deleteCountParameter) {
+		var err error
+		count, err = strconv.ParseInt(query.Get(deleteCountParameter), 10, 64)
+		if err != nil || count < 0 {
+			http.Error(w, deleteCountParameter+" is the document's count of deletes, a whole number from 0", http.StatusBadRequest)
+			return deleteFence{}, true
+		}
+		fence.page = &count
+	}
+	if fence.page == nil && s.srv.GetDoc(room) == nil {
+		return fence, false
+	}
+	deletes, err := readLiveDeletes(r.Context(), s.queryFrom(r.Context()), room)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// The document was deleted, or has gone, since the read of its issue a moment ago.
+		http.Error(w, "document not found", http.StatusNotFound)
+		return deleteFence{}, true
+	case err != nil:
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return deleteFence{}, true
+	case fence.page != nil && count < deletes:
+		s.refuseDeletedSinceOpened(w, r, room, count, deletes)
+		return deleteFence{}, true
+	}
+	fence.row = &deletes
+	// The instance is looked up once the row is read, so what is judged is the room that is
+	// resident now.
+	if s.closeStaleRoom(room, s.instanceOf(s.srv.GetDoc(room)), deletes) {
+		s.refuseStaleRoom(w, r, room, deletes)
+		return deleteFence{}, true
+	}
+	return fence, false
+}
+
+// deleteFence is what a document socket's admission knows of the document's count of deletes: the
+// count the page sent (the query's delete_count), nil for a page that sent none, and the row's own
+// count (artifacts.delete_count) as the admission read it, nil where it read none: it reads the row
+// for a page that sent a count and for a socket to a room that is resident, which is all the
+// checks here need it for. The row's count only rises, so the one the admission read is a floor
+// of the row's count from then on, and the answer to the socket's token judges the room the socket
+// joined by it (closeSocketBehindRoom): a page's count is the page's own word, and a room is never
+// judged stale by one that is above the row's.
+type deleteFence struct {
+	page, row *int64
+}
+
+// staleRoom reports whether instance, a room instance a socket is about to join or has joined, is
+// stale against deletes, the document's own count of deletes: it was loaded at a lower count
+// (roomCursor.outlivedDelete), or it has dropped an update the gate refused and has not closed
+// yet (roomCursor.refusalDropped), whose close whoever marked it starts
+// (refuseDeletedDocumentAppend, refuseClosedIssueAppend). A nil instance is not stale.
+func staleRoom(instance *roomInstance, deletes int64) bool {
+	return instance != nil && (instance.cursor.outlivedDelete(deletes) || instance.cursor.droppedRefusal())
+}
+
+// closeStaleRoom starts the close of instance when it is stale (staleRoom) and answers whether it
+// is. An instance that outlived a delete is marked as one that dropped an update, and its close
+// is started at once, as a writer that finds it outlived does (dropOutlivedInstance).
+func (s *Service) closeStaleRoom(room string, instance *roomInstance, deletes int64) bool {
+	if !staleRoom(instance, deletes) {
+		return false
+	}
+	s.dropOutlivedInstance(room, instance, deletes)
+	return true
+}
+
+// refuseDeletedSinceOpened completes the upgrade only to close it with documentDeletedCloseCode
+// before anything of the document is sent: a browser reads a close code, never the status of a
+// refused upgrade. The refusal is logged to the service's logger (s.log).
+func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Request, room string, carried, deletes int64) {
+	s.log().Info("dispatch: refuse a document socket whose page read the document before a delete; the page reads it again",
+		"room", room, "carried_deletes", carried, "deletes", deletes)
+	closeRefusedSocket(w, r, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason, s.srv.CloseFrameTimeout)
+}
+
+// refuseStaleRoom completes the upgrade only to close it with documentAdmissionRevokedCloseCode
+// before anything of the document is sent, and logs the refusal to the service's logger (s.log).
+// The provider reconnects on that code, and the reconnect's admission decides afresh: it finds the
+// stale instance gone and the room loaded from the store, or finds it still closing and is
+// refused again, as the provider's backoff spaces it.
+func (s *Service) refuseStaleRoom(w http.ResponseWriter, r *http.Request, room string, deletes int64) {
+	s.log().Info("dispatch: refuse a document socket whose room is behind the document's deletes or has dropped an update; the page connects again to a room loaded from the store",
+		"room", room, "deletes", deletes)
+	closeRefusedSocket(w, r, documentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason, s.srv.CloseFrameTimeout)
+}
+
+// closeSocketBehindRoom closes connection's socket, whose token has just arrived, when the room it
+// joined is not the room its page read the document for, and answers whether it did. Two cases:
+//
+// The page carried a lower count of deletes than the room loaded at. The admission compared the
+// page's count with the row's before the room was loaded (admitDeleteFence), and a delete and its
+// restore that commit between that read and the load, which records the row's count then
+// (roomCursor.deletes), leave a socket in the room whose page read the document before the delete.
+//
+// The room is stale: it loaded at a lower count than the row's, which the admission read, or it
+// has dropped an update the gate refused and has not closed yet (closeStaleRoom). The admission
+// found no such instance, and one that was loading then, or that was marked since, is joined by
+// the socket, whose page has been sent the room's document by now: ygo queues the room's sync
+// before it reads the socket's token.
+//
+// Either way the page's copy of the document is not the document's, and its edits, those its
+// browser kept of the document among them, are not to be stored, and the room's gate cannot tell
+// them from any other socket's: the socket is closed with documentDeletedCloseCode through the
+// context its admission cancels, as a re-check closes one, which has the page drop its copy and
+// read the document again, and answered read-only until it ends, since a close that is on its way
+// does not stop the next frame being read. The count a page sends is its own word, and it judges
+// no room stale: only the row's count, which the admission read, does. A socket whose admission
+// read no row, a page that sent no count to a document no room of which was resident then, is
+// judged at its admission alone, and one in a room at the row's count, or above it, is left as it
+// is.
+//
+// A stale room's own close is left until the socket has ended (connectionState.closeAfter): a
+// room's close ends every socket in it, and one that reached the socket before its close frame
+// would leave the page a dropped connection to reconnect, with the copy of the document it was
+// just handed.
+func (s *Service) closeSocketBehindRoom(connection *connectionState, room string) bool {
+	page, row := connection.fence.page, connection.fence.row
+	if row == nil {
+		return false
+	}
+	instance := s.instanceOf(s.srv.GetDoc(room))
+	if instance == nil {
+		return false
+	}
+	switch {
+	case page != nil && instance.cursor.deletes > *page:
+		s.log().Info("dispatch: close a document socket whose page read the document before a delete the room loaded after; the page reads it again",
+			"room", room, "carried_deletes", *page, "deletes", instance.cursor.deletes)
+	case staleRoom(instance, *row):
+		s.log().Info("dispatch: close a document socket that joined a room behind the document's deletes or one that dropped an update; the page reads the document again",
+			"room", room, "deletes", *row, "room_deletes", instance.cursor.deletes)
+		deletes := *row
+		closeStale := func() { s.closeStaleRoom(room, instance, deletes) }
+		connection.closeAfter.Store(&closeStale)
+	default:
+		return false
+	}
+	connection.admission.cancel(errDeletedSinceOpened)
+	return true
+}
+
+// errDeletedSinceOpened is the cause closeSocketBehindRoom cancels a socket's request context
+// with. ygo reads CloseCode off the cause and sends the peer that close frame before it closes
+// the connection.
+var errDeletedSinceOpened error = deletedSinceOpened{}
+
+// deletedSinceOpened is that cause's type: an error whose CloseCode ygo sends.
+type deletedSinceOpened struct{}
+
+func (deletedSinceOpened) Error() string {
+	return "the document was deleted after this document socket's page read it"
+}
+
+// CloseCode is the close frame ygo sends the peer: the code on which the dashboard reads the
+// document again.
+func (deletedSinceOpened) CloseCode() (int, string) {
+	return documentDeletedCloseCode, contracts.DocumentDeletedCloseReason
+}
