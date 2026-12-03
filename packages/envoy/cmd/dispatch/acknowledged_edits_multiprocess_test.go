@@ -356,17 +356,17 @@ func startReplacement(t *testing.T, pair *dispatchPair) *dispatchProcess {
 
 // ───── the answer after storage ───────────────────────────────────────────
 
-// A browser's edit is answered 1 only once a committed transaction holds it. A statusPeer P and
-// another editor Q are on A, P's handshake answered first. A test transaction takes doc_updates in
-// share mode, and P sends H: the room's append of H waits on the lock, Q receives H as the room
-// applies it, the store holds no H, and once P's barrier has read every answer the room sent as it
-// applied H, P holds no status for H. P's reader stamps each frame as it reads it, and from just
-// before the lock's transaction commits, which is no later than the append's commit, P reads one
-// status for H, a 1, within a second, and the store then holds H. With no lock, another writer's
-// commit leaves the answers at 1: an agent's write through A, which A publishes into its room, and
-// one through B, which A's catch-up lands in its room (Q receives each), each followed by an edit
-// of P's that reads 1; and P's handshake once it reconnects, whose SyncStep2 carries nothing new,
-// reads 1 too.
+// A browser's edit is answered 1 only once a committed transaction holds what the room integrated
+// of it. A statusPeer P and another editor Q are on A, P's handshake answered first. A test
+// transaction takes doc_updates in share mode, and P sends H: the room's append of H waits on the
+// lock, Q receives H as the room applies it, the store holds no H, and once P's barrier has read
+// every answer the room sent as it applied H, P holds no status for H. P's reader stamps each
+// frame as it reads it, and from just before the lock's transaction commits, which is no later
+// than the append's commit, P reads one status for H, a 1, within a second, and the store then
+// holds H. With no lock, another writer's commit leaves the answers at 1: an agent's write through
+// A, which A publishes into its room, and one through B, which A's catch-up lands in its room (Q
+// receives each), each followed by an edit of P's that reads 1; and P's handshake once it
+// reconnects, whose SyncStep2 carries nothing new, reads 1 too.
 func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

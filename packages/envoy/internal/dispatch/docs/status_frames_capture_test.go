@@ -35,7 +35,7 @@ const (
 	// lowercase hex digits. Each trace names it, and the test cannot read it off the code it runs.
 	statusFramesCommitEnv = "DISPATCH_CAPTURE_STATUS_FRAMES_COMMIT"
 	// statusFramesOwedEnv, set to 1, adds the row owed-status-at-the-end, whose trace holds only on
-	// a service whose room answers an edit once the edit is stored.
+	// a service whose room answers an edit once what the room integrated of it is stored.
 	statusFramesOwedEnv = "DISPATCH_CAPTURE_STATUS_FRAMES_OWED"
 )
 
@@ -178,8 +178,8 @@ var statusFrameShapes = []statusFrameShape{
 // ended and the state of each frame the page sent that the room answers with a SyncStatus. It
 // runs only when statusFramesDirectoryEnv names a directory, and then needs statusFramesCommitEnv.
 // The row owed-status-at-the-end runs only with statusFramesOwedEnv=1 too: it holds only where the
-// room answers an edit once the edit is stored, which a room that answers when it applies the edit
-// does not.
+// room answers an edit once what the room integrated of it is stored, which a room that answers
+// when it applies the edit does not.
 //
 // Each row checks that its run bore out its expect lines before it writes them: the SyncStatus
 // flags the page read are, in order, the 1 of each acknowledged frame and the 0 of each frame not
