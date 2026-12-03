@@ -286,6 +286,8 @@ test("the title is a heading holding the whole title, and no field shows until i
   expect(title.value).toBe(long);
   expect(document.activeElement).toBe(title);
   expect(heading.contains(title)).toBe(true);
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 test("the header carries the title in place and the owner, and no line of order or counts", async () => {
@@ -305,6 +307,8 @@ test("the header carries the title in place and the owner, and no line of order 
   expect(screen.getByRole("link", { name: "‹ Priorities" }).getAttribute("href")).toBe(
     "/priorities"
   );
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 test("the description is a disclosure that closes, and the work fills the page below it", async () => {
@@ -391,6 +395,8 @@ test("a title the reader empties writes nothing, and left, shows the title again
   await user.tab();
   expect(titleHeading().textContent).toBe("Rocq and Lean speed work restarted");
   expect(patch).not.toHaveBeenCalled();
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 // Dispatch refuses a priority title longer than an issue title may be, so the field holds no
@@ -408,6 +414,8 @@ test("the title holds no more than an issue title may, so no longer title is sen
     expected: { title: "Rocq and Lean speed work restarted" },
     title: "t".repeat(ISSUE_TITLE_MAX),
   });
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 test("the title's notice stands outside the heading, which is named by the title alone, and the field names the notice", async () => {
@@ -437,6 +445,8 @@ test("the title's notice stands outside the heading, which is named by the title
   expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
   expect(heading.getAttribute("aria-describedby")).toBe(notice.id);
   expect(patch).not.toHaveBeenCalled();
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 test("the keyboard reaches the description's editor from the disclosure above it", async () => {
@@ -489,6 +499,8 @@ test("the owner is a chip beside the title, which opens into its field and write
   // Left, the field is the chip again, reading what the reader wrote.
   expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
   expect(screen.getByRole("button", { name: "Owner LINUX controller" })).toBeDefined();
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 // The changes to one priority go out in press order (`priority:<id>`): a change made while an
@@ -532,6 +544,8 @@ test("a change made while an earlier change to the priority is out waits for it"
     expected: { title: "Rocq and Lean speed work restarted" },
     title: "Rocq and Lean speed work restarted again",
   });
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 test("the page carries no tab strip, no version control and no delete", async () => {
@@ -543,6 +557,8 @@ test("the page carries no tab strip, no version control and no delete", async ()
   expect(screen.queryByRole("button", { name: /version|history of this|restore/i })).toBeNull();
   const text = document.body.textContent ?? "";
   expect(/\bv\d+\b|Versions|Comments on this description/.test(text)).toBe(false);
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 test("one link out leaves the scope, naming the issues and why", async () => {
@@ -551,6 +567,8 @@ test("one link out leaves the scope, naming the issues and why", async () => {
   expect(out.getAttribute("href")).toBe(
     "/projects/CORE/issues?only=CORE-1%2CCORE-4&onlyLabel=Rocq+and+Lean+speed+work+restarted&nofilter=1"
   );
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 test("the work under the priority is the issues table, scoped and under its own prefix", async () => {
@@ -578,6 +596,9 @@ test("the work table opens with the issue, its title, its status and its project
   for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Epic", "Assignee"])
     expect(within(menu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
+  // The description's editor finishes after its first batch, which may come after the Escape:
+  // the row ends once it is drawn, rather than leave the editor's update to land after the row.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 test("j, k, x and Enter act on the work rows, the one table the page draws", async () => {
@@ -608,6 +629,8 @@ test("the margin stands beside the page, with no tabs and no control of its own"
   const margin = await screen.findByRole("complementary", { name: "Margin" });
   expect(within(margin).queryAllByRole("combobox")).toHaveLength(0);
   expect(within(margin).queryAllByRole("tab")).toHaveLength(0);
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 test("an id no priority carries says so and gives the way back", async () => {
@@ -720,6 +743,8 @@ test("a description a reload took up and another person's change refused is kept
   expect(screen.queryByTestId("pending-writes")).toBeNull();
   expect(patch).toHaveBeenCalledTimes(1);
   expect(patch.mock.calls[0]?.[1]).toEqual(body);
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 /** The reader writes `, mine` at the end of the title, and leaves the field: Dispatch refuses it
@@ -833,6 +858,8 @@ test.each(titleFlows)(
     ]);
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
     expect(keptWrites()).toEqual([]);
+    // The description's editor finishes after its first batch: the row ends once it is drawn.
+    await screen.findByRole("textbox", { name: "Description" });
   }
 );
 
@@ -856,6 +883,8 @@ test.each(titleFlows)(
     expect(keptWrites()).toEqual([]);
     expect(titleHeading().textContent).toBe("Theirs");
     expect(patch).toHaveBeenCalledTimes(sent ? 1 : 0);
+    // The description's editor finishes after its first batch: the row ends once it is drawn.
+    await screen.findByRole("textbox", { name: "Description" });
   }
 );
 
@@ -890,6 +919,8 @@ test("going to another priority's page hands the title another person's change r
   );
   expect(writesOf(client).rows()).toMatchObject([{ claimed: false, status: "refused" }]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 // The title's field writes what the reader typed as it leaves with the page, which happens after
@@ -972,6 +1003,8 @@ test("a title written once the page read another person's, before the field took
   expect(within(notices[0] as HTMLElement).getAllByText(mine)).toHaveLength(1);
   expect(title).toHaveValue("Theirs");
   expect(patch).toHaveBeenCalledTimes(1);
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 // The same for the description: the typing in its editor comes to rest once the page drew
@@ -1041,6 +1074,8 @@ test("Use my text writes the title the field holds already, over the title it to
   ]);
   await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 // The reader types over the other person's title while the notice shows, and presses Use my text:
@@ -1077,6 +1112,8 @@ test("Use my text pressed as the field's own write leaves names that write's tit
   expect(stored).toBe(mine);
   expect(titleHeading().textContent).toBe(mine);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+  // The description's editor finishes after its first batch: the row ends once it is drawn.
+  await screen.findByRole("textbox", { name: "Description" });
 });
 
 // The same for the description: the editor holds the reader's text still, and Use my text writes
@@ -1233,6 +1270,8 @@ test.each(
     await waitFor(() => expect(writes.rows()).toEqual([]));
     expect(patch).toHaveBeenCalledTimes(sent);
     expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+    // The description's editor finishes after its first batch: the row ends once it is drawn.
+    await screen.findByRole("textbox", { name: "Description" });
   }
 );
 
