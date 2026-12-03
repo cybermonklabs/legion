@@ -1,8 +1,8 @@
 {
   "first": "First, dispatch://CORE-1 decides it.",
-  "firstId": "73e980a2-4bbe-466d-bdec-b68efda50a60",
+  "firstId": "641dff1e-19aa-4d8b-b048-a2b622d1e426",
   "second": "Then dispatch://CORE-1 ships it.",
-  "secondId": "55567251-6580-4c90-a0d9-10a699284f5a",
+  "secondId": "c399310a-bab4-4c0f-aa4b-1784ba11c051",
   "source": "CORE-2",
   "target": "CORE-1"
 }
