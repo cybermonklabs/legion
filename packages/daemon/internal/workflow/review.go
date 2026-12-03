@@ -1515,9 +1515,9 @@ func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 // the round that row records, once the pull request pr is recorded open or merged
 // (TriggerImplementationReady: a record closed without merging, or none, moves nothing). It
 // reads no CI result: a settlement that arrived while the implementer worked moved nothing and
-// moves nothing now, since the roles were told what it said when it arrived (checks,
-// dispatch://INFRA-714/spec R1). A pull request event moves the issue on a completion recorded
-// before it only through heldImplementationReady.
+// moves nothing now, since the roles were told what it said when it arrived (checks). A pull
+// request event moves the issue on a completion recorded before it only through
+// heldImplementationReady.
 func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest) error {
 	return e.transition(ctx, tx, issue, TriggerImplementationReady, "", row, pr, "")
 }
