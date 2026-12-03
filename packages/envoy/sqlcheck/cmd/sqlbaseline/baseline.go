@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -159,7 +160,8 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 		return errors.New("-check requires a baseline directory inside the repository")
 	}
 	baselinePath := filepath.ToSlash(rel)
-	files, err := git("ls-tree", "-rz", "--full-tree", "--name-only", base, "--", baselinePath, registryPath, boundariesPath)
+	lintPackagesPath := path.Join(path.Dir(tables.BaselineDir), tables.LintPackagesFile)
+	files, err := git("ls-tree", "-rz", "--full-tree", "--name-only", base, "--", baselinePath, registryPath, boundariesPath, lintPackagesPath)
 	if err != nil {
 		return err
 	}
@@ -199,7 +201,13 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 	if err := compareFiles(before, after, baseRules, repo, admission); err != nil {
 		return err
 	}
-	if err := checkStaleBaseline(ctx, root, dir, after); err != nil {
+	if _, err := fs.Stat(repo, lintPackagesPath); errors.Is(err, fs.ErrNotExist) {
+		if slices.Contains(baseFiles, lintPackagesPath) {
+			return fmt.Errorf("%s: file exists at the base but is missing at the head", lintPackagesPath)
+		}
+	} else if err != nil {
+		return err
+	} else if err := checkStaleBaseline(ctx, root, dir, after); err != nil {
 		return err
 	}
 	var oldConfig []byte
@@ -235,12 +243,6 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 }
 
 func checkStaleBaseline(ctx context.Context, root, dir string, head baselineFiles) error {
-	lintPackages := filepath.Join(root, filepath.Dir(filepath.FromSlash(tables.BaselineDir)), tables.LintPackagesFile)
-	if _, err := os.Stat(lintPackages); errors.Is(err, fs.ErrNotExist) {
-		return nil // Repositories without the lint package list have no scan scope.
-	} else if err != nil {
-		return err
-	}
 	if len(head) == 0 {
 		return nil // -baseline cannot add a line, so there is nothing to scan for.
 	}
@@ -250,8 +252,11 @@ func checkStaleBaseline(ctx context.Context, root, dir string, head baselineFile
 		return err
 	}
 	defer os.RemoveAll(copyDir)
-	if err := os.CopyFS(copyDir, os.DirFS(dir)); err != nil {
-		return err
+	for name := range head {
+		rel := filepath.FromSlash(name)
+		if err := copyBaselineFile(filepath.Join(dir, rel), filepath.Join(copyDir, rel)); err != nil {
+			return err
+		}
 	}
 	if err := scanPackages(ctx, root, copyDir, nil, "", false, head, nil, io.Discard); err != nil {
 		return fmt.Errorf("scan SQL baseline: %w", err)
@@ -279,7 +284,27 @@ func checkStaleBaseline(ctx context.Context, root, dir string, head baselineFile
 		return nil
 	}
 	slices.Sort(findings)
-	return fmt.Errorf("stale SQL baseline lines:\n%s\nFrom packages/envoy, run go run ./sqlcheck/cmd/sqlbaseline -baseline.\nIf two pull requests lowered the same line and Git kept a count above the merge group's sites, merge main forward and run sqlbaseline -baseline again.", strings.Join(findings, "\n"))
+	return fmt.Errorf("stale SQL baseline lines:\n%s\n"+
+		"From packages/envoy, run go run ./sqlcheck/cmd/sqlbaseline -baseline.\n"+
+		"If two pull requests lowered the same line and Git kept a count above the merge group's sites, merge main forward, then run the same command again.", strings.Join(findings, "\n"))
+}
+
+func copyBaselineFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, out.Close())
 }
 
 func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission fileAdmission, readRenames func() (map[string]string, error)) error {
@@ -315,6 +340,7 @@ func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission file
 					if info, statErr := fs.Stat(repo, name); statErr != nil || !info.IsDir() {
 						return fmt.Errorf("%s: dispatch-pgx-in-stores exemption %q in %s: %w", boundariesPath, glob, section, err)
 					}
+					findings = append(findings, fmt.Sprintf("%s: stale dispatch-pgx-in-stores exemption %q in %s: names a directory, not a Go file", boundariesPath, glob, section))
 					file = false
 				case !imports:
 					findings = append(findings, fmt.Sprintf("%s: stale dispatch-pgx-in-stores exemption %q in %s: file imports no pgx", boundariesPath, glob, section))

@@ -2739,7 +2739,7 @@ Remove the glob in the same change that removes the file or its last pgx import.
 It refuses a SQL baseline line if its count exceeds the holder's sites at the head or the holder has no sites.
 From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline` to lower or remove stale lines in the same change.
 If two pull requests lower the same line, Git can keep a count above the number of sites in the merge group.
-Merge `main` forward, then run `sqlbaseline -baseline` again.
+Merge `main` forward, then run the same command again.
 In claimed non-test Go files, it refuses new `//nolint` directives that name `sqlowner`, `depguard`, or `all`, or name no linter.
 When you move a Dispatch package, rename its SQL baseline file to the new package path and update each exact pgx glob for its moved files in the same change.
 The step compares the base and head commits with Git's rename detection and logs each moved glob.

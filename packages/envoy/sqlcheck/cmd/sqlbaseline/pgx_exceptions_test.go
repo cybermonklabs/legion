@@ -152,6 +152,7 @@ func TestPGXExceptionsCheckTheFirstConfig(t *testing.T) {
             - '!${config-path}/api'
             - '!${config-path}/api/*.go'
             - '!${config-path}/api/common.go'
+            - '!${config-path}/api/directory.go'
             # platform
             - '!${config-path}/api/platform.go'
             # baseline
@@ -160,9 +161,10 @@ func TestPGXExceptionsCheckTheFirstConfig(t *testing.T) {
             - '!${config-path}/api/shared.go'
 `
 	repo := fstest.MapFS{
-		boundariesPath:                   {Data: []byte(config)},
-		"packages/envoy/api/platform.go": {Data: []byte("package api\n")},
-		"packages/envoy/api/shared.go":   {Data: []byte("package api\n")},
+		boundariesPath:                    {Data: []byte(config)},
+		"packages/envoy/api/directory.go": {Mode: fs.ModeDir},
+		"packages/envoy/api/platform.go":  {Data: []byte("package api\n")},
+		"packages/envoy/api/shared.go":    {Data: []byte("package api\n")},
 	}
 	err := checkPGXExceptions(repo, "base", nil, fileAdmission{out: io.Discard}, func() (map[string]string, error) {
 		t.Fatal("read renames without a base config")
@@ -173,6 +175,7 @@ func TestPGXExceptionsCheckTheFirstConfig(t *testing.T) {
 	}
 	for _, want := range []string{
 		`" in common: file does not exist`,
+		`!${config-path}/api/directory.go" in common: names a directory, not a Go file`,
 		`" in platform: file imports no pgx`,
 		`" in baseline: file does not exist`,
 		`" in shared: file imports no pgx`,

@@ -48,7 +48,7 @@ Remove the glob in the same change that removes the file or its last pgx import.
 It refuses a SQL baseline line if its count exceeds the holder's sites at the head or the holder has no sites.
 From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline` to lower or remove stale lines in the same change.
 If two pull requests lower the same line, Git can keep a count above the number of sites in the merge group.
-Merge `main` forward, then run `sqlbaseline -baseline` again.
+Merge `main` forward, then run the same command again.
 
 The blocking lint also checks generated Go files (`linters.exclusions.generated: disable`).
 In non-test Go files that Dispatch module notes claim, the baseline step refuses new `//nolint` directives that name `sqlowner`, `depguard`, or `all`, or name no linter.
