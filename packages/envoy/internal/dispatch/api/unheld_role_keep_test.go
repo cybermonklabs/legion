@@ -43,6 +43,8 @@ const (
 	causePrivateController  = "a controller of a private project its writer does not see"
 	causeControllerOfKey    = "a controller whose token spells its project's key, whose daemon reported another token"
 	causeOtherPartUnread    = "a workflow role whose token's project part is not its issue's project's key, whose daemon reported no token"
+	causeIssueNotHeldUnread = "a role of an issue Dispatch does not hold, in a project whose settings name no daemon"
+	causeOwnRoleUnread      = "a role the deployment defines, in a project whose settings name no daemon"
 )
 
 var unheldRoleCauses = []string{
@@ -51,7 +53,8 @@ var unheldRoleCauses = []string{
 	causeControllerHold, causeExitSuspended, causeHoldOfNoDaemon, causeMisspeltRole,
 	causeIssueNotHeld, causeProjectNotHeld, causeOwnRoleClaimed, causePrivateUnseen, causePrivateSeen,
 	causeOtherProjectPart, causeRegistryDownHanded, causeDaemonTokenNotKey, causeControllerOfToken,
-	causePrivateController, causeControllerOfKey, causeOtherPartUnread,
+	causePrivateController, causeControllerOfKey, causeOtherPartUnread, causeIssueNotHeldUnread,
+	causeOwnRoleUnread,
 }
 
 // The outcomes of a role route no live session holds.
@@ -113,15 +116,19 @@ func legionStateNaming(legionProject string) string {
 // the project whose key its token spells where no daemon's settings name it. A writer who sees the
 // project is kept as any other.
 //
-// A keep is only for a role of Legion's that Dispatch holds (keptForRole). A misspelt role of an
-// issue Dispatch holds whose daemon recorded no claim of it, a token whose project part is not the
-// Legion project token of its issue's project, a role of an issue Dispatch does not hold, and a
-// controller of a project Dispatch does not hold each fail at once with the listener's no-holder
-// answer and publish nothing; a role the deployment defines is kept once the daemon recorded a
-// claim of it on the issue. A project's Legion token is the token of its daemon's own project
-// setting, which need not be its Dispatch project's key, else, while its daemon reported none,
-// the key lower-cased: a role and a controller whose token is that daemon's are kept, and a
-// controller whose token its key spells is not kept once the daemon reported another token.
+// A keep is only for a role of Legion's that Dispatch holds (keptForRole), and Dispatch checks
+// that only in a project whose settings name a Legion daemon (spec R3): there a misspelt role of
+// an issue Dispatch holds whose daemon recorded no claim of it, a token whose project part is not
+// the Legion project token of its issue's project, and a role of an issue Dispatch does not hold
+// each fail at once with the listener's no-holder answer and publish nothing, and a role the
+// deployment defines is kept once the daemon recorded a claim of it on the issue. A project whose
+// settings name no daemon gets no such check, as it gets no claim or hold read: a role of an issue
+// Dispatch does not hold and a role the deployment defines are kept there, and the end-of-hour
+// text tells the writer. A controller of a project Dispatch does not hold fails at once. A
+// project's Legion token is the token of its daemon's own project setting, which need not be its
+// Dispatch project's key, else, while its daemon reported none, the key lower-cased: a role and a
+// controller whose token is that daemon's are kept, and a controller whose token its key spells is
+// not kept once the daemon reported another token.
 // A keep reads who holds the role's claim from the daemon's state as Dispatch's whole read records
 // it (legion.ReadClaimRecord): a claim an operator or a controller holds fails with the hold's
 // reason and publishes nothing, since only that holder's resume starts its agent; a claim whose
@@ -229,9 +236,11 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			want: failedAtTheRole, failure: "no holder for role legion-test-test-1-architec", readsRegistry: true,
 		},
 		{
-			cause: causeIssueNotHeld, role: "legion-test-test-9-reviewer",
+			cause: causeIssueNotHeld, role: "legion-test-test-9-reviewer", daemon: held(claim{"working", ""}),
 			want: failedAtTheRole, failure: "no holder for role legion-test-test-9-reviewer", readsRegistry: true,
 		},
+		{cause: causeIssueNotHeldUnread, role: "legion-test-test-9-reviewer", want: keptForTheRole, readsRegistry: true},
+		{cause: causeOwnRoleUnread, role: "legion-test-test-1-checker", want: keptForTheRole, readsRegistry: true},
 		{
 			cause: causeProjectNotHeld, role: "legion-acme-controller",
 			want: failedAtTheRole, failure: "no holder for role legion-acme-controller",
