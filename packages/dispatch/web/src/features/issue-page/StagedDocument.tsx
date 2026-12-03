@@ -30,14 +30,20 @@ export const BLOCK_NAMES: TypedBlockNames = {
 
 /**
  * The document runtime wrapped so every editor it makes draws its typed blocks in the page's
- * sentence-case words (`ask-block.ts`'s `nameTypedBlocks`). `ask-block.ts` is imported dynamically,
- * as `editor.ts` imports it, so the editor's library stays out of the page's own chunk before its
- * first paint. Its import starts as the runtime is first drawn and runs beside the editor's
- * making, so the handle goes out as soon as the editor is made: a row hands its editor the hold
- * on the node's block only in the task the editor draws that block, and an editor that draws it
- * and is handed over a task later is one the row gives up on (`useNodeEditing.ts`, `handing`).
- * An editor whose words cannot be installed - the import failed - is destroyed, so its view and
- * its room connection do not stay open, and its making fails, which the document says.
+ * sentence-case words (`ask-block.ts`'s `nameTypedBlocks`). The words go in as the editor is
+ * constructed, before its build draws a block (`beforeBuild`, which `editor.ts` calls after
+ * `installTypedBlocks`), so each typed block is drawn once, in them. The editor answers its handle
+ * only after its build's last batch, many tasks after the first batch began taking edits; words
+ * installed on the handle drew every typed block again under a reader already in the editor, the
+ * box lost the words its scroll was anchored on, and the caret a row's Enter had put in a statement
+ * went from 111 px to 674 px down the window (`e2e/issue-page-i.e2e.ts`, "the words the caret
+ * Enter puts in a statement stand still while the editor draws the names above them").
+ * `ask-block.ts` is imported dynamically, as `editor.ts` imports it, so the editor's library stays
+ * out of the page's own chunk before its first paint. Its import starts as the runtime is first
+ * drawn, and the editor's making waits for it: a row is handed its editor's hold as the editor is
+ * constructed (`onEditorConstructed`), so the wait moves no hand-over past the block's drawing. An
+ * import that failed fails the making before an editor or its view is made, which the document
+ * says.
  */
 export function useNamedDocumentRuntime(): DocumentRuntimeValue {
   const runtime = useContext(DocumentRuntime);
@@ -49,20 +55,14 @@ export function useNamedDocumentRuntime(): DocumentRuntimeValue {
     () => ({
       ...runtime,
       createEditor: async (root, options) => {
-        const [made, names] = await Promise.allSettled([
-          runtime.createEditor(root, options),
-          importWhenOnline(() => import("../doc/ask-block")),
-        ]);
-        if (made.status === "rejected") throw made.reason;
-        const handle = made.value;
-        try {
-          if (names.status === "rejected") throw names.reason;
-          names.value.nameTypedBlocks(handle.view, options.blockSchema, BLOCK_NAMES);
-        } catch (error) {
-          handle.destroy();
-          throw error;
-        }
-        return handle;
+        const { nameTypedBlocks } = await importWhenOnline(() => import("../doc/ask-block"));
+        return runtime.createEditor(root, {
+          ...options,
+          beforeBuild: (view) => {
+            nameTypedBlocks(view, options.blockSchema, BLOCK_NAMES);
+            options.beforeBuild?.(view);
+          },
+        });
       },
     }),
     [runtime]
