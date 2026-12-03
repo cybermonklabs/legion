@@ -1725,8 +1725,17 @@ wait_dispatch_healthy() {
 # wait_notification_stream: a listener's rollout can complete while it is still starting.
 # Dispatch needs the stream itself, so wait for JetStream to answer before scaling Dispatch up.
 wait_notification_stream() {
-  local deadline=$((EPOCHSECONDS + 180))
-  until nats_box stream info ENVOY_NOTIFICATIONS --json >/dev/null 2>&1; do
+  local deadline=$((EPOCHSECONDS + 180)) given=${NATS_BOX_POD:-} NATS_BOX_POD
+  while :; do
+    # A caller's pod (a step's reset looks it up once) is read as it is. Otherwise the pod is found
+    # on each poll, outside the read's redirect, so a failed lookup dies naming why; only the
+    # read's own refusal, while the listener has not made the stream yet, is waited out.
+    NATS_BOX_POD=$given
+    if [ -z "$NATS_BOX_POD" ]; then
+      NATS_BOX_POD=$(find_pod nats-box) || die "kubectl could not list the nats-box pod"
+      [ -n "$NATS_BOX_POD" ] || die "no running nats-box pod in $NS"
+    fi
+    nats_box stream info ENVOY_NOTIFICATIONS --json >/dev/null 2>&1 && return 0
     ((EPOCHSECONDS < deadline)) ||
       die "JetStream did not report ENVOY_NOTIFICATIONS within 180 s; kubectl -n $NS logs deployment/listener says why"
     sleep 3

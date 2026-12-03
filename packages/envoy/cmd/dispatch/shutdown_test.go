@@ -1560,9 +1560,8 @@ type dispatchOptions struct {
 	// sets DISPATCH_NATS_DISABLED=1 instead, which is what every test but the multiprocess
 	// ones wants: they have no NATS to reach.
 	NATSURL string
-	// NoStream skips provisioning for a test that already provisioned or needs an empty or
-	// unreachable bus.
-	NoStream bool
+	// SkipProvision skips the harness's call to bustest.ProvisionStream.
+	SkipProvision bool
 	// BindPort makes Dispatch bind this port itself instead of inheriting a listening socket.
 	BindPort int
 	// SigningKey is DISPATCH_SIGNING_KEY, the HMAC key session cookies are signed with. Empty
@@ -1661,7 +1660,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
 		environment["NATS_URLS"] = options.NATSURL
-		if !options.NoStream {
+		if !options.SkipProvision {
 			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 		}
 	}

@@ -383,6 +383,10 @@ func (w *window) lifeEnded() <-chan struct{} {
 	return w.life
 }
 
+// expectNotificationStream is the Nats-Expected-Stream option every window send carries, built
+// once: it names only Stream, so no send needs a closure of its own.
+var expectNotificationStream = nats.ExpectStream(Stream)
+
 // sendJetStream publishes data, an envelope's encoding, on subject and requires Stream to store
 // it. When msgID is not empty, it sets Nats-Msg-Id. It returns what waits for the acknowledgement
 // and notes the send time, so acknowledged can identify a denial of this send alone. A lost
@@ -390,7 +394,7 @@ func (w *window) lifeEnded() <-chan struct{} {
 // no responders, or a refusal of the expected stream answers ErrNotAcknowledged.
 func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error, error) {
 	options := make([]nats.PubOpt, 0, 2)
-	options = append(options, nats.ExpectStream(Stream))
+	options = append(options, expectNotificationStream)
 	if msgID != "" {
 		options = append(options, nats.MsgId(msgID))
 	}

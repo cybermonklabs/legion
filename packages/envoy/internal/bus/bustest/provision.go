@@ -30,15 +30,9 @@ func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) nat
 // Dispatch's trees, so a test can change the bus without making Dispatch a stream writer.
 func SetStreamSubjects(t testing.TB, js natsgo.JetStreamContext, subjects []string) natsgo.StreamConfig {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s before changing its subjects: %v", bus.Stream, err)
-	}
-	before := info.Config
-	after := before
-	after.Subjects = subjects
-	testnats.UpdateStream(t, js, after)
-	return before
+	return changeStream(t, js, "subjects", func(config *natsgo.StreamConfig) {
+		config.Subjects = subjects
+	})
 }
 
 // SetStreamDuplicateWindow plants a duplicate-window drift an owner would repair and returns
@@ -46,13 +40,20 @@ func SetStreamSubjects(t testing.TB, js natsgo.JetStreamContext, subjects []stri
 // Dispatch process leaves it alone.
 func SetStreamDuplicateWindow(t testing.TB, js natsgo.JetStreamContext, window time.Duration) natsgo.StreamConfig {
 	t.Helper()
+	return changeStream(t, js, "duplicate window", func(config *natsgo.StreamConfig) {
+		config.Duplicates = window
+	})
+}
+
+func changeStream(t testing.TB, js natsgo.JetStreamContext, what string, change func(*natsgo.StreamConfig)) natsgo.StreamConfig {
+	t.Helper()
 	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
-		t.Fatalf("read %s before changing its duplicate window: %v", bus.Stream, err)
+		t.Fatalf("read %s before changing its %s: %v", bus.Stream, what, err)
 	}
 	before := info.Config
 	after := before
-	after.Duplicates = window
+	change(&after)
 	testnats.UpdateStream(t, js, after)
 	return before
 }
@@ -98,7 +99,7 @@ func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {
 // The test must first remove those subjects from any stream that captures them. This stands in
 // for an operator moving subjects, so a test can check that Dispatch does not settle a send on
 // an acknowledgement from the other stream.
-func TakeSubjectsInto(t testing.TB, js natsgo.JetStreamContext, name string, subjects []string) {
+func TakeSubjectsInto(t testing.TB, conn *natsgo.Conn, name string, subjects []string) {
 	t.Helper()
-	testnats.MakeStreamWith(t, js, natsgo.StreamConfig{Name: name, Subjects: subjects})
+	testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: name, Subjects: subjects})
 }

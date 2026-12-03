@@ -41,7 +41,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	proxy := testnats.StartProxy(t, url)
 	first := testnats.WatchStreamWrites(t, url)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
-		NATSURL: proxy.URL(), NoStream: true, Env: map[string]string{"ENVOY_STREAM_MAX_BYTES": "1048576"},
+		NATSURL: proxy.URL(), SkipProvision: true, Env: map[string]string{"ENVOY_STREAM_MAX_BYTES": "1048576"},
 	})
 	p.waitHealthy(t)
 	project := uniqueProjectKey(t, "STR")

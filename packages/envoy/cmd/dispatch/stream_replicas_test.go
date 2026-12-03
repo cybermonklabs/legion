@@ -112,7 +112,7 @@ func TestADefaultDispatchStartCreatesOnlyTheRedeliveryBucket(t *testing.T) {
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
-		NATSURL: url, NoStream: true, Env: githubAppEnv(t, github.URL),
+		NATSURL: url, SkipProvision: true, Env: githubAppEnv(t, github.URL),
 	})
 	p.waitHealthy(t)
 	_, js := streamCheckBus(t, url)

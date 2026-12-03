@@ -193,6 +193,3 @@ func observeStreamReadStep(t *testing.T, client *Client, step streamReadStep) <-
 	t.Cleanup(func() { streamReadStepHook.Store(previous) })
 	return entered
 }
-
-// RequestOutcomeForTest gives the external window tests the production reply classifier.
-var RequestOutcomeForTest = requestOutcome

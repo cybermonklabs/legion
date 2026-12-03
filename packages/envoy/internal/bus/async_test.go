@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -261,6 +262,7 @@ func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.
 	t.Helper()
 	_, url := testnats.Start(t)
 	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{subject}})
 	client, err := bus.Connect([]string{url})
 	if err != nil {
@@ -271,17 +273,14 @@ func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.
 	if err != nil {
 		t.Fatalf("open the admin's JetStream context: %v", err)
 	}
-	if err := js.DeleteStream(bus.Stream); err != nil {
-		t.Fatalf("delete the notification stream: %v", err)
-	}
+	bustest.RemoveStream(t, js)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: alternateWindowStream, Subjects: []string{subject}})
 	return client, js
 }
 
 func checkWindowStreamRefusal(t *testing.T, js natsgo.JetStreamContext, err error) {
 	t.Helper()
-	var api *natsgo.APIError
-	if !errors.As(err, &api) || api.ErrorCode != 10060 {
+	if !errors.Is(err, bus.ExpectedStreamMismatch) {
 		t.Errorf("send answered %v, want the server's expected stream refusal (10060)", err)
 	}
 	info, err := js.StreamInfo(alternateWindowStream)

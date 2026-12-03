@@ -1751,7 +1751,7 @@ func main() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, presence, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	handler := dispatchHandler(routesHandler, met, database, natsHealth{client: natsClient, presence: presence}, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
@@ -2928,6 +2928,13 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	return extra
 }
 
+// natsHealth is the connection and notification stream presence reported by /healthz.
+// Both are nil when NATS is disabled.
+type natsHealth struct {
+	client   *bus.Client
+	presence *streamPresence
+}
+
 // dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
 // above every dashboard and API route, so each is answered whatever the router is doing. Go's
 // ServeMux prefers the longer pattern, so "GET /healthz", "GET /livez" and "GET /metrics" win
@@ -2939,9 +2946,9 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, presence *streamPresence, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, presence, publisher, fileStore, commit, announcer, issuers, reads))
+	mux.Handle("GET /healthz", healthzHandler(database, nats, publisher, fileStore, commit, announcer, issuers, reads))
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
@@ -3314,7 +3321,7 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
-func healthzHandler(database *store.Store, natsClient *bus.Client, presence *streamPresence, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.HandlerFunc {
+func healthzHandler(database *store.Store, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
 		reportedCommit = &commit
@@ -3352,8 +3359,8 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, presence *str
 			}
 		}
 		var natsOK *bool
-		if natsClient != nil {
-			connected := natsClient.Connected()
+		if nats.client != nil {
+			connected := nats.client.Connected()
 			natsOK = &connected
 		}
 		var signInOK, serviceTokensOK *bool
@@ -3372,7 +3379,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, presence *str
 			status = http.StatusServiceUnavailable
 		}
 		var missingStreams []string
-		switch presence.state() {
+		switch nats.presence.state() {
 		case streamPresent:
 			missingStreams = []string{}
 		case streamMissing:

@@ -101,19 +101,6 @@ func CreateStreamOn(t testing.TB, conn *natsgo.Conn, config natsgo.StreamConfig)
 		_, err := js.AddStream(&config)
 		return err
 	})
-	requireCreatedStream(t, js, config, err)
-}
-
-// MakeStreamWith creates a stream through an existing JetStream context. Use CreateStreamOn
-// when the connection is available so a lost reply can be retried on that connection.
-func MakeStreamWith(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig) {
-	t.Helper()
-	_, err := js.AddStream(&config)
-	requireCreatedStream(t, js, config, err)
-}
-
-func requireCreatedStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig, err error) {
-	t.Helper()
 	if errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 		info, readErr := js.StreamInfo(config.Name)
 		if readErr != nil {

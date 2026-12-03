@@ -1132,7 +1132,7 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	subject := contracts.LegacyAgentSubject(holder)
 	bustest.RemoveStream(t, js)
 	const other = "OTHER_ROLE_FORWARDS"
-	bustest.TakeSubjectsInto(t, js, other, []string{subject})
+	bustest.TakeSubjectsInto(t, rig.client.Connection(), other, []string{subject})
 
 	deps := rig.deps()
 	instance := holding(t, deps).instance

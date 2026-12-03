@@ -59,7 +59,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			writes := testnats.WatchStreamWrites(t, url)
 			github := httptest.NewServer(http.NotFoundHandler())
 			t.Cleanup(github.Close)
-			opts := dispatchOptions{NATSURL: url, NoStream: true, Env: githubAppEnv(t, github.URL)}
+			opts := dispatchOptions{NATSURL: url, SkipProvision: true, Env: githubAppEnv(t, github.URL)}
 			opts.Env["DISPATCH_PPROF_PORT"] = "0"
 			if tc.held {
 				opts.BindPort = refusedDispatchPort(t)
@@ -136,7 +136,7 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
 	t.Helper()
 	database := storetest.Open(t)
-	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url, NoStream: true})
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url, SkipProvision: true})
 	p.waitHealthy(t)
 	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS || health.MissingStreams != nil {
 		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
@@ -249,12 +249,12 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, url := testnats.Start(t)
-	_, js := streamCheckBus(t, url)
+	conn, js := streamCheckBus(t, url)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url})
 	p.waitHealthy(t)
 	bustest.RemoveStream(t, js)
 	const other = "OTHER_DISPATCH_ISSUES"
-	bustest.TakeSubjectsInto(t, js, other, []string{"notifications.dispatch.issue.>"})
+	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(bus.Stream))
 	info, err := js.StreamInfo(other)
@@ -343,8 +343,7 @@ func waitForStreamCheckSettlement(t *testing.T, database *store.Store, issue, ki
 
 func wantOneIssueStreamCopy(t *testing.T, js natsgo.JetStreamContext, key string, id int64) {
 	t.Helper()
-	legacy := contracts.LegacyDispatchIssueSubject(key, "issue.created")
-	project := contracts.DispatchIssueSubject("STOP", key, "issue.created")
+	forms := contracts.TopicForms(contracts.LegacyDispatchIssueSubject(key, "issue.created"))
 	eventID := fmt.Sprintf("dispatch-%d", id)
 	var got []string
 	for _, msg := range readStreamMessagesFrom(t, js, 0) {
@@ -352,7 +351,7 @@ func wantOneIssueStreamCopy(t *testing.T, js natsgo.JetStreamContext, key string
 			got = append(got, msg.subject)
 		}
 	}
-	if len(got) != 1 || (got[0] != legacy && got[0] != project) {
+	if len(got) != 1 || !slices.Contains(forms, got[0]) {
 		t.Fatalf("issue event %d stored on %v, want one copy on its issue subject", id, got)
 	}
 }
