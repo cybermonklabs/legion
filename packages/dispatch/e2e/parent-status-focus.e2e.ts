@@ -2,7 +2,7 @@
  *  answers as the rule is on whatever the setting, and every choice they confirm is a change the
  *  server writes over the issues it names, held at the route until the row lets it through. */
 
-import type { Issue } from "../web/src/api/types";
+import type { Issue, StatusChangeInput } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
@@ -532,6 +532,68 @@ test("parent-status-choice: a board move by key whose question closed while its 
     await expect(
       focusInCard(page, parent.key),
       "the focus fell onto the page's body as the board drew the card in its new column"
+    ).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
+
+// The same keyboard move, where the board's live socket reads the list again before the chosen
+// change's answer reaches the page: Dispatch makes the change and tells the page's live socket,
+// and the read that event starts draws the card in Backlog, which takes the card's old element
+// and the focus with it, while the change's own answer is still on its way. Once that answer
+// lands, the landing gives the focus to the card as it does where the answer comes first. Here the
+// reader moves a parent's card from Todo by Shift+H, chooses Move them with it and presses Escape
+// while the change is held at the route; then the route lets the change through to Dispatch and
+// holds Dispatch's answer until the board has drawn the card in Backlog; then the answer reaches
+// the page. The focus assertion fails where the landing tells the board to focus the card only
+// once a later read draws the card at another status than the list held when the answer came
+// (`tellOnceDrawn`, board-moves.ts): the live read drew it there first, and no later read moves it.
+// SLOW(>=2s): a seeded tree of four issues, a load of the board, the question's dry runs, the
+// held change's landing and the live read that draws it.
+test("parent-status-choice: a board move by key whose question closed while its chosen change was out keeps the focus in the card where the board's live read draws it in its new column before the change's answer lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const parent = await seedBoardTree("Keys live first");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const letThrough = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/issues/${parent.key}/status-change`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "POST" || (request.postDataJSON() as StatusChangeInput).dry_run) {
+        return route.fallback();
+      }
+      await letThrough.promise;
+      const response = await route.fetch();
+      await answer.promise;
+      await route.fulfill({ response });
+    });
+    await openBoard(page, false);
+    const { control, dialog } = await moveCardByKey(page, parent.key);
+    await leaveQuestion(page, dialog, "escape", choiceLabel.include_children);
+    await expect(dialog).toHaveCount(0);
+    await expect(control, "Escape did not give the focus back to the card").toBeFocused();
+
+    // Dispatch makes the change, and the live read it starts draws the card in Backlog while the
+    // change's answer waits at the route.
+    letThrough.resolve();
+    await expect.poll(async () => (await getIssue(parent.key)).status).toBe("backlog");
+    await expect(
+      page
+        .getByRole("region", { name: "Backlog", exact: true })
+        .locator(`[data-board-card="${parent.key}"]`),
+      "the board's live read did not draw the card in Backlog before the change's answer"
+    ).toBeVisible();
+
+    // The answer reaches the page, and the landing gives the focus to the card.
+    answer.resolve();
+    await expect(
+      focusInCard(page, parent.key),
+      "the focus stayed on the page's body once the change's answer landed after the board's live read had drawn the card in its new column"
     ).toHaveCount(1);
   } finally {
     await context.close();
