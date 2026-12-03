@@ -4014,7 +4014,9 @@ Every census in the run answers `0`, and each up-file names the lock it takes an
 
 Migration `20261105014808_comments_answers` gives `comments` a nullable `answers`, the comment a reply answers, and re-states `graph_edges` with one more arm, `answers` from the reply to that comment ("Reference graph" below).
 A comment write stores the thread head in `reply_to` and the comment it answers in `answers`.
-A read of the thread head follows `reply_to`. A focused read of a reply also follows `answers` below it. Earlier replies without an `answers` value still follow `reply_to`.
+A read of the thread head follows `reply_to`.
+A focused read of a reply also follows `answers` below it.
+Earlier replies without an `answers` value still follow `reply_to`.
 A reply whose `answers` and `reply_to` name the same comment is listed once, by `replies_to`, wherever `replies_to` is listed;
 an explicit `answers` query still lists it.
 A reply listed under a current comment block is not also listed as an answer to the whole comment, including when that comment is nested;
