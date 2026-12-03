@@ -94,9 +94,9 @@ func (a heldAnswer) requireKeyTaken(t *testing.T, what string, status int, kept 
 // request built: an event_id that is not kept's, the asker's session and its own words asked,
 // whole by the envelope schema every client release parses (listenerwire.Envelope.Validate, which
 // @legion/contracts' EnvelopeSchema mirrors), and none of what kept's sender wrote (words); and
-// unless the request's record line names kept's event_id, session and asked. It is the answer a
-// caller that does not read the key-taken answer gets for repeating another sender's key
-// (requestSender.answer), the one a listener before that answer gave every repeat.
+// unless the request's record line names kept's event_id and the asker's session without text.
+// This is the answer a caller that does not read the key-taken answer gets for repeating another
+// sender's key (requestSender.answer), the one a listener before that answer gave every repeat.
 func (a heldAnswer) requireOwnEnvelope(t *testing.T, what string, status int, kept contracts.Envelope, words, session, asked string) {
 	t.Helper()
 	a.requireStatus(t, what, status)
@@ -110,9 +110,10 @@ func (a heldAnswer) requireOwnEnvelope(t *testing.T, what string, status int, ke
 	if strings.Contains(a.raw, words) {
 		t.Fatalf("%s answered %s, which carries what the other sender wrote", what, a.raw)
 	}
-	if a.line["event_id"] != kept.EventID || a.line["source_session"] != session || a.line["payload_summary"] != asked {
-		t.Fatalf("%s wrote the line %v, want the copy's event_id %s, the asker's session %q and its own words %q", what, a.line, kept.EventID, session, asked)
+	if a.line["event_id"] != kept.EventID || a.line["source_session"] != session {
+		t.Fatalf("%s wrote the line %v, want the copy's event_id %s and the asker's session %q", what, a.line, kept.EventID, session)
 	}
+	requireNoCallerPayload(t, a.line, words, asked)
 }
 
 // heldForward is the one forward the stream holds on holder's agent subject, as the role route
