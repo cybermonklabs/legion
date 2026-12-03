@@ -6,5 +6,6 @@ paths:
   - packages/envoy/api/detector.go
   - packages/envoy/api/ignored_test.go
   - packages/envoy/audit
+  - packages/envoy/apiwire
 ---
 The API fixture owns no tables.
