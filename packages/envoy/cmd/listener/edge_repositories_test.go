@@ -761,7 +761,7 @@ func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) (requireNakChai
 		t.Fatalf("watch the marker after %s's acknowledgments: %v", sessionID, err)
 	}
 	ctx := testwait.Context(t)
-	if err := conn.FlushWithContext(ctx); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("start watching %s's acknowledgments: %v", sessionID, err)
 	}
 	type delivery struct{ seq, attempt uint64 }

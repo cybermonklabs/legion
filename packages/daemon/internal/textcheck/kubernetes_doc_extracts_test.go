@@ -1,7 +1,7 @@
 package textcheck
 
 //ci:reads docs/kubernetes.md TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it under ../../../.. (shippedText)
-//ci:reads packages/daemon/internal/runtime/sandbox/eviction_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../runtime/sandbox/eviction_doc_extract.txt, the committed copy it holds the guide's region to (readExtract)
+//ci:reads packages/daemon/internal/runtime/sandbox/eviction_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../runtime/sandbox/eviction_doc_extract.txt, the committed copy it holds the guide's regions to (readExtract)
 //ci:reads packages/daemon/internal/launcher/testpg_disk_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../launcher/testpg_disk_doc_extract.txt, the committed copy it holds the guide's region to (readExtract)
 
 import (
@@ -15,11 +15,13 @@ import (
 )
 
 // Two doc tests hold regions of docs/kubernetes.md to the code those regions document:
-// internal/runtime/sandbox's eviction_doc_test.go holds the guide's section on what ended a pod,
-// the paragraphs under **What ended the pod.** in "The disk dies with its pod", to the runtime's
-// reading of a pod's end — its log line, its two readings, the cluster's reasons and the reason
-// that needs the condition; and internal/launcher's testpg_disk_doc_test.go holds the line a reset
-// of the test database writes, and the command that shows it, to the program's name. That
+// internal/runtime/sandbox's eviction_doc_test.go holds the extended-run-time annotation's bullet,
+// the guide's three other statements of that rule and the AWS paragraph to the runtime's
+// annotations, and the guide's section on what ended a pod, the paragraphs under **What ended the
+// pod.** in "The disk dies with its pod", to the runtime's reading of a pod's end — its log line,
+// its two readings, the cluster's reasons and the reason that needs the condition — and to which
+// ends are continued uncharged; and internal/launcher's testpg_disk_doc_test.go holds the line a
+// reset of the test database writes, and the command that shows it, to the program's name. That
 // comparison is in two halves, because a test that reads the guide puts the guide in its job's
 // filter — a declared read applies to every compiled source file of a run — and a
 // documentation-only edit would then start the whole daemon Go lane. The product halves read a
