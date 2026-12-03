@@ -1,0 +1,67 @@
+# The superset of every /api/v1 GET route whose pattern holds an issue {key} or reads an artifact
+# (/artifacts), held by TestTheV1SameListNamesEveryV1IssueAndDocumentRead (check c-v1-same, R4).
+#
+# Line format (fields separated by `|`; blank lines and `#` comments are ignored):
+#
+#   GET <pattern> | trees=0,1 | as_of=answers|refuses | forms=<csv> [| versions=<csv> | kinds=<csv>]
+#   exclude | GET <pattern> | <reason>
+#
+# Field meanings:
+#   trees    0 = without Dispatch-Trees: 1; 1 = with Dispatch-Trees: 1.
+#   as_of    answers = route.Read.AsOf is asOfAnswers (read at a cut and compared on its answer);
+#            refuses = any other readEntry.AsOf kind (read at a cut too and compared on its refusal).
+#   forms    plain = default query; blocks = with ?blocks=true; json = version JSON; download = with ?download=true.
+#   versions (version routes only) newest = latest version; older = a version older than latest.
+#   kinds    (version routes only) doc = markdown document; file = binary file (agent conversations hold files only).
+#
+# Sorted by pattern. Task 6 reads every included entry of this file for every compared issue.
+GET /api/v1/agents/{session_id}/artifacts | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/agents/{session_id}/artifacts/{slug} | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number} | trees=0,1 | as_of=refuses | forms=json,download,blocks | versions=newest,older | kinds=file
+exclude | GET /api/v1/artifacts/_test/rooms | test hook route (TestHooksEnabled only)
+GET /api/v1/artifacts/{id} | trees=0,1 | as_of=answers | forms=plain
+exclude | GET /api/v1/artifacts/{id}/_test/ask-attributes | test hook route (TestHooksEnabled only)
+exclude | GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point} | test hook route (TestHooksEnabled only)
+exclude | GET /api/v1/artifacts/{id}/_test/room-counters | test hook route (TestHooksEnabled only)
+GET /api/v1/artifacts/{id}/asks | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/artifacts/{id}/blocks | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/artifacts/{id}/blocks/{block_id} | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/artifacts/{id}/changes | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/artifacts/{id}/comments | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/artifacts/{id}/events | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/artifacts/{id}/references | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/artifacts/{id}/reviews | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/artifacts/{id}/spec-form | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/artifacts/{id}/subscribers | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/artifacts/{id}/text | trees=0,1 | as_of=answers | forms=plain,blocks
+GET /api/v1/artifacts/{id}/versions/{number} | trees=0,1 | as_of=answers | forms=json,download,blocks | versions=newest,older | kinds=doc,file
+GET /api/v1/issues/{key} | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/artifacts | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/artifacts/{slug} | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/artifacts/{slug}/blocks | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/artifacts/{slug}/text | trees=0,1 | as_of=refuses | forms=plain,blocks
+GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number} | trees=0,1 | as_of=refuses | forms=json,download,blocks | versions=newest,older | kinds=doc,file
+GET /api/v1/issues/{key}/asks | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/collaborators | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/comments | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/coverage | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/decisions | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/events | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/handoffs | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/handoffs/bodies | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/handoffs/{phase}/latest | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/legion | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/messages | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/messages/{id} | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/references | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/results | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/role-holders | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/steps | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/subscribers | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/summary | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/projects/{key}/artifacts | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/projects/{key}/artifacts/{slug} | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/projects/{key}/artifacts/{slug}/blocks | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/projects/{key}/artifacts/{slug}/summary | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/projects/{key}/artifacts/{slug}/text | trees=0,1 | as_of=refuses | forms=plain,blocks
+GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number} | trees=0,1 | as_of=refuses | forms=json,download,blocks | versions=newest,older | kinds=doc,file

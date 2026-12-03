@@ -1028,3 +1028,99 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 		})
 	}
 }
+
+// At a cut, artifacts.version_count counts the versions the artifact held at or before the cut,
+// not the present count and not the highest version number: a cut between two saves answers the
+// count then, a document with no version yet at the cut answers 0, and a sparse version sequence
+// (versions 1 and 3) answers 2 rather than 3.
+func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	made := when(t, "2026-11-10T08:30:00Z")
+	key := "ASVC-1"
+	w.project("ASVC", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASVC", 1, "Version counts at a cut", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+
+	insertArtifact := func(slug, name string, created time.Time) string {
+		t.Helper()
+		var id string
+		if err := w.database.Pool.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+			values ($1, 'ASVC', $2, $3, 'doc', $4, $5) returning id::text`,
+			key, slug, name, w.encode(alice), created).Scan(&id); err != nil {
+			t.Fatalf("insert artifact %s: %v", slug, err)
+		}
+		return id
+	}
+	insertVersion := func(artifactID string, number int, at time.Time) {
+		t.Helper()
+		w.exec(`
+			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+			values ($1, $2, $3, $4, $5)`,
+			artifactID, number, fmt.Sprintf("# Version %d\n", number), w.encode([]model.Actor{alice}), at)
+	}
+
+	notes := insertArtifact("notes", "notes.md", made)
+	insertVersion(notes, 1, when(t, "2026-11-10T09:00:00Z"))
+	insertVersion(notes, 2, when(t, "2026-11-10T10:00:00Z"))
+	insertVersion(notes, 3, when(t, "2026-11-10T12:00:00Z"))
+
+	sparse := insertArtifact("sparse", "sparse.md", made)
+	insertVersion(sparse, 1, when(t, "2026-11-10T09:00:00Z"))
+	insertVersion(sparse, 3, when(t, "2026-11-10T11:00:00Z"))
+
+	for _, row := range []struct {
+		cut        string
+		wantNotes  int
+		wantSparse int
+	}{
+		{"2026-11-10T08:45:00Z", 0, 0},
+		{"2026-11-10T09:30:00Z", 1, 1},
+		{"2026-11-10T10:30:00Z", 2, 1},
+		{"2026-11-10T11:30:00Z", 2, 2},
+		{"2026-11-10T13:00:00Z", 3, 2},
+	} {
+		t.Run(row.cut, func(t *testing.T) {
+			rows, err := w.database.Pool.Query(atCut(t, row.cut),
+				`select id::text, version_count from artifacts where issue_key = $1`, key)
+			if err != nil {
+				t.Fatalf("query artifacts.version_count at cut %s: %v", row.cut, err)
+			}
+			defer rows.Close()
+			counts := map[string]*int{}
+			for rows.Next() {
+				var id string
+				var count *int
+				if err := rows.Scan(&id, &count); err != nil {
+					t.Fatalf("scan version_count at cut %s: %v", row.cut, err)
+				}
+				counts[id] = count
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read version_count rows at cut %s: %v", row.cut, err)
+			}
+			for label, check := range map[string]struct {
+				id   string
+				want int
+			}{
+				"notes":  {notes, row.wantNotes},
+				"sparse": {sparse, row.wantSparse},
+			} {
+				got, seen := counts[check.id]
+				if !seen {
+					t.Errorf("%s (%s) absent at cut %s", label, check.id, row.cut)
+					continue
+				}
+				if got == nil {
+					t.Errorf("%s version_count at cut %s = nil, want %d", label, row.cut, check.want)
+					continue
+				}
+				if *got != check.want {
+					t.Errorf("%s version_count at cut %s = %d, want %d", label, row.cut, *got, check.want)
+				}
+			}
+		})
+	}
+}

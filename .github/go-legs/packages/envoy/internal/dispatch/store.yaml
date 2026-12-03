@@ -17,6 +17,7 @@
   - TestARowInsertedAsTheReleaseBeforeThisOneInsertsItCarriesItsProject  # 10.9 s
   - TestASecondRenamePassOnAWrittenDatabaseRunsNoLine  # 4.5 s
   - TestATextCutToFitIsIndexedByWholeWords  # 0.7 s
+  - TestAVersionWrittenDuringTheFillIsCountedOnce  # 7.0 s
   - TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder  # 0.5 s
   - TestAWriteThatClearsTheOwnerIsRefused  # 4.6 s
   - TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce  # 9.3 s
@@ -84,6 +85,7 @@
   - TestMigrationKeepsAProjectsOneSourceAndItsComponents  # 2.3 s
   - TestMigrationSetRefusesANewMigrationNumberedAfterTheShippedSet  # 0.5 s
   - TestMigrationStampsThePullRequestsAlreadyShipped  # 2.4 s
+  - TestNoArtifactIsLeftWithAWrongVersionCount  # 10.3 s
   - TestNoMigrationWritesAKeywordVersion  # 4.7 s
   - TestOpenRefusesAConnectionStringThatSetsThePoolSize  # 0.0 s
   - TestPartsKeepEveryStatementInOrderWithinTheBound  # 0.0 s
@@ -294,6 +296,7 @@
   - TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder  # 5.5 s
   - TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock  # 0.0 s
   - TestTheTriggerStoresTheTitleTheEventsReadAnswered  # 0.5 s
+  - TestTheVersionCountEqualsTheLiveCountAfterEveryWriter  # 7.0 s
   - TestTheWrittenVersionBackfillFillsOlderRows  # 12.5 s
   - TestTheWrittenVersionTriggerRecordsWhatAnyBuildInserts  # 0.3 s
   - TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates  # 2.9 s

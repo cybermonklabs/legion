@@ -555,6 +555,7 @@
   - TestEverySendHeldPastTheThresholdIsReportedOnce  # 1.4 s
   - TestEverySendOnAHeldLaneIsCounted  # 0.0 s
   - TestEveryStoringRouteRefusesANulInItsText  # 25.0 s
+  - TestEveryVersionCountReaderAnswersTheLiveCount  # 2.5 s
   - TestEveryVersionOperationDeclaresTheDownloadParameterInTheOpenAPIDocument  # 0.1 s
   - TestEveryWriteOfAStatusOrAParentKeepsTheRule  # 1.2 s
   - TestExternalIssueLinkedInAnotherProjectIsRefused  # 0.7 s
@@ -913,6 +914,7 @@
   - TestTheSweepsKeyedSendReadUsesItsPartialIndex  # 0.2 s
   - TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds  # 0.9 s
   - TestTheUploadLockProbeNamesAnUploadsOwnTransaction  # 0.7 s
+  - TestTheV1SameListNamesEveryV1IssueAndDocumentRead  # 0.1 s
   - TestTheVisualShotReadsWriteOnlyTheirCaches  # 2.7 s
   - TestTheWindowsUnreadFlagIsReadAgainstTheMarkNotThePresenceOfAReply  # 0.5 s
   - TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs  # 0.4 s
@@ -1552,6 +1554,7 @@
   - TestIssuePatchExternalLinkTakenByAnotherIssue  # 0.8 s
   - TestIssuePatchParentSetClearAndEvents  # 1.0 s
   - TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves  # 5.7 s
+  - TestIssueReadCostDoesNotGrowWithTheIssue  # 8.0 s
   - TestIssueReferencesAtRealSize  # 16.6 s
   - TestIssueReferencesVersionsAllIsTheFullAnswerAndOtherValuesAreRefused  # 0.8 s
   - TestIssueRepoIsRefusedOnAClosedIssue  # 0.9 s
@@ -2802,6 +2805,7 @@
   - TestTheBackgroundWaitHoldsForTheDeliveryHub  # 0.6 s
   - TestTheBackgroundWaitHoldsForTheEventStreamRelay  # 0.5 s
   - TestTheBlocksRoutesListAnItemsBlocks  # 1.6 s
+  - TestTheBootReadAnswersWhatTheFullReadAnswers  # 2.0 s
   - TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing  # 0.0 s
   - TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords  # 1.0 s
   - TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt  # 1.0 s
