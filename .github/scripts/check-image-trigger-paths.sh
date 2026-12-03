@@ -65,8 +65,8 @@
 #     disjunct of its own — `${{ steps.filter.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
 #     steps.scope.outputs.every_job && 'true' || steps.filter.outputs.x }}`, whose earlier disjunct can
 #     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
-#     `&&` conjunct of its disjunct, `${{ <term> && steps.filter.outputs.x || 'false' }}`,
-#     `.github/workflows/ci.yaml#full-ci` outputs. A narrowed output runs the job on fewer changes than its
+#     `&&` conjunct of its disjunct, `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape
+#     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
 #     filter selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the filter selects publishes no
 #     image either way, so no pin can name the commit it skipped. Every other shape is refused.
@@ -1195,8 +1195,8 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
         <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.every_job`).
         The term is "".
       * NARROWED, the reference being the LAST conjunct of its disjunct:
-        `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape of the
-        `.github/workflows/ci.yaml#full-ci` term, whose
+        `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape of a held-back
+        output of `.github/workflows/ci.yaml#changes`, whose
         <term> is every conjunct beside it. The job then runs on fewer changes than its filter
         selects, which the build loop admits only for a build that publishes nothing
         (narrowed_refusals). A
