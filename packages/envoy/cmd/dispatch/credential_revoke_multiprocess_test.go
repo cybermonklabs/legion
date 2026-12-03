@@ -48,14 +48,15 @@ import (
 // credential and closes each socket it opened.
 const revokeBound = 10 * time.Second
 
-// revokeOpenBound is how soon after its socket's open each revocation is sent: within 1 second, so
-// a check of 15 seconds, the negative control's, first falls more than 10 seconds after the
-// revocation.
-const revokeOpenBound = time.Second
+// revokeOpenBound is how soon after its socket's open each revocation is answered: within 3
+// seconds. The negative control's check of 15 seconds first falls 15 seconds after the open, so at
+// least 12 seconds after a revocation answered within 3 seconds, more than the 10 seconds of
+// revokeBound, and the control still fails.
+const revokeOpenBound = 3 * time.Second
 
 // revokeBrokerAfterOpen is when after its socket's open the broker token's revoke is sent: half a
-// second, inside revokeOpenBound, so the row's time from the revoke to the close keeps slack
-// against its bound (the broker token's row says why).
+// second, so its answer comes well inside revokeOpenBound, and the row's time from the revoke to
+// the close keeps slack against its bound (the broker token's row says why).
 const revokeBrokerAfterOpen = 500 * time.Millisecond
 
 // revokeWriterEvery is how often the writer on A commits an event, so frames flow to B's sockets
@@ -255,7 +256,7 @@ func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Tim
 
 // Across two processes: on B, a cookie opens a live socket and a document socket,
 // and a personal token and a broker token each open a live socket, each subscribed to the event
-// feed, which a writer on A feeds an event every 200 ms; within a second of each open its
+// feed, which a writer on A feeds an event every 200 ms; within 3 seconds of each open its
 // credential is revoked: a sign-out through A, a sign-in ended as Membership ends one (the
 // person's session generation advanced and their sign-in forgotten in the database, GroupRule.End;
 // the dev sign-in confirms no membership, so no process ends one itself), a revoke of the personal
@@ -342,7 +343,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		record(row)
 		for what, socket := range row.sockets {
 			if openBound && row.revoked.Sub(socket.opened) > revokeOpenBound {
-				t.Errorf("%s: the revocation was sent %s after the %s opened, want within %s", row.name, row.revoked.Sub(socket.opened), what, revokeOpenBound)
+				t.Errorf("%s: the revocation was answered %s after the %s opened, want within %s", row.name, row.revoked.Sub(socket.opened), what, revokeOpenBound)
 			}
 			if took := socket.at.Sub(row.revoked); took > row.bound {
 				t.Errorf("%s: the %s on B closed %s after the revocation, want within %s (%v)", row.name, what, took, row.bound, socket.err)
@@ -459,7 +460,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			row.hold = time.Until(expires)
 		}
 		row.bound = row.hold + time.Second
-		// The revoke goes revokeBrokerAfterOpen after the socket's open, still within
+		// The revoke goes revokeBrokerAfterOpen after the socket's open, to be answered within
 		// revokeOpenBound, and the row's revocation time is when the broker answered it 200, before
 		// revokeAtTheBroker's confirming introspection, which a loaded runner can stretch past that
 		// bound. The verifier's kept answer began at the upgrade's introspection, just before the
