@@ -212,7 +212,7 @@ func (m *Machine) reread(ctx context.Context, store string) {
 			m.carriedEdits = carriedEdits{}
 		} else {
 			m.claim.LeftEdits = m.claim.LeftEdits.with(m.carriedEdits.commits, m.carriedEdits.delivery, m.carriedEdits.at)
-			m.carried.leftEdits = false
+			m.unmarkCarried(sentences{leftEdits: true})
 			_ = m.persist(ctx)
 		}
 	}

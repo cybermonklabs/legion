@@ -156,19 +156,24 @@ type StreamLateRefusal struct {
 // carried of news of the approved design is the pending delivery's own news, read where the
 // acknowledgement is decided (acked): the fence passes only an acknowledgement of the pending id
 // (fenceOutcome), and every rendering of the news takes a new id (currentNews, currentRootTask).
+// send is the sending record of the send that posted it (nil for an event built outside startSend),
+// which carries which of the claim's three untold records that prompt carried the sentence of.
 type PromptAcked struct {
 	Claim      claim.Token
 	Generation uint64
 	DeliveryID string
+	send       *sending
 }
 
 // PromptRefused is a send's prompt refused, or lost to the transport, posted by the send's own
-// goroutine.
+// goroutine. send is the sending record of the send that posted it (nil for an event built outside
+// startSend), which keepHeldPrompt reads when a compaction held the prompt.
 type PromptRefused struct {
 	Claim      claim.Token
 	Generation uint64
 	DeliveryID string
 	Err        error
+	send       *sending
 }
 
 // TimerKind names the waits a machine times.
@@ -1937,11 +1942,16 @@ func acked(m *Machine, ctx context.Context, ev Event) error {
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
 // state: it ends the send's own marks (helloDuringSend, heldSend), and records the prompt
-// outstanding with the news it carried (awaitResult). It answers the pending delivery.
-func (m *Machine) takeAck(_ Event) *Delivery {
+// outstanding with the news and sentences it carried (awaitResult). It answers the pending
+// delivery.
+func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
-	m.awaitResult(p.ID, p.News)
+	var carried sentences
+	if ack, ok := ev.(PromptAcked); ok {
+		carried = ack.send.sentences()
+	}
+	m.awaitResult(p.ID, p.News, carried)
 	return p
 }
 
@@ -2435,14 +2445,14 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	// takes the task clears them in confirmCarrying as well.
 	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
 	p := m.claim.Pending
-	news, inFlight := m.turnAnswers()
+	news, carried, inFlight := m.turnAnswers()
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && inFlight))
 	// The write is the confirmation where this start is the pending delivery's turn, and the
 	// claim alone where it is a foreign one; the delivery is named in the start's line for the
 	// same reason, so both are decided in the one place that asks the question.
 	persist, task := m.persist, ""
 	if own {
-		persist, task = func(ctx context.Context) error { return m.confirmCarrying(ctx, news) }, p.ID
+		persist, task = func(ctx context.Context) error { return m.confirmCarrying(ctx, news, carried) }, p.ID
 	}
 	// The start is dated and logged before the write, never after it: the decision this line
 	// exists for is a turn start whose claim write failed, and a line written after the write
@@ -2880,8 +2890,9 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // so a task a newer one replaced while its turn still ran, or whose turn ended in a provider error
 // that the fence then dropped as stale, owes its news again once that row goes. A write of the mark
 // that fails leaves the delivery unsaved, and settle's next write of it folds the copy then. A task
-// this result confirms is confirmed with the news its own prompt carried (promptNews), or, for a
-// prompt this daemon did not see acknowledged, the copy the task holds.
+// this result confirms is confirmed with the news and sentences its own prompt carried (awaited, or
+// the in-flight send when this result beat its acknowledgement), or, for a prompt this daemon did
+// not see acknowledged, the copy the task holds and no sentences.
 //
 // Such a result also ends the mark of a task sent again to a process a read found running
 // (EndedWork.SentAgain): a turn ran the task's prompt to its end, so no later prompt of the task
@@ -2916,7 +2927,11 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		}
 		return errors.Join(m.takeBackPending(ctx, taskUnread), m.recordBusyTurn(ctx), m.answeredLive(ctx))
 	}
-	ran, acknowledged := m.promptNews(r.DeliveryID)
+	prompt, acknowledged := m.awaited(r.DeliveryID)
+	ran, carried := prompt.news, prompt.carried
+	if !acknowledged && m.send != nil && m.send.id == r.DeliveryID {
+		carried = m.send.carried
+	}
 	m.forgetOutstanding()
 	m.resulted = r.DeliveryID
 	if r.Error != "" {
@@ -2947,7 +2962,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		if !acknowledged {
 			ran = p.Carried
 		}
-		if err := m.confirmCarrying(ctx, ran); err != nil {
+		if err := m.confirmCarrying(ctx, ran, carried); err != nil {
 			return err
 		}
 	}

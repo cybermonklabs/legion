@@ -354,7 +354,6 @@ var rebuildFields = map[string]string{
 	"busyTurn":               built,
 	"turnsDelivery":          built,
 	"cutTurnOf":              built,
-	"carried":                built,
 	"compacting":             built,
 	"lostCompaction":         built,
 	"heldStopBack":           built,
