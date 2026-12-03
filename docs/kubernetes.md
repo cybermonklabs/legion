@@ -41,7 +41,7 @@ It carries:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
   The image carries no Claude Code: its licence reserves every right and grants no redistribution, and `ghcr.io/cybermonklabs/legion-worker` is public.
   A pod whose role runs on the `claude` backend installs the pinned release at every launch instead, in its generation's start script (`claudeCodeBlock`, `packages/daemon/internal/runtime/sandbox/plugins.go`):
-  it copies the pin into `<role state home>/legion-claude-code/g<generation>` on the issue pod's disk, dropping every earlier generation's install there, runs `npm ci --ignore-scripts --omit=dev` from it under a bounded `flock` on the issue's npm cache
+  it copies the pin into `<agent state home>/legion-claude-code/g<generation>` on the issue pod's disk, dropping every earlier generation's install there, runs `npm ci --ignore-scripts --omit=dev` from it under a bounded `flock` on the issue's npm cache
   — `npm ci` holds each tarball to the lockfile's integrity — and then holds the installed binary's `--version` to the pin.
   The binary the agent command names is that generation's `node_modules/@anthropic-ai/claude-code-linux-x64/claude`, a self-contained ELF (with scripts off, the npm package's own `bin` stub stays a stub).
   A fetch that fails or does not verify prints a `legion claude-code: …` line and fails that launch loudly, before anything execs, and the daemon charges it as a launch failure;
@@ -1189,7 +1189,7 @@ Only the transcript and the images it names move, and only they survive the pod.
 Tool artifacts, image blobs and `models.db` stay under the agent directory on local disk (`~/.omp/profiles/legion/agent/…`), and handoffs are records on each Dispatch issue.
 The session store also keeps each image blob the transcript names and cannot draw again (`omp_session_files_blobs`), and the next pod's resume writes it back to that pod's disk.
 A pod that dies loses the other local files, but not the conversation or its images.
-OMP's logs are under the role's state home (`/legion/scratch/state/<role>/omp/profiles/legion/logs`, [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), which is on the pod's own disk, the one directory of the issue's scratch named for the role (every role of the issue can still write it):
+OMP's logs are under the agent's state home (`/legion/scratch/state/<agent>/omp/profiles/legion/logs`, [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), which is on the pod's own disk, the one directory of the issue's scratch named for the claim's agent, whatever role its step is on (every role of the issue can still write it):
 those logs, Chromium's `browser-profiles`, the plugin generation a stale-plugin relaunch installs and the workspace's CodeGraph index (`.codegraph/` in the workspace, 185 MB for this repository, built by a role's shim after its Oh My Pi starts) all live as long as the pod and no longer ([The disk dies with its pod](#the-disk-dies-with-its-pod)), except on a kept volume, where they live as long as the issue's Sandbox ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 Read a role's log from its pod's container while its pod is there; the pod that replaces it starts with none of it, unless the volume is kept.
 
@@ -1489,7 +1489,7 @@ With the plugin before the re-send, the `length` case's stored branch had lost i
 A `task` subagent is never told.
 
 A role on Claude Code keeps its conversation differently.
-Its conversation is Claude Code's own transcript, under the role's `CLAUDE_CONFIG_DIR` (`<role state home>/claude`), which Oh My Pi never reads.
+Its conversation is Claude Code's own transcript, under the agent's `CLAUDE_CONFIG_DIR` (`<agent state home>/claude`), which Oh My Pi never reads.
 Its generation is told `OMP_SESSION_STORAGE` and `OMP_SESSION_SQL_DSN_FILE` as every role of its pod is (`sessionDSNFile`, `mainEnvironment`): Claude Code ignores both.
 Under `postgres` the pointer is what keeps the shim from exporting the mounted URL, password and all, into Claude Code's environment, and under `cloudsql-iam` it names the password-less URL file the pod's launcher writes for every generation of the role it starts.
 A relaunch continues the transcript with `--resume <session id>`, the id read from the recorded path.
@@ -1497,7 +1497,7 @@ A relaunch continues the transcript with `--resume <session id>`, the id read fr
 **Where a Claude Code session lives across pods.**
 The transcript and the phase reminder's record are files on the pod's disk, which dies with the pod ([The disk dies with its pod](#the-disk-dies-with-its-pod)), or, on a kept volume, with the issue's Sandbox ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 So the pod's launcher keeps both in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go`), in its manager of that role in the `roles` container:
-the role's state home is on the issue's disk, which the container and the role's own namespaces see at the same path, so the launcher reads and restores the files where Claude Code writes them.
+the agent's state home is on the issue's disk, which the container and the role's own namespaces see at the same path, so the launcher reads and restores the files where Claude Code writes them.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
 Each file is a row of `omp_session_files`, keyed by its absolute path and written as Oh My Pi writes its own:
 the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, and the record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`.
@@ -2266,7 +2266,10 @@ A role's Secret holds its launcher token, projected under that role's own direct
 the daemon accepts a launcher connection only for that role, that pod and that token.
 Each generation's boot token and launch credentials (the Envoy and Dispatch bearers, a spec's secrets) travel in the authenticated start command, and the launcher writes them owner-only and exclusively into a fresh `g<generation>` directory of its role's memory-backed private directory, removing anything already there without following it, and removes that directory when the generation ends:
 a generation's launch credentials never wait on the kubelet to refresh a Secret, and no credential is in an argv, an environment value, a log or an error.
-Only the role's gh files can wait: a start command may name the credential they must hold (the default owner's `hosts.yml` and the SHA-256 of its token), and the launcher, whose hello says it waits so (`credentialWait`), then starts the role's process only once they hold it; a sender names a credential only to a launcher whose hello said so, a start command that names none starts at once, and this release's daemon names none.
+Before a start into a kept pod, the daemon writes the slot's GitHub credential to its Secret and pauses refresh writes to that slot until the start returns.
+Only a launcher whose hello advertises `credentialWait` gets the default owner's `hosts.yml` path and the SHA-256 digest of its token in the start command.
+That launcher starts the role's process only once those files hold the named token.
+A start that names no credential, including a start into a new pod, does not wait for the gh files.
 That wait lasts no longer than the bound the start command names, counted from the moment the launcher reads the command, and a stop of the start's generation, or the end of the daemon connection that sent the start, ends it at once, whatever the daemon sent between them.
 The launcher asks the stop, the connection and the bound once more immediately before it starts the role's process, so a start stopped, left by its connection or past its bound before that moment starts no process, even where its files hold the token, and answers its refusal; a stop read after that moment finds the process and ends it, even where the launcher cannot write the start's answer and leaves the connection before the stop's turn.
 The role's own agent sees only its own private directory, inside its namespaces, so it can read its own generation's credentials, as a pane can; it cannot read another role's.
@@ -3342,7 +3345,10 @@ So a rollback runs the way back while no daemon of the database runs, then start
 
 2. Run the newer ways back, newest first, in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it.
    On a store that recorded `20261203093000_outbox_kind_agent_message`, first run the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind).
-   On a store that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table).
+   It deletes each queued `agent_message` row, then the kind's row of `outbox_kinds`, and that migration's version row, so the roll-forward inserts the kind again.
+   On a store that recorded `20261203085337_phase_step_key`, next run the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step) in the same session, or open that session if the store did not record the agent-message kind migration.
+   It folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs: its one write of a phases row upserts on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
+   On a store that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) in the same session, or, where step 2 has run nothing yet, in one such session, before the task copies' way back.
    It drops the outbox's foreign key to `outbox_kinds`, writes the check again from that table's rows and drops the table, so that each way back after it writes the check over a check rather than beside the foreign key.
    On a store that recorded `20261203030000_merged_into_issue_base`, next run the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges) in the same session, or, where step 2 has run nothing yet, in one such session.
    It drops `pull_requests.merged_into_issue_base` and deletes that migration's version row.
@@ -3881,6 +3887,10 @@ The kind check keeps the name after the rollback, and the rollback needs no stat
 The tables `step_starts` and `step_starts_rollback` and the function `step_run_witness` (`20261117004117_step_starts`) stay in place: an earlier release names none of them in a statement, so that release boots with them and their rows there.
 `step_starts` holds the count of the starts of each step of each issue, which carries a record's id from the step's start to its end (`StepID` in `internal/workflow/steps.go`), and the mark that gives each run one end.
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
+Where the rollback also goes past the release that keys a phases row by its step, run that release's way back first ([Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), the natural order of a rollback, which undoes the newest migration first.
+The witness reads the implementer's pass from one phases row, in a subquery that takes at most one row, and while that key stands the implementer of every issue with plan rows has two rows once its retro is entered: its step's row and its retro's, at place 0.
+So on almost every database that ran that release the `insert` below fails with `more than one row returned by a subquery used as an expression` (SQLSTATE 21000) and keeps no witness.
+A wrong order fails loudly and keeps nothing; run that way back, then this block again.
 Run this with every daemon of the database stopped, before the earlier image is pinned, and before the block of any older release below, which can drop the phase entries the witness reads:
 
 ```sql
@@ -4089,10 +4099,14 @@ This release also writes two new reasons of a hold on `issues.hold_reason`: `tas
 An earlier release serves `holdReason` as the record holds it, and its plugin reads the key with the one value `escalated` (`LegionStateResponse` in that release's `packages/contracts/src/legion-api.ts`) and refuses the whole state body for another, so every agent's `read_record` and each completion's read of the state on that project would fail while any issue stands held for either reason.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with `<PROJECT>` the key of the project whose daemon rolls back.
-Each later migration that adds a column to one of the three tables and carries a way back of its own in its header runs that way back first, newest first, and the block below runs after them, so the roll-forward's `Migrate` runs each of those migrations again after this release's and adds its column again to the table it creates.
+A rollback undoes the newest migration first.
 On a store that recorded `20261203093000_outbox_kind_agent_message`, first run the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind) in that session.
 Each of its statements runs again with no error, so it can run in each project's session.
-On a store that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) in that session, before the task copies' way back, since the ways back of a rollback run newest first.
+On a store that recorded `20261203085337_phase_step_key`, next run the way back in the header of `20261203085337_phase_step_key.up.sql` ([Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)) once, in the first project's session: it folds each role's phases rows to the one with the highest entry, writes the key `(issue, role)` again and deletes that migration's version row.
+Its delete reads `phases.step_task` and `phases.step_place`, which the block below drops with the key of `phases`, so run in a later project's session, after that block, it fails on the missing column, and `ON_ERROR_STOP` stops `psql` before that project's queued rows and hold reasons are cleared; each later session finds the key already `(issue, role)` and the columns gone.
+The ways back named between the phase step key's and the block run before the block, each where its store records its migration, and may run in any order among themselves, since each drops a table or column the others leave alone, but for the outbox kinds' way back and the pull-requests-by-task's way back, which run before the task copies' way back, as the paragraphs below say.
+Each later migration that adds a column to one of the three tables and carries a way back of its own in its header runs that way back before the block below, so the roll-forward's `Migrate` runs each of those migrations again after this release's and adds its column again to the table it creates.
+On a store that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) in that session, before the task copies' way back, since it stands above the task copies'.
 It drops the outbox's foreign key to `outbox_kinds`, writes the outbox's kind check again from that table's rows, drops the table and deletes that migration's version row, so that the task copies' way back writes the check over a check rather than beside the foreign key, and the roll-forward's `Migrate` creates the table and the foreign key again.
 Each of its statements runs again with no error too, so it runs in each project's session as well.
 On a store that recorded `20261203030000_merged_into_issue_base`, next run the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges) in that session.
@@ -4233,8 +4247,10 @@ The column says that a person confirmed that the issue's work never merged.
 An earlier release knows none of the three, and it decodes an outbox row strictly (`DisallowUnknownFields` in `record/outbox.go`).
 
 Stop every project's daemon on the database before running any way back or pinning the earlier image.
-On a database that recorded `20261203093000_outbox_kind_agent_message`, first run the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind).
-On a database that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table).
+On a database that recorded `20261203093000_outbox_kind_agent_message`, first run the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), since the ways back of a rollback run newest first.
+On a database that recorded `20261203085337_phase_step_key`, next run the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step), since it stands above this one and every other way back below.
+It folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs: its one write of a phases row upserts on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
+On a database that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table), since it stands above this one and above the task copies'.
 It drops the outbox's foreign key to `outbox_kinds` and writes the outbox's kind check again from that table's rows, so that the ways back after it write the check over a check rather than beside the foreign key.
 On a database that recorded `20261203030000_merged_into_issue_base`, next run the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges), since it stands above this one too: it drops `pull_requests.merged_into_issue_base` and deletes that migration's version row.
 On a database that recorded `20261202160500_branch_refusals`, next run the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good), since it stands above this one too: it deletes each unsent `branch-refused` notice, which an earlier release does not decode, drops the table `branch_refusals` and deletes that migration's version row.
@@ -4370,7 +4386,7 @@ A status an agent session writes is not always taken: on any issue of a tree who
 The way back in the migration's header refuses while such an issue stands at step, is held from it, waits on its open children to start it (`children_wait_start` is `step`) or one claim of such a role remains, and names it.
 A `stop_task` is no way out: it holds the issue from `step` (`held_from` is `step`), which the way back refuses.
 It also refuses, naming the row, while a phases row or an idle release of such a role remains.
-A role's claim and its phases row stay after its issue is done, so once the issue is done, delete each row the way back names (`delete from claims where token = '<token>';`, `delete from phases where issue = '<issue>' and role = '<role>';`, `delete from issue_releases where issue = '<issue>';`) and run it again.
+A role's claim and its phases rows, one for each step it ran and the implementer's retro row, stay after its issue is done, so once the issue is done, delete each row the way back names (`delete from claims where token = '<token>';`, `delete from phases where issue = '<issue>' and role = '<role>';`, `delete from issue_releases where issue = '<issue>';`) and run it again.
 With no such row left, it writes the five checks again as the earlier release wrote them and deletes the migration's version row, so the roll-forward's `Migrate` runs the migration again (`versionRecorded` in `internal/store/store.go` decides each migration on its own row).
 Run it with every project's daemon on that database stopped, before the earlier image is pinned: the checks are the database's, and so are the rows they read.
 The controller's claim and the release of an unowned pod, which names no role, pass the way back and stay.
@@ -5642,14 +5658,16 @@ A rollback of a store that #5285's release migrated runs the way back of the lin
 A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back here, the next line's among them.
 A rollback of a store that the release that releases a left session's claim migrated runs the way back in the header of `20261127193428_claim_left.up.sql` first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, drops `issues.claim_left` and deletes that version's row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 A rollback of a store that the release that removes the project merge holds migrated runs the way back in the header of `20261129041016_drop_merge_holds.up.sql` too, with every daemon of the database stopped, before or after the line above's, since the two touch no row in common: it writes the outbox's kind check again with `merge_holds_changed` and deletes that version's row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
-Run its transaction only after the newer ways back described below, where recorded.
-A rollback of a store that recorded `20261203093000_outbox_kind_agent_message` runs the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind) before the other outbox ways back, with every daemon of the database stopped.
-A rollback of a store that recorded `20261203030347_outbox_kinds` next runs the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table).
+Run its transaction only after the newer ways back described below, where recorded, with every daemon of the database stopped.
+A rollback of a store that recorded `20261203093000_outbox_kind_agent_message` first runs the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), before the other outbox ways back.
+A rollback of a store that recorded `20261203085337_phase_step_key` next runs the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step), since it stands above the outbox kinds' and every migration below.
+It folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs: its one write of a phases row upserts on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
+A rollback of a store that recorded `20261203030347_outbox_kinds` next runs the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table), before the task copies' way back writes the outbox's kind check again.
 It drops the outbox's foreign key to `outbox_kinds`, writes the check again from that table's rows, drops the table and deletes that version's row.
-A rollback of a store that recorded `20261203030000_merged_into_issue_base` next runs the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
+A rollback of a store that recorded `20261203030000_merged_into_issue_base` next runs the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges), since it stands above the branch refusals'.
 It drops `pull_requests.merged_into_issue_base` and deletes that version's row.
-A rollback of a store that recorded `20261202160500_branch_refusals` next runs the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
-It deletes each unsent `branch-refused` notice, drops `branch_refusals` and deletes that version's row.
+A rollback of a store that recorded `20261202160500_branch_refusals` next runs the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good), since it stands above the task copies' and above `20261202072700_pull_requests_by_task`.
+It deletes each unsent `branch-refused` notice, which an earlier release does not decode, drops `branch_refusals` and deletes that version's row.
 A rollback of a store that recorded `20261202072700_pull_requests_by_task` next runs the way back in the last paragraph of `20261202072700_pull_requests_by_task.up.sql`'s header.
 It reads `plan_tasks.branch`, which the way back in the header of `20261202072600_task_copies.up.sql` drops.
 If the store recorded `20261202072600_task_copies`, run that way back next ([Rolling back the release whose owner's plan picks the steps](#rolling-back-the-release-whose-owners-plan-picks-the-steps)).
@@ -5661,11 +5679,11 @@ A rollback of a store that the release with `20261129151407_pod_replacement_paus
 `20261120210000_issue_release_committed.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its column in place and the release before writes none of it (the migration's header).
 `20261126001514_pod_release_give_ups.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its table in place and the release before names it in no statement (the migration's header).
 #4194's release still adds one statement to such a rollback, which changes no schema version: it strips the `wakeDetail` key from each queued start, which the earlier release refuses, after #4194's daemon stops and before the earlier image starts ([Rolling back idle release](#rolling-back-idle-release)).
-A rollback of a store that the release that runs a closed issue's retro after its close migrated runs the later ways back above, where recorded, before the way back for the release that removes the project merge holds.
+A rollback of a store that the release that runs a closed issue's retro after its close migrated runs the later ways back above in their listed order, from the agent-message kind through controller publication, where recorded, before the way back for the release that removes the project merge holds.
 Then run the way back for the release that counts each step's models, followed by [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), with every daemon of the database stopped.
 It deletes the queued rows the release before cannot decode, drops `run_retros`, `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, and deletes that version's row.
-Then run the way back for the release that releases a left session's claim, #4194's statement and #5285's steps above.
-On a store that the run-retros release migrated and that records no higher version after these steps, the highest recorded version is `20261126163320_state_events`.
+Then run the way back for the release that releases a left session's claim, #4194's statement and #5285's steps above: the run-retros release carries all of those changes, the removal of the project merge holds and the count of each step's models.
+On a store that the run-retros release migrated and that records no higher version after these steps, the highest recorded version is `20261126163320_state_events`, above `20261126110259_merge_holds_changed`, `20261126001514_pod_release_give_ups` and `20261125223008_claim_held_for`, and its rollback deletes no version row, as the merge holds' deletes none.
 The answer records' migrations `20261202073000` through `20261202073007` carry no way back, so the store reports the newest one it recorded if no higher version remains.
 When newer version rows remain, the store reports the newest of those instead.
 
@@ -5806,8 +5824,8 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261128145833_plan_step_agent adds `plan_steps.agent`, the name of each step's agent, which every plan write of the release that names each step's agent fills, names the agent of every step it finds, each step with no key for its role and the owner's step with none, and touches none of the six, so the block holds over it; a rollback past it runs the way back in its own header first, with every daemon of the database stopped, which drops the column and deletes its version row, so that the roll-forward adds the column again and names every step again: the release before writes no name, so a step it stores over the column would be left with none.
 20261128211638_step_owner_told adds `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at`, 0, the empty string and null on every row it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the statement of its own section for each project that rolls back, which deletes the queued `owner-step` notices the release before refuses as a kind it does not know, and then the way back in its own header with every daemon of the database stopped, which drops the three columns and deletes its version row ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)).
 20261129041016_drop_merge_holds, of dispatch://INFRA-6534, deletes the queued `merge_holds_changed` rows and the queued `notice` rows of the kind `merge-holds-changed`, writes the outbox's kind check again after `20261126164240_run_retros` does, with `merge_holds_changed` taken out of that migration's list, and touches none of the six, so the block holds over it.
-A rollback past it follows [Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds), which runs the newer ways back, where recorded, before the way back in this migration's header.
-It runs, in descending version order, the ways back of [`20261203093000_outbox_kind_agent_message`](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), [`20261203030347_outbox_kinds`](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table), [`20261203030000_merged_into_issue_base`](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges), [`20261202160500_branch_refusals`](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good), `20261202072700_pull_requests_by_task`, `20261202072600_task_copies`, `20261201223438_merged_new_work` and `20261201223437_done_by_checks`.
+A rollback past it follows [Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds), which runs the newer ways back, where recorded, with every daemon of the database stopped, before the way back in this migration's header.
+It runs, in descending version order, the ways back of [`20261203093000_outbox_kind_agent_message`](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), [`20261203085337_phase_step_key`](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step), [`20261203030347_outbox_kinds`](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table), [`20261203030000_merged_into_issue_base`](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges), [`20261202160500_branch_refusals`](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good), `20261202072700_pull_requests_by_task`, `20261202072600_task_copies`, `20261201223438_merged_new_work` and `20261201223437_done_by_checks`.
 It runs the controller publication cleanup before restoring the check with `merge_holds_changed` and deleting this migration's version row.
 20261129140936_pull_request_conflict_notice adds `pull_requests.conflict_notice`, null on existing rows.
 The phase entry block does not touch the column.
@@ -5835,6 +5853,11 @@ For their own steps, see **Rolling back or recovering controller publication** b
 The block therefore holds over this migration and leaves the table standing.
 The earlier release names the table in no statement.
 This migration carries no way back.
+
+20261201160224_outbox_awaits_pod adds `outbox.awaits_pod_since`, null on existing rows.
+The phase entry block does not touch the column.
+To return to a release before the column, run this migration's way back first with every daemon stopped.
+It drops the column and deletes the version row, and deletes no row: a start that waited for its pod is then a start on its retry backoff, as the release before reads every start.
 
 20261201223437_done_by_checks adds the phase `verifying`, the merge snapshot, the close wait's columns and the branch start's mark of `issues`, two columns of `production_checks`, one of `pending_task_deliveries`, the tables `defects` and `close_reads` and two outbox kinds, and it writes none of the six, so the block holds over it; a rollback past it runs the two blocks of its own section first, [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), which drop what the migration adds and delete its version row, while `phases.entry` stands.
 20261201223438_merged_new_work adds the kind `request` to `defects`, the outbox kind `merge_read` and the column `issues.never_merged_confirmed`, and it writes none of the six, so the block holds over it; a rollback past it runs the block of its own section first, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), before the blocks of the release that closes an issue when its checks pass.
@@ -6430,7 +6453,7 @@ Under Kubernetes that relaunch keeps an issue pod
 — even one built from another image — rather than replacing it, and it keeps the controller's pod unless that pod was built on another image or runs as another ServiceAccount (below):
 the role's shim runs the start wrapper, `/bin/sh -c '<start script>' legion-start <n> <setup command…> <omp argv…>` (`startArgv`, `internal/runtime/sandbox/plugins.go`;
 `<n>` is the setup command's word count, 0 with none), whose install step runs `bun add --backend=copyfile --exact @sjawhar/pi-legion@<version> @sjawhar/pi-envoy@<version>` (a tarball path or URL source is handed to `bun add` as written;
-`--backend=copyfile` because the issue's bun install cache and the generation directory now share the issue's volume, where bun would otherwise hardlink the installed files out of that cache and an in-place edit of either would corrupt the other for the life of the volume) into a fresh generation directory, `$XDG_STATE_HOME/legion-plugins/g<generation>/` (`/legion/scratch/state/<role>/legion-plugins/g<N>/`), checks with a `node -e` snippet that the installed `pi-legion`'s packed manifest declares the daemon's own contract (exiting 1 before `exec`, printing `legion plugins: @sjawhar/pi-legion@<v> declares daemon API contract <got>; this daemon requires <want>` when it does not), and then `exec "$@"`s into Oh My Pi, which starts with `--extension <gen dir>/node_modules/@sjawhar/pi-envoy --extension <gen dir>/node_modules/@sjawhar/pi-legion` in place of `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`.
+`--backend=copyfile` because the issue's bun install cache and the generation directory now share the issue's volume, where bun would otherwise hardlink the installed files out of that cache and an in-place edit of either would corrupt the other for the life of the volume) into a fresh generation directory, `$XDG_STATE_HOME/legion-plugins/g<generation>/` (`/legion/scratch/state/<agent>/legion-plugins/g<N>/`), checks with a `node -e` snippet that the installed `pi-legion`'s packed manifest declares the daemon's own contract (exiting 1 before `exec`, printing `legion plugins: @sjawhar/pi-legion@<v> declares daemon API contract <got>; this daemon requires <want>` when it does not), and then `exec "$@"`s into Oh My Pi, which starts with `--extension <gen dir>/node_modules/@sjawhar/pi-envoy --extension <gen dir>/node_modules/@sjawhar/pi-legion` in place of `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`.
 A pod the same relaunch replaces
 — a suspended Sandbox, a lost launcher binding, a failed init container, a moved address, a pod no round covers running as another ServiceAccount, a controller pod built on another image
 — installs nothing: it comes up on the configured image, whose copies the boot gate already holds to the daemon's contract.
@@ -6493,7 +6516,7 @@ It answers the package name and version of the plugin module the process loaded,
 That contract is null in three cases: the daemon refused the health route, no answer reached this process at all, or the daemon stated no contract.
 A note of its own says which, so a role asked which build it runs is answered while the daemon is down.
 The two numbers can differ, and the answer shows both.
-A role reporting which plugin build it runs reports what that call answers, never the version at the plugin's path on the image (`/opt/legion/pi-legion`): a relaunch installs the plugin pair fresh under the role's state home and loads it with `--extension`, so the path on the image reads an older version on every pod made from an older image.
+A role reporting which plugin build it runs reports what that call answers, never the version at the plugin's path on the image (`/opt/legion/pi-legion`): a relaunch installs the plugin pair fresh under the agent's state home and loads it with `--extension`, so the path on the image reads an older version on every pod made from an older image.
 `read_build` reads no project state.
 
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ("The disk dies with its pod" below, `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
@@ -6644,10 +6667,10 @@ Four of those directories are the issue's, one set its roles share
 — beside the Go pair this change adds, the build and module caches at `/legion/go/build` and `/legion/go/mod`, 1.3 GiB and 931 MiB for this repository after `go test -count=1 ./...` over `packages/daemon` alone
 — the figure an operator sizes from, because roles run tests
 — where a cold `go build ./...` of that same module with nothing tested leaves 751 MiB and 375 MiB, the reproducible cold-build measurement that [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod) records below beside it.
-One directory is per role, its state home at `/legion/scratch/state/<role>`, holding Oh My Pi's logs, Chromium's `browser-profiles` and the plugin generation an installing launch puts there;
-it is per role for a mechanism, not isolation, since every role of the issue can write it:
-Oh My Pi names its browser broker's lock from the state root, the name is an abstract unix socket, an abstract socket name is one name across a network namespace, and every role of a pod shares the pod's, so one state home would block every role's broker but the first.
-An operator's arithmetic is therefore the issue's: one set of four, one Go pair, and one state home per role the issue runs.
+One directory is per agent, its state home at `/legion/scratch/state/<agent>`, holding Oh My Pi's logs, Chromium's `browser-profiles` and the plugin generation an installing launch puts there;
+it is per agent for a mechanism, not isolation, since every role of the issue can write it:
+Oh My Pi names its browser broker's lock from the state root, the name is an abstract unix socket, an abstract socket name is one name across a network namespace, and every role of a pod shares the pod's, so one state home would block every agent's broker but the first.
+An operator's arithmetic is therefore the issue's: one set of four, one Go pair, and one state home per agent the issue runs.
 The project controller's pod has a volume of the same size — its Sandbox's own, not its pod's — holding the scratch of its one role, and nothing prunes that volume: the controller's launcher serves its one role and runs no cache trimmer, or, where `session_database.writer_audience` is set, one that is given no settings and deletes nothing (`serveVolumeTrim`, `packages/daemon/internal/launcher/launcher.go`).
 On an issue pod, the caches its cache trimmer holds are the only part of `/legion/scratch` that anything prunes ("A cache trimmer in each issue pod's launcher process" below): the rest grows for the life of the disk it sits on, which is the life of the pod, or the issue's time in the workflow on a kept volume, and this change raises `issue_volume`'s default from `20Gi` to `50Gi` (`defaultIssueVolume`, `packages/daemon/internal/config/kubernetes.go`)
 — a default every project takes rather than a line of one deployment, so the apply this change needs is the image digest alone, with no deployment edit.
@@ -6792,9 +6815,9 @@ Delete list — `chmod -R u+w` first, then remove, these being the paths the iss
 
 Exempt, each for a reason the list above does not hold:
 
-- `/legion/scratch/state/<role>` — per-role, and Oh My Pi's logs, Chromium's profiles and the installed plugin generation rather than a cache; small.
+- `/legion/scratch/state/<agent>` — per agent, the claim's slot regardless of current role, and Oh My Pi's logs, Chromium's profiles and the installed plugin generation rather than a cache; small.
   Oh My Pi's state-class directories (`run/daemons`, `logs`, `browser-profiles`, `reports`, `terminal-sessions`) hang under `$XDG_STATE_HOME/omp`, so they are this path's and not the shared data home's.
-  A Claude Code role's `CLAUDE_CONFIG_DIR` is this path's `claude` directory, its transcripts, its plugin data and the rest of Claude Code's own state, so it is held back with the rest of the path.
+  A Claude Code agent's `CLAUDE_CONFIG_DIR` is this path's `claude` directory, its transcripts, its plugin data and the rest of Claude Code's own state, so it is held back with the rest of the path.
 
 - `/legion/scratch/leak-check` — the shared public leak check the pod's launcher installs once before any role starts, and which every role's `legion gh`, every push but one that can only write to a local path, and the shim read; installed software rather than a cache.
   Nothing installs it again while the pod's launcher runs, so once it is gone every `legion gh` write, every push but one that can only write to a local path, and every agent start of the issue's roles refuses.
@@ -6835,7 +6858,7 @@ Nothing reads the claim's own usage from Kubernetes.
 Ephemeral storage is what the `roles` container writes outside every volume:
 its root filesystem, the node's disk — the image's own content and whatever a recipe writes outside the told directories
 — and the `role-homes` disk `emptyDir`, which holds each role's home overlay and its `/tmp` and `/var/tmp` ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
-Each role's private and state directories and the pod's shared config home are in-memory `emptyDir`s, whose pages the bound does not count, and the issue's temporary directory, cache and data homes and bun install cache, each role's state home and the issue's shared Go caches are on the issue's volume, which the bound does not count either.
+Each role's private and state directories and the pod's shared config home are in-memory `emptyDir`s, whose pages the bound does not count, and the issue's temporary directory, cache and data homes and bun install cache, each agent's state home and the issue's shared Go caches are on the issue's volume, which the bound does not count either.
 Pods of unrelated trees share a node, so one issue filling the node's disk would put every pod on it under `DiskPressure`;
 the limit has the kubelet evict the pod of the container that passed it, the offending issue's alone, and the request is what the scheduler fits to the node's allocatable ephemeral storage, its root volume.
 The request is small by default so that scheduling binds to almost nothing;
@@ -8624,7 +8647,7 @@ A mount under `/home/legion` is allowed, and reaches the role at its own path.
 
 What a role writes without being told where is not on the node's disk:
 the issue's temporary directory, its cache and data homes and bun's install cache are one set on the issue's volume, every role of the pod told the same four, and the two Go caches are one pair on that volume shared by the issue's roles (below).
-The one directory of that scratch named for a role is its state home, `XDG_STATE_HOME=/legion/scratch/state/<role>` (`roleStateHome`, `manifest.go`), which every role of the issue can still write (below), and its shim makes Oh My Pi's profile directory under it, `omp/profiles/legion`, before Oh My Pi starts (`podsafety.EnsureStateHome`;
+The one directory of that scratch named for an agent is its state home, `XDG_STATE_HOME=/legion/scratch/state/<agent>` (`roleStateHome`, `manifest.go`), which every role of the issue can still write (below), and its shim makes Oh My Pi's profile directory under it, `omp/profiles/legion`, before Oh My Pi starts (`podsafety.EnsureStateHome`;
 Oh My Pi reads the variable only where that directory already exists, falling back to the profile's config root otherwise).
 The roles share the pod's network namespace, the workspace path and the Oh My Pi profile path, and Oh My Pi's browser broker lock is an abstract unix socket named from the lock path under its state root
 — with one state root that name would be the same for every role, the first role's lock would block every other role's broker, and their `browser.open` would fail (`Shared browser daemon unavailable`).
@@ -8768,7 +8791,7 @@ Every role can write the whole issue volume, and the roles share the pod's netwo
 
 - the workspace's `.omp/` directory, whose extensions a sibling's Oh My Pi loads when it starts;
 
-- a role's installed plugins: an installing launch loads the plugin pair from `/legion/scratch/state/<role>/legion-plugins/g<generation>` on the issue volume, which every role of the issue can write;
+- an agent's installed plugins: an installing launch loads the plugin pair from `/legion/scratch/state/<agent>/legion-plugins/g<generation>` on the issue volume, which every role of the issue can write;
 
 - the caches every role shares on the issue volume, which `go run`, `uvx` and `bunx` run code from:
   `GOMODCACHE` and `GOCACHE` (`/legion/go`), uv's cache and Pythons (`/legion/uv`), bun's install cache, and `XDG_CACHE_HOME` and `XDG_DATA_HOME` (`/legion/scratch`);
@@ -8803,9 +8826,14 @@ The `legion` in the helper resolves on the PATH of whichever process runs git.
 `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` are set to the empty string, which gh ignores, so no value the image or an operator's rc file leaves in the environment outranks the files.
 No container is told `LEGION_GIT_PATH` or `LEGION_JJ_PATH` (for the credential helper and the grant file, see the table above), and nothing is installed under the issue's volume for a pod to run:
 a pod's `git` and `jj` are the image's, resolved on its PATH.
-The daemon renders the gh keys when it writes the role Secret at the pod's start, logging `sandbox runtime: github credential
-written` with the sandbox, role, App, `expiresAt` and directories, and a refresher walks every live role each minute, re-rendering its bundle for the pod's own repository, which its `workspace-init` provision names (for the controller, which works none, the owner its `github-default` records), from the daemon's cached leases and updating the Secret only for the directories whose `hosts.yml` changed (`sandbox runtime:
-github credential refreshed`, the same fields); the kubelet rewrites the projection in place, so the next `gh` runs with the new token.
+The daemon renders the gh keys when it writes each slot's Secret at the pod's start and logs `sandbox runtime: github credential written` with the sandbox, role, App, `expiresAt` and directories.
+A launch into a kept pod logs `sandbox runtime: a launch wrote its slot's github credential` when it changes the slot's `hosts.yml` or the repository renames.
+Each minute the refresher renders each live slot's bundle for the pod's repository, or for the controller's recorded `github-default` owner.
+It uses a valid launch record unless the stored claim is newer.
+Otherwise it uses the claim's stored role, or the slot's own name if no stored claim holds it.
+It skips a slot whose role has no GitHub App and a slot with a start in flight.
+It updates the directories whose `hosts.yml` changed and logs `sandbox runtime: github credential refreshed`.
+The kubelet rewrites the projection in place so the next `gh` reads the new token.
 The `appauth` lease re-mints 20 minutes before its token expires, so a new token lands at least 15 minutes before the old one lapses, and GitHub keeps the old token valid until its own expiry.
 `gh config set`, `gh alias set` and `gh auth login` cannot write the read-only directory, and `gh auth status` reports the account as `x-access-token`.
 A `task` subagent inherits its agent's environment, so its `gh` acts as the same App.
@@ -8815,7 +8843,7 @@ Four of them are the issue's, one directory each that every role of it is told t
 `TMPDIR=/legion/scratch/tmp`, `XDG_CACHE_HOME=/legion/scratch/cache`, `XDG_DATA_HOME=/legion/scratch/data` and `BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache` (`roleEnvironment`, `manifest.go`).
 A directory per role is what those four replace:
 the issue's roles already share the pod, the pod's disk whole, the one workspace they all work in, uv's Pythons and cache and the two Go caches, and each can read and write what the others write, so a cache per role bought an isolation the pod does not have and cost a copy of every cache per role.
-`XDG_STATE_HOME=/legion/scratch/state/<role>` is the one directory of the scratch named for a role (the state home above), and a sibling can write it too.
+`XDG_STATE_HOME=/legion/scratch/state/<agent>` is the one directory of the scratch named for an agent (the state home above), and a sibling can write it too.
 The two Go caches are the issue's as they already were, one pair every role of the issue is told:
 `GOCACHE=/legion/go/build` and `GOMODCACHE=/legion/go/mod` (`goBuildCache` and `goModCache`, `manifest.go`), beside the workspaces rather than under the scratch, on the same volume beside uv's cache.
 Both are empty on a new disk, which every fresh pod gets unless its volume is kept ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)), and the module cache fills from the image rather than from `proxy.golang.org`:
@@ -8835,8 +8863,8 @@ Bun's install cache is one of the four the issue's roles share, and sharing it i
 bun hardlinks out of its install cache into whatever it installs for, and the issue's roles share one checkout (`workspace.Location`, `packages/daemon/internal/workspace/provision.go`, names the repository and the issue, never a role), so a file edited in place inside `node_modules` is already in the packages every role runs from, whatever we do about caches;
 what a cache per role confined was afterwards
 — only that role's later installs would put the changed copy back (LEGION-198, where bun's hardlinking was first met).
-The state home is the one that stays the role's, and for a mechanism rather than caution:
-Oh My Pi names its browser broker's lock from the state root, the name is an abstract unix socket, and an abstract socket name is one name across every process that shares a network namespace, which every role of a pod does, so one state home would block every role's browser broker but the first (above).
+The state home is the one that stays the agent's, whatever role its step is on, and for a mechanism rather than caution:
+Oh My Pi names its browser broker's lock from the state root, the name is an abstract unix socket, and an abstract socket name is one name across every process that shares a network namespace, which every role of a pod does, so one state home would block every agent's browser broker but the first (above).
 
 Sharing the cache home gives the issue's roles one Playwright browser registry, since playwright-core resolves it to `$XDG_CACHE_HOME/ms-playwright`, and `Registry.install()` takes an exclusive lock on that directory with about ten minutes of back-off, so a second role installing at the same time waits rather than races.
 Two things follow and are worth knowing before meeting them:
@@ -8870,7 +8898,7 @@ That is why an agent's own install is a documented consequence and the install L
 every role is told `/home/legion/.config`, where its namespace binds its own config home, the copy on `role-homes` of the pod's shared in-memory one that holds the jj configuration `workspace-init` writes (above), and `workspace-init` keeps every value it had.
 The other paths are all under the issue volume's own whole-volume mount at `/legion`:
 the scratch adds no volume and no mount, and no directory of it is a `sub_path` mount of its own.
-The roles of an issue share one scratch, the state homes under its `state` directory the only part of it named for a role, and the role's shim makes six directories
+The roles of an issue share one scratch, the state homes under its `state` directory the only part of it named for an agent, and the role's shim makes six directories
 — the four the issue's roles share, plus the shared Go pair
 — before Oh My Pi starts (`podsafety.EnsureScratch`), since a role told a temporary directory nothing created cannot run;
 `podsafety.EnsureStateHome` makes Oh My Pi's profile directory under the state home.
@@ -9379,7 +9407,7 @@ ls /legion/workspaces/<owner>/<repo>/<issue key lowercased>   # read files; star
 
 The shell runs as the issue's agents do, user 1000 under gVisor, but it carries the container's environment, not any agent's:
 the `roles` container's spec holds only what the kubelet resolves, which is `POD_UID` from the downward API, and every other variable the agent is told
-— the operator's `runtime.kubernetes.pod.env` included, and among them `XDG_STATE_HOME=/legion/scratch/state/<role>`, the role's state home
+— the operator's `runtime.kubernetes.pod.env` included, and among them `XDG_STATE_HOME=/legion/scratch/state/<agent>`, the state home of the claim's agent
 — arrives in its launcher's start command (`launchEnvironment`, `manifest.go`);
 `/proc/<agent pid>/environ`, the process whose `argv[0]` is `omp` under the role's `legion worker-shim`, holds the agent's whole environment.
 The shell starts in the issue's workspace, the container's working directory.
@@ -10149,7 +10177,7 @@ a boot whose probe pod scheduled at its first attempt reads it `present`.
 
 **The node-disk bound.**
 Pods of unrelated trees share a node, and what an issue pod writes outside every volume
-— the `roles` container's root filesystem (the image's own content and whatever a recipe writes outside the told directories) and the `role-homes` disk `emptyDir`, which holds each role's home overlay and its `/tmp` and `/var/tmp` (the issue's temporary directory, its cache and data homes and bun's install cache are one set its roles share on the issue's volume, each role's state home is a separate directory there, and the two Go caches are one pair on that volume shared by the issue's roles)
+— the `roles` container's root filesystem (the image's own content and whatever a recipe writes outside the told directories) and the `role-homes` disk `emptyDir`, which holds each role's home overlay and its `/tmp` and `/var/tmp` (the issue's temporary directory, its cache and data homes and bun's install cache are one set its roles share on the issue's volume, each agent's state home is a separate directory there, and the two Go caches are one pair on that volume shared by the issue's roles)
 — is the node's disk, the node's allocatable ephemeral storage (its root volume; read it with `kubectl get node <n> -o
 jsonpath='{.status.allocatable.ephemeral-storage}'`).
 That disk must hold the sum of the pods' actual disk use, which Σ of their `ephemeral_storage` limits bounds above:
@@ -11272,7 +11300,7 @@ Once the round replaces that pod, each role launched into it is launched a secon
 A member that got a fresh session never saw its ask and does not answer it, so the round then keeps the pod until its bound.
 
 What a pod's disk carries is therefore the issue's work in progress and nothing more:
-the clone and the jj workspace, the issue's scratch and caches, uv's Pythons and packages, the workspace's CodeGraph index and each role's state home with Oh My Pi's logs under it.
+the clone and the jj workspace, the issue's scratch and caches, uv's Pythons and packages, the workspace's CodeGraph index and each agent's state home with Oh My Pi's logs under it.
 None of it reaches the next pod: the issue's scratch, a role's temporary directory, its logs, every file outside the workspace and every commit or file of the workspace that no role pushed go with the pod, which is why the round's message tells each role to push the commits it wants kept, to let its subagents and background jobs finish or stop them and push what they made, and to put anything else it still needs as evidence on Dispatch before it answers.
 A kept volume carries all of it to the issue's next pod ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)), and the round's message still tells each role to push, because a reset or a suspension of the issue deletes that volume.
 What does reach it is what lives elsewhere
@@ -11502,7 +11530,7 @@ A pod that stays unscheduled for longer than the boot timeout is read as gone, a
 So a deployment that keeps volumes names a regional class in `microvm.storage_class`.
 
 **What the next pod finds.**
-The issue's next pod finds the volume as the last pod left it: the clone, the workspace with each commit and edit that no role pushed, every ignored file, the scratch, the caches and each role's state home.
+The issue's next pod finds the volume as the last pod left it: the clone, the workspace with each commit and edit that no role pushed, every ignored file, the scratch, the caches and each agent's state home.
 Each role's `$HOME`, its `/tmp` and a test Postgres are not on the volume, so they go with the pod.
 `workspace-init` keeps the clone and workspace it finds, fetching their GitHub delta and rewriting the clone's narrow refspecs and settings.
 On a volume kept across the 2026-11-26 layout change, an older clone can still name `/legion/feed` through its alternates; that path remains reachable through the whole-volume mount, and the clone keeps the older remote-tracking refs until the volume is made again.
@@ -13014,7 +13042,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A name or path that collides with Legion's own is refused at load, naming both:
   a variable the runtime, the worker image's `ENV` or every launch sets, a volume name Legion uses, or a mount at, under or above a path Legion mounts, the image owns, or a tool runs from, or `workspace-init`'s state home (`/home/legion/.local/state`, where `workspace-init` keeps the XDG state it provisions the issue under:
   no role's agent keeps its Oh My Pi state there any more
-  — every role's state home is under the issue's scratch on the issue's volume, which the `/legion` mount fence already covers
+  — every agent's state home is under the issue's scratch on the issue's volume, which the `/legion` mount fence already covers
   — but a mount there would still land on what that init container writes, so it is refused here rather than left to fail in a pod).
   `legion config check` runs the same check.
   `PI_CONFIG_FILES` and `OTEL_RESOURCE_ATTRIBUTES` are composed here rather than refused, and a launch spec may set neither (`Env sets <name>, which the runtime sets itself`).
