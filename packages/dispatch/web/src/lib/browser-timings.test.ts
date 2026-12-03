@@ -8,17 +8,20 @@ import { createApiClient } from "../api/client";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
+  captureNamedAnswer,
   DISPATCH_TIMING,
   DISPATCH_TIMING_ID,
   displayTiming,
-  drawNamedAnswer,
   finishNamedRequest,
   identifyBrowserUser,
+  type NamedAnswerDraw,
+  prepareNamedRequest,
   recordNamedWriteAnswer,
   recordSendPress,
   registerNamedWrite,
   startBrowserVisit,
   startNamedRequest,
+  watchNamedAnswerRemoval,
 } from "./browser-timings";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
@@ -428,6 +431,112 @@ test("an Inbox read opts in only on its first attempt and joins the response tim
   }
 });
 
+test.each(["unique", "ambiguous", "identity change"] as const)(
+  "a measured draw across navigation keeps only a unique Event Timing match (%s)",
+  async (outcome) => {
+    // Each case needs its own page-lifetime observer and pending press state.
+    const timings: typeof BrowserTimings = await import(`./browser-timings.ts?event-${outcome}`);
+    const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+    const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+    const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
+    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    const originalURL = location.href;
+    const main = document.createElement("main");
+    main.id = "main-content";
+    document.body.append(main);
+    const issueKey = "EXAMPLE-1";
+    const path = `/issues/${issueKey}`;
+    const route = "/api/v1/issues/{key}/comments";
+    const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+    const id = "00000000-0000-4000-8000-000000000021";
+    const records: object[] = [];
+    class EventObserver {
+      static readonly supportedEntryTypes = ["event"];
+      observe() {}
+      takeRecords() {
+        return records.splice(0);
+      }
+    }
+
+    try {
+      Object.defineProperty(globalThis, "PerformanceObserver", {
+        configurable: true,
+        value: EventObserver,
+      });
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      history.replaceState(null, "", path);
+      timings.observeBrowserTimings();
+      timings.startBrowserVisit(path, "/issues/:key/*", undefined, issueKey, null);
+      const started = Math.floor(performance.now()) - 20;
+      const press = timings.beginNamedPress(
+        "dispatch.issue.comment",
+        { isTrusted: true, target: main, timeStamp: started, type: "click" },
+        issueKey
+      );
+      expect(press).toBeDefined();
+      if (press === undefined) return;
+      expect(timings.prepareNamedRequest(press)).toBe(true);
+      const startedAt = timings.startNamedRequest(press);
+      const row = document.createElement("div");
+      row.dataset.issueCommentResult = id;
+      row.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+      main.append(row);
+      for (const _ of [0, 1, 2, 3]) await nextFrame();
+      expect(mark).not.toHaveBeenCalled();
+      const entry = {
+        duration: 16,
+        name: "click",
+        processingEnd: started + 6,
+        processingStart: started + 2,
+        startTime: started,
+        target: main,
+      };
+      records.push(entry);
+      if (outcome === "ambiguous") records.push({ ...entry });
+      for (const nextPath of ["/", "/projects"]) {
+        history.replaceState(null, "", nextPath);
+        timings.startBrowserVisit(nextPath, nextPath, undefined, undefined, null);
+      }
+      if (outcome === "identity change") timings.identifyBrowserUser(undefined);
+      timings.finishNamedRequest(press, route, startedAt, timingId);
+      timings.recordNamedWriteAnswer(press, { id });
+      if (outcome === "identity change") {
+        expect(mark).not.toHaveBeenCalled();
+        return;
+      }
+      expect(mark).toHaveBeenCalledTimes(1);
+      expect(mark).toHaveBeenCalledWith(
+        "dispatch.issue.comment",
+        expect.objectContaining({ press_view: "/issues/:key/*", request_id: timingId })
+      );
+      if (outcome === "unique") {
+        expect(mark.mock.calls[0]?.[1]).toMatchObject({
+          event_duration_ms: 16,
+          input_delay_ms: 2,
+          presentation_ms: 10,
+          processing_ms: 4,
+        });
+      } else {
+        expect(mark.mock.calls[0]?.[1]).not.toHaveProperty("event_duration_ms");
+      }
+    } finally {
+      timings.identifyBrowserUser(undefined);
+      main.remove();
+      history.replaceState(null, "", originalURL);
+      if (observer === undefined) Reflect.deleteProperty(globalThis, "PerformanceObserver");
+      else Object.defineProperty(globalThis, "PerformanceObserver", observer);
+      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+      else Object.defineProperty(document, "hidden", hidden);
+      startView.mockRestore();
+      reset.mockRestore();
+      mark.mockRestore();
+      tracking.mockRestore();
+    }
+  }
+);
+
 // On the issue page's default tab the ask's only card is in the desktop margin, which the app
 // shell draws beside `#main-content`, not inside it. Answering there is answering an ask on the
 // issue page (spec R1), so its returned answer must give the named mark as in the Conversation tab.
@@ -459,18 +568,20 @@ test("an issue answer pressed in the margin card beside the main content gives i
     );
     expect(press).toBeDefined();
     if (press === undefined) return;
+    const id = "00000000-0000-4000-8000-000000000021";
+    const at = "2026-09-10T00:01:00Z";
+    const surface: { current: NamedAnswerDraw | undefined } = { current: undefined };
+    captureNamedAnswer(press, id, undefined, surface, false);
+    expect(prepareNamedRequest(press)).toBe(true);
     const startedAt = startNamedRequest(press);
-    expect(startedAt).toBeDefined();
-    if (startedAt === undefined) return;
     await nextFrame();
     finishNamedRequest(press, "/api/v1/asks/{id}/answer", startedAt, timingId);
-    const answer = { id: "00000000-0000-4000-8000-000000000021" };
-    recordNamedWriteAnswer(press, answer);
+    recordNamedWriteAnswer(press, { answer: { at }, id, state: "answered" });
     const result = document.createElement("p");
     result.textContent = "Answered";
     result.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
     card.append(result);
-    drawNamedAnswer(answer, result);
+    surface.current = { at, element: result, id };
     for (const _ of [0, 1, 2, 3]) await nextFrame();
   };
   try {
@@ -501,6 +612,88 @@ test("an issue answer pressed in the margin card beside the main content gives i
     tracking.mockRestore();
   }
 });
+
+test.each(["saved answer", "earlier removal", "different response", "hidden region"] as const)(
+  "an unanchored margin answer observes only its own visible removal (%s)",
+  async (outcome) => {
+    const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+    const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    const originalURL = location.href;
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const margin = document.createElement("aside");
+    margin.dataset.testid = "desktop-margin-shell";
+    const region = document.createElement("section");
+    region.dataset.marginReview = "";
+    region.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+    const id = "00000000-0000-4000-8000-000000000021";
+    const row = document.createElement("div");
+    row.dataset.marginItem = id;
+    row.dataset.marginSection = "needs-you";
+    row.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+    const button = document.createElement("button");
+    row.append(button);
+    region.append(row);
+    margin.append(region);
+    document.body.append(main, margin);
+    const issueKey = "EXAMPLE-1";
+    const path = `/issues/${issueKey}`;
+    const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+    const route = "/api/v1/asks/{id}/answer";
+
+    try {
+      history.replaceState(null, "", path);
+      startBrowserVisit(path, "/issues/:key/*", undefined, issueKey, null);
+      const press = beginNamedPress(
+        "dispatch.issue.answer",
+        { isTrusted: true, target: button, timeStamp: performance.now() - 1, type: "click" },
+        issueKey
+      );
+      expect(press).toBeDefined();
+      if (press === undefined) return;
+      captureNamedAnswer(press, id, undefined, { current: undefined }, true);
+      expect(prepareNamedRequest(press)).toBe(true);
+      const startedAt = startNamedRequest(press);
+      if (outcome === "earlier removal") row.remove();
+      for (const _ of [0, 1, 2, 3]) await nextFrame();
+      finishNamedRequest(press, route, startedAt, timingId);
+      const answer = { answer: { at: "2026-09-10T00:01:00Z" }, id, state: "answered" };
+      recordNamedWriteAnswer(press, answer);
+      watchNamedAnswerRemoval(outcome === "different response" ? { ...answer } : answer);
+      if (outcome === "hidden region") margin.hidden = true;
+      row.remove();
+      for (const _ of [0, 1, 2, 3]) await nextFrame();
+      if (outcome === "saved answer") {
+        expect(mark).toHaveBeenCalledTimes(1);
+        expect(mark).toHaveBeenCalledWith(
+          "dispatch.issue.answer",
+          expect.objectContaining({
+            render_source: "frame_bound",
+            request_id: timingId,
+            request_route: route,
+          })
+        );
+      } else {
+        expect(mark).not.toHaveBeenCalled();
+      }
+    } finally {
+      identifyBrowserUser(undefined);
+      main.remove();
+      margin.remove();
+      history.replaceState(null, "", originalURL);
+      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+      else Object.defineProperty(document, "hidden", hidden);
+      startView.mockRestore();
+      reset.mockRestore();
+      mark.mockRestore();
+      tracking.mockRestore();
+    }
+  }
+);
 
 test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-out"] as const)(
   "first-screen mark on %s uses only an observed paint or a saved frame bound",

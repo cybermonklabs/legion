@@ -22,6 +22,7 @@ import {
 } from "./conversation";
 import {
   type DispatchAuthor,
+  dispatchId,
   dispatchMetadata,
   type KeyedMessage,
   turnKey,
@@ -35,12 +36,6 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
   return isViewer(message.author, viewer)
     ? undefined
     : { actor: message.author, issue: message.issue_key ?? undefined };
-}
-
-/** The id a stored Dispatch message is rendered under, which a streamed turn that took that
- *  message over carries as its `turn` mark: one key for both, spelt here alone. */
-function dispatchId(messageId: string): string {
-  return `dispatch:${messageId}`;
 }
 
 /**

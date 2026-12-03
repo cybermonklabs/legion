@@ -1,3 +1,4 @@
+import { DISPATCH_TURN_PREFIX, dispatchId } from "../features/agent-view/dispatch-marks";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 
 const FIRST_SCREEN_TARGETS = {
@@ -147,7 +148,9 @@ function visible(element: Element): boolean {
   ) {
     return false;
   }
-  const scrollport = element.closest("[data-live-thread], [data-testid=inbox-pane-scroller]");
+  const scrollport = element.closest(
+    "[data-live-thread], [data-testid=inbox-pane-scroller], [data-testid=margin-sheet]"
+  );
   if (scrollport === null) return true;
   const clip = scrollport.getBoundingClientRect();
   return rect.bottom > clip.top && rect.top < clip.bottom;
@@ -336,7 +339,7 @@ const namedDraws = new Map<() => void, () => void>();
 function clearNamedPresses(reason: "identity" | "view"): void {
   for (const end of reason === "identity" ? namedDraws.keys() : namedDraws.values()) end();
   namedWrites.clear();
-  recordedAnswers = new WeakMap();
+  pendingAnswerRemovals = new WeakMap();
   recentPresses.length = 0;
 }
 
@@ -406,6 +409,7 @@ export interface NamedPress {
   attempted: boolean;
   answerTarget?: NamedAnswerTarget;
   result?: NamedWriteResult;
+  requestStartedAt?: number;
   request?: { id: string; route: PressRoute; at: number; ms: number };
 }
 
@@ -476,13 +480,18 @@ export function rememberTrustedPress(slot: { current: Event | undefined }, event
   }, 0);
 }
 
-/** Called immediately before the first transport attempt, not when the UI queues it. */
-export function startNamedRequest(press: NamedPress): number | undefined {
-  if (press.attempted) return;
+/** Install the observers before the first transport attempt, without starting its clock. */
+export function prepareNamedRequest(press: NamedPress): boolean {
+  if (press.attempted) return false;
   press.attempted = true;
-  if (!recent(press)) return;
+  if (!recent(press)) return false;
+  startWatchingNamedWrite(press);
+  return true;
+}
+
+export function startNamedRequest(press: NamedPress): number {
   const at = performance.now();
-  startWatchingNamedWrite(press, at);
+  press.requestStartedAt = at;
   return at;
 }
 
@@ -556,12 +565,12 @@ function waitForNamedResult(
   return cancel;
 }
 
-function emitNamedResult(press: NamedPress, draw: Draw): void {
+function emitNamedResult(press: NamedPress, draw: Draw, viewTiming?: NamedPressEventParts): void {
   const request = press.request;
   if (request === undefined) return;
   delete press.request;
   const onPressView = stillHere(press.visit, "allow-hidden");
-  const timing = onPressView ? namedPressEventTiming(press) : undefined;
+  const timing = visit === press.visit ? namedPressEventTiming(press) : viewTiming;
   const { issueKey, pattern } = press.visit;
   rumMark(press.name, {
     ...draw.context,
@@ -569,21 +578,21 @@ function emitNamedResult(press: NamedPress, draw: Draw): void {
     request_id: request.id,
     request_ms: request.ms,
     request_route: request.route,
-    ...(timing === undefined
-      ? {}
-      : {
-          event_duration_ms: timing.duration,
-          input_delay_ms: timing.processingStart - timing.startTime,
-          presentation_ms: Math.max(0, timing.startTime + timing.duration - timing.processingEnd),
-          processing_ms: timing.processingEnd - timing.processingStart,
-        }),
+    ...timing,
     ...(issueKey === undefined ? {} : { issue_key: issueKey }),
     press_to_mark_ms: performance.now() - press.started,
     ...(onPressView ? {} : { press_view: pattern }),
   });
 }
 
-function namedPressEventTiming(press: NamedPress): EventPaint | undefined {
+interface NamedPressEventParts {
+  readonly event_duration_ms: number;
+  readonly input_delay_ms: number;
+  readonly presentation_ms: number;
+  readonly processing_ms: number;
+}
+
+function namedPressEventTiming(press: NamedPress): NamedPressEventParts | undefined {
   acceptPresses(eventObserver?.takeRecords() ?? []);
   let timing: EventPaint | undefined;
   for (const entry of recentPresses) {
@@ -599,17 +608,16 @@ function namedPressEventTiming(press: NamedPress): EventPaint | undefined {
     if (timing !== undefined) return;
     timing = entry;
   }
-  return timing;
+  if (timing === undefined) return;
+  return {
+    event_duration_ms: timing.duration,
+    input_delay_ms: timing.processingStart - timing.startTime,
+    presentation_ms: Math.max(0, timing.startTime + timing.duration - timing.processingEnd),
+    processing_ms: timing.processingEnd - timing.processingStart,
+  };
 }
 
-let recordedAnswers = new WeakMap<object, NamedPress>();
-
-/** A caller that hands the exact returned answer object straight to its result. */
-export function drawNamedAnswer(answer: object, element: Element): (() => void) | undefined {
-  const press = recordedAnswers.get(answer);
-  if (press === undefined) return;
-  return drawNamedResult(press, element);
-}
+let pendingAnswerRemovals = new WeakMap<object, NamedPress>();
 
 export interface NamedAnswerDraw {
   readonly id: string;
@@ -644,44 +652,53 @@ export function captureNamedAnswer(
 }
 
 const OPEN_MARGIN_ASK = "[data-margin-item][data-margin-section=needs-you]";
-const REMOVED_ANSWER_ROW = "";
+
+/** Only the form handling this exact response can observe its deferred Inbox removal. */
+export function watchNamedAnswerRemoval(answer: object): void {
+  const press = pendingAnswerRemovals.get(answer);
+  if (press === undefined) return;
+  pendingAnswerRemovals.delete(answer);
+  const target = press.answerTarget;
+  if (target === undefined || target.root === null || target.removal == null || !recent(press))
+    return;
+  const { root, removal } = target;
+  const { region, row } = removal;
+  const regionIsVisible = () => root.isConnected && root.contains(region) && visible(region);
+  if (
+    !region.contains(row) ||
+    !row.matches(OPEN_MARGIN_ASK) ||
+    row.getAttribute("data-margin-item") !== target.id ||
+    !regionIsVisible() ||
+    !visible(row)
+  ) {
+    return;
+  }
+  waitForNamedResult(press, root, () => {
+    if (!regionIsVisible()) return null;
+    return row.isConnected ? undefined : region;
+  });
+}
+
 const COMMENT_ROW = "[data-issue-comment-result]";
-const SEND_ROW = "[data-testid=agent-message-user][data-message-id^='dispatch:']";
-const SEND_RESULT = `${SEND_ROW} [elementtiming=agent-live-content]`;
+const SAVED_TURN = `[data-message-id^="${DISPATCH_TURN_PREFIX}"]`;
+const USER_TURN = "[data-testid=agent-message-user]";
+const SEND_ROW = `${USER_TURN}${SAVED_TURN}`;
+const TURN_CONTENT = "[elementtiming=agent-live-content]";
+const SEND_RESULT = `${SEND_ROW} ${TURN_CONTENT}`;
 const NAMED_DRAW_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-issue-comment-result", "data-message-id"];
 
 interface NamedDrawTargets {
   readonly root: Element;
   readonly scan: (found: (element: Element) => void) => void;
   readonly keyOf: (element: Element) => string | undefined;
-  readonly frameOnly?: boolean;
+  readonly narrow?: (key: string) => void;
   readonly current?: () => boolean;
   readonly excluded?: ReadonlySet<string>;
 }
 
 function answerTargets(answer: NamedAnswerTarget): NamedDrawTargets | undefined {
   const { root, removal, surface } = answer;
-  if (root === null || removal === null) return;
-  if (removal !== undefined) {
-    const { region, row } = removal;
-    if (
-      !root.contains(region) ||
-      !region.contains(row) ||
-      !row.matches(OPEN_MARGIN_ASK) ||
-      !visible(row)
-    ) {
-      return;
-    }
-    return {
-      current: () => root.contains(region) && visible(region),
-      frameOnly: true,
-      keyOf: () => REMOVED_ANSWER_ROW,
-      root,
-      scan: (found) => {
-        if (!row.isConnected) found(region);
-      },
-    };
-  }
+  if (root === null || removal !== undefined) return;
   const atRequest = surface.current?.at;
   return {
     keyOf: (element) => {
@@ -712,17 +729,18 @@ function savedRowTargets(press: NamedPress): NamedDrawTargets | undefined {
   if (live && session !== null && session !== press.visit.liveSession) return;
   const rowKey = (row: Element) => {
     const id = live
-      ? row.getAttribute("data-message-id")?.slice("dispatch:".length)
+      ? row.getAttribute("data-message-id")?.slice(DISPATCH_TURN_PREFIX.length)
       : row.getAttribute("data-issue-comment-result");
     return id && UUID.test(id) ? id : undefined;
   };
   // Exclude identities, not DOM nodes: a pre-existing saved row can be remounted or revealed.
   const excluded = new Set<string>();
-  for (const row of main.querySelectorAll(live ? "[data-message-id^='dispatch:']" : COMMENT_ROW)) {
+  for (const row of main.querySelectorAll(live ? SAVED_TURN : COMMENT_ROW)) {
     const id = rowKey(row);
     if (id !== undefined) excluded.add(id);
   }
   const selector = live ? SEND_RESULT : COMMENT_ROW;
+  let scanSelector = selector;
   return {
     current: () => !live || root.matches("[data-front=true]"),
     excluded,
@@ -731,9 +749,15 @@ function savedRowTargets(press: NamedPress): NamedDrawTargets | undefined {
       const row = live ? element.closest(SEND_ROW) : element;
       if (row !== null && root.contains(row)) return rowKey(row);
     },
+    narrow: (id) => {
+      // The response ID has already passed UUID validation.
+      scanSelector = live
+        ? `${USER_TURN}[data-message-id="${dispatchId(id)}"] ${TURN_CONTENT}`
+        : `[data-issue-comment-result="${id}"]`;
+    },
     root,
     scan: (found) => {
-      for (const element of root.querySelectorAll(selector)) found(element);
+      for (const element of root.querySelectorAll(scanSelector)) found(element);
     },
   };
 }
@@ -745,7 +769,7 @@ interface NamedWriteResult {
 
 type CandidateDraw = Draw | { element: Element; frame: number; lower: number };
 
-function startWatchingNamedWrite(press: NamedPress, since: number): void {
+function startWatchingNamedWrite(press: NamedPress): void {
   if (press.name === "dispatch.inbox.open") return;
   const targets =
     press.name === "dispatch.issue.answer"
@@ -757,6 +781,7 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
   const { root } = targets;
   const candidates = new Map<string, CandidateDraw>();
   let confirmed: string | undefined;
+  let viewTiming: NamedPressEventParts | undefined;
   let frame = 0;
   const cancel = () => {
     if (!namedDraws.delete(cancel)) return;
@@ -784,7 +809,7 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
     const draw = candidates.get(confirmed);
     if (draw === undefined || "lower" in draw) return;
     cancel();
-    if (pressInTime(press) && rumTracking()) emitNamedResult(press, draw);
+    if (pressInTime(press) && rumTracking()) emitNamedResult(press, draw, viewTiming);
   };
   const keep = (key: string, candidate: CandidateDraw) => {
     if (!candidates.has(key) && candidates.size === PRESS_LIMIT) {
@@ -807,7 +832,8 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
   };
   const surfaceIsCurrent = () => root.isConnected && targets.current?.() !== false;
   const drawn = (entry: ElementPaint) => {
-    if (targets.frameOnly || entry.element === null) return;
+    const since = press.requestStartedAt;
+    if (since === undefined || entry.element === null) return;
     const key = keyOf(entry.element);
     if (
       key === undefined ||
@@ -829,6 +855,8 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
     const at = performance.now();
     if (!pressInTime(press, at) || !rumTracking()) return cancel();
     if (!stillHere(press.visit) || !surfaceIsCurrent()) return freeze();
+    const since = press.requestStartedAt;
+    if (since === undefined) return;
     if (at <= since) return watch.queue();
     frame++;
     targets.scan((element) => {
@@ -851,15 +879,19 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
     emit();
   };
   const watch = watchDrawFrames(root, drawn, sample, true, NAMED_DRAW_ATTRIBUTES);
-  const timeout = setTimeout(cancel, PRESS_LIMIT_MS - (since - press.started));
+  const timeout = setTimeout(cancel, PRESS_LIMIT_MS - (performance.now() - press.started));
   document.addEventListener("visibilitychange", onVisibilityChange);
-  namedDraws.set(cancel, freeze);
+  namedDraws.set(cancel, () => {
+    freeze();
+    if (visit === press.visit && candidates.size !== 0) viewTiming = namedPressEventTiming(press);
+  });
   press.result = {
     cancel,
     confirm: (key) => {
       if (targets.excluded?.has(key)) return cancel();
       if (!stillHere(press.visit) || !surfaceIsCurrent()) freeze();
       confirmed = key;
+      targets.narrow?.(key);
       for (const candidate of candidates.keys()) {
         if (candidate !== key) candidates.delete(candidate);
       }
@@ -881,11 +913,8 @@ export function recordNamedWriteAnswer(press: NamedPress, answer: unknown): void
   }
   if (press.name === "dispatch.issue.answer") {
     const target = press.answerTarget;
-    if (target === undefined) {
-      recordedAnswers.set(answer, press);
-      return;
-    }
     if (
+      target !== undefined &&
       "id" in answer &&
       answer.id === target.id &&
       "state" in answer &&
@@ -898,7 +927,8 @@ export function recordNamedWriteAnswer(press: NamedPress, answer: unknown): void
       answer.answer.at !== "" &&
       answer.answer.at !== target.previousAt
     ) {
-      press.result?.confirm(target.removal === undefined ? answer.answer.at : REMOVED_ANSWER_ROW);
+      if (target.removal === undefined) press.result?.confirm(answer.answer.at);
+      else if (target.removal !== null) pendingAnswerRemovals.set(answer, press);
       return;
     }
   } else if ("id" in answer && typeof answer.id === "string" && UUID.test(answer.id)) {

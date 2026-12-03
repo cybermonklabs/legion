@@ -38,6 +38,7 @@ import {
   type NamedAnswerDraw,
   type NamedPress,
   registerNamedWrite,
+  watchNamedAnswerRemoval,
 } from "../../lib/browser-timings";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -470,6 +471,8 @@ export function useAskAnswerForm({
       }
       if (!changed) onAnswered?.(press.ask.id);
       invalidateOwnerReads(queryClient, press.ask);
+      // The outstanding write removes the Inbox row immediately after this callback.
+      if (press.deferRowRemoval && updatedAsk !== null) watchNamedAnswerRemoval(updatedAsk);
     },
   });
   // A question back carries its ask as an answer does, for the same reason.

@@ -37,6 +37,7 @@ import {
   type InboxPressRoute,
   type NamedPress,
   type PressRoute,
+  prepareNamedRequest,
   recordNamedWriteAnswer,
   recordSendAnswer,
   recordSendRequest,
@@ -1107,13 +1108,13 @@ export class DispatchApiClient {
     const attempt = async (): Promise<Response> => {
       let answer: Response;
       try {
-        if (sendKey !== undefined) recordSendRequest(sendKey);
-        const attemptAt = timing === undefined ? undefined : startNamedRequest(timing.press);
-        if (timing !== undefined) timing.attemptAt = attemptAt;
+        const named = timing !== undefined && prepareNamedRequest(timing.press);
         const outgoing: RequestInit =
-          attemptAt === undefined
-            ? sent
-            : { ...sent, headers: [...sent.headers, [DISPATCH_TIMING, "1"]] };
+          named ? { ...sent, headers: [...sent.headers, [DISPATCH_TIMING, "1"]] } : sent;
+        if (timing !== undefined) {
+          timing.attemptAt = named ? startNamedRequest(timing.press) : undefined;
+        }
+        if (sendKey !== undefined) recordSendRequest(sendKey);
         answer =
           outgoing.body instanceof FormData && this.upload !== undefined
             ? await this.upload(path, outgoing, progress)

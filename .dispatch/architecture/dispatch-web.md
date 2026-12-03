@@ -28,7 +28,10 @@ Leaving the view or signing out cancels any pending first-screen mark.
 Four named presses measure from the trusted click or key's native timestamp to the first visible result:
 
 - `dispatch.inbox.open`: the selected Reply or Agent row's reading pane draws the thread from its uncached primary read. A cached or already outstanding read does not qualify. A row whose text came with the Inbox needs no extra request.
-- `dispatch.issue.answer`: the visible ask card draws the exact completion record from its own Answer submission. In the margin, an unanchored ask counts when its original **Needs you** row leaves the same visible review region. Removal uses a two-frame bound, not Element Timing. Closing the panel or switching tabs before that measurement does not count.
+- `dispatch.issue.answer`: the visible ask card draws the exact completion record from its own Answer submission.
+  An unanchored margin ask counts when the successful answer removes its original **Needs you** row from the same visible review region.
+  Dispatch checks that the row and region are visible before the write removes the row.
+  Removal uses a two-frame bound, not Element Timing. A filter, closed panel or tab change does not count as removal by the answer.
 - `dispatch.issue.comment`: the issue shows the saved comment with the ID returned by its own submission.
 - `dispatch.agent-live.send`: the front live view shows the saved user turn with the ID returned by Send. The pending turn and the agent's reply do not qualify.
 
@@ -37,11 +40,14 @@ All other named results draw in `#main-content`.
 Named presses and reply display use the two-frame estimate immediately if Element Timing has not supplied a paint.
 
 The API transport sends `Dispatch-Timing: 1` on the first watched request.
-The mark takes `request_id` from Dispatch's `Dispatch-Timing-Id` response header and includes the fixed `request_route` and the browser's `request_ms` through reading the response body.
+The mark takes `request_id` from Dispatch's `Dispatch-Timing-Id` response header and includes the fixed `request_route`.
+The browser measures `request_ms` from the transport attempt, after it sets up the draw observer, through reading the response body.
 `duration_ms` ends at the first draw, whether the HTTP response or a live update drew the result.
 `press_to_mark_ms` ends when Dispatch emits the mark after it has both the draw and the response.
 When Element Timing does not measure the paint, `render_bound_ms` gives the width of the two-frame bound.
-The mark includes Event Timing's parts when the browser observed them for that same press. Issue marks may include the route's `issue_key`.
+The mark includes Event Timing's parts when the browser observed a unique match for the press.
+If the draw survives a route change, Dispatch keeps those numbers with it, not the Event Timing entry.
+Issue marks may include the route's `issue_key`.
 A response with no valid timing ID, including one from an older server, produces no named mark.
 Failed, redirected or replayed requests, ambiguous retries and results that never appear also produce no named mark.
 A route change or a hidden tab stops observation of a pending write's result.
