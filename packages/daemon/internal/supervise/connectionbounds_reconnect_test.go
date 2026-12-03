@@ -373,8 +373,8 @@ func TestTakeOfARestoredWorkingClaimIsAskedOnceAtALaterHelloUnderItsOwnDeadline(
 // negative control is the head before this change (2da324b8): the sweep asked the connection
 // again through askTurnOver, whose answer made the view whole and left the deadline armed; the
 // hello's own answer then found the view whole and changed nothing, and at the deadline the path
-// of a shim that never said hello (retireNeverReady) retired the live worker in its turn, charged
-// it a launch failure and took its task back, so the task ran twice.
+// of a shim that never said hello (retireNeverReconnected) retired the live worker in its turn,
+// charged it a launch failure and took its task back, so the task ran twice.
 func TestTakeOfARestoredWorkingClaimAnsweredAtALaterHelloIsNotRetiredAtItsDeadline(t *testing.T) {
 	h := restoredWorking(t, nil)
 	h.conn.FailGetState(errBoom)

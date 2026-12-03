@@ -8,7 +8,7 @@ import (
 )
 
 // wantTakeBackAtTheBound holds that the take of task number, its counted turn ended now and nothing
-// held, keeps that turn for R5's second bound less a second, and at the bound is taken back with
+// held, keeps that turn until one second before the report bound, and at the bound is taken back with
 // the note of a cut turn and no charge, its value written again once, as a retake
 // (reportwait.go, reportBoundOver).
 func (h *takeHarness) wantTakeBackAtTheBound(number uint64) {

@@ -119,8 +119,8 @@ func TestTakeWhoseTurnEndedHoldsTheOperatorsStopForItsReport(t *testing.T) {
 	h.wantRunOnce(number)
 }
 
-// Row 39f: as row 39e, and no report comes before the held repoint's bound over a whole view, R5's
-// second bound (TimerReport): at the bound the task is taken back with the note of a cut turn and
+// Row 39f: as row 39e, and no report comes before the held repoint's report bound over a whole
+// view (TimerReport): at the bound the task is taken back with the note of a cut turn and
 // the stop then runs, uncharged; a retry of the stopped claim takes the task once, behind that
 // note. The bound is the one armed at the turn's end over a take this daemon accepted; over a take
 // a daemon start restored, which the bound leaves out with nothing held (reportReaches), the held

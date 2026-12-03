@@ -1,6 +1,6 @@
 package supervise
 
-// The bounds and the connection (connectionbounds_test.go): the rows of R5's second wait
+// The bounds and the connection (connectionbounds_test.go): the rows of the turn-start wait
 // (TimerTurnStart), over a take awaiting its turn.
 
 import (
@@ -134,7 +134,7 @@ func TestTakeAwaitingItsTurnIsGivenItByAnAnswerInATurn(t *testing.T) {
 	}
 }
 
-// Row 7: an agent that answers it is in no turn: R5's second wait is armed whole from the answer.
+// Row 7: an agent that answers it is in no turn: the turn-start wait is armed whole from the answer.
 // A report of the take's turn, run whole while no connection stood, that lands inside that bound
 // finishes the task; with no such report the second wait charges the worker at the bound counted
 // from the answer, and not before. The negative control is the commit under this change, whose
@@ -212,7 +212,7 @@ func TestTakeAwaitingItsTurnIsGivenTheTurnStartBeforeTheAnswer(t *testing.T) {
 	h.wantRunOnce(number)
 }
 
-// Row 17: a take awaiting its turn while its finish is owed is under neither R5's second wait
+// Row 17: a take awaiting its turn while its finish is owed is under neither the turn-start wait
 // nor the bound of the wait for its report: whole bounds of both charge nothing and take nothing
 // back, and the end-frame bound makes the finish again, by the report, once the store answers.
 // The negative control is the commit under this change, whose second wait read the take awaiting

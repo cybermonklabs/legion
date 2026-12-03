@@ -21,7 +21,7 @@ func controllerTakeUp(t *testing.T) *takeHarness {
 // A turn that ran no take finishes at its end (turnEnded); a report with a provider error
 // finishes no turn
 // (providerErrored). Every end the machine charges counts, the reconnect deadline's retirement of
-// a restored controller whose shim never says hello among them (retireNeverReady). The control:
+// a restored controller whose shim never says hello among them (retireNeverReconnected). The control:
 // with the run reset at every turn's end, as main's turnEnded resets it, the first two rows fail.
 func TestAControllerSessionRunReadsTheTakeModelsFinish(t *testing.T) {
 	t.Run("a take's turn is finished by the report that finishes its task, not by the turn's end", func(t *testing.T) {

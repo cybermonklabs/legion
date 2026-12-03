@@ -125,8 +125,8 @@ func (h *takeHarness) startLinesOf(number uint64) int {
 	return n
 }
 
-// boundsHarness is a claim on the current plugin with R5's two bounds set, ready, every take of it
-// driven by the test, and whatever else set changes of its deps.
+// boundsHarness is a ready claim on the current plugin with the take and turn-start bounds set.
+// The test drives every take and can set other deps.
 func boundsHarness(t *testing.T, set ...func(*Deps)) *takeHarness {
 	t.Helper()
 	h := waitsHarness(t, append([]func(*Deps){currentPlugin}, set...)...)

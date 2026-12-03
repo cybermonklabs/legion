@@ -113,7 +113,7 @@ func TestTakeRestoredWithAWholeBacklogAndAnAnswerIsInTheNothingHeldBound(t *test
 }
 
 // Row 16: a restored take whose first hello does not say its backlog is whole is left out of the
-// bound with nothing held (the stated case), and R5's second wait over a restored take awaiting
+// bound with nothing held (the stated case), and the turn-start wait over a restored take awaiting
 // its turn is armed as rows 6 to 9a say: not at the hello, and whole from the agent's answer of no
 // turn. The first case passes on the commit under this change too, which left such a take out
 // already; the second fails there, where the hello armed the second wait.

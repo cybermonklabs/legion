@@ -74,7 +74,7 @@ func (h *takeHarness) wantRelaunchedFrom(kept runtime.Locator) {
 }
 
 // Row 39: as row 38, a stale-address relaunch after the take's turn ended waits for that turn's
-// report, and no report comes before R5's second bound (TimerReport, armed at the turn's end): at
+// report, and no report comes before the report bound (TimerReport, armed at the turn's end): at
 // the bound the task is taken back with the note of a cut turn, the relaunch then runs, charged
 // nothing, and the relaunched worker takes the task once, behind that note.
 //

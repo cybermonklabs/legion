@@ -122,7 +122,7 @@ func (c stopOverACompaction) resumed(h *takeHarness) {
 
 // A relaunch that the wake pacing parked during a take's turn comes due under a project pause
 // after that turn ended, with its report still to come. The pause's stop (pauseStopDue) waits for the
-// report, bounded by R5's second wait (Timeouts.TurnStart) from the stop rather than by a deadline
+// report, bounded by Timeouts.TurnStart from the stop rather than by a deadline
 // of now. With no report by that bound the task is taken back with the note of a cut turn, and the
 // suspension then runs, through the pause's stop transaction with the launch the held task owes.
 // The bound that comes first is the report wait's own (TimerReport, armed at the turn's end) where
@@ -156,7 +156,7 @@ func TestTakeWhoseReportMissesItsBoundUnderAPausedDelayedRelaunchIsTakenBackBefo
 			}
 			h.wantState(StateIdle)
 			if deadline, held := h.heldDeadline(); !held || !deadline.Equal(stopped.Add(turnStartBound)) {
-				t.Fatalf("the pause's stop is held %t with deadline %s, want it held to R5's second bound from the stop, %s",
+				t.Fatalf("the pause's stop is held %t with deadline %s, want it held to the turn-start bound from the stop, %s",
 					held, deadline, stopped.Add(turnStartBound))
 			}
 			if made := stops.stopsOfClaim(h.token); len(made) != 0 {
@@ -177,8 +177,8 @@ func TestTakeWhoseReportMissesItsBoundUnderAPausedDelayedRelaunchIsTakenBackBefo
 // Row 39j over a compaction: a project pause's gate holds a launch the wake pacing parked, over a
 // claim whose take's turn ended with its report still to come and whose session is then being
 // compacted with no turn under the compaction (pausedStopOverACompaction). Such a compaction is
-// no turn (inTurn), so the gate's own stop is held for the report, bounded by R5's second wait
-// (Timeouts.TurnStart) from the stop, as over an idle claim. The report finishes the task once,
+// no turn (inTurn), so the gate's own stop is held for the report, bounded by Timeouts.TurnStart
+// from the stop, as over an idle claim. The report finishes the task once,
 // whether it comes during the compaction or after its end, and the suspension runs once both the
 // compaction and the report are over: at the compaction's end where the report came first
 // (compactEnded, runHeldAtEnd), and at the report's finish where the compaction ended first

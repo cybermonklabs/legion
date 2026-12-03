@@ -47,7 +47,7 @@ func (h *takeHarness) ownTurnFinishes(number, sequence uint64) {
 
 // The first take after a daemon restarted under a live process, whose given run is the host's
 // own, is put back by that run's report where the report says the take's text was held through
-// it, and R5's second wait then charges a worker that does not start the take's turn within its
+// it, and the turn-start wait then charges a worker that does not start the take's turn within its
 // bound. Without the word the count, not known, puts nothing back (d7383c99's re-learn rule, which
 // only the report of a take's own turn moves), and the take keeps the run given it until its own
 // turn's report finishes it, inside the bound of the wait for that report, which with nothing held

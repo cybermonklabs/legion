@@ -52,7 +52,7 @@ func TestTurnReportNamingNoTaskGivesTheTakeItsTurnBack(t *testing.T) {
 
 }
 
-// A take a report gave its turn back is in R5's second wait again from that report: a worker
+// A take a report gave its turn back is in the turn-start wait again from that report: a worker
 // that then starts no turn is charged one second bound after it, and the take is taken back.
 //
 // The negative control is the report's give-back taken out (notTheTakesTurn): the take then
@@ -77,7 +77,7 @@ func TestChargeTheSecondWaitOnATakeAReportGaveItsTurnBack(t *testing.T) {
 // A daemon restarted under a live process does not know that process's count of turns, but every
 // report after the restart names its turn's sequence, so a process that went on running and
 // reporting tasks after the restart is one the daemon can count again. A take accepted then is in
-// R5's second wait as it is in the daemon that never restarted: when the run the daemon gave the
+// the turn-start wait as it is in the daemon that never restarted: when the run the daemon gave the
 // take is reported as no task's, the take awaits its turn again, and a worker that then starts no
 // turn is charged one second bound after the report. The process ran a task before the restart
 // and one after it, as a live worker does across a daemon deploy, and a run of its own (a

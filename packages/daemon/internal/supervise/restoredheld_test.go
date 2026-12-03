@@ -45,7 +45,7 @@ func (h *takeHarness) wantLateReportFinishesOnce(number, sequence uint64) {
 
 // A take a daemon start restored is given its turn back by a report saying its text was held,
 // where the store shows the daemon before the start handled no turn start after the one it gave
-// the take, and R5's second wait then bounds a worker that never runs it:
+// the take, and the turn-start wait then bounds a worker that never runs it:
 //
 //   - the take awaited its turn at the restart, and a run of the host's own whose setup spanned the
 //     restart sent its start only after it (the planner's case): that start is the first this

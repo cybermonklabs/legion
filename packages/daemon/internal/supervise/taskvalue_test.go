@@ -151,7 +151,7 @@ func TestTaskValueIsWrittenAtTheQueueAndDeletedWhenTheRecordDropsTheTask(t *test
 // answers 500 CLAIM_WRITE_FAILED. The plugin sends no take again after an answer that carries a
 // code, and asks again only at a newer revision of the value (pi-shared's task-take.ts,
 // unanswered), so the record, which still owes the task with no hold standing, writes the value
-// again under its number (R2: whenever the record owes a claim a task the claim is free to take);
+// again under its number while the task is free to take;
 // otherwise the task never reaches the worker and no bound charges anyone for it.
 func TestTakeWhoseDecisionFailedIsWrittenAgainForTheWorkerToAsk(t *testing.T) {
 	h, failing := decisionFailsHarness(t)
@@ -177,7 +177,7 @@ func TestTakeWhoseDecisionFailedIsWrittenAgainForTheWorkerToAsk(t *testing.T) {
 
 // A delete of the claim's value the bucket refuses is made again at the claim's next chance
 // while the record owes the claim no task, the sweep's observation among them, so a finished
-// task's value does not outlive it until the claim's next task or the daemon's next boot (R1).
+// task's value does not outlive it until the claim's next task or the daemon's next boot.
 // A task queued meanwhile has its own value in the bucket, which that chance must not delete.
 //
 // The negative controls are the delete made again nowhere (offer with no deleteAgain):

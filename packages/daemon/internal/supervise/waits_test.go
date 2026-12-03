@@ -619,7 +619,7 @@ func TestChargeNoneAtTheFirstExpiryForASeenReportReadFromTheStore(t *testing.T) 
 // whose registration read no value — its read of the bucket failed — and which the listener hands
 // none, since neither its session nor the revision moved, reports nothing seen; its value is one
 // nobody reported seeing, so the first bound charges nobody and writes the value again once,
-// under its number, and lists the claim as unseen (R5).
+// under its number, and lists the claim as unseen.
 //
 // The negative control is the seen report kept across the registration (register before this
 // change): the first bound reads the old process's report as the new one's, and charges the new

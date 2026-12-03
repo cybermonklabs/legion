@@ -179,7 +179,7 @@ func TestTakeOfARestoredStaleClaimInATurnWhoseEndWasLostIsDecidedByTheNextAnswer
 }
 
 // A report that gives a take its turn back while the project is paused, the pause's own stop held
-// behind the take (reportwait.go), leaves that stop to the take's own turn or to R5's second bound
+// behind the take (reportwait.go), leaves that stop to the take's own turn or to the turn-start bound
 // armed from the put-back, as for any work held there: the
 // pause holds the take, not the work that waits on it (secondWaitNow). With no turn started by the
 // bound, the worker is charged, the take is taken back with no note, since no turn of it ran, and
@@ -399,7 +399,7 @@ func TestTakeBackOverAnOwedFinishFinishesOnEveryPath(t *testing.T) {
 		{name: "the operator's compaction", run: func(t *testing.T, h *takeHarness, number uint64) {
 			compactedByTheOperator(t, h)
 		}},
-		{name: "R5's second wait, which arms over no owed finish", refusing: true, run: func(t *testing.T, h *takeHarness, number uint64) {
+		{name: "the turn-start wait, which arms over no owed finish", refusing: true, run: func(t *testing.T, h *takeHarness, number uint64) {
 			h.observe(runtime.Alive)
 			refusedUntil(t, h, number, func(h *takeHarness) { h.advance(2 * turnStartBound) }, testRPC)
 			h.wantCharges()
@@ -499,7 +499,7 @@ func TestTakeWhoseReportMissesItsBoundUnderAPausedDelayedRelaunchIsTakenBackBefo
 			}
 			h.wantState(StateIdle)
 			if deadline, held := h.heldDeadline(); !held || !deadline.Equal(stopped.Add(turnStartBound)) {
-				t.Fatalf("the pause's stop is held %t with deadline %s, want it held to R5's second bound from the stop, %s",
+				t.Fatalf("the pause's stop is held %t with deadline %s, want it held to the turn-start bound from the stop, %s",
 					held, deadline, stopped.Add(turnStartBound))
 			}
 			if made := stops.stopsOfClaim(h.token); len(made) != 0 {

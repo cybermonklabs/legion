@@ -13,8 +13,8 @@ import (
 // then carries the turn's start and end to a machine that may hold a newer task's take: the
 // restarted machine can read the replayed turn as that take's. The newer task's own turn then runs,
 // and its report naming the task finishes it. Each task must be taken once and finished once, by
-// its report, with nobody charged, nothing taken back or written again and no launch, also once R5's
-// second bound has passed while the newer take's own turn ran: that turn's start disarms the wait for
+// its report, with nobody charged, nothing taken back or written again and no launch, even after the
+// report bound has passed while the newer take's own turn ran: that turn's start disarms the wait for
 // the report that the replayed end armed. The orders are where the newer take, and its own report,
 // stand against the replay.
 //

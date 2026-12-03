@@ -51,7 +51,7 @@ func TestTakeRefusedAdoptionsRetireAndRelaunchThenFail(t *testing.T) {
 
 // A take resets no budget: the refused adoptions before it and the retirement they made stand
 // until the take's own turn starts, and that start puts both prompt budgets back to zero, in
-// memory and in the store (R5).
+// memory and in the store.
 func TestTakeResetsNoBudgetAndItsTurnStartResetsBoth(t *testing.T) {
 	h := newTakeHarness(t)
 	h.reach(StateReady)

@@ -1,6 +1,6 @@
 package supervise
 
-// The bounds and the connection (connectionbounds_test.go): the row of R5's first wait
+// The bounds and the connection (connectionbounds_test.go): the row of the wait for a take
 // (TimerTake), over a value the worker reported seeing.
 
 import (
