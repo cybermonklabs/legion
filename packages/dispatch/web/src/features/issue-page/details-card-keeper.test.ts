@@ -1,6 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 
+import {
+  hear,
+  holdThePagePortForEachRow,
+  pageOf,
+  restoreTheBrowser,
+} from "../../__tests__/readers-place-harness";
 import { keepTheFocusedCard } from "./details-card-keeper";
+
+holdThePagePortForEachRow();
+afterEach(restoreTheBrowser);
 
 /** Where Details' scroll box stands on the screen, under the drawer's head, and how tall it is
  *  and its content stand. */
@@ -129,6 +138,34 @@ test("a reader who scrolled Details after the focus landed is moved on from wher
     details.scrollTo(BOX_SCROLL - 200);
     details.place(CARD_PLACE + PICTURE_GROWTH);
     await theMutationIsTold();
+
+    expect(details.scrollTop()).toBe(BOX_SCROLL - 200 + PICTURE_GROWTH);
+  } finally {
+    release();
+  }
+});
+
+// A write to the box while the reader's own scroll of it still moves ends that scroll in the
+// engine that animates it (`readers-scroll.ts`), so the keeper waits for the scroll to end, and
+// then makes the move it skipped. The harness's page stands in for the window the reader's
+// inputs are heard on and for its animation frames.
+test("a card that moves while the reader's own scroll of Details moves is moved once that scroll ends", async () => {
+  const page = pageOf(1, 0);
+  const details = detailsOf();
+  details.reply.focus();
+  const release = keepTheFocusedCard(details.drawer);
+  try {
+    page.wheel();
+    details.scrollTo(BOX_SCROLL - 200);
+    hear(new Event("scroll"));
+    page.frame();
+    details.place(CARD_PLACE + PICTURE_GROWTH);
+    await theMutationIsTold();
+    expect(details.scrollTop()).toBe(BOX_SCROLL - 200);
+
+    // Two frames with no scroll in them end the reader's scroll.
+    page.frame();
+    page.frame();
 
     expect(details.scrollTop()).toBe(BOX_SCROLL - 200 + PICTURE_GROWTH);
   } finally {

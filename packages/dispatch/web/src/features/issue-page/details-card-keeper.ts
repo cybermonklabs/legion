@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { moveTheBox, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
-import { theReaderIsScrolling } from "../doc/readers-scroll";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 
 /** The card held still: the card, the box in the drawer that scrolls it, its top on the screen
  *  when it was taken, and where its box stood then or where the keeper last left it. */
@@ -41,16 +41,9 @@ function focusedCard(drawer: HTMLElement): HeldCard | undefined {
  * place. The document's own keeper holds the mark still by scrolling the document's box
  * (`keepTheReadersPlace`, `readers-place.ts`). But on the new page Details is a fixed drawer
  * (`DetailsDrawer`, `Margin.tsx`), and no scroll of the document moves it. So the card goes down
- * Details by what the picture added, and nothing brings it back. A probe at 1440 px (builds Job
- * `e2e-rows-72jvw`) read a document with a 1,200 px picture at entry 370 and a comment anchored
- * at entry 390, whose card the reader had pressed. 240 ms after the press the card's top stood
- * 468 px down the screen and its Reply box's 637 px. The picture was drawn at 304 ms, and the
- * document's keeper scrolled the document's box 1,176 px, from 17,512 to 18,688, so the mark
- * stayed at 470 to 471 px. At 442 ms the card stood at 1,645 px and its Reply box at 1,814 px,
- * off the screen, with Details' box still at 17,723 (`e2e/issue-page-n-documents.e2e.ts`, "a
- * press on a document's thread card in Details leaves its Reply box on screen when a picture
- * above its anchor loads after the press"). Chromium's own scroll anchoring does not answer
- * it: the card's wrapper changes its own `top`, which suppresses it.
+ * Details by what the picture added, and nothing brings it back: the Reply box the reader pressed
+ * leaves the screen. Chromium's own scroll anchoring does not answer it: the card's
+ * wrapper changes its own `top`, which suppresses it.
  *
  * On today's page the margin scrolls with the page, so the page keeper's correction moves the
  * card with its mark, and the Reply box stays on screen.
@@ -60,10 +53,11 @@ function focusedCard(drawer: HTMLElement): HeldCard | undefined {
  * the focus moves, and when somebody else - the reader, or another keeper - scrolls a box in
  * Details: where that left the box is the reader's place, and it is never undone. The
  * correction is made in the microtask after the commit that moved the card, before the page is
- * painted. It is not made while the reader's own scroll is still moving
- * (`theReaderIsScrolling`, `readers-scroll.ts`), which a write would end. A card that has left
- * the page, or that is drawn with no box - Details closed and `hidden` - is taken afresh, and
- * nothing is written.
+ * painted. It is not made while the reader's own scroll is still moving, which a write would end
+ * in the engine that animates it: the keeper watches for that scroll (`watchTheReadersScroll`,
+ * `readers-scroll.ts`) and checks the card once it ends, so a move skipped meanwhile is made
+ * then. A card that has left the page, or that is drawn with no box - Details closed and
+ * `hidden` - is taken afresh, and nothing is written.
  */
 export function keepTheFocusedCard(drawer: HTMLElement): () => void {
   let held = focusedCard(drawer);
@@ -125,11 +119,15 @@ export function keepTheFocusedCard(drawer: HTMLElement): () => void {
   // `capture`, because a box's scroll does not bubble; `passive`, because this reads the box and
   // moves nothing.
   drawer.addEventListener("scroll", scrolled, { capture: true, passive: true });
+  // The reader's own scroll pauses the keeper while it moves (`theReaderIsScrolling`), and its
+  // end checks the card again.
+  const release = watchTheReadersScroll(() => check());
   return () => {
     mutations.disconnect();
     drawer.removeEventListener("focusin", focusMoved);
     drawer.removeEventListener("focusout", focusMoved);
     drawer.removeEventListener("scroll", scrolled, true);
+    release();
   };
 }
 
