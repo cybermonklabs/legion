@@ -6,7 +6,14 @@ paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch
 ---
 The row and read shapes the API and the document service share (`model`, a search hit and the answer state of an ask hit among them), plus three small packages that travel with them: ask-follower bookkeeping (`asks`, whose `QueueFollowAuthor` puts the follow on a writer's write-phase batch, `store.WriteBatch`), fractional rank allocation (`rank`), and actor identity resolution with the sign-in pool's membership check, which names every person by lowercase email (`identity`, which imports `auth` and the listener's `oidc`). None is large enough to be its own component, and the bugs they produce — a rank collision, a missed follower, an ask read through the wrong columns — surface across every caller at once.
 
-`Suggestions` holds the search outcome, mode, words and related items. Its `OtherProjects` lists the nearest answered questions from other projects. Those items name their project in `Owner.Project`. Same-project items use that field for document owners. `WriteSuggestion` uses `RelatedAsk` for the ask state. It does not carry the answer. `RelatedChecksReport.OtherProjectOffers` counts writes that offered an answer from another project. It reads `write_suggestions`, not `related_checks`.
+`Suggestions` holds the search outcome, mode, words and related items.
+It also names the near copies a `--force` create went past and the likely duplicate an unforced create can report.
+Its `OtherProjects` lists the nearest answered questions from other projects.
+Those items name their project in `Owner.Project`; same-project items fill that field for document owners only.
+`WriteSuggestion` uses `RelatedAsk` for the ask state, not the answer.
+`Suggestions` has no `Decision` field; `WriteSuggestion` has no `AnsweredBy` or `AnsweredAt`.
+`RelatedChecksReport.OtherProjectOffers` counts writes that offered an answered question from another project.
+It reads `write_suggestions`, not `related_checks`.
 
 `model.Credential` carries `ReadOnly`, which is true for every credential that holds the OAuth scope `read`: a broker token from a read entry or from a trade that asked for `read`, and a personal token minted with `read`. It also carries `Cut`, the past time a read-only credential reads at, the zero time for none. `read` is not among `Credential.Scopes`, which are the scopes a route can require. `model.ScopeRead` is the word that marks a read-only credential: `GET /api/v1/whoami` lists it after the scopes, and a read-only personal token's set holds it, which the token mint takes, `agent_read_tokens.scopes` keeps, the token list names and the token's scope change refuses. Dispatch's read-only gate reads the mark and the cut, and serves such a credential on the reads of its read class alone. It also carries a broker token's `ProjectScope` as the broker answered it, read as its base word, which is how the sign-in check tells an account entry's token naming no person (`named`, whose writes are recorded under its account) from a machine's nobody signed in on (`person`, which writes nothing); a read-only credential is neither, since it writes nothing.
 

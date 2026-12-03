@@ -887,12 +887,11 @@ func (s *server) fillRelatedItems(
 	// owner, and a row's label reads the issue's key and title either way, so listing the
 	// document sends a reader who clicks it to /issues/KEY/spec?q=… rather than to the issue,
 	// with nothing on screen to say so. Every other row an issue owns - an ask, a comment, a
-	// message - carries what the document row does not, an ask's state most of all, which is how
-	// a filer is told the question is already open or how it was settled (suggestionFromResult
-	// copies Ask from the row it is given, so a row standing in for an ask row says nothing of
-	// either). Which is why the held document gives way to any later row that is not itself a
-	// document, and not to an issue row alone: an owner's rows arrive in the fused order, so an
-	// owner whose document arrives ahead of its ask would keep that document until the issue row
+	// message - carries what the document row does not. An ask row can tell the filer whether
+	// the question is open, answered or closed. This is why the held document gives way to
+	// any later row that is not itself a document, and not to an issue row alone. An owner's
+	// rows arrive in the fused order. An owner whose document arrives ahead of its ask would
+	// keep that document until the issue row
 	// replaced it, and the ask - the one row that tells a filer the question is already open -
 	// would be passed over. A later document is the one row that does not take the held one's
 	// place: an issue owns a row per doc artifact and not its spec alone, and the fusion has

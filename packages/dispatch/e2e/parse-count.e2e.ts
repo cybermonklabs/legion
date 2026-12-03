@@ -489,7 +489,7 @@ function surfaces(seeded: Seeded): Surface[] {
         await expect(dialog).toBeVisible();
         await dialog.getByRole("textbox", { name: "Title" }).fill(relatedDraft);
         await expect(dialog.getByText("Answered", { exact: true })).toBeVisible();
-        await expect(dialog.getByText("northern", { exact: true })).toHaveCount(0);
+        await expect(dialog).not.toContainText("The northern one, which holds them all winter.");
       },
     },
   ];

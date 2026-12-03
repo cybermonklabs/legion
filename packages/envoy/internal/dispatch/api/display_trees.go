@@ -800,8 +800,8 @@ func registerHandoffText(reader *displayTreeReader, trees *map[string]model.Disp
 }
 
 // newAskAnswerWithTree is an answer a read gives with the trees of its text and of the labels it
-// chose, nil where nobody answered. A search hit's ask and a related item's ask both read one. An
-// ask read shapes its own answer through askAnswerWithTree instead and registers that text with
+// chose, nil where nobody answered. A search hit's ask reads one. An ask read shapes its own
+// answer through askAnswerWithTree instead and registers that text with
 // the rest of the ask's (shapedAsk.shape), so the one walk names every text of an ask exactly
 // once.
 func newAskAnswerWithTree(answer *model.AskAnswer, reader *displayTreeReader) *model.AskAnswerWithTree {

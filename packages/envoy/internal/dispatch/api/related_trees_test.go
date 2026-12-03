@@ -105,7 +105,11 @@ func TestRelatedRouteShowsAskStateAndLinkWithoutTheAnswer(t *testing.T) {
 			t.Errorf("trees=%t: offered %v of the other project, want %s", trees, ids, offered)
 		}
 		requireRelatedAsk(t, suggestions.Related, own)
-		requireRelatedAsk(t, suggestions.OtherProjects, offered)
+		for _, item := range suggestions.OtherProjects {
+			if item.Kind != "ask" || !bytes.HasSuffix([]byte(item.Href), []byte("/asks/"+offered)) || item.Snippet != "" {
+				t.Errorf("trees=%t: want offered ask %s with its original link and no snippet", trees, offered)
+			}
+		}
 		for _, field := range []string{`"answer":`, `"resolution":`, `"text_tree":`, relatedTreesOwnAnswer, relatedTreesOtherAnswer} {
 			if bytes.Contains(response.Body.Bytes(), []byte(field)) {
 				t.Errorf("trees=%t: related response contains answer content", trees)

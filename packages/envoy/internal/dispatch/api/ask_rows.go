@@ -384,8 +384,7 @@ func readAskNodeAnswer(encoded []byte) (asks.NodeAnswer, error) {
 // askAnswerRead is the answer state and answer of the ask askID as every ask read shows them
 // (asks.NodeAnswer.ApplyTo), for a read that selects the ask's row's state and answer (asks.state,
 // and asks.answer, nil for none) and its node's answer (askNodeAnswerColumn) rather than a whole
-// ask: a person's answers (listMyAnswers), the Inbox's reply rows (answerReplyRows) and the
-// answered questions of other projects (relatedOtherProjects).
+// ask: a person's answers (listMyAnswers) and the Inbox's reply rows (answerReplyRows).
 func askAnswerRead(askID, state string, answer, nodeAnswer []byte) (model.Ask, error) {
 	ask := model.Ask{ID: askID, State: state}
 	if len(answer) > 0 {
