@@ -461,8 +461,8 @@ type IssuePodReader interface {
 // nothing that origin does not hold, or its release replaces it, and the role starts in the new
 // pod (IssuePodRoles). A runtime refuses such a launch with AwaitsPodUpdate, which is also an
 // AwaitingPodRound naming the pod. A start of a step on a task's own branch whose issue's live pod
-// runs an image whose shim cannot adopt that branch waits for the pod the same way, on its row
-// (IssuePodTaskBranches, internal/daemon's taskBranchWaitsForItsPod).
+// was made by a daemon whose shim cannot adopt that branch waits for the pod the same way, on its
+// row (IssuePodTaskBranches, internal/daemon's taskBranchWaitsForItsPod).
 var ErrAwaitsPodUpdate = errors.New("the issue's pod was built before it could run this role or this task's branch, and only its update round or its release replaces it")
 
 // AwaitsPodUpdate is a runtime's refusal of a launch of role into the issue's live pod, which was
@@ -494,8 +494,9 @@ type IssuePodRoles interface {
 }
 
 // IssuePodTaskBranches answers whether the issue's Sandbox holds a live pod whose shim cannot
-// adopt the working copy of a task's own branch, since the pod runs another image than the
-// configured one, and that pod's uid. A runtime with no pods (tmux) does not implement it.
+// adopt the working copy of a task's own branch, since the pod records a maker below the first
+// contract whose shim does, or records none, and that pod's uid; the image the pod runs decides
+// nothing. A runtime with no pods (tmux) does not implement it.
 type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
