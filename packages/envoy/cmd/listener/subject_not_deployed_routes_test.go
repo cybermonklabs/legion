@@ -599,8 +599,7 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
 	// The routes run on the real clock in this row, since the row measures the send's window
-	// (publishDeliveryWindow, armed on the routes' clock) there: INFRA-3149's lane map keeps that
-	// verdict on the wall clock (dispatch://INFRA-3149/artifact/lane-rows-md, row 50).
+	// (publishDeliveryWindow, armed on the routes' clock) there: its verdict reads the wall clock.
 	rig.deps.clock = clock.Real()
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
 	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {

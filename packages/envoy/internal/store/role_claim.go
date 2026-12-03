@@ -392,7 +392,7 @@ const claimCleanupWindow = time.Second
 // read, and the tries' deadline armed, on the registry's timer clock (WithTimerClock), which is the
 // clock that armed ctx's deadline: the real clock in the listener, whose routes arm their budgets on
 // it, and in a test that holds its routes on a fake, that fake, so the tries end only where the
-// test moves it (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88). A ctx with no
+// test moves it. A ctx with no
 // deadline is used as it is.
 func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()

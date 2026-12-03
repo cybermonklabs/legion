@@ -135,7 +135,7 @@ func WithClock(now func() time.Time) OpenOption {
 // listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
 // budgets on. A test whose routes run on a clocktest fake (cmd/listener's listenerDeps.clock) hands
 // the registry the same fake, so a claim those routes make ends its tries only where the test moves
-// that fake (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88). WithClock is the
+// that fake. WithClock is the
 // time the registry records and judges windows by.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }

@@ -140,9 +140,8 @@ const (
 // a chain that runs out of it is a keep that failed as well. It is armed on the delivery
 // configuration's clock (listenerDeliveryHandlerConfig.clk), on which the keep's pauses run too, and
 // shown to nats.go as a deadline it can read (clock.WithShownTimeout): on the real clock it is the
-// window itself, and on a test's fake it ends only where the test moves the fake
-// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88). keepRoleMessage and the
-// session relay's copy of a frame (relayCopyFrame) take it.
+// window itself, and on a test's fake it ends only where the test moves the fake.
+// keepRoleMessage and the session relay's copy of a frame (relayCopyFrame) take it.
 const roleKeepPublishWindow = 2 * time.Second
 
 // roleKeepDrainWindow bounds one walk of a role's kept lane, which runs off the claim route, the
@@ -1565,7 +1564,7 @@ func roleKeepDrainHolds(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 // holder's claim, and the relay would hand that holder a role message the new holder never
 // receives.
 func readRoleClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (string, error) {
-	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, storeRequestWaitOr(roleHolderReadTimeout))
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleHolderReadBound())
 	defer cancel()
 	claim, err := cfg.registry.RoleClaimFromLeader(readCtx, role)
 	if err != nil {

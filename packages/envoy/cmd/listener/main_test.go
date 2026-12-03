@@ -4034,8 +4034,7 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 // newListenerDeliveryHarnessWith is newListenerDeliveryHarnessOn with stores on the Open of its
 // interest and role claim registry, after the harness's own, so an option of the caller's wins: a
 // rig whose routes run on a fake hands the registry that fake (store.WithTimerClock), so a claim
-// the routes make reads and arms its tries' deadline on the clock that armed the route's budget
-// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+// the routes make reads and arms its tries' deadline on the clock that armed the route's budget.
 func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
 	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, stores...)...)

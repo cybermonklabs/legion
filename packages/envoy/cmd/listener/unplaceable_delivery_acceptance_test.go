@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -442,8 +441,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 	}
 	// settled fails the test unless the run's message was acknowledged with nothing pending, so
 	// the server delivers it no more, with no line about it but the ones a message on an agent
-	// subject takes (aloneEventLines) and the ones a delivery the server made again after its ack
-	// wait takes (aloneRepeatLines), no failed delivery, no delivery exception, and no wake report
+	// subject takes (aloneEventLines), no failed delivery, no delivery exception, and no wake report
 	// for target on wakes past the ones the row has read. The last two are read up to a marker the
 	// test publishes over the handler's own client once the message is settled
 	// (requireNoException, requireNoWake): one connection's messages arrive in the order it sent
@@ -451,7 +449,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 	settled := func(t *testing.T, run unplaceableDeliveryRun, wakes *natsgo.Subscription, target string) {
 		t.Helper()
 		awaitDurableState(t, run.harness.client, run.consumer, 0, run.seq)
-		requireEventLines(t, "the listener", run.harness.logs.String(), run.item.EventID, slices.Concat(aloneEventLines, aloneRepeatLines)...)
+		requireEventLines(t, "the listener", run.harness.logs.String(), run.item.EventID, aloneEventLines...)
 		if got := counterValue(t, metricsBody(t, run.harness), deliveredSeries("failed")); got != -1 {
 			t.Errorf("%s = %d, want no series at all - the message was never failed", deliveredSeries("failed"), got)
 		}

@@ -89,16 +89,9 @@ func newRelayRigUnownedAsWith(t *testing.T, first, max time.Duration, edge *edge
 	return newRelayRigUnownedOnWith(t, testnats.URL(t), first, max, edge, options...)
 }
 
-// newRelayRigUnownedOn is newRelayRigUnownedAs on the NATS URL url, for a test that cuts or stops
-// the server behind it itself.
-func newRelayRigUnownedOn(t *testing.T, url string, first, max time.Duration, edge *edgeGrant) *relayRig {
-	t.Helper()
-	return newRelayRigUnownedOnWith(t, url, first, max, edge)
-}
-
-// newRelayRigUnownedOnWith is newRelayRigUnownedOn with options on the listener's client, whose
-// JetStream requests wait to the shared give-up (answeredRequests) unless options set a wait of
-// their own.
+// newRelayRigUnownedOnWith is newRelayRigUnownedAs on the NATS URL url, for a test that cuts or
+// stops the server behind it itself, with options on the listener's client, whose JetStream
+// requests wait to the shared give-up (answeredRequests) unless options set a wait of their own.
 func newRelayRigUnownedOnWith(t *testing.T, url string, first, max time.Duration, edge *edgeGrant, options ...bus.ConnectOption) *relayRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)

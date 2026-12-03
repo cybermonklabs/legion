@@ -831,9 +831,9 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // too), so no route budget, and no bound sendRequestBound scales with it, ends a call those rows
 // need answered on a loaded machine: 2 h is past every guard that runs the rows, envoy-go-race's
 // 30-minute -timeout for cmd/listener (.github/workflows/ci-job-envoy-go-race.yaml) and envoy-go's
-// 20-minute one (.github/workflows/ci-job-envoy-go.yaml), and a guard raised past it moves it
-// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). It is empty in
-// every other build, and a build that set it to no positive duration stops at the start.
+// 20-minute one (.github/workflows/ci-job-envoy-go.yaml), and a guard raised past it moves it. It
+// is empty in every other build, and a build that set it to no positive duration stops at the
+// start.
 var sendRequestBudgetBuild string
 
 // listenerSendRequestBudget is the route budget this binary runs with: sendRequestBudget, or
@@ -1629,7 +1629,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// The send's window is armed on the route's clock and shown to nats.go as a deadline it
 			// can read (clock.WithShownDeadline), as the topic publish's budget below is: on the real
 			// clock it is the window itself, and on a test's fake it ends only where the test moves
-			// the fake (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+			// the fake.
 			window, cancelWindow := d.clk().WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
 			defer cancelWindow()
 			ctx, cancel := clock.WithShownDeadline(window)
@@ -4080,8 +4080,7 @@ const knownRecordWriteTimeout = 1 * time.Second
 // build, the 350 ms one included: the write's bound is its own on purpose, so the build that
 // shortens the budget does not shorten it. In the alone rigs' 2 h build it is about 34 minutes,
 // past envoy-go-race's 30-minute -timeout for cmd/listener by only 4 minutes, so a guard raised
-// past it moves the build's budget (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88,
-// item 2).
+// past it moves the build's budget.
 func knownRecordWriteBound() time.Duration {
 	return max(knownRecordWriteTimeout, sendRequestBound(knownRecordWriteTimeout))
 }

@@ -258,24 +258,19 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // (listenerDeps.registrationBudget) and the bound of a registration's own consumer call
 // (sessionDelivery.registrationCallBudget), the two bounds budgetsUntilTheDeadline sets in a
 // test's own process, and, through storeRequestWaitOr, each other bound that waits for the server's
-// answers on a path the rows need answered: /healthz's bus checks (healthzBudget), the HTTP
-// server's header read and answer write (newHTTPServer), the Legion hand-off's registry read
-// (legionRegistryReadBound), a kept lane's head read and holder resolution and a role's claim read
-// (role_keep.go), and a relay restart's consumer calls (session_relay.go). The rigs that run the
-// listener's binary set it with -ldflags
-// "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's aloneListenerBinary, which
-// new_durable_replay_test.go's rig builds too, and send_state_test.go's secondListenerBinary). No
-// shared test give-up reaches a child process, so those rigs set a value past every guard that runs
-// their rows: envoy-go-race's 30-minute -timeout for cmd/listener, the job that runs its untagged
-// tests (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
-// (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
-// that leave cmd/listener to the race lane (.github/go-legs.yaml); a guard raised past it moves it
-// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). It is empty in
-// every deployed build, where each of those stores keeps its default, legionagents.ReadTimeout for
-// the Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
-// 10 s for a JetStream request and 36 s for the start's hang guard, a registration the route's
-// budget (3.5 s) and its consumer call sessionConsumerCallTimeout (5 s), and each other bound its
-// own value.
+// answers on a path the rows need answered. The rigs that run the listener's binary set it with
+// -ldflags "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's
+// aloneListenerBinary, which new_durable_replay_test.go's rig builds too, and send_state_test.go's
+// secondListenerBinary). No shared test give-up reaches a child process, so those rigs set a value
+// past every guard that runs their rows: envoy-go-race's 30-minute -timeout for cmd/listener, the
+// job that runs its untagged tests (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's
+// 20-minute one (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's
+// unit legs, legs that leave cmd/listener to the race lane (.github/go-legs.yaml); a guard raised
+// past it moves it. It is empty in every deployed build, where each of those stores keeps its
+// default, legionagents.ReadTimeout for the Legion agent registry's reads and 10 s for the rest,
+// each bus connection the bus's own waits, 10 s for a JetStream request and 36 s for the start's
+// hang guard, a registration the route's budget (3.5 s) and its consumer call
+// sessionConsumerCallTimeout (5 s), and each other bound its own value.
 var storeRequestWaitBuild string
 
 // storeRequestWait is storeRequestWaitBuild when a test build set it, and 0 otherwise, which leaves
@@ -1005,10 +1000,10 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 
 // newHTTPServer is the listener's HTTP server over handler. Every route reads its header within
 // ReadHeaderTimeout, 10 s, and its body within readTimeout from the request's start (main passes
-// 10 s; slowbody_test.go passes a short one, a value no verdict reads), and writes its answer
-// within WriteTimeout, 10 s from the end of the header. A test build that set
-// storeRequestWaitBuild gives the header read and the answer's write that wait instead
-// (storeRequestWaitOr), so neither ends a request a row needs answered while its route runs within
+// 10 s, or storeRequestWait in a test build that set storeRequestWaitBuild; slowbody_test.go passes
+// a short one, a value no verdict reads), and writes its answer within WriteTimeout, 10 s from the
+// end of the header. Such a test build gives each of the server's timeouts that wait instead
+// (storeRequestWaitOr), so none ends a request a row needs answered while its route runs within
 // the build's longer budget. The GitHub webhook route alone moves its own connection's deadlines
 // (webhook.GitHubHandler), since a large delivery's body can take longer than that to arrive;
 // every other route keeps these.

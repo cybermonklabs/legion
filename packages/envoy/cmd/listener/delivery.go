@@ -40,7 +40,7 @@ const roleForwardTimeout = 2 * time.Second
 // forwardRole): roleForwardTimeout, or storeRequestWait in a test build that set
 // storeRequestWaitBuild (storeRequestWaitOr), the wait that build gives each answer of the server,
 // so a listener process a row starts does not end a forward the row needs answered at 2 s of a
-// loaded machine (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). The
+// loaded machine. The
 // publish route's forward waits the client's request wait instead (forwardWindow), which a test's
 // own client sets too.
 func roleForwardBound() time.Duration {
@@ -677,9 +677,10 @@ type roleLaneClaims struct {
 	clock  clock.Timeouts
 }
 
-// RoleClaim reads role's claim within ctx and roleHolderReadTimeout, whichever ends first.
+// RoleClaim reads role's claim within ctx and roleHolderReadTimeout (roleHolderReadBound),
+// whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, roleHolderReadTimeout)
+	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, roleHolderReadBound())
 	defer cancel()
 	return c.claims.RoleClaim(readCtx, role)
 }
@@ -978,8 +979,7 @@ const deliverySessionReadTimeout = 2 * time.Second
 // deliverySessionReadBound is the bound agentSubjectDelivery gives its read of the target
 // session: deliverySessionReadTimeout, or storeRequestWait in a test build that set
 // storeRequestWaitBuild (storeRequestWaitOr), so a listener process a row starts does not end a
-// read the row needs answered at 2 s of a loaded machine
-// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2).
+// read the row needs answered at 2 s of a loaded machine.
 func deliverySessionReadBound() time.Duration {
 	return storeRequestWaitOr(deliverySessionReadTimeout)
 }

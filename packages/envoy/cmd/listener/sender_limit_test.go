@@ -683,7 +683,7 @@ func TestSenderLimitRoutes(t *testing.T) {
 	// the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's clock.
 	// The interest and role claim registry takes the routes' clock as its timer clock
 	// (store.WithTimerClock), so a claim the claim route makes reads and arms its tries' deadline on
-	// the clock that armed the route's budget (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+	// the clock that armed the route's budget.
 	routes := heldToTheGiveUp(t)
 	rig := newSenderLimitRigOn(t, setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))),
 		testnats.URL(t), store.WithTimerClock(routes))

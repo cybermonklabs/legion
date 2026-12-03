@@ -95,7 +95,7 @@ func (o sendOutcome) deliveryStatus() string {
 // client with a request wait of its own (bus.Client.RequestWait, which only a test sets: the time
 // left to its shared give-up, or a test build's storeRequestWaitBuild) waits that in place of
 // roleForwardTimeout, and a forward the server never answers ends where the test's wait does, not
-// at 2 s of a loaded machine (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+// at 2 s of a loaded machine.
 func forwardWindow(ctx context.Context, client *bus.Client) time.Duration {
 	deadline, _ := ctx.Deadline()
 	return min(cmp.Or(client.RequestWait(), roleForwardTimeout), time.Until(deadline))

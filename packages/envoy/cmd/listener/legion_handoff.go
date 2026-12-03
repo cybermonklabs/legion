@@ -438,8 +438,7 @@ const legionHandoffGiveUpWindow = 10 * time.Second
 // wait that long for their acknowledgement, so the window still covers its publish. The alone rigs
 // set an hour (aloneProcessWindow), past every guard that runs their rows, envoy-go-race's
 // 30-minute -timeout for cmd/listener, and inside their durable's two-hour ack wait
-// (consumerAckWaitBuild), as the window must stay inside the ack wait
-// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2).
+// (consumerAckWaitBuild), as the window must stay inside the ack wait.
 func legionHandoffWindow() time.Duration {
 	return max(legionHandoffGiveUpWindow, publishAckWait())
 }

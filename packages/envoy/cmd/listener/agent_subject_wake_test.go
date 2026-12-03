@@ -86,15 +86,6 @@ const (
 // failure, fails the row. Each row shows the wake line present where it expects one.
 var aloneEventLines = []string{"listener received", "listener agent wake reported"}
 
-// aloneRepeatLines are the lines a listener writes for a delivery the server makes again after the
-// listener took the message. The server delivers a message again after its ack wait when the
-// listener's answer to a delivery was late, and the delivery path (agentSubjectDelivery) skips that
-// repeat with one of these lines: "listener dedupe skip" for a message whose dedupe key it recorded
-// as taken (a hand-off to a Legion daemon, a send its route confirmed), "listener attempt-dedupe
-// skip" for one whose attempt it kept (a wake it reported). These lines record that repeat; the
-// repeat's "listener received" is among aloneEventLines.
-var aloneRepeatLines = []string{"listener dedupe skip", "listener attempt-dedupe skip"}
-
 // aloneWakeNotStored is the WARN a listener writes when the stream has stored no wake report of a
 // message by the message's last delivery.
 const aloneWakeNotStored = "listener agent wake not stored"
@@ -137,25 +128,24 @@ func requireEventLines(t *testing.T, what, logs, eventID string, allowed ...stri
 }
 
 // requireWakeAfterOneWait fails the test unless listener's lines for item's event, among
-// aloneEventLines, begin with "listener received", "listener received" and "listener agent wake
-// reported" (the first delivery waited and reported nothing; the one after the wait reported the
-// wake), and no later line is another "listener agent wake reported". A later line that is not a
-// wake line is allowed: a delivery the server makes again after its ack wait. A listener writes
-// its lines down one pipe in the order it wrote them, so their order in its output is the
-// listener's own record of the order. The caller reads it once the output holds every line the
-// listener wrote for item (aloneRig.awaitOutput).
+// aloneEventLines, are its handler taking the message twice and then the wake it reported: the
+// first delivery waited and reported nothing, and the second, the one after the wait, reported the
+// wake. No other delivery can come: the listener's durable waits aloneProcessAckWait, past every
+// guard that runs the rows, before the server delivers a message again. A listener writes its
+// lines down one pipe in the order it wrote them, so their order in its output is the listener's
+// own record of the order. The caller reads it once the output holds every line the listener wrote
+// for item (aloneRig.awaitOutput).
 func requireWakeAfterOneWait(t *testing.T, listener *aloneListener, item contracts.Envelope) {
 	t.Helper()
-	const wake = "listener agent wake reported"
-	want := []string{"listener received", "listener received", wake}
+	want := []string{"listener received", "listener received", "listener agent wake reported"}
 	var got []string
 	for _, line := range eventLines(listener.Output.String(), item.EventID) {
 		if slices.Contains(aloneEventLines, line) {
 			got = append(got, line)
 		}
 	}
-	if len(got) < len(want) || !slices.Equal(got[:len(want)], want) || slices.Contains(got[len(want):], wake) {
-		t.Errorf("listener %s wrote %q for event %s, want lines that begin with %q and hold no later %q: the first delivery waits, and the next one reports the wake", listener.name, got, item.EventID, want, wake)
+	if !slices.Equal(got, want) {
+		t.Errorf("listener %s wrote %q for event %s, want %q: the first delivery waits, and the next one reports the wake", listener.name, got, item.EventID, want)
 	}
 }
 
@@ -669,16 +659,15 @@ func (r *aloneRig) publishExceptionMarker(t *testing.T, marker contracts.Envelop
 }
 
 // requireQuiet fails the test when either listener wrote a line that names item's event and is
-// none of aloneEventLines, aloneRepeatLines (a delivery the server made again after its ack wait)
-// and also, or when an exception was published on item's agent subject lane. A row calls it once
-// awaitOutput has returned, so the output holds every line. The lane is read through a marker: an
-// exception the test publishes there once it has read each listener's last answer to item. A
-// listener publishes an exception about a delivery before it answers that delivery, on the one
-// connection it answers on, so the server routes that exception to the reader before it takes the
-// answer, and so before the test's marker.
+// none of aloneEventLines and also, or when an exception was published on item's agent subject
+// lane. A row calls it once awaitOutput has returned, so the output holds every line. The lane is
+// read through a marker: an exception the test publishes there once it has read each listener's
+// last answer to item. A listener publishes an exception about a delivery before it answers that
+// delivery, on the one connection it answers on, so the server routes that exception to the
+// reader before it takes the answer, and so before the test's marker.
 func (r *aloneRig) requireQuiet(t *testing.T, item contracts.Envelope, also ...string) {
 	t.Helper()
-	allowed := slices.Concat(aloneEventLines, aloneRepeatLines, also)
+	allowed := slices.Concat(aloneEventLines, also)
 	for _, listener := range r.listeners() {
 		requireEventLines(t, "listener "+listener.name, listener.Output.String(), item.EventID, allowed...)
 	}
@@ -807,7 +796,7 @@ func unmovedClock() *clocktest.Fake {
 
 // heldToTheGiveUp is a clock nothing moves before the shared give-up (testwait.GiveUpAt), for a
 // clock of the test's own process whose bounds no verdict of the row reads: none of them ends a
-// call the row needs answered, however slowly the machine runs (INFRA-3149's R4). Once the give-up
+// call the row needs answered, however slowly the machine runs. Once the give-up
 // has come, a function on the real clock runs: it reads what is armed on the fake, a reading that
 // moves nothing, first fails the test, naming the move and those deadlines, and only then moves
 // the fake past every bound armed on it since it was made, on a goroutine of its own
@@ -1037,9 +1026,10 @@ func lateAcknowledgement(t *testing.T, client *bus.Client, proxy *testnats.Proxy
 // grant change came between. Row j's handler reads the session record on a clocktest.Fake, which
 // the row moves past the read's bound once the read has armed it, and no further. In every
 // in-process row the bound on the handler's wake report and the bound on the stream's
-// acknowledgement of it are held to the give-up (heldToTheGiveUp) or run on row j's fake, as the
-// process rigs' binary bounds them by an hour (aloneListenerBinary), so no row's count of reports
-// turns on how soon an acknowledgement comes (row k). The in-process rows' clients and the process
+// acknowledgement of it run on a clock nothing moves before the give-up: heldToTheGiveUp, row j's
+// fake, or row k's publisher's clocktest.Fake, which nothing moves at all. The process rigs'
+// binary bounds them by an hour (aloneListenerBinary), so no row's count of reports turns on how
+// soon an acknowledgement comes (row k). The in-process rows' clients and the process
 // rigs' publisher hold their own timers to the give-up too (bus.WithClock(heldToTheGiveUp(t))),
 // and the publisher its bound on an acknowledgement, so no bucket call, read or publish of the
 // test's process that a row needs answered ends at a bound of the bus's. The routes and the

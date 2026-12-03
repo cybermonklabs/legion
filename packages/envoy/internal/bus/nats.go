@@ -1423,7 +1423,7 @@ func (c *Client) jetStreamWait() time.Duration {
 // Client and a nil one. No deployment sets WithRequestWait, so a deployed client answers 0 and its
 // caller keeps a wait of its own. cmd/listener's publish route takes a wait set here, in place of
 // its roleForwardTimeout, as a role forward's wait for the stream's acknowledgement, which is a wait
-// for one answer of the NATS server (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+// for one answer of the NATS server.
 func (c *Client) RequestWait() time.Duration {
 	if c == nil {
 		return 0
