@@ -40,12 +40,15 @@ LOCK_ORDER_TESTS=(
   internal/dispatch/store/ownerlock_kinds_test.go
 )
 
-# tests_of prints the top-level tests of the files, as the anchored alternation -run takes.
+# tests_of prints the top-level tests of the files, as the anchored alternation -run takes, and
+# fails on each file that is gone or holds no test: inside the $(...) that calls it, errexit is
+# off, so each file is checked on its own rather than through one grep over all of them.
 tests_of() {
-  local names
-  names=$(grep -hoE '^func Test[A-Za-z0-9_]+\(' "$@" | sed -E 's/^func (Test[A-Za-z0-9_]+)\(/\1/' | sort -u | paste -sd '|' -)
-  [ -n "$names" ] || { echo "dispatch-lock-order.sh: $* hold no test" >&2; return 1; }
-  printf '^(%s)$\n' "$names"
+  local file
+  for file in "$@"; do
+    grep -qE '^func Test[A-Za-z0-9_]+\(' "$file" || { echo "dispatch-lock-order.sh: $file is gone or holds no test" >&2; return 1; }
+  done
+  printf '^(%s)$\n' "$(grep -hoE '^func Test[A-Za-z0-9_]+\(' "$@" | sed -E 's/^func (Test[A-Za-z0-9_]+)\(/\1/' | sort -u | paste -sd '|' -)"
 }
 
 mkdir -p "$events" "$DISPATCH_LOCK_ORDER_RECORD"
