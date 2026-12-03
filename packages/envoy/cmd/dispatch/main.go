@@ -412,8 +412,12 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
-	// TextFillPauseBackends is DISPATCH_TEXT_FILL_PAUSE_BACKENDS: the database load at which
-	// the keyword fill pauses between batches.
+	// TextFillPauseBackends is DISPATCH_TEXT_FILL_PAUSE_BACKENDS: the count of other client
+	// backends of the database in a transaction at which the keyword fill pauses between batches.
+	// Unset, it is textversions.DefaultPauseBackends, 2: the smallest count that at most 1 % of the
+	// one-second readings of the load-test calibration reached (7,020 readings of `main` at
+	// 9b729523 replaying production's writes: 1 or more in 5.84 %, 2 or more in 0.56 %; the build
+	// bucket's out/INFRA-7301/infra7301-cal-260de79b/3b1b88fb-b540-426b-8c84-47b67af30219/).
 	TextFillPauseBackends int
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
