@@ -203,7 +203,7 @@ func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry,
 // with roleHolderReadTimeout as its bound, timed on clk, the same bound each read of role
 // delivery's resolution waits.
 func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, sessionID string) (bool, error) {
-	_, _, err := liveSessionEntry(context.Background(), clk, sessions, sessionID, roleHolderReadTimeout, notGone, sessions.RefreshFromLeader)
+	_, _, err := liveSessionEntry(context.Background(), clk, sessions, sessionID, roleHolderReadBound(), notGone, sessions.RefreshFromLeader)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}

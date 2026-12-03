@@ -524,3 +524,13 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 // reaches it: the session list route's, one context.WithTimeout around every read the list makes
 // (sessionsHandler).
 const roleHolderReadTimeout = 2 * time.Second
+
+// roleHolderReadBound is the bound of a session read under roleHolderReadTimeout that no route
+// wraps, so sendRequestBound does not scale it: a reaper's (sessionMayBeLive), a Legion
+// hand-off's (handOffToLegion) and a takeover pass's (sessionLiveNow). It is roleHolderReadTimeout,
+// or storeRequestWait in a test build that set storeRequestWaitBuild (storeRequestWaitOr), so a
+// listener process a row starts does not end such a read at 2 s of a loaded machine
+// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2).
+func roleHolderReadBound() time.Duration {
+	return storeRequestWaitOr(roleHolderReadTimeout)
+}

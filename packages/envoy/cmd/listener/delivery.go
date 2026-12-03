@@ -975,6 +975,15 @@ func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, e
 // and the alternative - taking the cache's miss for an answer - ACKs the message away.
 const deliverySessionReadTimeout = 2 * time.Second
 
+// deliverySessionReadBound is the bound agentSubjectDelivery gives its read of the target
+// session: deliverySessionReadTimeout, or storeRequestWait in a test build that set
+// storeRequestWaitBuild (storeRequestWaitOr), so a listener process a row starts does not end a
+// read the row needs answered at 2 s of a loaded machine
+// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2).
+func deliverySessionReadBound() time.Duration {
+	return storeRequestWaitOr(deliverySessionReadTimeout)
+}
+
 // agentSubjectDelivery decides a message on the agent subject of a session, in either form
 // (notifications.agent.<session> or notifications.agent.<PROJECT or _>.<session>,
 // agentSubjectSession). The session's own consumer delivers every such message, relayed
@@ -1025,7 +1034,8 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 	// nats.ErrKeyNotFound is the bucket's own word that no record exists, and the answer for a
 	// record past the gone horizon (notGone). Any other error is a read that did not answer: it
 	// says nothing about the session, so it is neither a record nor the lack of one.
-	_, _, readErr := liveSessionEntry(context.Background(), cfg.clk(), cfg.sessions, sessionID, deliverySessionReadTimeout, notGone, cfg.sessions.Refresh)
+	readBound := deliverySessionReadBound()
+	_, _, readErr := liveSessionEntry(context.Background(), cfg.clk(), cfg.sessions, sessionID, readBound, notGone, cfg.sessions.Refresh)
 	// A read that did not answer is logged here at WARN, at each delivery that made it, with the
 	// bound it was given and its error: the message's own line of it (unreadAgentDelivery) is
 	// logged once however many deliveries the failing read spans, and a message another
@@ -1036,7 +1046,7 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 		cfg.logger.Warn("listener agent delivery could not read the session's record within its bound",
 			slog.String("session_id", sessionID),
 			slog.String("event_id", item.EventID),
-			slog.Duration("bound", deliverySessionReadTimeout),
+			slog.Duration("bound", readBound),
 			slog.String("error", readErr.Error()))
 	}
 	cfg.attemptCache.Record(item.DedupeKey, sessionID)
