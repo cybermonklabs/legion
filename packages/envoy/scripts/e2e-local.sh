@@ -886,6 +886,8 @@ if [[ "$absent_status" != 404 ]] || ! jq -e --arg session_id "$absent_session_id
   exit 1
 fi
 
+direct_event_id="$(jq -er '.event_id | strings | select(length > 0)' "$direct_response_file")"
+
 # Why this step reads the listener's own log, which nothing in this script read before: a refused
 # send publishes nothing at all, so no envelope, no stream entry and no "listener received" line
 # will ever name it, and this record is the only server-side trace it leaves. The issue exists
@@ -899,7 +901,16 @@ count_listener_records() {
   # of non-record line instead of failing the whole read over them.
   jq -R 'fromjson? // empty | select(type == "object")' "$listener_log_file" \
     | jq -s --arg session_id "$session_id" --arg absent_session_id "$absent_session_id" \
-      "[.[] | select(${selector})] | length"
+      --arg direct_event_id "$direct_event_id" '
+      def caller_metadata:
+        .credential == "none" and .principal == ""
+        and ((.request_id // "") | test("^[0-9a-f]{32}$"))
+        and ((.peer // "") | test("^127\\.0\\.0\\.1:[1-9][0-9]*$"))
+        and ((has("message") or has("payload") or has("payload_summary") or has("payload_ref")) | not);
+      [.[] | select('"${selector}"')]
+      | if all(.[]; caller_metadata) then length
+        else error("listener caller record is missing metadata or contains a message field")
+        end'
 }
 
 # Each record is written after its response is sent, so the assertion can reach the log a moment
@@ -927,11 +938,11 @@ printf 'asserting the listener request records\n'
 wait_for_listener_record 'accepted send' \
   '.msg == "listener send" and .level == "INFO" and .outcome == "accepted" and .status == 200
    and .target_session == $session_id and .source == "agent" and .source_session == "octocat"
-   and .payload_summary == "Direct acceptance summary." and (.event_id | length) > 0'
+   and .route == "/v1/messages/send" and .event_id == $direct_event_id'
 wait_for_listener_record 'refused send' \
   '.msg == "listener send" and .level == "WARN" and .outcome == "no_live_session" and .status == 404
    and .target_session == $absent_session_id and .source == "agent" and .source_session == "octocat"
-   and .payload_summary == "Absent session acceptance summary." and (.event_id | length) > 0'
+   and .route == "/v1/messages/send" and (.event_id | length) > 0'
 
 # The one question a caller holding a session id asks before it addresses that session: is this
 # session live? The per-session registry read answers with the row GET /v1/sessions would carry,
@@ -1097,7 +1108,7 @@ fi
 wait_for_listener_record 'sessionless role publish' \
   '.msg == "listener publish" and .level == "WARN" and .outcome == "role_no_source_session" and .status == 404
    and .topic == ("notifications.role.e2e-sessionless") and .source_session == ""
-   and .payload_summary == "Sessionless role delivery."'
+   and .route == "/v1/messages/publish" and (.event_id | length) > 0'
 
 # The control for the kept window above, on the same route and the same unheld state: a sender
 # that keeps its own queue asks for keep false and gets exactly today's refusal, and the listener

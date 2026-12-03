@@ -77,6 +77,10 @@ func RetroWakeHoldsSQL(root, now string) string {
 // conflict update, so a machine's in-memory claim shows their zero values until the claim is
 // read again.
 type IdleClaim struct {
+	// Token is the claim's token, which names its agent. The rule reads it to tell the worker of a
+	// role's step, the claim record.WorkerClaim gives the role over IdleView.Phases, from another
+	// claim of that role.
+	Token          claim.Token
 	Role           claim.Role
 	State          supervise.ClaimState
 	PluginContract int
@@ -207,10 +211,33 @@ type IdleRoot struct {
 	Answered       bool
 }
 
+// IdlePhase is one role's phases row as the idle view reads it: the claim the row names and the
+// task of the plan's step the row runs, "" for none (record.PhaseRow.Claim and StepTask).
+type IdlePhase struct {
+	Claim    claim.Token
+	StepTask string
+}
+
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
 // roleWaitsForItsPod), and operators read it there.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
+
+// StartWaitsForPodSQL is the predicate of a start that waits because the issue's pod was built
+// before the deployment defined its role, over row, an SQL name of the outbox row: a supervise
+// start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
+// the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
+// end of a try, and every write that resets the row's attempt clears it too, so the column alone
+// says the row waits so, from when.
+//
+// It is the one statement of that rule, and every reader of it embeds this text: the store's idle
+// view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
+// (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
+// (record.Postgres.StartsWaitingForPod). It lives here because store and record import neither
+// each other, and both import this package.
+func StartWaitsForPodSQL(row string) string {
+	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
+}
 
 // StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
 // expressions of the issue's key and of its run's generation: the role of the plan_steps row at
@@ -224,8 +251,9 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 //
 // It is the one statement of that rule, and its one reader embeds this text: the value each write
 // of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
-// record and the idle view read no role of it: they read each running step of the issue
-// (RunningColumn).
+// record reads that stored value back (record.Issue.ObservedStepRole), the step role the state
+// route serves and the state events compare, and computes none; its running steps and the idle
+// view read each running step of the issue (RunningColumn).
 func StepRoleSQL(key, generation string) string {
 	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
@@ -321,22 +349,41 @@ type StepStanding struct {
 // for it.
 type IdleView struct {
 	Issue string
-	Tree  string
-	Found bool
+	// Project is the project token the view was read under (claim.ProjectToken), which the claims
+	// of the pod are spelled with.
+	Project string
+	Tree    string
+	Found   bool
 	StepStanding
 	Status      string
 	Generation  uint64
 	LingerUntil *time.Time
 	Root        IdleRoot
 	Claims      []IdleClaim
+	// Phases is each role's phases row of the issue as the record holds it, keyed by the row's
+	// role: the claim the row names and the task of the plan's step it runs, nil where the issue
+	// has none. The worker of a role's step is read from it as every reader of a role's worker
+	// reads it, through record.WorkerClaim with Project: two claims of one issue can hold one role
+	// (the agent of a key on a step of another role, beside that role's own claim of an earlier
+	// version of the plan), and only one of them works the role's step. This package sits below
+	// record, so the view carries the row's fields rather than the rule.
+	Phases map[claim.Role]IdlePhase
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
-	// message to a role with no claim this pod answers: such a role comes back only by a start or
-	// a resume, the operator's or the controller's, which brings a pod of its own (store's
-	// idleWaitingRow). The rule reads only whether there is one, so the store reads only that.
+	// message whose claim, the one record.WorkerClaim gives its role, is no claim this pod answers:
+	// such a claim comes back only by a start or a resume, the operator's or the controller's, which
+	// brings a pod of its own (store's idleWaitingRow). A start that waits because the pod was built
+	// before its role (StartWaitsForPodSQL) is no such delivery either: the pod cannot run it, so it
+	// is counted in StartsWaitingForPod instead. The rule reads only whether there is one, so the
+	// store reads only that.
 	Waiting bool
+	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
+	// start waits because the issue's pod was built before the deployment defined them (an outbox
+	// start row StartWaitsForPodSQL holds): only the pod's update round
+	// or its release lets them start.
+	StartsWaitingForPod []claim.Role
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
@@ -595,6 +642,12 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 // TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
 // decline's last check (StartedSince).
 func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
+
+// CheckedSince is whether the decline's last check began at at or after it, read against the
+// moment the oldest start or claim that waits on the pod began to wait: a decline checked before
+// every such wait began was read for nothing that waits now, so it holds back no update round for
+// them. A check at the very moment the wait began is read as one made for it.
+func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
 // DeclineUnreadRetry has passed at now since its last check (Stands).

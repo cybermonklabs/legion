@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const waitLine = "sandbox runtime: the start waits for its slot's gh files to hold its credential"
+const (
+	waitLine      = "sandbox runtime: the start waits for its slot's gh files to hold its credential"
+	keptWriteLine = "sandbox runtime: a launch wrote its slot's github credential"
+)
 
 func namedAppBundle(lease string) appauth.RoleCredential {
 	return func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -141,12 +144,11 @@ func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	if lines := waits(); len(lines) != 1 || !strings.Contains(lines[0], "slot=implementer") || !strings.Contains(lines[0], "app=review") {
 		t.Fatalf("wait lines = %q, want one naming the implementer slot and review App", lines)
 	}
-	writes := func() []string {
-		return linesHolding(logs.String(), "sandbox runtime: a launch wrote its slot's github credential")
-	}
+	writes := func() []string { return linesHolding(logs.String(), keptWriteLine) }
 	writesAfterLaunch := writes()
-	if len(writesAfterLaunch) == 0 || !strings.Contains(writesAfterLaunch[len(writesAfterLaunch)-1], "slot=implementer role=tester app=review") {
-		t.Fatalf("credential writes = %q, want the last write for the implementer slot running as tester", writesAfterLaunch)
+	if len(writesAfterLaunch) != 1 || !strings.Contains(writesAfterLaunch[0], "slot=implementer") ||
+		!strings.Contains(writesAfterLaunch[0], "role=tester") || !strings.Contains(writesAfterLaunch[0], "app=review") {
+		t.Fatalf("credential writes = %q, want one for the implementer slot running as tester with the review App", writesAfterLaunch)
 	}
 
 	g.clearActions()
