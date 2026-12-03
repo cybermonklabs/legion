@@ -453,14 +453,17 @@ export function settled(): Promise<void> {
  * server's own heartbeat performs, which no fake clock can advance. The
  * deadline is read from the monotonic clock, which `setSystemTime` leaves alone.
  *
- * The package's `test` script gives each test 60 s (`--timeout=60000`), above the longest chain of
+ * The package's `test` script gives each test 150 s (`--timeout=150000`), above the longest chain of
  * waits one test makes: a wait that succeeds can take up to its 5 s, so a stuck wait names its step
  * only once every wait before it has had its time. The longest is eleven, counting the waits of
  * `boot` and `reconnect` (envoy-channel-replay.test.ts, "a stored frame the channel never takes is
  * named in one notice…"): 11 × 5 s, and 5 s more covers startup and shutdown. A test that chains
- * more raises it, and so does one that gives a wait a longer deadline (a whole server process,
- * which a loaded machine starts slowly). Under bun's default of 5 s its own timeout fired first,
- * and a stuck wait never said which step it was.
+ * more, or gives a wait a longer deadline (a whole server process, which a loaded machine starts
+ * slowly), must still end before the command's wait deadline, the guard less 7.5 s: 142.5 s. The
+ * guard is the claude-envoy job's room for one hang (the package's `"//"` note), so it is not
+ * raised: a test that needs more takes a guard of its own (`useRowGuard`, docs/testing.md) only
+ * where that guard also fits that room, and otherwise it runs where a room has space for it. Under
+ * bun's default of 5 s its own timeout fired first, and a stuck wait never said which step it was.
  */
 export async function waitFor(
   condition: () => Promise<boolean>,

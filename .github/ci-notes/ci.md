@@ -4113,7 +4113,7 @@ Deliverer.Text) and checked against the acceptance contract.
 
 The session stall suites (INFRA-548): each freezes a session's NATS path behind
 envoy-client's stall proxy (test/stall-proxy.ts) on a real natsd and listener, which
-test/envoy-stack.ts builds with go build from packages/envoy, and holds the client to a
+test/envoy-stack.ts starts (this job links both once, below), and holds the client to a
 reconnect within 60 s: envoy-client's shared connection options on their own, then the real
 pi-envoy extension and the real claude-envoy channel server on consumer delivery, each
 subscribing its relay subject again on the new connection, registering a new epoch, and showing
@@ -4138,9 +4138,10 @@ packages/envoy-client/**, so the suite brings no new path into this job's closur
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,
 test/ci-results-stack.ts, packages/pi-envoy/scripts/smoke-role-takeover.sh): its binaries built
-into a scratch directory of its own that also keeps its servers' state, its servers on ports the
-kernel chose for them, and each Dispatch server and the CI-result stack's brokers on a database
-of their own. They share the checkout, the Postgres service and the Go module and build caches.
+into a scratch directory of its own that also keeps its servers' state (natsd and the listener
+for the Envoy stacks and the role takeover smoke aside, below), its servers on ports the kernel
+chose for them, and each Dispatch server and the CI-result stack's brokers on a database of
+their own. They share the checkout, the Postgres service and the Go module and build caches.
 Most of each suite's time is a real window or timer it is about (nats.js's ping and dial timers,
 the listener's live window, gone horizon and reap interval): as one step after another the
 thirteen were 628 s of the job's 673 s median (31 green merge-group jobs, runs 46065919629 to
@@ -4160,6 +4161,12 @@ each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of CPU, job 1405
 compile beside the suites shares the processors with rows that read real clocks. So the job
 compiles each command once, before the pool starts any suite, ./cmd/ci-report and ./cmd/spec-check
 among them, which the fixture CI job's suite builds beside the CI-result stack's four.
+
+natsd and the listener are linked once as well: the step "Build natsd and the listener the
+Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The steps for the
+four stall suites and the role topics (test/envoy-stack.ts) and the step "Role takeover smoke" name
+the same directory, so each starts the two binaries and builds nothing. A link in each suite
+would share the processors with rows that read real clocks, as a compile does.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the
