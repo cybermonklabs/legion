@@ -42,6 +42,7 @@ var sweepDriveWords = strings.NewReplacer(
 	driveRepo, "$repo",
 	"q=drive", "q=$word",
 	"title=Drive+every+row&text=The+issue+page+lists+every+open+ask", "title=$relatedTitle&text=$relatedText",
+	"from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z", "from=$searchFrom&to=$searchTo",
 )
 
 // sweepDeliveryRuns is, for each delivery read that writes, the $name its drive's stored count
@@ -148,6 +149,8 @@ func (w *sweepWorld) getValues() map[string]sweepValue {
 		"project":          {value: sweepTarget, missing: rlsMissingProject},
 		"relatedProject":   {value: sweepTarget, missing: rlsMissingProject},
 		"repo":             {value: sweepTargetRepo, missing: sweepMissingRepo},
+		"searchFrom":       moment(at.Add(-time.Hour)),
+		"searchTo":         moment(at.Add(22 * time.Hour)),
 		"word":             {value: sweepWord, missing: sweepMissingWord},
 		"relatedTitle":     {value: url.QueryEscape(title)},
 		"relatedText":      {value: url.QueryEscape(title + ".")},

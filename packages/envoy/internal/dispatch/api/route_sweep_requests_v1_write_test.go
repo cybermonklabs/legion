@@ -62,6 +62,20 @@ func sweepActorWrite(mount string, route apiRoute, write sessionActorWrite) swee
 			req := write.setup(t, sweep, sweepTargetSession)
 			session := cmp.Or(req.session, sweepTargetSession)
 			pathValues := maps.Clone(req.path)
+			id := ""
+			param, missingVal := sweepV1MissingParam(route.Pattern, pathValues)
+			if param != "" {
+				id = pathValues[param]
+				if twin {
+					pathValues[param] = missingVal
+					id = missingVal
+					// A Legion daemon's body session is a function of the issue key's project
+					// (isIssueDaemon), so the twin replaces both the key and its daemon session together.
+					if param == "key" && strings.HasPrefix(session, legionDaemonSessionPrefix) {
+						session = legionDaemonSessionOf(missingVal)
+					}
+				}
+			}
 			var body any
 			if req.file != "" {
 				body = req.sent(t, session)
@@ -70,14 +84,7 @@ func sweepActorWrite(mount string, route apiRoute, write sessionActorWrite) swee
 			} else if req.body != nil {
 				body = maps.Clone(req.body)
 			}
-			id := ""
-			if param, missingVal := sweepV1MissingParam(route.Pattern, pathValues); param != "" {
-				id = pathValues[param]
-				if twin {
-					pathValues[param] = missingVal
-					id = missingVal
-				}
-			} else {
+			if param == "" {
 				body, id = sweepV1BodyTarget(mount, body, twin)
 			}
 			send := sweepSend{
@@ -355,15 +362,20 @@ func sweepV1ExtraWrites() map[string]sweepRequest {
 	byID("PUT /api/v1/me/asks/{id}/snooze", http.MethodPut, "/api/v1/me/asks/", "/snooze", "", http.StatusOK,
 		func(t *testing.T, w *sweepWorld) string { return w.tour.ask(t, w.tour.issue(t)) },
 		func(w *sweepWorld) any {
-			return map[string]any{"snoozed_until": w.clock.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+			return map[string]any{"snoozed_until": w.clock.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)}
 		})
 	byID("DELETE /api/v1/me/asks/{id}/snooze", http.MethodDelete, "/api/v1/me/asks/", "/snooze", "", http.StatusNoContent,
-		func(t *testing.T, w *sweepWorld) string { return w.tour.ask(t, w.tour.issue(t)) }, nil)
+		func(t *testing.T, w *sweepWorld) string {
+			ask := w.tour.ask(t, w.tour.issue(t))
+			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze",
+				map[string]any{"snoozed_until": databaseNow(t, w.database.Pool).Add(time.Hour).UTC().Format(time.RFC3339)}, http.StatusOK)
+			return ask
+		}, nil)
 	byID("PUT /api/v1/me/documents/{id}/read", http.MethodPut, "/api/v1/me/documents/", "/read", "", http.StatusOK,
 		func(t *testing.T, w *sweepWorld) string { return w.tour.document(t) },
 		func(*sweepWorld) any { return map[string]any{"version": 1} })
 	byID("PUT /api/v1/me/threads/{id}/read", http.MethodPut, "/api/v1/me/threads/", "/read", "", http.StatusNoContent,
-		func(t *testing.T, w *sweepWorld) string { return w.tour.comment(t, w.tour.issue(t)) },
+		func(t *testing.T, w *sweepWorld) string { return w.unreadTargetThread(t) },
 		func(w *sweepWorld) any {
 			return map[string]any{"read_through": w.clock.Now().UTC().Format(time.RFC3339Nano)}
 		})
@@ -383,10 +395,12 @@ func sweepV1ExtraWrites() map[string]sweepRequest {
 			}
 		})
 	simple("POST /api/v1/me/inbox/read", http.MethodPost, http.StatusOK,
-		func(_ *testing.T, w *sweepWorld, twin bool) sweepSend {
+		func(t *testing.T, w *sweepWorld, twin bool) sweepSend {
 			project := sweepTarget
 			if twin {
 				project = rlsMissingProject
+			} else {
+				w.unreadTargetThread(t)
 			}
 			return sweepSend{
 				target: "/api/v1/me/inbox/read",
@@ -412,7 +426,31 @@ func sweepV1ExtraWrites() map[string]sweepRequest {
 	onProject("POST /api/v1/projects/{key}/architecture-sources/sync", http.MethodPost, "/architecture-sources/sync", http.StatusOK, nil)
 	onProject("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", http.MethodPost, "/architecture-sources/"+driveSpecRepo+"/sync", http.StatusOK, nil)
 	onProject("PUT /api/v1/projects/{key}/default-assignee", http.MethodPut, "/default-assignee", http.StatusOK, map[string]any{"assignee": rlsOwner})
-	onProject("DELETE /api/v1/projects/{key}/proven-sessions", http.MethodDelete, "/proven-sessions", http.StatusOK, nil)
+	simple("PUT /api/v1/projects/{key}/default-repository", http.MethodPut, http.StatusOK,
+		func(t *testing.T, w *sweepWorld, twin bool) sweepSend {
+			project := sweepTarget
+			if twin {
+				project = rlsMissingProject
+			} else {
+				w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+sweepTarget+"/default-repository",
+					map[string]any{"repo": nil}, http.StatusOK)
+			}
+			return sweepSend{
+				target: "/api/v1/projects/" + project + "/default-repository",
+				id:     project,
+				body:   map[string]any{"repo": sweepTargetRepo},
+			}
+		})
+	simple("DELETE /api/v1/projects/{key}/proven-sessions", http.MethodDelete, http.StatusOK,
+		func(t *testing.T, w *sweepWorld, twin bool) sweepSend {
+			project := sweepTarget
+			if twin {
+				project = rlsMissingProject
+			} else {
+				w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+sweepTarget+"/proven-sessions", nil, http.StatusOK)
+			}
+			return sweepSend{target: "/api/v1/projects/" + project + "/proven-sessions", id: project}
+		})
 	onProject("POST /api/v1/projects/{key}/related", http.MethodPost, "/related", http.StatusOK,
 		map[string]any{"title": "The " + sweepWord + "issue " + rlsCommonWord + " issue", "text": "The " + sweepWord + "issue " + rlsCommonWord + " issue."})
 	onProject("POST /api/v1/projects/{key}/results", http.MethodPost, "/results", http.StatusCreated, passOf(probeCheck))

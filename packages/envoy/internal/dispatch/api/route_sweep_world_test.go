@@ -17,6 +17,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -26,6 +27,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -237,6 +239,8 @@ type sweepWorld struct {
 	// runs is the id of the newest deploy run a GET that writes was made fresh for
 	// (freshGETValue), each above every run a seed stores (sweepFreshRuns).
 	runs atomic.Int64
+	// controllerRevs is the monotonic revision used when seeding a TGT controller before clearing it.
+	controllerRevs atomic.Int64
 	// readers is the credential of each reader of R2, by its role (sweepReaderRoles).
 	readers map[string]sweepCredential
 	// The control credentials, each a caller that reads its target and may make its operation:
@@ -307,7 +311,7 @@ func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 		envoyURL:          sweepListener(t, sweepSessionsJSON, fakeListenerURL),
 		app:               sweepGitHubApp(),
 		githubAPIBase:     world.serveGitHub(t),
-		agentSecretsURL:   world.secrets.server.URL,
+		agentSecretsURL:   serveSweepSecretsBroker(t, world.secrets),
 		agentStream:       world.stream,
 		testHooks:         options.testHooks,
 		legionStatusScope: options.legionStatusScope,
@@ -1126,13 +1130,15 @@ func sweepGoingRequest(t *testing.T, server *rlsServer, project, words string, a
 	return going
 }
 
-// searchRecord is rlsOwner's search of every project for words through GET
-// /api/v2/search-results, and answers the id of its record, which the answer carries as
-// search_id. The server stores the record once the search has answered, on its background work
-// (storeSearchRecord), which settle waits for.
+// searchRecord is rlsOwner's search of TGT for words through GET /api/v2/search-results, and
+// answers the id of its record, which the answer carries as search_id. The server stores the
+// record once the search has answered, on its background work (storeSearchRecord), which settle
+// waits for. The search names TGT, so its record is TGT's (searchRecordSeenSQL): a record that
+// names no project is of no project, and every open reader reads it, the words its caller typed
+// with it, by the search records' own rule (dispatch://INFRA-5536).
 func (s sweepSeeder) searchRecord(t *testing.T, words string) string {
 	t.Helper()
-	answered := s.asOK(t, rlsOwner, http.MethodGet, "/api/v2/search-results?"+url.Values{"q": {words}}.Encode(), nil, http.StatusOK)
+	answered := s.asOK(t, rlsOwner, http.MethodGet, "/api/v2/search-results?"+url.Values{"q": {words}, "project": {sweepTarget}}.Encode(), nil, http.StatusOK)
 	search := decodeBody[searchResultsV2](t, answered).SearchID
 	if search == "" {
 		t.Fatalf("%s's search of %q answered no search_id: %s", rlsOwner, words, answered.Body.String())
@@ -1284,6 +1290,79 @@ func newSweepSecretsBroker(t *testing.T) *tourSecretsBroker {
 		broker.answer(http.MethodPost, path, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "no such " + kind})
 	}
 	return broker
+}
+
+// serveSweepSecretsBroker fronts broker with a proxy that enforces record ownership on credential
+// mutations, as the real secrets broker does: every POST to a TGT record's approve, deny, dismiss
+// or revoke route whose caller (approver or person in the JSON body) is not rlsOwner answers 404
+// NOT_FOUND ("no such <kind>"), identical to a missing record id.
+func serveSweepSecretsBroker(t *testing.T, broker *tourSecretsBroker) string {
+	t.Helper()
+	target, err := url.Parse(broker.server.URL)
+	if err != nil {
+		t.Fatalf("parse secrets broker URL %q: %v", broker.server.URL, err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var kind string
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/v1/credential-requests/"):
+				kind = "credential request"
+			case strings.HasPrefix(r.URL.Path, "/v1/grants/"):
+				kind = "grant"
+			case strings.HasPrefix(r.URL.Path, "/v1/launcher-credentials/"):
+				kind = "machine login"
+			case strings.HasPrefix(r.URL.Path, "/v1/person-signins/"):
+				kind = "sign-in"
+			}
+			if kind != "" {
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				var caller struct {
+					Approver string `json:"approver"`
+					Person   string `json:"person"`
+				}
+				_ = json.Unmarshal(body, &caller)
+				if who := cmp.Or(caller.Approver, caller.Person); who != "" && who != rlsOwner {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": "NOT_FOUND", "error": "no such " + kind})
+					return
+				}
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// unreadTargetThread creates a comment by rlsOwner on a fresh TGT issue, replies to it as
+// sweepTargetSession, and backdates rlsOwner's user_threads row relative to w.clock.Now() so a
+// read-mark write carrying w.clock.Now() advances read_through and marks the thread read.
+func (w *sweepWorld) unreadTargetThread(t *testing.T) string {
+	t.Helper()
+	issue := w.tour.issue(t)
+	comment := w.tour.comment(t, issue)
+	reply := w.serve(t, w.targetSession.present(t, sweepSend{
+		method: http.MethodPost,
+		target: "/api/v1/issues/" + issue.Key + "/comments",
+		body:   map[string]any{"body": "A reply for " + sweepWord + " read-mark setup.", "reply_to": comment},
+	}))
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("reply to %s on %s as %s: %d %s", comment, issue.Key, sweepTargetSession, reply.Code, cutBody(reply.Body.String()))
+	}
+	at := w.clock.Now()
+	if _, err := w.database.Pool.Exec(context.Background(), `
+		update user_threads
+		set read_through = $3::timestamptz - interval '2 hours',
+		    replied_at = $3::timestamptz - interval '1 hour'
+		where login = $1 and thread_id = $2::uuid
+	`, rlsOwner, comment, at); err != nil {
+		t.Fatalf("backdate user_threads for %s/%s: %v", rlsOwner, comment, err)
+	}
+	return comment
 }
 
 // sweepGitHubAppKey is the private key of the GitHub App every server of the sweep authenticates

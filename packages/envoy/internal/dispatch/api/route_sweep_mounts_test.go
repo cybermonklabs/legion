@@ -55,9 +55,9 @@ var sweepUncompared = []sweepUncomparedField{
 	{"/**/after", "the event a page of a log reads after: " + sweepPositionsResidual},
 	{"/**/before", "the event a page of a log reads before: " + sweepPositionsResidual},
 	{"/**/as_of", "the time of the read the v2 asks page answers at: the moment of the read, not of any row"},
-	{"/**/took_ms", "how long a search took (search's answer, both versions): the time of the read"},
-	{"/**/search_id", "the id of the record a search stores for its own call (storeSearchRecord): each call stores a record of its own, " +
-		"which its caller alone reads, so two calls never share one"},
+	{"/**/took_ms", "how long the search's own work took (search's answer, both versions): a time of the read's own work"},
+	{"/**/search_id", "the fresh UUID a search generates per call (newSearchTrace, search_record.go) and stores for its own call (storeSearchRecord): " +
+		"a fresh id per call, so two calls never share one"},
 	{"an event's id (/**/id of an event log's item and of a live frame's event, a live frame's id)",
 		"an event id: " + sweepPositionsResidual + "; the sweep matches a frame to its log entry by it and compares nothing else of it"},
 	{"header Date", "the time of the read"},
@@ -196,54 +196,57 @@ var sweepNoMarker = func() map[string]string {
 // sweepNoRowEffect is each write whose control call changes no row of the database, with the code
 // that shows why: the handler's probe shows the handler ran, and nothing else can.
 var sweepNoRowEffect = map[string]string{
-	"POST /api/v1/markdown/round-trip":      "markdownRoundTrip parses the body's markdown and answers it rendered again: it reads and writes no row",
-	"POST /api/v1/markdown/file-round-trip": "markdownFileRoundTrip parses the body's file and answers it rendered again: it reads and writes no row",
-	"POST /api/v1/credential-requests/machine-lookup": "the route relays the code to the secrets broker (agentSecretsRelay) and answers the broker's record: " +
+	"POST /api/v1/markdown/round-trip":       "markdownRoundTrip parses the body's markdown and answers it rendered again: it reads and writes no row",
+	"POST /api/v1/markdown/file-round-trip":  "markdownFileRoundTrip parses the body's file and answers it rendered again: it reads and writes no row",
+	"POST /api/v2/markdown-round-trips":      "markdownRoundTrip parses the body's markdown and answers it rendered again: it reads and writes no row",
+	"POST /api/v2/markdown-file-round-trips": "markdownFileRoundTrip parses the body's file and answers it rendered again: it reads and writes no row",
+	"POST /api/v1/credential-requests/machine-lookup": "the route relays the code to the secrets broker (lookupMachineCredential) and answers the broker's record: " +
 		"Dispatch stores nothing of it",
-	"POST /api/v1/credential-requests/{id}/approve": "the route relays the approval to the secrets broker, which keeps the request: Dispatch stores nothing of it",
-	"POST /api/v1/credential-requests/{id}/deny":    "the route relays the denial to the secrets broker, which keeps the request: Dispatch stores nothing of it",
-	"POST /api/v1/credential-requests/{id}/dismiss": "the route relays the dismissal to the secrets broker, which keeps the request: Dispatch stores nothing of it",
-	"POST /api/v1/credential-grants/{id}/revoke":    "the route relays the revocation to the secrets broker, which keeps the grant: Dispatch stores nothing of it",
-	"POST /api/v1/machine-logins/{id}/revoke":       "the route relays the revocation to the secrets broker, which keeps the login: Dispatch stores nothing of it",
-	"POST /api/v1/signins/{id}/revoke":              "the route relays the revocation to the secrets broker, which keeps the sign-in: Dispatch stores nothing of it",
+	"POST /api/v2/machine-login-lookups": "the route relays the code to the secrets broker (lookupMachineCredential) and answers the broker's record: " +
+		"Dispatch stores nothing of it",
+	"POST /api/v1/credential-requests/{id}/approve": "the route relays the approval to the secrets broker (approveCredentialRecord), which keeps the request: Dispatch stores nothing of it",
+	"POST /api/v1/credential-requests/{id}/deny":    "the route relays the denial to the secrets broker (denyCredentialRecord), which keeps the request: Dispatch stores nothing of it",
+	"POST /api/v1/credential-requests/{id}/dismiss": "the route relays the dismissal to the secrets broker (dismissCredentialRecord), which keeps the request: Dispatch stores nothing of it",
+	"PUT /api/v2/credential-requests/{id}/state":    "the route relays the decision or dismissal to the secrets broker (putCredentialRequestStateV2), which keeps the request: Dispatch stores nothing of it",
+	"POST /api/v1/credential-grants/{id}/revoke":    "the route relays the revocation to the secrets broker (revokeCredentialGrant), which keeps the grant: Dispatch stores nothing of it",
+	"DELETE /api/v2/credential-grants/{id}":         "the route relays the revocation to the secrets broker (deleteCredentialGrantV2), which keeps the grant: Dispatch stores nothing of it",
+	"POST /api/v1/machine-logins/{id}/revoke":       "the route relays the revocation to the secrets broker (revokeMachineLogin), which keeps the login: Dispatch stores nothing of it",
+	"DELETE /api/v2/machine-logins/{id}":            "the route relays the revocation to the secrets broker (deleteMachineLoginV2), which keeps the login: Dispatch stores nothing of it",
+	"POST /api/v1/signins/{id}/revoke":              "the route relays the revocation to the secrets broker (revokeSignIn), which keeps the sign-in: Dispatch stores nothing of it",
+	"DELETE /api/v2/me/signins/{id}":                "the route relays the revocation to the secrets broker (deleteSignInV2), which keeps the sign-in: Dispatch stores nothing of it",
 	"POST /api/v1/issues/{key}/results/dry-run": "dryRunCheckResult refuses the record's body as the record refuses it before it writes, " +
 		"and writes nothing (its route's description: the dry run of a result's record)",
-	// Each of these answers success and changes no row in the sweep's world, as the sweep's runs
-	// showed: the entry's setup leaves its target holding what the write sets, so the call is a
-	// write that writes nothing here. An entry whose setup made it change a row would prove more.
-	"PUT /api/v1/projects/{key}/default-repository": sweepNoOpWrite,
-	"PUT /api/v1/projects/{key}/controller":         sweepNoOpWrite,
-	"PUT /api/v1/me/threads/{id}/read":              sweepNoOpWrite,
-	"POST /api/v1/me/inbox/read":                    sweepNoOpWrite,
-	"POST /api/v1/projects/{key}/related":           sweepNoOpWrite,
-	"DELETE /api/v1/projects/{key}/proven-sessions": sweepNoOpWrite,
-	"DELETE /api/v1/me/asks/{id}/snooze":            sweepNoOpWrite,
+	"POST /api/v2/issues/{key}/results/dry-run": "dryRunCheckResult refuses the record's body as the record refuses it before it writes, " +
+		"and writes nothing (its route's description: the dry run of a result's record)",
+	"POST /api/v1/projects/{key}/related":          "postRelated runs the related-item check over a JSON body (answerRelated, related_routes.go) and writes nothing by design",
+	"POST /api/v2/projects/{key}/related-searches": "postRelated runs the related-item check over a JSON body (answerRelated, related_routes.go) and writes nothing by design",
 }
-
-// sweepNoOpWrite is the reason of a write sweepNoRowEffect lists for what the sweep's runs showed.
-const sweepNoOpWrite = "observed in the sweep's runs: the control's call answers success and changes no row, " +
-	"since the entry's target already holds what the write sets"
 
 // sweepNotHidden is each write whose item is no item a reader may not read, with its reason: its
 // hidden id names an item of no project, which the twin's comparison cannot hold to a missing
-// id's answer. A secrets broker's record is the broker's and no row of Dispatch: its hidden id is
-// a record the fake broker was told to answer (newSweepSecretsBroker), and its missing id one the
-// broker answers 404 for, so the two answers differ by the broker's own rule. A priority belongs to
-// no project and passes every open viewer (store.RowSecurityPriorities). The sweep holds such a
-// write's answers to no marker and to no change of TGT's rows, as every write's, and leaves out
-// the comparison of the two.
+// id's answer. A priority belongs to no project and passes every open viewer
+// (store.RowSecurityPriorities), so an open reader edits or deletes it while a missing id is 404;
+// its hidden TGT issue tuples and counts are judged by R3's comparison (C3). A session group
+// belongs to no project and passes every reader (delivery_session_groups, store.RowSecurityNone):
+// its write refuses a writer who may not see one of its sessions 409 SESSION_GROUP_HOLDS_UNSEEN
+// and writes nothing, where a missing id is 404 (dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472,
+// item 6, which TestAGroupWriteRefusesAGroupThatHoldsASessionItsWriterMayNotSee holds). The sweep
+// holds such a write's answers to no marker and to no change of TGT's rows, as every write's, and
+// leaves out the comparison of the two.
 var sweepNotHidden = map[string]string{
-	"POST /api/v1/credential-requests/{id}/approve": "a credential request is the secrets broker's record, which it approves by its own rule",
-	"POST /api/v1/credential-requests/{id}/deny":    "a credential request is the secrets broker's record, which it denies by its own rule",
-	"POST /api/v1/credential-requests/{id}/dismiss": "a credential request is the secrets broker's record, which it dismisses by its own rule",
-	"POST /api/v1/credential-grants/{id}/revoke":    "a grant is the secrets broker's record, which it revokes by its own rule",
-	"POST /api/v1/machine-logins/{id}/revoke":       "a machine login is the secrets broker's record, which it revokes by its own rule",
-	"POST /api/v1/signins/{id}/revoke":              "a sign-in is the secrets broker's record, which it revokes by its own rule",
-	"PATCH /api/v1/priorities/{id}":                 "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities)",
-	"DELETE /api/v1/priorities/{id}":                "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities)",
-	"PATCH /api/v2/priorities/{id}":                 "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities)",
-	"DELETE /api/v2/priorities/{id}":                "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities)",
+	"PATCH /api/v1/priorities/{id}":               "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by R3's comparison (C3)",
+	"DELETE /api/v1/priorities/{id}":              "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by R3's comparison (C3)",
+	"PATCH /api/v2/priorities/{id}":               "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by R3's comparison (C3)",
+	"DELETE /api/v2/priorities/{id}":              "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by R3's comparison (C3)",
+	"PATCH /api/v1/delivery/session-groups/{id}":  sweepSessionGroupNotHidden,
+	"DELETE /api/v1/delivery/session-groups/{id}": sweepSessionGroupNotHidden,
+	"PATCH /api/v2/session-groups/{id}":           sweepSessionGroupNotHidden,
+	"DELETE /api/v2/session-groups/{id}":          sweepSessionGroupNotHidden,
 }
+
+// sweepSessionGroupNotHidden is the reason sweepNotHidden gives each write of a session group.
+const sweepSessionGroupNotHidden = "a session group belongs to no project and passes every reader (store.RowSecurityNone); " +
+	"a write of one that holds a session its writer may not see answers 409 SESSION_GROUP_HOLDS_UNSEEN and writes nothing (decision 44075918, item 6)"
 
 // sweepEffectMachinery is each table the digest of a control's effect leaves out, with its reason:
 // a table every request, or the server on its own, writes, so a change in it is no effect of the
@@ -292,14 +295,21 @@ func (d sweepDigest) changed(other sweepDigest) []string {
 const sweepTargetRows = `\mTGT\M|` + sweepWord
 
 // sweepDigestStatement is the one statement reading the digest of tables, each row whose text
-// matches $1 where filtered is set, else every row.
+// matches $1 where filtered is set, else every row. On going_requests, asked_project holds the key
+// a question of no project asked of (migration 20261203094756), recorded as a key no project
+// holds: the asker's own row and no row of that project, so the filtered check reads every other
+// column of it.
 func sweepDigestStatement(tables []string, filtered bool) string {
-	where := ""
-	if filtered {
-		where = ` where t::text ~ $1`
-	}
 	parts := make([]string, len(tables))
 	for at, table := range tables {
+		where := ""
+		if filtered {
+			if table == "going_requests" {
+				where = ` where (to_jsonb(t) - 'asked_project')::text ~ $1`
+			} else {
+				where = ` where t::text ~ $1`
+			}
+		}
 		parts[at] = fmt.Sprintf(`select %s::text, coalesce(md5(string_agg(md5(t::text), ',' order by md5(t::text))), '') from %s t%s`,
 			quoteLiteral(table), pgx.Identifier{table}.Sanitize(), where)
 	}
@@ -589,11 +599,38 @@ func sameAsMissing(hiddenAnswer, missingAnswer *httptest.ResponseRecorder, hidde
 	}
 	sent := append(sweepSentValues(hidden), sweepSentValues(missing)...)
 	got := sweepComparable([]byte(sweepMask(hiddenAnswer.Body.String(), sent)))
-	if want := sweepComparable([]byte(sweepMask(want, sent))); !bytes.Equal(got, want) {
+	wantBytes := sweepComparable([]byte(sweepMask(want, sent)))
+	// When both the hidden and missing requests succeed 201 Created (going requests, where an unseen
+	// project is recorded as a key no project holds), each call mints its own fresh id, created_at
+	// and ends_at; blank only those top-level creation fields and compare every other field strictly.
+	if write && hiddenAnswer.Code == http.StatusCreated && missingAnswer.Code == http.StatusCreated {
+		got = sweepBlankCreatedFields(got)
+		wantBytes = sweepBlankCreatedFields(wantBytes)
+	}
+	if !bytes.Equal(got, wantBytes) {
 		return fmt.Sprintf("the hidden item's body %s differs from the missing id's, %s read as %s and what either request sent masked: %s",
-			cutBody(string(got)), missing.id, hidden.id, cutBody(string(want)))
+			cutBody(string(got)), missing.id, hidden.id, cutBody(string(wantBytes)))
 	}
 	return ""
+}
+
+// sweepBlankCreatedFields blanks top-level id, created_at and ends_at on a 201 Created JSON object
+// so two independent creates (hidden vs missing) are compared on every other field.
+func sweepBlankCreatedFields(body []byte) []byte {
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return body
+	}
+	for _, field := range []string{"id", "created_at", "ends_at"} {
+		if _, ok := obj[field]; ok {
+			obj[field] = "<created>"
+		}
+	}
+	encoded, err := json.Marshal(obj)
+	if err != nil {
+		return body
+	}
+	return encoded
 }
 
 // serveOn carries request through handler and answers what it answered, as rlsServer.serve does.
@@ -981,7 +1018,8 @@ func (w *sweepWorld) seedMarkerRows(t *testing.T) {
 		t.Fatalf("write the ask of the question block of %s's spec: %v", first, err)
 	}
 	seedAskOpenedEvent(t, w.database, first, question)
-	w.asOK(t, rlsOwner, http.MethodGet, "/api/v2/search-results?"+url.Values{"q": {"The " + sweepWord + "record search"}}.Encode(), nil, http.StatusOK)
+	// A search of TGT, whose record is TGT's (searchRecord says why a search of no project is not).
+	w.asOK(t, rlsOwner, http.MethodGet, "/api/v2/search-results?"+url.Values{"q": {"The " + sweepWord + "record search"}, "project": {sweepTarget}}.Encode(), nil, http.StatusOK)
 	createThreadComment(t, w.handler, first, map[string]any{
 		"body": "The " + sweepWord + "count remark cites dispatch://" + w.visible.listIssues[0] + "/ask/" + w.visible.ask + ".",
 	}, rlsOwner)

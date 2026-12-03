@@ -186,6 +186,9 @@ func sweepTourWrite(step tourStep) sweepRequest {
 				if twin {
 					pathValues[param] = missingVal
 					id = missingVal
+					if param == "key" {
+						body = sweepReplaceDaemonActor(body, missingVal)
+					}
 				}
 			} else {
 				body, id = sweepTourBodyTarget(mount, body, twin)
@@ -209,6 +212,28 @@ func sweepTourWrite(step tourStep) sweepRequest {
 			status:  step.Status,
 		}
 	}
+}
+
+// sweepReplaceDaemonActor replaces a Legion daemon session in body's actor field with the daemon
+// session of key's project (isIssueDaemon), so a missing-key twin changes key and daemon together.
+func sweepReplaceDaemonActor(body any, key string) any {
+	m, ok := body.(map[string]any)
+	if !ok {
+		return body
+	}
+	actor, ok := m["actor"].(map[string]any)
+	if !ok {
+		return body
+	}
+	actorID, _ := actor["id"].(string)
+	if !strings.HasPrefix(actorID, legionDaemonSessionPrefix) {
+		return body
+	}
+	cloned := maps.Clone(m)
+	clonedActor := maps.Clone(actor)
+	clonedActor["id"] = legionDaemonSessionOf(key)
+	cloned["actor"] = clonedActor
+	return cloned
 }
 
 // sweepTourMissingParam chooses the root path wildcard to replace for the missing twin of a tour
@@ -319,6 +344,7 @@ func sweepTourBodyTarget(mount string, body any, twin bool) (any, string) {
 // both /api/v1 and /api/v2: PUT and DELETE /projects/{key}/legion/daemon and PUT /settings/delivery.
 func sweepBothVersionWrites(version apiVersion) map[string]sweepRequest {
 	prefix := versionPrefix(version)
+	putController := http.MethodPut + " " + prefix + "/projects/{key}/controller"
 	putDaemon := http.MethodPut + " " + prefix + "/projects/{key}/legion/daemon"
 	deleteDaemon := http.MethodDelete + " " + prefix + "/projects/{key}/legion/daemon"
 	putDelivery := http.MethodPut + " " + prefix + "/settings/delivery"
@@ -329,6 +355,37 @@ func sweepBothVersionWrites(version apiVersion) map[string]sweepRequest {
 		"population_authors": []string{"octocat"},
 	}
 	return map[string]sweepRequest{
+		putController: func(_ *testing.T, w *sweepWorld) sweepCall {
+			return sweepCall{
+				hidden: withSweepIdempotency(putController, func(t *testing.T) sweepSend {
+					rev := w.controllerRevs.Add(1)
+					pub := w.serve(t, w.targetDaemon.present(t, sweepSend{
+						method: http.MethodPut,
+						target: "/api/v1/projects/" + sweepTarget + "/controller",
+						body:   map[string]any{"session": sweepTargetSession, "revision": rev},
+					}))
+					if pub.Code != http.StatusOK {
+						t.Fatalf("publish %s controller (rev %d): %d %s", sweepTarget, rev, pub.Code, cutBody(pub.Body.String()))
+					}
+					return sweepSend{
+						method: http.MethodPut,
+						target: prefix + "/projects/" + sweepTarget + "/controller",
+						id:     sweepTarget,
+						body:   map[string]any{"session": nil},
+					}
+				}),
+				control: w.alice,
+				missing: withSweepIdempotency(putController, func(*testing.T) sweepSend {
+					return sweepSend{
+						method: http.MethodPut,
+						target: prefix + "/projects/" + rlsMissingProject + "/controller",
+						id:     rlsMissingProject,
+						body:   map[string]any{"session": nil},
+					}
+				}),
+				status: http.StatusOK,
+			}
+		},
 		putDaemon: func(_ *testing.T, w *sweepWorld) sweepCall {
 			return sweepCall{
 				hidden: withSweepIdempotency(putDaemon, func(*testing.T) sweepSend {

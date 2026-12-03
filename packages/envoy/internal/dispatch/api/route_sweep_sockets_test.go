@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 )
 
@@ -86,6 +88,10 @@ func sweepSocketBuilders() map[string]sweepSocketRow {
 			}
 		},
 		liveAgentView: func(_ *testing.T, w *sweepWorld) sweepSocketCall {
+			// agentStreamSessionID accepts only session UUIDs, so the agent view row gives its
+			// target, witness and missing sessions UUIDs of their own (tied to TGT and LIST in
+			// agentSocket), without changing the non-UUID session ids every other row uses.
+			hidden, listed, missing := uuid.NewString(), uuid.NewString(), uuid.NewString()
 			frames := &atomic.Int64{}
 			publish := func(session string) func(t *testing.T) string {
 				return func(*testing.T) string {
@@ -96,9 +102,9 @@ func sweepSocketBuilders() map[string]sweepSocketRow {
 			}
 			return sweepSocketCall{
 				control: w.alice,
-				hidden:  view(agentView(sweepTargetSession)), listed: view(agentView(sweepListedSession)),
-				missing:     view(agentView(sweepMissingSession)),
-				hiddenWrite: publish(sweepTargetSession), witness: publish(sweepListedSession),
+				hidden:  view(agentView(hidden)), listed: view(agentView(listed)),
+				missing:     view(agentView(missing)),
+				hiddenWrite: publish(hidden), witness: publish(listed),
 			}
 		},
 		deliveryLiveTimeline: delivery(deliveryLiveTimeline),
@@ -309,6 +315,10 @@ func sweepDifferingFields(live, logged map[string]any) []string {
 func (j *sweepJudge) agentSocket(t *testing.T, sockets *socketWorld, call sweepSocketCall) {
 	w := j.world
 	hidden, listed, missing := *call.hidden.view.SessionID, *call.listed.view.SessionID, *call.missing.view.SessionID
+	sockets.sessionActsIn(t, hidden, sweepTarget)
+	sockets.sessionActsIn(t, listed, sweepListed)
+	sockets.tieSession(t, hidden, rlsOwner)
+	sockets.tieSession(t, listed, rlsMember)
 	w.stream.SetReplay(hidden, agentstream.Frame(socketReplay))
 	w.stream.SetReplay(listed, agentstream.Frame(socketReplay))
 	for _, order := range sweepOrders {
@@ -329,8 +339,9 @@ func (j *sweepJudge) agentSocket(t *testing.T, sockets *socketWorld, call sweepS
 				requireAgentView(t, alice, "h", hidden)
 				bobsHidden()
 			} else {
+				watchesBefore := w.stream.Watches(hidden)
 				bobsHidden()
-				if watches := w.stream.Watches(hidden); watches != 0 {
+				if watches := w.stream.Watches(hidden) - watchesBefore; watches != 0 {
 					t.Errorf("the relay told %s %d times that a viewer is attached once bob subscribed, want never", hidden, watches)
 				}
 				requireAgentView(t, alice, "h", hidden)
@@ -408,6 +419,10 @@ func (j *sweepJudge) deliverySocket(t *testing.T, sockets *socketWorld, kind str
 			hidden := call.hiddenWrite(t)
 			witness := call.witness(t)
 			w.awaitWork(t)
+			w.served.deliveryHub.catchUpNow()
+			due := w.clock.Now().Add(viewQuiet)
+			w.clock.AwaitArmedAt(t, "the delivery hub's quiet timer for "+kind, due)
+			w.clock.Advance(viewQuiet)
 			aliceAfter := own(t, rlsOwner, aliceHeld)
 			for !same(aliceHeld, aliceAfter) {
 				switch frame := alice.next(t, "alice's "+kind+" view to land on her GET route's body after "+hidden+" and "+witness).(type) {
