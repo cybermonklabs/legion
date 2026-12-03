@@ -579,7 +579,7 @@ func TestWindowDoesNotRestoreADismissedReview(t *testing.T) {
 	}
 }
 
-// The window's tables notify MergeWindowChannel only for a statement that changed a row: every
+// The window's tables notify the evaluator only for a statement that changed a row: every
 // wake makes the evaluator read the window again, and a refused event or an insert that found
 // its row already there changed nothing it reads. Each probe listens on a connection of its own;
 // the write that changes a row is the control that the listener hears.
@@ -600,7 +600,7 @@ func TestTheWindowNotifiesOnlyWhenARowChanges(t *testing.T) {
 		{"a merge group's first checks_requested", group, true},
 		{"the same checks_requested again", group, false},
 	} {
-		conn := listenConn(t, ctx, pool, MergeWindowChannel)
+		conn := listenConn(t, ctx, pool, mergewindow.MergeWindowChannel)
 		recordWindowPayload(t, ctx, pool, probe.payload)
 		wait := 2 * time.Second
 		if !probe.heard {
