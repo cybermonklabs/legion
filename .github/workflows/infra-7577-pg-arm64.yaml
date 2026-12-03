@@ -1,21 +1,13 @@
-name: INFRA-7577 scratch, the G1 PostgreSQL crash repeated on arm64
+name: INFRA-7577 scratch, the G1 PostgreSQL crash with the late state held on arm64
 
 # A scratch workflow of INFRA-7577 (Dispatch), on a branch of its own that no pull request names:
-# approach A1 of dispatch://INFRA-7577/artifact/plan-md (version 12). It repeats CI's job
-# 139182217230 (run 45607331306, head 63ddabc1), where PostgreSQL 18.6 logged "ResourceOwnerEnlarge
-# called after release started" four times and then "PANIC: ERRORDATA_STACK_SIZE exceeded": the
-# same runner type, the same commit, the same image digest and service block, its connection
-# ceiling (491) and its whole-package race run, plus the diagnostics every exposure carries
-# (infra-7577-tools/.github/infra-7577/, proven by the smoke job of this branch's first commit): a BACKTRACE: block
-# at each ResourceOwnerEnlarge error, the verbose error format, core dumps, a loaded-module sample,
-# the server log's scan after the tests and, at a recurrence (scanner signature g1 or enlarge), a
-# cancel of this run once its evidence is uploaded.
-#
-# Arm `package` runs the package as the crash job did. Arm `forcing` adds INFRA-7443's scratch test
-# that cancels the event horizon's statements while databases are copied, dropped and checkpointed
-# beside it, run for the first 20 minutes of the test binary. A job fails only when the server's
-# log holds a hit (any signature); a red test or a lost runner cancels nothing else.
-# The branch is deleted once the run is read.
+# approach A2 of dispatch://INFRA-7577/artifact/plan-md (version 12), the hypothesis H-STATE. It is
+# approach A1's workflow with one arm, `package`, whose test step runs the whole package of CI's job
+# 139182217230 three times in a row on the same server, with no restart between, so the server
+# spends most of the job past that job's 21 minutes of uptime and 2.3 GB of WAL. Before each pass
+# the step logs `infra-7577 pass <k> start` in the server log, so each line of it has its pass.
+# The diagnostics, the self-cancel at a recurrence (scanner signature g1 or enlarge) and the rule
+# that a job fails only on a hit are A1's.
 #
 # The branch's commit stands on main, not on 63ddabc1, so the push carries only this file and
 # .github/infra-7577/; the job checks out 63ddabc1 at the workspace's root and this branch beside
@@ -39,12 +31,12 @@ jobs:
   arm:
     name: ${{ matrix.arm }} ${{ matrix.n }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       max-parallel: 10
       matrix:
-        arm: [package, forcing]
+        arm: [package]
         n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     services:
       postgres:
@@ -76,15 +68,16 @@ jobs:
         with:
           path: infra-7577-tools
           persist-credentials: false
+          # Only the tools: a whole second tree beside 63ddabc1's would enter the source scans of the
+          # package's tests (TestNoProjectionRowIsWrittenWithoutTheStore walks the repository's root).
+          sparse-checkout: .github/infra-7577
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Add the forcing test
-        if: matrix.arm == 'forcing'
-        run: cp infra-7577-tools/.github/infra-7577/forcing/horizon_cancel_scratch_test.go packages/envoy/internal/dispatch/api/
       - name: Set the diagnostics' server settings
         run: infra-7577-tools/.github/infra-7577/diag-start.sh alter "${{ job.services.postgres.id }}"
       - name: Size the service for this lane's Dispatch processes
@@ -93,17 +86,24 @@ jobs:
         run: infra-7577-tools/.github/infra-7577/diag-start.sh show "${{ job.services.postgres.id }}"
       - name: Sample the service's connections and loaded modules while the API's tests run
         run: nohup infra-7577-tools/.github/infra-7577/diag-sampler.sh "${{ job.services.postgres.id }}" "$RUNNER_TEMP/infra-7577" >/dev/null 2>&1 &
-      - name: Race-test the Dispatch API
+      - name: Race-test the Dispatch API three times on one server
         working-directory: packages/envoy
+        env:
+          PG: ${{ job.services.postgres.id }}
         run: |
           set +e
           mkdir -p "$RUNNER_TEMP/infra-7577"
-          scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m ./internal/dispatch/api/ > "$RUNNER_TEMP/infra-7577/go.txt" 2>&1
-          code=$?
-          echo "$code" > "$RUNNER_TEMP/infra-7577/go-exit.txt"
-          tail -n 80 "$RUNNER_TEMP/infra-7577/go.txt"
-          grep -h 'infra-7577 forcing:' "$RUNNER_TEMP/infra-7577/go.txt" || true
-          echo "infra-7577: arm=${{ matrix.arm }} n=${{ matrix.n }} go_test_exit=${code} fails=$(grep -c -E -- '--- FAIL|^FAIL github.com/[^ ]+ Test' "$RUNNER_TEMP/infra-7577/go.txt")"
+          : > "$RUNNER_TEMP/infra-7577/go.txt"
+          for k in 1 2 3; do
+            docker exec "$PG" psql -U postgres -c "do \$\$ begin raise log 'infra-7577 pass % start', $k; end \$\$" >/dev/null
+            echo "infra-7577: pass $k start $(date -u +%FT%TZ)" | tee -a "$RUNNER_TEMP/infra-7577/go.txt"
+            scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m ./internal/dispatch/api/ > "$RUNNER_TEMP/infra-7577/go-$k.txt" 2>&1
+            code=$?
+            cat "$RUNNER_TEMP/infra-7577/go-$k.txt" >> "$RUNNER_TEMP/infra-7577/go.txt"
+            echo "$k $code" >> "$RUNNER_TEMP/infra-7577/go-exit.txt"
+            tail -n 30 "$RUNNER_TEMP/infra-7577/go-$k.txt"
+            echo "infra-7577: arm=${{ matrix.arm }} n=${{ matrix.n }} pass=$k go_test_exit=${code} fails=$(grep -c -E -- '--- FAIL|^FAIL github.com/[^ ]+ Test' "$RUNNER_TEMP/infra-7577/go-$k.txt") end=$(date -u +%FT%TZ)"
+          done
       - name: Report the service's peak connections
         if: always()
         run: |
