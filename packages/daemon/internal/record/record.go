@@ -1904,6 +1904,9 @@ type PullRequest struct {
 	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
 	// It is zero when no merge time has been recorded.
 	MergedAt time.Time
+	// MergedIntoIssueBase records whether the merge went into another issue's pull request branch.
+	// It is decided when the merge is recorded, not from the base's later state.
+	MergedIntoIssueBase bool
 }
 
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
@@ -3512,12 +3515,16 @@ type Store interface {
 	// task reached no architect tells nothing and hands over instead (ReleaseKeptClaims).
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 	// ClaimSession is the session claims records for token, "" and no error when the token holds
-	// no row. The workflow reads it for the claim the daemon starts the reviewer under (workflow's
-	// reviewerToken), in the reviewer's first round as in every later one, to tell the reviewer's
+	// no row. The workflow reads it for the claim of the worker on the reviewer's step (workflow's
+	// reviewersClaim), in the reviewer's first round as in every later one, to tell the reviewer's
 	// own review from another review-App session's by the Legion footer each carries
 	// (PullRequestReview.LegionSession). The session is recorded there when the reviewer's agent
 	// registers; the claim the outbox makes holds none until then.
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, error)
+	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
+	// state, with its stored role, ordered by token: what a walk over every claim of an issue
+	// reads (workflow's claimTargets), so each row it writes names one stored claim.
+	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
@@ -4521,17 +4528,23 @@ func rowAbove(row, than *PhaseRow) bool {
 
 // WorkerClaim is the claim of the agent that works role's step of issue now, read from the record:
 // the claim role's row now names (PhaseRowOf, PhaseRow.Claim) while that row runs a step of the
-// issue's plan (StepTask set). A step's agent can be the agent of a key, whose claim is the one it
-// started on an earlier step of another role, so a role's own token does not name it. Every other
-// row gives that token, claim.NewToken(project, issue, role): an issue with no plan rows, a row a
-// new generation cleared (ClearGeneration clears StepTask and keeps Claim), a row that names no
-// claim, and a role with no row. project is the project's token, as claim.NewToken takes it.
+// issue's plan (StepTask set), where that claim is a claim of project (claim.Token.Project). A
+// step's agent can be the agent of a key, whose claim is the one it started on an earlier step of
+// another role, so a role's own token does not name it. A row of another project's issue on a
+// shared database names that project's claim, which this daemon does not run, so taking it would
+// let a request of this daemon rewrite that claim. Every other row gives the role's own token,
+// claim.NewToken(project, issue, role): an issue with no plan rows, a row a new generation cleared
+// (ClearGeneration clears StepTask and keeps Claim), a row that names no claim, a row that names
+// another project's claim, and a role with no row. project is the project's token, as
+// claim.NewToken takes it.
 // claim.NewToken takes a role the deployment defines as it takes one of Legion's six: of roles, it
 // refuses only a name claim.IsRole refuses (the controller's, the sub-owner's or a name outside the
 // role grammar), and WorkerClaim yields that refusal.
 func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim.Token, error) {
 	if row := PhaseRowOf(rows, role); row.StepTask != "" && row.Claim != "" {
-		return row.Claim, nil
+		if of, ok := row.Claim.Project(); ok && of == project {
+			return row.Claim, nil
+		}
 	}
 	return claim.NewToken(project, issue, role)
 }
@@ -4542,6 +4555,23 @@ func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim
 func WorkerClaimOf(project, issue string, role claim.Role, entries map[PhaseRole]PhaseEntry) (claim.Token, error) {
 	entry := entries[PhaseRole{Issue: issue, Role: role}]
 	return WorkerClaim(project, issue, role, []PhaseRow{{Issue: issue, Role: role, Claim: entry.Claim, StepTask: entry.StepTask}})
+}
+
+// PhaseReader reads an issue's phases rows (Store.Phases), what ReadWorkerClaim needs of a store.
+type PhaseReader interface {
+	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
+}
+
+// ReadWorkerClaim is WorkerClaim over issue's phases rows as tx reads them: the claim of the agent
+// that works role's step of issue now, read in the caller's transaction. It is the reader of that
+// claim for a caller that holds no rows of its own (internal/api's workerToken), so it reads the
+// rows and the rule as every other reader does.
+func ReadWorkerClaim(ctx context.Context, phases PhaseReader, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
+	rows, err := phases.Phases(ctx, tx, issue)
+	if err != nil {
+		return "", fmt.Errorf("read the phases rows of %s: %w", issue, err)
+	}
+	return WorkerClaim(project, issue, role, rows)
 }
 
 // EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's
