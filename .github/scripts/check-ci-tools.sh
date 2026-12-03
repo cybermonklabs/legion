@@ -89,7 +89,7 @@
 #      bazel row with no readable .bazelversion. The `bazel-aarch64` row answers to it through
 #      the -aarch64 clause below.
 #      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazelisk and
-#      target-determinator rows are their own pins.
+#      bazel-diff rows are their own pins.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on

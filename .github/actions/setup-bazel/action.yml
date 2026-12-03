@@ -1,13 +1,13 @@
 name: Set up Bazel
 description: >-
   Installs bazelisk as `bazel` on PATH, with the Bazel that .bazelversion names already in
-  bazelisk's cache, so bazelisk downloads nothing; and, where a job asks for it,
-  target-determinator. Each binary is the row of .github/ci-tools.yaml for the runner's machine
-  (`bazelisk`, `bazel` and `target-determinator`, or their `-aarch64` rows on an arm64 runner),
-  fetched with .github/scripts/ci-tools.sh and held to the row's one digest, from the release asset
-  or, where that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
+  bazelisk's cache, so bazelisk downloads nothing; and, where a job asks for it, bazel-diff.
+  Each binary is the row of .github/ci-tools.yaml for the runner's machine (`bazelisk`, `bazel`
+  and `bazel-diff`, or their `-aarch64` rows on an arm64 runner), fetched with
+  .github/scripts/ci-tools.sh and held to the row's one digest, from the release asset or, where
+  that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
-  It then writes ~/.bazelrc, which every Bazel command of the job reads (target-determinator's
+  It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
   among them), with a repository cache and a disk cache under the runner's temporary directory,
   and restores both from the Actions cache. It restores and never saves: the caches are saved on a
   push to main only, by the workflow that builds each job's targets there, per architecture and
@@ -20,9 +20,9 @@ inputs:
       The id of the job of .github/workflows/ci.yaml this step runs in: the caches are kept per
       job and per architecture, so the restore asks for this job's.
     required: true
-  target-determinator:
+  bazel-diff:
     description: >-
-      'true' to install target-determinator on PATH as well, for bazel/affected.sh.
+      'true' to install bazel-diff on PATH as well, for bazel/affected.sh.
     required: false
     default: "false"
 runs:
@@ -31,7 +31,7 @@ runs:
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
-        WITH_TARGET_DETERMINATOR: ${{ inputs.target-determinator }}
+        WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -43,13 +43,13 @@ runs:
           x86_64)
             bazelisk_row=bazelisk
             bazel_row=bazel
-            td_row=target-determinator
+            bazel_diff_row=bazel-diff
             bazel_machine=x86_64
             ;;
           aarch64 | arm64)
             bazelisk_row=bazelisk-aarch64
             bazel_row=bazel-aarch64
-            td_row=target-determinator-aarch64
+            bazel_diff_row=bazel-diff-aarch64
             bazel_machine=arm64
             ;;
           *)
@@ -87,9 +87,9 @@ runs:
           echo "BAZELISK_HOME=$home"
           echo "BAZELISK_VERIFY_SHA256=$digest"
         } >> "$GITHUB_ENV"
-        if [ "$WITH_TARGET_DETERMINATOR" = true ]; then
-          ci_tools_fetch "$td_row" "$bin/target-determinator"
-          chmod +x "$bin/target-determinator"
+        if [ "$WITH_BAZEL_DIFF" = true ]; then
+          ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
+          chmod +x "$bin/bazel-diff"
         fi
         echo "$bin" >> "$GITHUB_PATH"
         # The caches every Bazel command of this job reads: `common` applies an option to each

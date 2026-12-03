@@ -6,8 +6,8 @@
 # Each row builds a small repository of its own: a router (ci.yaml) whose changes job answers
 # from steps.select, the workflows its jobs call, each sub-job's BAZEL_UNIT and BAZEL_TARGETS as
 # CUTOVER.md writes them, a base commit and a head commit. The event is a payload the
-# script's own event-fields verb reads (fixture F4). target-determinator's answer is fixture F1:
-# bazel/testdata/select/<change>.target-determinator.txt and <change>.reached.txt, its raw stdout
+# script's own event-fields verb reads (fixture F4). bazel-diff's answer is fixture F1:
+# bazel/testdata/select/<change>.bazel-diff.txt and <change>.reached.txt, its raw answer
 # and bazel/affected.sh's stdout, captured in the pod over scratch commits of this repository,
 # each changing one file. Bazel is a stand-in that answers `bazel query` over the test targets
 # the real query listed at that commit (bazel/testdata/select/tests.txt, and the two binaries
@@ -342,7 +342,7 @@ run_select() {
   payload "$run/event.json" "$event" "$json"
   if [ "$fixture" != - ]; then
     cp "$testdata/$fixture.reached.txt" "$run/affected/reached.txt"
-    cp "$testdata/$fixture.target-determinator.txt" "$run/affected/target-determinator.txt"
+    cp "$testdata/$fixture.bazel-diff.txt" "$run/affected/bazel-diff.txt"
   fi
   : > "$run/queries.log"
   set +e
@@ -559,7 +559,7 @@ root=$(repo nothing)
 change "$root" README.md
 run_select "$root" merge_group "$MERGE_GROUP" install-helm
 : > "$root.run/affected/reached.txt"
-: > "$root.run/affected/target-determinator.txt"
+: > "$root.run/affected/bazel-diff.txt"
 (
   cd "$root" && env OUTCOMES="plan=success setup=success affected=success gazelle=success inventory=success" \
     BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
@@ -571,7 +571,7 @@ check "every output is false" "$(is "$(grep -c '=true' <<<"$outputs")" 0)"
 check "bazel_units is empty" "$(is "$(units)" '{}')"
 check "and the reached directory holds no file" "$(is "$(find "$root.run/reached2" -type f | wc -l)" 0)"
 
-echo "case: D11, the target-determinator step failed: every job, whole, selector_failed"
+echo "case: D11, the bazel-diff step failed: every job, whole, selector_failed"
 root=$(repo failed-affected)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=success affected=failure gazelle=success inventory=success"

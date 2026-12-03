@@ -1,5 +1,6 @@
 # changed: .github/actions/install-helm/action.yml
-# target-determinator v0.34.1's stdout, kept by bazel/affected.sh d14c128a <a scratch commit changing that file alone> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-02
+# bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh d14c128a <a scratch commit changing that file alone> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03
+//.github/actions/install-helm:action.yml
 //.github/actions/install-helm:all_files
 //.github/actions:tree
 //.github/ci/jobs:action_install_helm

@@ -1,5 +1,5 @@
 # changed: packages/daemon/go.sum
-# The change: one empty line after its last line, on bd098a32920e767fc507e39391c7cbbc46e91301; the answer of bazel/affected.sh bd098a32920e767fc507e39391c7cbbc46e91301 <that commit>, run in the pod.
+# The change: one empty line after its last line, on bd098a32920e767fc507e39391c7cbbc46e91301; bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh bd098a32920e767fc507e39391c7cbbc46e91301 <that commit> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03.
 # Each expect line is a label of bazel query --output=label 'tests(rdeps(//..., //packages/daemon:go.sum))' at bd098a32920e767fc507e39391c7cbbc46e91301, which the answer must name.
 # expect: //.github/ci/jobs:envoy-infra-build_steps
 # expect: //.github/ci/jobs:envoy-infra-go_steps
@@ -57,6 +57,7 @@
 # expect: //scripts/e2e/lib:bun_test_nats_image
 # expect: //scripts/e2e/lib:bun_test_worker_tar
 # expect: //scripts:stage1_skeleton_test
+//packages/daemon:go.sum
 //.github/ci/jobs:envoy-infra-build_steps
 //.github/ci/jobs:envoy-infra-go_steps
 //.github/scripts:check_go_work_sum

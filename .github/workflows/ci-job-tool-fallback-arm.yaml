@@ -310,7 +310,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, target-determinator-aarch64),
+  # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, bazel-diff-aarch64),
   # proved as the job above proves its other rows: once from their release assets and once more
   # under the fault, from their ghcr copies. A job of its own because the job above's budget is
   # 44 of the 45 minutes R7 of dispatch://INFRA-4858's spec holds it to (no change raises a job's
@@ -343,9 +343,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: tool-fallback-arm
-          target-determinator: "true"
+          bazel-diff: "true"
 
-      - name: Read the bazelisk, Bazel and target-determinator the release assets served
+      - name: Read the bazelisk, Bazel and bazel-diff the release assets served
         run: |
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
@@ -356,7 +356,7 @@ jobs:
           # server behind it, so its reading is the digest of the binary on PATH, as jj's is.
           ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
           "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
-          "$proof" version-answers target-determinator-aarch64 "$(target-determinator -version)" || wrong="$wrong target-determinator-aarch64"
+          "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
             exit 1
@@ -381,9 +381,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: tool-fallback-arm
-          target-determinator: "true"
+          bazel-diff: "true"
 
-      - name: Read the bazelisk, Bazel and target-determinator the copies served
+      - name: Read the bazelisk, Bazel and bazel-diff the copies served
         run: |
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
@@ -392,7 +392,7 @@ jobs:
           wrong=""
           ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
           "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
-          "$proof" version-answers target-determinator-aarch64 "$(target-determinator -version)" || wrong="$wrong target-determinator-aarch64"
+          "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
             exit 1

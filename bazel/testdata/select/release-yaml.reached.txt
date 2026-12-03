@@ -1,5 +1,5 @@
 # changed: .github/workflows/release.yaml
-# bazel/affected.sh's stdout for the same run: the tests among the labels above
+# bazel/affected.sh's stdout for the same run: the tests among the labels of release-yaml.bazel-diff.txt
 //.github/ci/jobs:lint_release_paths_steps
 //.github/scripts:actionlint
 //.github/scripts:check_workflow_files

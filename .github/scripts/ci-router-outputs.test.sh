@@ -365,7 +365,7 @@ selected_by=$("$script_dir/ci-ok-classes.sh" "$ci_yaml" | jq -c .selected_by)
 # request's with lane:envoy_go_race.
 merge_group_outputs=$(outputs --event merge_group)
 race_outputs=$(outputs --event pull_request --label lane:envoy_go_race)
-queue_text=", so changes holds it back; the merge queue runs the suites target-determinator reaches from its own base, which may be fewer than this head's selection"
+queue_text=", so changes holds it back; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection"
 
 echo "case: each suite's line is its output, on each run this file starts"
 statement_of "$ci_yaml" pull_request
@@ -618,7 +618,7 @@ step_runs() {
 # A plan step that planned the query and the graph checks, so each Bazel step's `if:` reads the
 # scope step's terms alone (D13).
 printf 'mode=query\nquery=true\nchecks=true\n' > "$work/plan-query.out"
-bazel_steps=("Ask target-determinator which tests the change reaches" "Check every Go package's BUILD.bazel is the one Gazelle writes" "Check every test file is in a Bazel test target")
+bazel_steps=("Ask bazel-diff which tests the change reaches" "Check every Go package's BUILD.bazel is the one Gazelle writes" "Check every test file is in a Bazel test target")
 echo "case: no Bazel step runs on a run that selects every job or the two-build job alone, whatever the plan says"
 for step in "${bazel_steps[@]}"; do
   check "$step: runs on a merge group the plan queries" \

@@ -99,7 +99,7 @@
 # changes selected succeeded, so a reader of a green ci-ok could take it for a job that passed.
 # So after the verdict, pass or fail, each such job gets a line of its own, `not run at this head:
 # <job> (reached by the tool, held back on a pull request; the merge queue runs the suites
-# target-determinator reaches from its own base, which may be fewer than this head's selection, and
+# bazel-diff reaches from its own base, which may be fewer than this head's selection, and
 # lane:<output> runs it here only for a need the pull request names)`, naming the job's
 # own `changes` output, the job summary lists those lines apart from the jobs that ran and passed,
 # and one notice annotation carries them all, which GitHub shows on the pull request's checks, so

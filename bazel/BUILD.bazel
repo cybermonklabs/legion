@@ -1,7 +1,7 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
 # The two scripts of ci.yaml's first job (dispatch://INFRA-6699's plan, D3 and D4):
-# affected.sh asks target-determinator which test targets a change reaches, and bazel-select.sh
+# affected.sh asks bazel-diff which test targets a change reaches, and bazel-select.sh
 # writes the job's answer; .github/actions/bazel-test runs bazel-select.sh's leg verb.
 exports_files(
     [
@@ -12,7 +12,7 @@ exports_files(
 )
 
 # Job test: bazel-select.sh's answer for each event of D13 and each case that runs a job whole,
-# over fixtures F1 (target-determinator's answers, captured in the pod) and F4 (event payloads),
+# over fixtures F1 (bazel-diff's answers, captured in the pod) and F4 (event payloads),
 # with a stand-in Bazel that answers bazel query over the test targets testdata/select/tests.txt
 # lists.
 harness_test(

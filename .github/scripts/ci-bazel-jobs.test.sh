@@ -33,14 +33,14 @@
 #                              file: tarball a manifest installs and each patch under patches/ are
 #                              inputs of every Bun test target that installs (rdeps): one tagged
 #                              bun-no-install (install = False in bazel/bun/defs.bzl) runs with
-#                              no node_modules and reads none of them. target-determinator's
+#                              no node_modules and reads none of them. bazel-diff's
 #                              answers (fixtures F1) for a go.sum change and a MODULE.bazel.lock
 #                              change name each Go test target that reads them.
 #   pin-inputs                 .bazelversion and .bazelrc are inputs of every test target,
 #                              .bun-version of every Bun test target; each of the pins only shell
 #                              steps read is an input of a target of the units of each job whose
 #                              step files name it (its _steps target among them, which starts it
-#                              whole); target-determinator's answer (fixture F1) for a change to
+#                              whole); bazel-diff's answer (fixture F1) for a change to
 #                              the go line of go.work names every Go test target.
 #   go-name-lists              the Go test name lists of the targets are current
 #                              (.github/scripts/go_name_lists.py, which ports ci_job_reads.py's
@@ -54,7 +54,7 @@
 #                              as CUTOVER.md writes them.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The F1 fixtures are
-# target-determinator's answer for one scratch change each, under bazel/testdata/f1/: go-sum.txt
+# bazel-diff's answer for one scratch change each, under bazel/testdata/f1/: go-sum.txt
 # (an empty line after packages/daemon/go.sum's last), module-bazel-lock.txt (the same after
 # MODULE.bazel.lock's) and go-work-go-line.txt (go.work's go line one patch release up), each the
 # raw answer of bazel/affected.sh from the commit the fixture names to a scratch commit on it that
@@ -199,11 +199,6 @@ def label_of(path):
         if cut == 0 or any(Path(package, name).is_file() for name in ("BUILD.bazel", "BUILD")):
             return f"//{package}:{'/'.join(parts[cut:])}"
     raise AssertionError(path)
-
-
-def canonical(label):
-    """target-determinator prints //a/b for //a/b:b; bazel query prints the second."""
-    return label if ":" in label else f"{label}:{label.rsplit('/', 1)[-1]}"
 
 
 ci = load(".github/workflows/ci.yaml")
@@ -575,11 +570,11 @@ def held_by(inputs, universe, what):
 
 
 def f1(name):
-    """Fixture F1 name: target-determinator's answer for its change names each test its expect
+    """Fixture F1 name: bazel-diff's answer for its change names each test its expect
     lines list, the tests that read the changed file at the commit it was captured at."""
     path = F1 / name
     if not path.is_file():
-        problems.append(f"{path}: no such fixture (target-determinator's answer for a scratch change, plan F1)")
+        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change, plan F1)")
         return
     lines = path.read_text().splitlines()
     changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)
@@ -588,12 +583,12 @@ def f1(name):
         return
     if changed not in TRACKED:
         problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
-    expected = {canonical(line.split(":", 1)[1].strip()) for line in lines if line.startswith("# expect:")}
-    answered = {canonical(line.strip()) for line in lines if line.strip() and not line.startswith("#")}
+    expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
+    answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
     if not expected:
         problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
     for target in sorted(expected - answered):
-        problems.append(f"{path}: target-determinator's answer for the change to {changed} does not name {target}")
+        problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
 
 
 def workspace_inputs():

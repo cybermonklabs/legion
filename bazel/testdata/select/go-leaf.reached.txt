@@ -1,5 +1,5 @@
 # changed: packages/daemon/internal/lookpath/lookpath.go
-# bazel/affected.sh's stdout for the same run: the tests among the labels above
+# bazel/affected.sh's stdout for the same run: the tests among the labels of go-leaf.bazel-diff.txt
 //.github/ci/jobs:lint_go_notices_steps
 //.github/ci/jobs:lint_release_paths_steps
 //.github/scripts:check_private_names_port_test

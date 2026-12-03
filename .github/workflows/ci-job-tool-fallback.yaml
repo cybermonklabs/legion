@@ -284,14 +284,14 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/install-helm
 
-      # The bazelisk, bazel and target-determinator rows, whose primaries are GitHub release
+      # The bazelisk, bazel and bazel-diff rows, whose primaries are GitHub release
       # assets the fault refuses, so each is read from its copy. The action restores this job's
       # Bazel caches too, from the Actions cache, which the fault does not hold.
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bazel
         with:
           job: tool-fallback
-          target-determinator: "true"
+          bazel-diff: "true"
 
       - name: Check every tool is the version its row pins
         run: .github/scripts/tool-fallback-installed-versions.sh "${{ steps.docker-plugin.outputs.tarball }}"

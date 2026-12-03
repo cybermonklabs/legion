@@ -31,6 +31,11 @@ test --test_output=errors
 # for build as well, which test inherits: a failed action prints its command line in the job's
 # log.
 build:ci --verbose_failures
+# CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
+# one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is
+# `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
+# so a run that would change it found a lock its change did not update.
+build:ci --lockfile_mode=error
 # CI runs each reached test once in each run: no result is read back from a cache (D12).
 test:ci --nocache_test_results
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:

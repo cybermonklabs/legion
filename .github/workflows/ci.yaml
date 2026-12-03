@@ -64,7 +64,7 @@ jobs:
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     # Above the sum of its steps' own timeouts, 38 minutes: the query's 10 (D11's bound on
-    # target-determinator), the Gazelle diff's 4, 3 each for the cache restore, the checkout, the
+    # bazel-diff), the Gazelle diff's 4, 3 each for the cache restore, the checkout, the
     # base and the answer, 2 each for the Bazel setup and the test inventory, and 1 each for the
     # ref, the scope, the event fields, the plan, the three uploads and the statement of what
     # decided each slow suite. Run 47006401693 (cold, no Bazel cache) took 2.10 min: the Gazelle
@@ -231,8 +231,8 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: changes
-          target-determinator: true
-      - name: Ask target-determinator which tests the change reaches
+          bazel-diff: true
+      - name: Ask bazel-diff which tests the change reaches
         id: affected
         if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}
         continue-on-error: true
@@ -270,7 +270,7 @@ jobs:
           name: bazel-reached
           path: ${{ runner.temp }}/bazel-reached
           retention-days: 7
-      - name: Keep target-determinator's answer
+      - name: Keep bazel-diff's answer
         if: ${{ steps.affected.outcome == 'success' || steps.affected.outcome == 'failure' }}
         timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

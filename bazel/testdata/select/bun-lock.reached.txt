@@ -1,5 +1,5 @@
 # changed: bun.lock
-# bazel/affected.sh's stdout for the same run: the tests among the labels above
+# bazel/affected.sh's stdout for the same run: the tests among the labels of bun-lock.bazel-diff.txt
 //.github/ci/jobs:dispatch_two_builds_go_steps
 //.github/scripts:check_biome_tree_test
 //.github/scripts:check_playwright_version_test

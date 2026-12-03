@@ -9,7 +9,7 @@
 # reads this file with `jq -L .github/scripts 'include "ci-ok"; …'`.
 #
 # `$out.bazel_units` is the tool's own answer, before the label terms: each job whose units
-# target-determinator's answer reached (or that the first job runs whole) and the legs each runs
+# bazel-diff's answer reached (or that the first job runs whole) and the legs each runs
 # (bazel/bazel-select.sh). It is what tells a job a pull request held back from one the change
 # never reached: a slow suite's output is written `false` on a pull request without the job's own
 # lane:<output> label whether the tool reached it or not, so the output alone reads the same in
@@ -27,7 +27,7 @@
 # `queue_runs` is where a suite a pull request held back runs, in the one wording `selection`'s
 # why and ci-ok.sh's not-run line both give it.
 def queue_runs:
-  "the merge queue runs the suites target-determinator reaches from its own base, which may be fewer than this head's selection";
+  "the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection";
 def selection($job; $map; $out; $pr; $event):
   $map[$job] as $output
   | ($out[$output] // "unset") as $value

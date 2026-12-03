@@ -1,5 +1,6 @@
 # changed: bun.lock
-# target-determinator v0.34.1's stdout, kept by bazel/affected.sh d14c128a <a scratch commit changing that file alone> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-02
+# bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh d14c128a <a scratch commit changing that file alone> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03
+//:bun.lock
 //.github/ci/jobs:dispatch_two_builds_go_steps
 //.github/scripts:check_biome_tree_test
 //.github/scripts:check_playwright_version_test

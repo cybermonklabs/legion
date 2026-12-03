@@ -21,8 +21,8 @@
 #       --config=<x> of that step's flags, one `bazel build` a step; and each unit of a sub-job
 #       that sets Bazel up and runs no such step (a step gate's unit, which its job's queries
 #       read) analysed with --nobuild, which fetches the repositories those queries load. The
-#       first job builds //:gazelle (its Gazelle diff) and analyses //... (target-determinator's
-#       cquery and bazel/test-inventory.sh's queries), and lint analyses //... after its unit
+#       first job builds //:gazelle (its Gazelle diff) and analyses //... (bazel-diff's
+#       queries and bazel/test-inventory.sh's queries), and lint analyses //... after its unit
 #       (its steps query the whole graph: check-image-trigger-paths.sh, ci-bazel-jobs.test.sh).
 #       Each build runs with --keep_going, so a
 #       failure reports every target that fails; any failure exits 1, and the workflow then saves

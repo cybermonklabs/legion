@@ -271,7 +271,7 @@ echo "case: the tool reached docs and the pull request has no lane label, so cha
 run_ci_ok "$(needs success "$gated_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes, as it does for any job changes did not select" "$(is "$status" 0)"
 check "says the pull request held it back, not the tool" \
-  "$(contains "$out" "^docs: skipped (not selected: reached by the tool, held back on a pull request: the merge queue runs the suites target-determinator reaches from its own base, which may be fewer than this head's selection)\$")"
+  "$(contains "$out" "^docs: skipped (not selected: reached by the tool, held back on a pull request: the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection)\$")"
 check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
 # The line above sits among the jobs that ran, in the same `<job>: <result>` shape, and the pass
 # line after it says every job changes selected succeeded: read together they let a green ci-ok
@@ -279,7 +279,7 @@ check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
 # in a shape of its own, and the job summary sets it apart from the jobs that ran and passed.
 # Match each whole line: a prefix alone misses a lost merge-queue explanation or stated-need
 # condition, even when it still carries the right lane label.
-not_run_docs="not run at this head: docs (reached by the tool, held back on a pull request; the merge queue runs the suites target-determinator reaches from its own base, which may be fewer than this head's selection, and lane:docs runs it here only for a need the pull request names)"
+not_run_docs="not run at this head: docs (reached by the tool, held back on a pull request; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection, and lane:docs runs it here only for a need the pull request names)"
 check "names docs after the pass line as not run at this head" \
   "$(contains "$(sed -n '/^changes and lint succeeded/,$p' <<<"$out")" "^$not_run_docs\$")"
 check "the job summary names docs as not run at this head" \
@@ -310,7 +310,7 @@ envoy_gated=$(with_units "$selects" typecheck envoy-client worker-image)
 run_ci_ok "$(needs success "$envoy_gated" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes" "$(is "$status" 0)"
 check "names envoy-client with its output's label" \
-  "$(contains "$out" "^not run at this head: envoy-client (reached by the tool, held back on a pull request; the merge queue runs the suites target-determinator reaches from its own base, which may be fewer than this head's selection, and lane:envoy_client runs it here only for a need the pull request names)\$")"
+  "$(contains "$out" "^not run at this head: envoy-client (reached by the tool, held back on a pull request; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection, and lane:envoy_client runs it here only for a need the pull request names)\$")"
 check "and no label named for the job id" "$(is "$(contains "$out" 'lane:envoy-client')" false)"
 # The line is what an author reads on a green ci-ok: it says where the suite runs and names the
 # one label that runs it here, never the label that runs every slow suite
@@ -327,7 +327,7 @@ both_gated=$(with_units "$selects" typecheck envoy-client worker-image docs)
 run_ci_ok "$(needs success "$both_gated" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes" "$(is "$status" 0)"
 check "writes exactly one notice" "$(is "$(grep -c '^::notice' <<<"$out")" 1)"
-not_run_envoy="not run at this head: envoy-client (reached by the tool, held back on a pull request; the merge queue runs the suites target-determinator reaches from its own base, which may be fewer than this head's selection, and lane:envoy_client runs it here only for a need the pull request names)"
+not_run_envoy="not run at this head: envoy-client (reached by the tool, held back on a pull request; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection, and lane:envoy_client runs it here only for a need the pull request names)"
 check "whose data is the two not-run lines joined by %0A, in NEEDS order" \
   "$(is "$(grep '^::notice' <<<"$out")" "::notice title=ci-ok did not run every job the tool reached at this head::$not_run_envoy%0A$not_run_docs")"
 

@@ -96,7 +96,7 @@ def line(job, name, runs, event, every_job, reached, why, carried):
         held = f" and the pull request carries {' and '.join(carried)}" if carried else ""
         return f"::error::{job}: {why}{held}, and output {name} is false on this {event} run", True
     return (f"{job}: does not run on this head: {why}, and the pull request does not carry lane:{name}, so "
-            f"changes holds it back; the merge queue runs the suites target-determinator reaches from its own "
+            f"changes holds it back; the merge queue runs the suites bazel-diff reaches from its own "
             f"base, which may be fewer than this head's selection"), False
 
 

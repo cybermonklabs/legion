@@ -34,7 +34,7 @@
 #         workflow     a merge group that changes any file under .github/workflows/, or a pull
 #                      request (and its pull_request_review run, and a dispatch of a branch) that
 #                      changes .github/workflows/ci.yaml: every job, whole, no query.
-#         query        target-determinator between the base and the head (bazel/affected.sh).
+#         query        bazel-diff between the base and the head (bazel/affected.sh).
 #                      On a pull-request-like run, each job whose own workflow (the file it
 #                      calls, or one that file calls) changed runs whole as well.
 #       `checks` is true where the head's graph is checked, which is every mode but the first two
@@ -54,7 +54,7 @@
 #       `{"<job>": {"<unit>": [<leg>, ...]}}`, every unit that runs and the legs that have targets;
 #       and `selector_failed`. The label terms stay in ci.yaml's expressions (D10): these values are
 #       the tool's answer before them.
-#       In the query mode a unit runs on the tests target-determinator reached among
+#       In the query mode a unit runs on the tests bazel-diff reached among
 #       `tests(<its patterns>)` (bazel query), and a unit of no test (a build unit) on the
 #       targets it reached among the patterns themselves. A job whose step files,
 #       //.github/ci/jobs:<job>_steps, are reached runs all its units whole (D2's fourth case,
@@ -66,7 +66,7 @@
 #       every unit whole, and selector_failed=true, which ci-ok fails.
 #       Env: OUTCOMES, the outcome of each step the plan ran, as `<step>=<outcome>` words
 #       (plan, setup, affected, gazelle, inventory); BAZEL_AFFECTED_DIR, where bazel/affected.sh
-#       left reached.txt (its stdout) and target-determinator.txt (the tool's raw answer).
+#       left reached.txt (its stdout) and bazel-diff.txt (the tool's raw answer).
 #
 #   leg <file> <legs> <leg> <command>
 #       The targets one leg of a unit runs, one a line: the file's labels as the first job wrote
@@ -284,12 +284,6 @@ def expression(patterns):
     return text
 
 
-def canonical(label):
-    """target-determinator prints //a/b for //a/b:b; bazel query prints the second."""
-    label = label.strip()
-    return label if ":" in label else f"{label}:{label.rsplit('/', 1)[-1]}"
-
-
 def query(text):
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(text + "\n")
@@ -302,7 +296,7 @@ def query(text):
         lines = [line for line in done.stderr.splitlines() if line.strip()]
         errors = [line for line in lines if line.startswith("ERROR:")]
         raise Failed(f"bazel query {text[:200]} failed: {(errors or lines or ['exit %d' % done.returncode])[-1]}")
-    return sorted({canonical(line) for line in done.stdout.splitlines() if line.strip()})
+    return sorted({line.strip() for line in done.stdout.splitlines() if line.strip()})
 
 
 class Graph:
@@ -372,7 +366,7 @@ def labels_in(path):
         text = Path(path).read_text()
     except OSError as error:
         raise Failed(f"{path} cannot be read: {error}") from error
-    return {canonical(line.split()[0]) for line in text.splitlines() if line.strip() and not line.startswith("#")}
+    return {line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")}
 
 
 # ------------------------------------------------------------------ plan
@@ -409,7 +403,7 @@ def plan():
         elif pull_request_like and str(CI) in changed:
             record.update(mode="workflow", why=f"this change edits {CI}")
         else:
-            record.update(mode="query", why="target-determinator between the base and the head")
+            record.update(mode="query", why="bazel-diff between the base and the head")
             if pull_request_like:
                 for job_id, files in job_workflows().items():
                     hit = sorted(set(changed) & (files - {str(CI)}))
@@ -477,7 +471,7 @@ def answer():
     if failure is None and mode == "query":
         try:
             reached = labels_in(AFFECTED_DIR / "reached.txt")
-            raw = labels_in(AFFECTED_DIR / "target-determinator.txt")
+            raw = labels_in(AFFECTED_DIR / "bazel-diff.txt")
             todo = []
             for job, job_units in units.items():
                 steps_target = f"//.github/ci/jobs:{job}_steps"

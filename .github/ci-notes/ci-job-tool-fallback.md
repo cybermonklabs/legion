@@ -87,10 +87,10 @@ and the two corrupted cases move about 10.5 MB in all. The arranged network fail
 use the shortened ladder. The extra work fits the same budget: 12 minutes plus 10
 minutes of headroom, for a 22-minute limit.
 
-The bazelisk, bazel and target-determinator rows add one faulted install, the head's own
+The bazelisk, bazel and bazel-diff rows add one faulted install, the head's own
 `setup-bazel`, which fetches all three: bazelisk's binary of about 7.8 MB, Bazel's of about
-65 MB and target-determinator's of about 5.3 MB (the x86-64 builds of the rows'
-versions), about 78 MB from the package, under the fault.
+65 MB and bazel-diff's of about 16 MB (the x86-64 builds of the rows'
+versions), about 89 MB from the package, under the fault.
 Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
 cost is those bytes, less than one of the two Bun tarballs: the bytes item goes from 3
 minutes to 4 and the sum to 13.
