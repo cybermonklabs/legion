@@ -166,7 +166,7 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		stepRootOf(t, pool, key, phase.Testing)
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester})
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			refusal, err := engine.stepMovedRefusal(ctx, tx, issue, claim.RoleTester, agent)
+			refusal, err := engine.stepMovedRefusal(ctx, tx, issue, nil, claim.RoleTester, agent)
 			if err == nil && refusal != nil {
 				return fmt.Errorf("the restart was refused with %+v, want no refusal without a worker", refusal)
 			}

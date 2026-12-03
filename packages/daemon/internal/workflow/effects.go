@@ -934,8 +934,13 @@ type startMarks struct {
 // worker to work on the change, which is exactly what the cap counts. The issue carries the
 // phase the transition wrote on it, so the rule reads the phase the start is for. Whether the
 // start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
-// leaves unmarked. The start names the claim of the worker on role's step (workerNamed), which
-// the executor reaches where it is not the role's own token.
+// leaves unmarked. The start names the claim of the worker on role's step of s's task
+// (workerNamed on s's copy and plan: the agent the plan names for that step where the plan holds
+// several tasks, the claim the role's phases row names otherwise), which the executor reaches
+// where it is not the role's own token. Every start of a task's step comes here, the first step of
+// each task whose needs are done (startReady), a transition's, the first step of a stopped task a
+// version or a todo starts again (startAtFirstStep), the return out of awaiting_children
+// (ReturnFromChildren) and the retry of a held step (restart) among them.
 //
 // One of the six is called from outside the engine's own transitions: sendOwedEntry, which
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
@@ -952,7 +957,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
-	worker, err := e.workerNamed(ctx, tx, s.issue, role, marks.workers)
+	worker, err := e.workerNamed(ctx, tx, s.issue, s.plan, role, marks.workers)
 	if err != nil {
 		return err
 	}

@@ -337,7 +337,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
-			if err := e.mergeForward(ctx, tx, *issue, w.Line, pr, why); err != nil {
+			if err := e.mergeForward(ctx, tx, s, pr, why); err != nil {
 				return intake.Result{}, err
 			}
 		} else {
@@ -964,7 +964,7 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, issue string) (
 // registration of the reviewer's agent writes one.
 // An issue whose key names no claim has no reviewer claim and no session to read.
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
-	token, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
+	token, err := e.stepWorker(ctx, tx, issue, nil, claim.RoleReviewer, nil)
 	if err != nil || token == "" {
 		return "", "", err
 	}
@@ -1603,7 +1603,7 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue recor
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	reviewer, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
+	reviewer, err := e.stepWorker(ctx, tx, issue, nil, claim.RoleReviewer, nil)
 	if err != nil {
 		return err
 	}

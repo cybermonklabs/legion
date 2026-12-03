@@ -79,12 +79,14 @@ func hookCount(hook Hook, counts map[string]int) int {
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. Each prompt names the claim of the worker on its role's step as the move's transaction
-// reads it (workerNamed), where that claim is not the role's own token, so a keyed agent hears the
-// words written for its round; a row naming none goes to the role's own claim (the daemon's
-// hookPrompt, record.ClaimOrOwn). A firing that reaches none of the roles it names, which only a
-// task of a plan of several with no step of any of them meets, writes nothing: no role was
-// prompted, so there is no firing to record.
+// issue. Each prompt names the claim of the worker on its role's step of s's task as the move's
+// transaction reads it (workerNamed on s's copy and plan: the agent the plan names for that step of
+// the task where the plan holds several tasks, since the role's phases row can name another task's
+// agent, and the claim the role's phases row names otherwise), where that claim is not the role's
+// own token, so a keyed agent hears the words written for its round; a row naming none goes to the
+// role's own claim (the daemon's hookPrompt, record.ClaimOrOwn). A firing that reaches none of the
+// roles it names, which only a task of a plan of several with no step of any of them meets, writes
+// nothing: no role was prompted, so there is no firing to record.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -112,7 +114,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 			continue
 		}
 		prompted = append(prompted, string(role))
-		worker, err := e.workerNamed(ctx, tx, s.issue, role, nil)
+		worker, err := e.workerNamed(ctx, tx, s.issue, s.plan, role, nil)
 		if err != nil {
 			return err
 		}

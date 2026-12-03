@@ -342,7 +342,7 @@ func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || open == nil {
 		return false, err
 	}
-	worker, err := e.stepWorker(ctx, tx, issue, role, nil)
+	worker, err := e.stepWorker(ctx, tx, issue, nil, role, nil)
 	if err != nil {
 		return false, err
 	}
@@ -530,7 +530,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	checking := check != nil && check.Open()
 	checks := false
 	if checking {
-		worker, err := e.stepWorker(ctx, tx, issue, check.Role, nil)
+		worker, err := e.stepWorker(ctx, tx, issue, nil, check.Role, nil)
 		if err != nil {
 			return err
 		}

@@ -13,11 +13,14 @@ import (
 // roleRecipient is one role a message is addressed to: issue, whose role it is - an architect's is
 // the issue it is the architect of, its tree's root for the tree's own - role, and row, the issue
 // whose outbox the message is written to, which differs from issue only for an architect told of
-// an issue below its own.
+// an issue below its own. claim is the claim the message reaches where its caller read it, the
+// agent of a task's step of role (taskWorker), and "" for the claim of the worker on role's step
+// as the phases rows name it, which addressRoles reads.
 type roleRecipient struct {
 	issue string
 	role  claim.Role
 	row   string
+	claim claim.Token
 }
 
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
@@ -30,13 +33,14 @@ type addressedRole struct {
 	issue string
 }
 
-// addressRoles resolves the claim token of each recipient, the claim of the worker on the
-// recipient's role's step (record.WorkerClaimOf over the recipients' issues' phases rows, read in
-// tx in one statement), in the given order and without duplicates, so a role named twice, or two
-// roles one agent works, is told once. A recipient with no role is a phase no worker holds, and is
-// skipped. workers is the phases rows of one issue where the caller read them in this fact (a
-// ready's, claimReady), nil for none: the recipients of that issue are resolved from them, and only
-// the rows of the other recipients' issues are read.
+// addressRoles resolves the claim token of each recipient: the claim the recipient carries where
+// its caller read one, and otherwise the claim of the worker on the recipient's role's step
+// (record.WorkerClaimOf over the recipients' issues' phases rows, read in tx in one statement), in
+// the given order and without duplicates, so a role named twice, or two roles one agent works, is
+// told once. A recipient with no role is a phase no worker holds, and is skipped. workers is the
+// phases rows of one issue where the caller read them in this fact (a ready's, claimReady), nil for
+// none: the recipients of that issue are resolved from them, and only the rows of the other
+// recipients' issues are read.
 //
 // A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
 // and gate notices use logUnnamable so an invalid recipient does not roll back the record. A
@@ -50,7 +54,7 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 	read := func(issue string) bool { return workers != nil && issue == workers.issue }
 	issues := make([]string, 0, len(recipients))
 	for _, recipient := range recipients {
-		if recipient.role != "" && !read(recipient.issue) && !slices.Contains(issues, recipient.issue) {
+		if recipient.role != "" && recipient.claim == "" && !read(recipient.issue) && !slices.Contains(issues, recipient.issue) {
 			issues = append(issues, recipient.issue)
 		}
 	}
@@ -65,10 +69,12 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 		if recipient.role == "" {
 			continue
 		}
-		var token claim.Token
-		if read(recipient.issue) {
+		token := recipient.claim
+		switch {
+		case token != "":
+		case read(recipient.issue):
 			token, err = workers.of(recipient.role)
-		} else {
+		default:
 			token, err = record.WorkerClaimOf(projectToken, recipient.issue, recipient.role, entries)
 		}
 		if err != nil {

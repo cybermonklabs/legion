@@ -624,9 +624,11 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		} else {
 			// The stopped worker is read once, before anything of the move is written, and both rows
 			// of the move name it where it is not the role's own token (claimNamed, EndedClaim): this
-			// retirement and the phase-ended message, since a row naming none reaches that token. An
-			// issue whose key names no claim has no worker token (stepWorker), and both rows name none.
-			worker, err := e.stepWorker(ctx, tx, issue, role, nil)
+			// retirement and the phase-ended message, since a row naming none reaches that token. It
+			// is the worker of the step of s's task (stepWorker on s's copy and plan), the agent of
+			// that step for a plan of several tasks. An issue whose key names no claim has no worker
+			// token (stepWorker), and both rows name none.
+			worker, err := e.stepWorker(ctx, tx, s.issue, s.plan, role, nil)
 			if err != nil {
 				return false, err
 			}

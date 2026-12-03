@@ -214,7 +214,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// retro the close starts or keeps, and the agent of a retro after an earlier close that is still open.
 	var spared []claim.Token
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
-		checking, err := e.stepWorker(ctx, tx, issue, e.checkRole(), nil)
+		checking, err := e.stepWorker(ctx, tx, issue, nil, e.checkRole(), nil)
 		if err != nil {
 			return err
 		}
