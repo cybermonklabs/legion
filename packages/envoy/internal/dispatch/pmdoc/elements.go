@@ -38,7 +38,8 @@ const MaxDocumentElements = 65_536
 const nodeGuard = 2
 
 // ErrTooManyElements is the refusal of markdown that makes more elements than one write may
-// (MaxDocumentElements). It is not ErrSchema: the markdown is well formed, and too large to store.
+// (MaxDocumentElements), or whose resolved reference-style links would spell past
+// MaxDocumentBytes. It is not ErrSchema: the markdown is well formed, and too large to store.
 var ErrTooManyElements = errors.New("document too large to store")
 
 type elementCount struct {
@@ -49,6 +50,10 @@ type elementCount struct {
 	// (emphasisDelimiters.OnMatch), and every table cell (lazyTableRows). Past nodeGuard*limit the
 	// parse stops making them.
 	nodes int
+	// inlinedBytes is the bytes that spelling resolved reference-style links and images inline
+	// adds (each resolved use's destination and title) across the write's parses. Refused once
+	// past MaxDocumentBytes, before conversion and rendering.
+	inlinedBytes int
 }
 
 func newElementCount(limit int) elementCount {
@@ -389,6 +394,43 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 	}
 	return fmt.Errorf("%w: this write's text weighs at least %d elements as markdown - its line feeds and the characters its markdown writes escaped or reads as syntax (%s) - past the %d one write may make (%s); shorten it, or split the document",
 		ErrTooManyElements, weight, plainTextSyntax, b.elements.limit, weights)
+}
+
+// chargeReferenceSpelling charges b the bytes that spelling each resolved reference-style link or
+// image in root inline adds (its destination and its title), refusing once the write's charged
+// bytes pass MaxDocumentBytes, before conversion and rendering. A budget that counts no elements
+// (readBackBudget) charges nothing.
+func (b *WriteBudget) chargeReferenceSpelling(root ast.Node, source []byte, at origin) error {
+	if b == nil || b.elements.limit == 0 {
+		return nil
+	}
+	for node := root; node != nil; node = nextInTree(root, node) {
+		var added int
+		switch current := node.(type) {
+		case *ast.Link:
+			if current.Reference == nil {
+				continue
+			}
+			added = len(current.Destination) + len(current.Title)
+		case *ast.Image:
+			if current.Reference == nil {
+				continue
+			}
+			added = len(current.Destination) + len(current.Title)
+		default:
+			continue
+		}
+		if at.server > 0 && nodeOffset(node) < at.server {
+			continue
+		}
+		b.elements.inlinedBytes += added
+		if b.elements.inlinedBytes > MaxDocumentBytes {
+			line := at.line + bytes.Count(source[:min(nodeOffset(node), len(source))], []byte("\n"))
+			return fmt.Errorf("%w: spelling this write's reference-style links inline adds more than %d bytes, passing that at line %d; shorten the destinations or titles, or split the document",
+				ErrTooManyElements, MaxDocumentBytes, line)
+		}
+	}
+	return nil
 }
 
 func nextInTree(root, node ast.Node) ast.Node {

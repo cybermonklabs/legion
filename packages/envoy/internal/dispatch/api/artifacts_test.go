@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -244,6 +245,131 @@ func TestUploadArtifactJSONReturnsCanonicalMarkdown(t *testing.T) {
 	}](t, text)
 	if document.Markdown != "# Architect spec\n" {
 		t.Fatalf("stored Markdown = %q, want canonical heading", document.Markdown)
+	}
+}
+
+// TestUploadArtifactJSONSpellsAReferenceLinkInline holds INFRA-7437 R1: an upload holding a
+// reference-style link and its definition answers 201 and stores the link spelled inline; the
+// stored document's markdown_tree and a comment's body_tree on the same text each draw a link
+// mark with the same href; and both the replacement round-trip and a replacement upload of the
+// same document with the same text produce the same canonical markdown.
+func TestUploadArtifactJSONSpellsAReferenceLinkInline(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	const (
+		content   = "See [text][ref].\n\n[ref]: https://example.com/a\n"
+		canonical = "See [text](https://example.com/a).\n"
+		wantHref  = "https://example.com/a"
+	)
+
+	uploadResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		"name": "ref-links.md", "content": content,
+	}, "alice")
+	if uploadResponse.Code != http.StatusCreated {
+		t.Fatalf("upload reference-link document: status=%d body=%s, want 201", uploadResponse.Code, uploadResponse.Body.String())
+	}
+	upload := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, uploadResponse)
+
+	textResponse := treesRequest(t, handler, "/api/v1/artifacts/"+upload.Artifact.ID+"/text", true)
+	document := decodeBody[struct {
+		Markdown string `json:"markdown"`
+	}](t, textResponse)
+	if document.Markdown != canonical {
+		t.Fatalf("stored Markdown = %q, want %q", document.Markdown, canonical)
+	}
+	docTreeRaw, ok := valueAt(t, textResponse, "markdown_tree")
+	if !ok {
+		t.Fatalf("GET /text with Dispatch-Trees: 1 carries no markdown_tree: %s", textResponse.Body.String())
+	}
+	assertTreeHasLink(t, "markdown_tree", docTreeRaw, "text", wantHref)
+
+	commentBody, err := json.Marshal(map[string]string{"body": content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commentReq := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", bytes.NewReader(commentBody))
+	commentReq.Header.Set("Content-Type", "application/json")
+	commentReq.Header.Set("X-Dispatch-User", "alice")
+	commentReq.Header.Set("Dispatch-Trees", "1")
+	commentResponse := httptest.NewRecorder()
+	handler.ServeHTTP(commentResponse, commentReq)
+	if commentResponse.Code != http.StatusCreated {
+		t.Fatalf("POST comment: status=%d body=%s, want 201", commentResponse.Code, commentResponse.Body.String())
+	}
+	commentTreeRaw, ok := valueAt(t, commentResponse, "body_tree")
+	if !ok {
+		t.Fatalf("POST comment with Dispatch-Trees: 1 carries no body_tree: %s", commentResponse.Body.String())
+	}
+	assertTreeHasLink(t, "body_tree", commentTreeRaw, "text", wantHref)
+
+	roundTrip := dispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
+		"markdown": content,
+	}, "alice")
+	if roundTrip.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/markdown/round-trip: status=%d body=%s, want 200", roundTrip.Code, roundTrip.Body.String())
+	}
+	if got := decodeBody[struct {
+		Markdown string `json:"markdown"`
+	}](t, roundTrip).Markdown; got != canonical {
+		t.Fatalf("round-trip replacement markdown = %q, want %q", got, canonical)
+	}
+
+	artifactsPath := "/api/v1/issues/" + issue.Key + "/artifacts"
+	replacement := dispatchRequest(t, handler, http.MethodPost, artifactsPath, map[string]any{
+		"name":         "ref-links.md",
+		"content":      content,
+		"precondition": uploadBaseNamed(t, handler, artifactsPath, "ref-links.md"),
+	}, "alice")
+	if replacement.Code != http.StatusCreated {
+		t.Fatalf("replacement upload of ref-links.md: status=%d body=%s, want 201", replacement.Code, replacement.Body.String())
+	}
+	afterReplace := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+upload.Artifact.ID+"/text", nil, "alice")
+	if afterReplace.Code != http.StatusOK {
+		t.Fatalf("GET /text after replacement: status=%d body=%s, want 200", afterReplace.Code, afterReplace.Body.String())
+	}
+	if got := decodeBody[struct {
+		Markdown string `json:"markdown"`
+	}](t, afterReplace).Markdown; got != canonical {
+		t.Fatalf("stored Markdown after replacement = %q, want %q", got, canonical)
+	}
+}
+
+func assertTreeHasLink(t *testing.T, label string, raw json.RawMessage, text, wantHref string) {
+	t.Helper()
+	type treeMark struct {
+		Type  string         `json:"type"`
+		Attrs map[string]any `json:"attrs"`
+	}
+	type treeNode struct {
+		Type    string     `json:"type"`
+		Text    string     `json:"text"`
+		Marks   []treeMark `json:"marks"`
+		Content []treeNode `json:"content"`
+	}
+	var root treeNode
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatalf("%s: decode tree %s: %v", label, raw, err)
+	}
+	found := false
+	var walk func(treeNode)
+	walk = func(node treeNode) {
+		if node.Type == "text" && node.Text == text {
+			for _, mark := range node.Marks {
+				if mark.Type == "link" && mark.Attrs["href"] == wantHref {
+					found = true
+				}
+			}
+		}
+		for _, child := range node.Content {
+			walk(child)
+		}
+	}
+	walk(root)
+	if !found {
+		t.Fatalf("%s has no text node %q carrying a link mark with href %q: %s", label, text, wantHref, raw)
 	}
 }
 

@@ -351,3 +351,55 @@ func nulsHeld(doc *Node) []string {
 	walk(doc, "")
 	return held
 }
+
+// TestTheDisplayReadDrawsADefinitionAsNothingInADocument holds decision 4: DisplayLatest and
+// DisplayVersion draw nothing for a link reference definition and a link for its use, while
+// DisplayBody keeps drawing the definition as a paragraph of its literal text beside the link.
+func TestTheDisplayReadDrawsADefinitionAsNothingInADocument(t *testing.T) {
+	t.Parallel()
+	markdown := "See [text][ref].\n\n[ref]: https://example.com/a\n"
+	wantUseParagraph := &Node{
+		Type: "paragraph",
+		Children: []*Node{
+			{Type: "text", Text: "See "},
+			{Type: "text", Text: "text", Marks: []Mark{{Type: "link", Attrs: Attrs{"href": "https://example.com/a", "title": nil}}}},
+			{Type: "text", Text: "."},
+		},
+	}
+
+	for _, mode := range []struct {
+		name string
+		mode DisplayMode
+	}{
+		{"DisplayLatest", DisplayLatest},
+		{"DisplayVersion", DisplayVersion},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			got := ReadForDisplay(markdown, mode.mode)
+			if err := got.Validate(); err != nil {
+				t.Fatalf("ReadForDisplay(%s) invalid: %v", mode.name, err)
+			}
+			want := &Node{Type: "doc", Children: []*Node{wantUseParagraph}}
+			if !got.Equal(want) {
+				t.Errorf("ReadForDisplay(%s) =\n%#v\nwant only the resolved link paragraph (no definition):\n%#v", mode.name, got, want)
+			}
+		})
+	}
+
+	t.Run("DisplayBody", func(t *testing.T) {
+		got := ReadForDisplay(markdown, DisplayBody)
+		if err := got.Validate(); err != nil {
+			t.Fatalf("ReadForDisplay(DisplayBody) invalid: %v", err)
+		}
+		want := &Node{
+			Type: "doc",
+			Children: []*Node{
+				wantUseParagraph,
+				{Type: "paragraph", Children: []*Node{{Type: "text", Text: "[ref]: https://example.com/a"}}},
+			},
+		}
+		if !got.Equal(want) {
+			t.Errorf("ReadForDisplay(DisplayBody) =\n%#v\nwant link paragraph plus literal definition paragraph:\n%#v", got, want)
+		}
+	})
+}

@@ -118,8 +118,10 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 }
 
 // convertedBlocks are the block kinds conversion converts: parseBlock's, and the rows and cells
-// parseTable converts. blockRefusal refuses every other block, a link reference definition among
-// them, so a block conversion meets outside this set is this package's bug (parseBlock).
+// parseTable converts. blockRefusal refuses every other block - a link reference definition among
+// them in Parse and the other reads without the write option, since the write parse removes
+// definitions after resolving their uses (lines.go, removeLinkReferenceDefinitions) - so a block
+// conversion meets outside this set is this package's bug (parseBlock).
 var convertedBlocks = map[ast.NodeKind]bool{
 	ast.KindDocument:             true,
 	ast.KindParagraph:            true,

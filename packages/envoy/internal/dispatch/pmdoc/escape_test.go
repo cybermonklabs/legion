@@ -596,8 +596,9 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 }
 
 // A `]` inside link text closes the link's label early: `[a]b](url)` reads back as plain text
-// with the link gone, and text like `[x]: /u` makes the line a link reference definition the
-// Proof schema refuses. The image case already escapes `]` in alt text for the same reason.
+// with the link gone, and text like `[x]: /u` makes the line a link reference definition that
+// Parse refuses and the write parse drops. The image case already escapes `]` in alt text for the
+// same reason.
 func TestRenderEscapesBracketsInLinkText(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{

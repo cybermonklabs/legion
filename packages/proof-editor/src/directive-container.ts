@@ -33,8 +33,9 @@
  * inside a block now defines its reference for a reference in the text before the block. The flow
  * construct, by tokenizing the block's content after that text, did neither: `[r]`, a blank line,
  * then `:::callout{}`, `[r]: https://u.example` and `:::` read `[r]` as text there and as a link
- * here. The document service refuses a link reference definition, so no document it stores reads
- * differently; a body that is only displayed can.
+ * here. The document write parse removes link reference definitions and spells each resolved link
+ * inline, so both parsers resolve such a reference to the same link; a body that is only displayed
+ * can still read differently from the earlier flow construct.
  */
 
 import { factorySpace } from "micromark-factory-space";

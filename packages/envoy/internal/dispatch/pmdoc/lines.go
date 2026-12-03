@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -38,7 +39,11 @@ type origin struct{ line, server int }
 var fromStart = origin{line: 1}
 
 func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budget *WriteBudget, at origin) (ast.Node, error) {
-	root, count, pc, err := reader.read(source, unclosedFrontmatter, budget, at.server)
+	return reader.parseWith(source, unclosedFrontmatter, budget, at, parseOptions{})
+}
+
+func (reader markdownReader) parseWith(source []byte, unclosedFrontmatter bool, budget *WriteBudget, at origin, options parseOptions) (ast.Node, error) {
+	root, count, pc, err := reader.readWith(source, unclosedFrontmatter, budget, at.server, options)
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +54,17 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err, _ := pc.Get(tablePaddingErrorKey).(error); err != nil {
 		return nil, err
 	}
+	if options.inlineReferenceLinks {
+		if start, refused := pc.Get(longReferenceParagraphKey).(int); refused {
+			line := at.line + bytes.Count(source[:min(start, len(source))], []byte("\n"))
+			return nil, fmt.Errorf("%w: line %d opens a paragraph of more than %d lines holding link reference definitions; put a blank line between definitions and the prose after them, or write the links inline",
+				ErrSchema, line, maxReferenceLines)
+		}
+		if err := budget.chargeReferenceSpelling(root, source, at); err != nil {
+			return nil, err
+		}
+		removeLinkReferenceDefinitions(root)
+	}
 	return root, nil
 }
 
@@ -58,7 +74,14 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 // refuses it. A display reader's parse is marked as one (displayParseKey), since a block nested
 // past a bound is no refusal there (nestingRefusal).
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
+	return reader.readWith(source, unclosedFrontmatter, budget, server, parseOptions{})
+}
+
+func (reader markdownReader) readWith(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int, options parseOptions) (ast.Node, *parseCount, parser.Context, error) {
 	pc, count := readContext(unclosedFrontmatter, budget, server, reader.display)
+	if options.inlineReferenceLinks {
+		pc.Set(inlineReferenceLinksKey, true)
+	}
 	root, err := parseSource(reader.md.Parser(), source, pc)
 	return root, count, pc, err
 }
@@ -84,13 +107,21 @@ func readContext(unclosedFrontmatter bool, budget *WriteBudget, server int, disp
 
 const maxReferenceLines = 1_024
 
+var (
+	inlineReferenceLinksKey   = parser.NewContextKey()
+	longReferenceParagraphKey = parser.NewContextKey()
+)
+
 // linkReferenceDefinitions is goldmark's link reference definition transformer reading no more of a
 // paragraph than its first maxReferenceLines lines. Goldmark takes each definition it parses out of
 // the paragraph's lines by copying every line after it (parser/link_ref.go:41-50 at v1.8.6), so a
 // paragraph of n definitions costs n² line copies: a mebibyte of `[a]: b` lines took a minute to
-// refuse. Every document holding a definition is refused at the first one in document order
-// (convertedBlocks), which those first lines hold, so the paragraph's later lines stay its text and
-// the refusal is the one a whole read makes.
+// refuse. Without the write parse option (Parse, ParseWithSourceStarts, ParseRendering), a
+// definition is still refused (convertedBlocks); the display read keeps the bound and refuses
+// nothing. Under the write parse option (inlineReferenceLinksKey), a paragraph longer than
+// maxReferenceLines lines from whose first maxReferenceLines lines goldmark took a definition is
+// recorded (longReferenceParagraphKey) and refused, because a definition or title crossing the cut
+// would otherwise be read as literal text rather than as the browser editor reads it.
 type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
 
 func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
@@ -99,12 +130,18 @@ func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.R
 		t.ParagraphTransformer.Transform(node, reader, pc)
 		return
 	}
+	firstStart := lines.At(0).Start
 	parent, next := node.Parent(), node.NextSibling()
+	prev := node.PreviousSibling()
 	rest := lines.Sliced(maxReferenceLines, lines.Len())
 	head := gmtext.NewSegments()
 	head.AppendAll(lines.Sliced(0, maxReferenceLines))
 	node.SetLines(head)
 	t.ParagraphTransformer.Transform(node, reader, pc)
+	tookDefinition := node.Parent() == nil || node.PreviousSibling() != prev
+	if tookDefinition && pc.Get(inlineReferenceLinksKey) != nil && pc.Get(longReferenceParagraphKey) == nil {
+		pc.Set(longReferenceParagraphKey, firstStart)
+	}
 	if node.Parent() == nil {
 		// Every line it read was a definition, and goldmark took the paragraph out: the rest is a
 		// paragraph of its own where that one stood.
@@ -119,6 +156,24 @@ func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.R
 	kept := node.Lines()
 	kept.AppendAll(rest)
 	node.SetLines(kept)
+}
+
+// removeLinkReferenceDefinitions removes every LinkReferenceDefinition block from root's tree.
+// Under the write parse option, goldmark has already resolved every reference use into a Link or
+// Image node carrying the definition's destination and title; dropping the definition nodes before
+// browserListSpacing, refuseBlocks, convert, sourceStarts and outlineOf leaves every downstream
+// walk seeing one goldmark block per tree child.
+func removeLinkReferenceDefinitions(root ast.Node) {
+	for node := root.FirstChild(); node != nil; {
+		next := node.NextSibling()
+		switch node.Kind() {
+		case ast.KindLinkReferenceDefinition:
+			root.RemoveChild(root, node)
+		case ast.KindBlockquote, ast.KindList, ast.KindListItem, kindTypedDirective, extensionast.KindFootnote:
+			removeLinkReferenceDefinitions(node)
+		}
+		node = next
+	}
 }
 
 var unclosedFrontmatterKey = parser.NewContextKey()

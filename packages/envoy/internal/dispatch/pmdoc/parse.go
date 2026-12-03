@@ -28,6 +28,16 @@ type markdownReader struct {
 	display bool
 }
 
+// parseOptions configures one parse of a document's markdown beyond what Parse reads:
+// inlineReferenceLinks is the document write parse, which spells resolved reference-style links
+// inline and drops their definitions rather than refusing a definition block (ParseForWrite,
+// ParseWritten, ParseWrittenAsReplacement, ParseFragment, ParseFragmentHolding).
+type parseOptions struct {
+	inlineReferenceLinks bool
+}
+
+var writeParseOptions = parseOptions{inlineReferenceLinks: true}
+
 var blockReader = markdownReader{md: goldmark.New(
 	goldmark.WithParser(parser.NewParser(
 		parser.WithBlockParsers(blockParsers()...),
@@ -109,7 +119,7 @@ func ParseRendering(markdown string) (*Node, error) {
 // blocks begin (itemblocks.Split).
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	var starts []int
-	doc, err := parseMarkdown(markdown, fromStart, true, NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	doc, err := parseMarkdown(markdown, fromStart, true, NewWriteBudget(), parseOptions{}, func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
 	})
 	if err != nil {
@@ -165,7 +175,7 @@ type OutlineTypedBlock struct {
 // outline.
 func RenderingOutline(markdown string) (Outline, error) {
 	var outline Outline
-	_, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
+	_, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), parseOptions{}, func(_ *Node, root ast.Node, source []byte, rest int) {
 		outline = outlineOf(root, source, rest, markdown)
 	})
 	if err != nil {
@@ -232,7 +242,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
 // one, as a new document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	doc, err := parseUnstampedWith(LineFeeds(markdown), fromStart, true, NewWriteBudget(), writeParseOptions)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -284,7 +294,7 @@ func parseForWrite(markdown string, live *Node, readFrontmatter bool, budget *Wr
 // build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
 // ParseFragmentHolding carries none, and holds the live document it writes into.
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, readFrontmatter, budget)
+	doc, err := parseUnstampedWith(LineFeeds(markdown), fromStart, readFrontmatter, budget, writeParseOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +362,11 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 // as the blocks its lines make. at is where markdown stands in what the caller wrote, which a
 // refusal's line number counts from.
 func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
-	return parseMarkdown(markdown, at, readFrontmatter, budget, nil)
+	return parseUnstampedWith(markdown, at, readFrontmatter, budget, parseOptions{})
+}
+
+func parseUnstampedWith(markdown string, at origin, readFrontmatter bool, budget *WriteBudget, options parseOptions) (*Node, error) {
+	return parseMarkdown(markdown, at, readFrontmatter, budget, options, nil)
 }
 
 // parseMarkdown is parseUnstamped that, given read, also hands it what the parse read once the
@@ -373,7 +387,7 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // U+0000 and so keeps its length, and the offsets read hands on are offsets into source until
 // startsInMarkdown maps each of them back to the byte of markdown it stands at.
 func parseMarkdown(
-	markdown string, at origin, readFrontmatter bool, budget *WriteBudget,
+	markdown string, at origin, readFrontmatter bool, budget *WriteBudget, options parseOptions,
 	read func(doc *Node, root ast.Node, source []byte, rest int),
 ) (doc *Node, err error) {
 	defer recoverPanic(&doc, &err, "reading markdown")
@@ -387,7 +401,7 @@ func parseMarkdown(
 		at.server = max(0, at.server-rest)
 		source = source[rest:]
 	}
-	root, err := blockReader.parse(source, unclosedFrontmatter, budget, at)
+	root, err := blockReader.parseWith(source, unclosedFrontmatter, budget, at, options)
 	if nesting := (nestingError{}); errors.As(err, &nesting) {
 		nesting.line += at.line - 1
 		return nil, nesting
