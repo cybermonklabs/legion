@@ -24,7 +24,9 @@ body: |-
   fence (epoch 0 with `raised_at` and `raised_by` null before any raise), answering
   `404 PROJECT_NOT_FOUND` for both a missing project and a private project the caller does not see.
   `envoy_dispatch_legion_fence_checks_total` (`check`, `outcome`) and
-  `envoy_dispatch_legion_fence_raises_total` (`outcome`) count checks and raises on `/metrics`.
+  `envoy_dispatch_legion_fence_raises_total` (`outcome`) count checks and raises on `/metrics`, and
+  each refusal of either check, and each raise, is logged with the project and, where the request
+  reached them, the epoch and the fence.
 
   Two-builds rule: each server process records `server_processes.fence_protocol` (1 for this build,
   0 for earlier builds), and a database trigger refuses `fence_protocol = 0` registrations once any
