@@ -11,6 +11,15 @@ name: CI job claude-envoy
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
 # `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+#
+# The Codex CLI's install and the run of tests/codex-real.test.ts, the one test that runs it, are
+# behind a filter of their own, codex_real, which names that test, what it imports, the plugin
+# build it runs, the install and the pin: the test can fail for a real reason only when one of
+# those changes, and the two steps cost each run about 7 s. A step of a called workflow cannot
+# read `needs.changes.outputs.<name>`, so ci.yaml's calling job hands this file the list of the
+# filters that matched, `matched-filters`
+# (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates), and each gated step reads its
+# own filter out of it.
 on:
   workflow_call:
     inputs:
@@ -18,6 +27,20 @@ on:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+        type: string
+        required: true
+      changes-result:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.result`: the gated steps below run when
+          `changes` did not succeed, as every gated step of ci-job-test.yaml does.
+        type: string
+        required: true
+      matched-filters:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.matched_filters`: the paths filter's
+          list of the filters that matched, as JSON (`["claude_envoy","codex_real"]`), or
+          `all` on a run that selects every job and on one whose filters fell open. The Codex
+          steps below run when `codex_real` is in it.
         type: string
         required: true
 
@@ -38,8 +61,10 @@ jobs:
       - uses: ./.github/actions/install-claude-code
       # tests/codex-real.test.ts runs the pinned Codex CLI's native binary against a stand-in
       # Responses endpoint, and refuses on GitHub Actions without one. The pin is read from
-      # .codex-pin, the repository's one copy of it (.github/actions/install-codex).
-      - uses: ./.github/actions/install-codex
+      # .codex-pin, the repository's one copy of it (.github/actions/install-codex). The install
+      # runs under that test's filter, codex_real, as the test's own step below does.
+      - if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"codex_real"')
+        uses: ./.github/actions/install-codex
       - run: bun install --frozen-lockfile
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint Claude Envoy plugin
@@ -69,11 +94,21 @@ jobs:
       # zsh is missing; the runner image has no zsh.
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+      # Every file of the package's tests but tests/codex-real.test.ts, which the next step runs
+      # under the Codex install's filter: without that install it refuses. package.json's test
+      # script holds the run, and bun run hands it the --path-ignore-patterns after the script's
+      # own words.
       - name: Test Claude Envoy plugin
-        run: ../../.github/scripts/bun_test_run.py test bun run test
+        run: ../../.github/scripts/bun_test_run.py test bun run test --path-ignore-patterns=tests/codex-real.test.ts
         working-directory: packages/claude-envoy
         env:
           LEGION_E2E: "1"
+      # tests/codex-real.test.ts alone, with the binary the install above names in
+      # LEGION_TEST_CODEX, under the same filter; the --timeout is package.json's test script's.
+      - name: Test the Codex plugin on the pinned Codex CLI
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"codex_real"')
+        run: ../../.github/scripts/bun_test_run.py codex-real bun test --timeout=60000 tests/codex-real.test.ts
+        working-directory: packages/claude-envoy
       # The manifest declares this tree's daemon API contract as `legion.daemonApiVersion`
       # (scripts/daemon-contract.sh), as every pack writes it and release.yaml's
       # claude_envoy_build does (.github/scripts/release-claude-envoy-version.sh): the committed

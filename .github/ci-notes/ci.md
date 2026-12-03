@@ -408,6 +408,10 @@ own name, to no `version` of its own, and to a source range that leaves out the
 test, so the entry is this job's alone.
 The same test holds the Codex marketplace entry to the Codex package's name and
 range.
+The job's Codex CLI install and its run of tests/codex-real.test.ts have a filter of their
+own, codex_real, so they run only when that test, what it imports, the Codex plugin build it
+runs, the install action or .codex-pin changes; the job's own filter holds those steps' reads
+too, since a step gate decides nothing in a job that was not selected.
 
 ## contracts: The Go copies its tests hold the TypeScript to
 
