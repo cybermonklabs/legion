@@ -24,16 +24,28 @@ for part in "${parts[@]}"; do
   [[ -f $part ]] || fail "$part is missing: the image job uploads five parts, the artifacts kind-image-worker-image-0 to -4, and the leg downloaded no ${part##*.}"
 done
 for found in worker-image.tar.part-*; do
-  [[ " ${parts[*]} " == *" $found "* ]] || fail "$found is no part of the five, ${parts[0]} to ${parts[-1]}"
+  for part in "${parts[@]}"; do
+    [[ $found == "$part" ]] && continue 2
+  done
+  fail "$found is no part of the five, ${parts[0]} to ${parts[-1]}"
 done
 [[ -f worker-image.tar.sha256 ]] || fail "worker-image.tar.sha256 is missing: the image job writes the archive's sum beside its digest, in the artifact kind-image-worker-image-0"
 read -r want _ <worker-image.tar.sha256 || true
 [[ ${want:-} =~ ^[0-9a-f]{64}$ ]] || fail "worker-image.tar.sha256 holds no sha256 as its first field ($(head -c 200 worker-image.tar.sha256))"
 [[ ! -e worker-image.tar ]] || fail "worker-image.tar is here already, so the parts would be appended to it"
 
-# The archive is hashed as it is written, so it is read once; each part is deleted once appended,
-# so the disk never holds the image twice. A failed cat, rm or tee ends the join.
-got=$(for part in "${parts[@]}"; do cat "$part" && rm "$part" || exit; done | tee worker-image.tar | sha256sum)
+# Each part is appended to the archive and deleted only once its append succeeded, so the disk
+# never holds the image twice; the archive is hashed once it is whole, so it is read twice, once
+# to write it and once to hash it. A failed cat, rm or sha256sum ends the join and deletes the
+# archive, so no partial archive is left: the part whose append failed stays, as does every later
+# part.
+trap 'rm -f worker-image.tar' EXIT
+for part in "${parts[@]}"; do
+  cat "$part" >>worker-image.tar
+  rm "$part"
+done
+got=$(sha256sum worker-image.tar)
+trap - EXIT
 got=${got%% *}
 if [[ $got != "$want" ]]; then
   rm -f worker-image.tar
