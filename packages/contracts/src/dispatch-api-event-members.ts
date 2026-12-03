@@ -1,10 +1,8 @@
 import type { EventType } from "./dispatch-api-events";
 
-/**
- * List each `EventType` once so the compiler checks for missing and unknown types.
- * The type-only import keeps the event payload schemas out of the dashboard's bundle.
- */
-const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
+/** Each member of `EventType` once. The type import lets the compiler check the record against
+ *  the event union without bringing its payload schemas into the dashboard's event feed. */
+export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "architecture.sync_failed": true,
   "architecture.synced": true,
   "artifact.approved": true,
@@ -44,6 +42,7 @@ const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "issue.created": true,
   "issue.deployed": true,
   "issue.pull_request_attribution_changed": true,
+  "issue.pull_request_closed": true,
   "issue.released": true,
   "issue.role_holders_changed": true,
   "issue.updated": true,
@@ -76,23 +75,3 @@ const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "user_state.updated": true,
   "user_thread_state.updated": true,
 };
-
-/**
- * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
- * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
- * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
- * keyword fill's inventory test does, learns of a new one from the same list.
- */
-export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
-  Object.keys(EVENT_TYPE_MEMBERS) as EventType[]
-).sort();
-
-/**
- * Whether `value` names an event type of the `DispatchEvent` union, so a reader of a frame can
- * narrow its `type` before it reads the frame as that event. `Object.hasOwn`, not `in`:
- * `EVENT_TYPE_MEMBERS` inherits `Object.prototype`, so `in` would read `constructor` or
- * `toString` as an event type.
- */
-export function isEventType(value: string): value is EventType {
-  return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
-}

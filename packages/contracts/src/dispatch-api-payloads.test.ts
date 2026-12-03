@@ -59,6 +59,7 @@ const PAYLOAD_TYPES = [
   "IssueEventChanges",
   "IssueEventPayload",
   "IssuePullRequestAttributionEventPayload",
+  "IssuePullRequestClosedEventPayload",
   "IssueReleasedEventPayload",
   "IssueRoleHoldersChangedEventPayload",
   "MessageAcceptedEventPayload",
