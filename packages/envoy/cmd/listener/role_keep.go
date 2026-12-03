@@ -1529,9 +1529,8 @@ func roleKeepDrainHolds(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 }
 
 // readRoleClaimHolder reads role's claim record from the role bucket stream's leader
-// (store.Registry.RoleClaimFromLeader, within ctx and listenerClaimReadTimeout, whichever
-// ends first; that bound is roleHolderReadTimeout in every build but the SIGTERM test's), and
-// returns the session it names, empty for a role no record claims. It is the read the
+// (store.Registry.RoleClaimFromLeader, within ctx and listenerClaimReadTimeout, whichever ends
+// first), and returns the session it names, empty for a role no record claims. It is the read the
 // session relay makes before it delivers a role message (takeOverFrame) and the read the kept lane
 // makes of who holds a role outside a resolution - the handover's retry and the drain hold - so
 // each decides on the record, and none on the registry's watched copy of the bucket, which can

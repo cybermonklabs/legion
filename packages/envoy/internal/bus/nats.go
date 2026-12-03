@@ -487,7 +487,8 @@ func WithReconnectWait(d time.Duration) DialOption {
 // through testwait. A request the test needs answered may share it only when the test sends it
 // again after a wait that ended with no answer, and the resend changes no state the row reads;
 // each answer is judged at once, and no verdict reads how many tries a request took (refusedWait,
-// kv_denied_test.go). No deployment sets it, and no caller outside a test may.
+// kv_denied_test.go). No deployment sets it. A test sets it, and so does a test build of the
+// listener whose route budget is above production (cmd/listener's listenerRequestWaitOptions).
 func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }

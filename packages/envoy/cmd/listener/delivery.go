@@ -666,12 +666,12 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 
 // roleLaneClaims is the claim side of the role lane's resolution (roles.ClaimStore): the claim
 // reads of claims, direct gets of the role bucket, each bounded by listenerClaimReadTimeout on its
-// own (roleHolderReadTimeout in every build but the SIGTERM test's), timed on clock. The lane
-// resolves under no deadline of its own (resolveCoreRoleHolder), so a bound on the claim read
-// alone leaves the holder's session read the whole of its own bound (roleHolderSessions.Holder),
-// where one bound around the resolution would leave the session read only what the claim read had
-// not spent: a claim read answering late would fail a session read that would have answered in
-// time, which the lane reports delivery_failed with the message neither forwarded nor kept.
+// own, timed on clock. The lane resolves under no deadline of its own (resolveCoreRoleHolder), so
+// a bound on the claim read alone leaves the holder's session read the whole of its own bound
+// (roleHolderSessions.Holder), where one bound around the resolution would leave the session read
+// only what the claim read had not spent: a claim read answering late would fail a session read
+// that would have answered in time, which the lane reports delivery_failed with the message
+// neither forwarded nor kept.
 type roleLaneClaims struct {
 	claims roles.ClaimStore
 	clock  clock.Timeouts
