@@ -226,6 +226,9 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // adds a kind after 20261203030347 inserts its row into outbox_kinds, which the database the test
 // builds lacks, so the test leaves out each such version too, and the upgrade applies it.
 var thisBranchsMigrationsMainLacks = map[int]bool{
+	// The baseline predates the stacked merge record, which writes no kind list.
+	mergedIntoIssueBaseVersion: true,
+
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true,
 	// The branch refusals (20261202160500) write no kind list; the upgrade applies them too.

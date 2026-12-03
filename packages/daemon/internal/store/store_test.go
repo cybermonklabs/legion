@@ -1161,6 +1161,7 @@ var thisRelease = map[int]bool{
 	migrations.TaskCopies: true,
 	// The branch refusals (20261202160500) write no kind list.
 	20261202160500:         true,
+	20261203030000:         true,
 	migrations.OutboxKinds: true,
 }
 

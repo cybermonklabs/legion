@@ -24,18 +24,20 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
 // kinds, and a branch row. The store is migrated through the outbox kinds' 20261203030347 and no
-// migration above it, whose own way back would run before theirs. The outbox kinds stand above
-// this migration, so their way back runs first, newest first, as the rollback file says. This way
-// back then deletes the two branch-refused notices, which the release before does not decode,
-// keeps every other row of the outbox and every issue, drops the table and deletes the
+// migration above it, whose own way back would run before theirs. Two migrations stand above this
+// one, 20261203030000_merged_into_issue_base and the outbox kinds, so their ways back run first,
+// the outbox kinds' and then 20261203030000's, since the ways back of a rollback run newest first.
+// This way back then deletes the two branch-refused notices, which the release before does not
+// decode, keeps every other row of the outbox and every issue, drops the table and deletes the
 // migration's version row. The store is then the store the release before migrated, every
 // migration below this one, which is the store that release boots on, but for the order of the
 // outbox's kind check, which the outbox kinds' way back writes from the rows of outbox_kinds in
 // the order of their names (withoutTheKindCheck): that check must admit the kinds the release
 // before's check admits. The rollback file says each statement runs again with no error, so the
-// block runs a second time and must leave the store as the first run left it. The roll forward
-// then applies this migration and the outbox kinds' again, and no migration above them, which the
-// store never held: the table comes back, empty, and the schema is the one this release migrated.
+// branch refusals' block runs a second time and must leave the store as the first run left it.
+// The roll forward then applies this migration, 20261203030000 and the outbox kinds' again, and no
+// migration above them, which the store never held: the table comes back, empty, and the schema
+// is the one this release migrated.
 //
 // The negative controls are the block without `if exists` on its drop, whose second run fails on
 // the table the first run dropped, and the block without its delete, after which the outbox still
@@ -77,6 +79,7 @@ func TestTheWayBackOfBranchRefusals(t *testing.T) {
 	}
 	conn := openWayBackConn(t, store)
 	runTheOutboxKindsWayBack(t, conn)
+	runTheMergedIntoIssueBaseWayBack(t, conn)
 	for run := 1; run <= 2; run++ {
 		if _, err := conn.run(t, block, ""); err != nil {
 			t.Fatalf("run %d of the way back: %v", run, err)

@@ -21,10 +21,11 @@ const taskCopiesRelease = "the release that gives each task of a plan its branch
 // runTheTaskCopiesWayBack runs the way back of the task copies' release on conn, as a rollback
 // to a release below a migration it stands above runs it before that migration's: of every
 // migration that writes outbox_kind_check, migrations.TaskCopies stands highest and writes it
-// last, and the ways back of a rollback run newest first. Three migrations stand above it, and
+// last, and the ways back of a rollback run newest first. Four migrations stand above it, and
 // their ways back run before this one, newest first: the outbox kinds' (runTheOutboxKindsWayBack),
-// which replaced the check with a foreign key, then 20261202160500_branch_refusals', which writes
-// no check, then 20261202072700_pull_requests_by_task's, which writes no outbox_kind_check either.
+// which replaced the check with a foreign key, then 20261203030000_merged_into_issue_base's and
+// 20261202160500_branch_refusals', which write no check, then
+// 20261202072700_pull_requests_by_task's, which writes no outbox_kind_check either.
 // The way back of 20261201223438_merged_new_work or of 20261201223437_done_by_checks runs after
 // this one, over the check as this one writes it again. The way back of 20261202072700 touches
 // only pull_requests and pull_request_settled_heads, and it reads plan_tasks.branch, which this
