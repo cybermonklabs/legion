@@ -2049,19 +2049,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     noteTypedUserTurn(noted, turn.messageId);
     notedSessionIDs.add(noted);
-    // Held for the addressed session until the reply is posted (`underWay`): the host's run of
-    // the input can outlast a move away from it.
+    // Start the host call in the same run as the session check. The input and its reply can
+    // outlast a move away from the addressed session, which they hold until the reply is posted.
+    // The async wrapper also takes a synchronous throw through the input-failure path below.
+    const send = async () =>
+      sendUserInput(turn.body, {
+        ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
+        tag: turn.messageId,
+        // The person's own turn, from outside the session: like a line typed at the terminal,
+        // it ends a cyber-policy hold the session is under (`PiApi.sendUserInput`'s `origin`).
+        origin: "outside",
+      });
     void underWay(replySessionID, () =>
-      Promise.resolve()
-        .then(() =>
-          sendUserInput(turn.body, {
-            ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-            tag: turn.messageId,
-            // The person's own turn, from outside the session: like a line typed at the terminal,
-            // it ends a cyber-policy hold the session is under (`PiApi.sendUserInput`'s `origin`).
-            origin: "outside",
-          })
-        )
+      send()
         .then(
           (result) => {
             const submitted = result.handled === "prompt" || result.handled === "skill";
@@ -2124,8 +2124,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // bounded by `USER_TURN_ACCEPT_TIMEOUT_MS`, and these log lines. The entry goes to the
   // transcript the host has open, the only one this host can write. Every frame is addressed to
   // the session whose consumer relayed it, and that is that session's transcript:
-  // `acceptUserTurn` calls `handle` before its first await, and `deliver` calls this in the same
-  // run as its `addressedSessionOpen()` check. An entry that lands in another conversation all
+  // `acceptUserTurn` calls `handle` before its first await, and `deliver` calls it in the same
+  // run as its `sessionOpen` check. An entry that lands in another conversation all
   // the same, where that session's next start will not read it, is logged. A forged
   // frame can name an attempt before Dispatch's frame does and so spend it; what that costs is
   // the record's limit (`packages/pi-envoy/README.md`, "A person's message from Dispatch").
@@ -2186,31 +2186,81 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
     });
 
-  // `session` is the session the frame is addressed to, which every answer to it names and is
-  // signed as: the relay reads it off its owner, before anything here awaits, since every frame
-  // reaches the session through its own consumer's relay. `subject` is the subject the frame
-  // was published on, and `relayed` the relay frame it came as. A relay frame is
-  // answered `done` once it is written, or skipped,
-  // suppressed, a repeat, or rejected (after the rejection reply is posted), and `nak` once the
-  // host dropped it unwritten. A BTW's side turn and every Dispatch reply run off the caller
-  // (`offWorker`), so the frames after one never wait on a model call or a reply.
-  const deliver = async (
-    session: string,
-    subject: string,
-    raw: string,
-    relayed: ConsumerFrame
+  // Validate, deduplicate and authorize in consumer order, under the fixed relayed recipient.
+  // The ordered host work stays in the promise returned to the consumer, so a throw still goes
+  // through the consumer's failure handling rather than acknowledging an unwritten frame.
+  const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
+    const session = owner.sessionID;
+    const rendered = renderInbound(relayed.data, session, relayed.subject);
+    const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
+    const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
+    const held = rendered.skip ? undefined : delivered.claim(identity);
+    // An in-memory claim cannot see a frame written before this process restored the transcript.
+    const repeat = identity !== undefined && ledger?.delivered(identity) === true;
+    try {
+      let accepted: AcceptedUserTurnDelivery | undefined;
+      if (
+        held !== undefined &&
+        !repeat &&
+        rendered.delivery !== undefined &&
+        rendered.delivery.mode !== "btw"
+      ) {
+        if (!sessionOpen(session)) {
+          held.release();
+          relayed.nak();
+          return;
+        }
+        accepted = await acceptedUserTurn(rendered, session);
+      }
+      const handoff = owner.handoff.then(async () => {
+        // A removal can change the local follows even if it renders no card. Do not apply
+        // removal from a closed relay to the conversation the host has since opened.
+        if (
+          rendered.delivery === undefined &&
+          rendered.envelope?.source === "dispatch" &&
+          relay === owner &&
+          sessionOpen(session)
+        ) {
+          await closeRemovedSubscriptions(relayed.data, relayed.storedAtMs);
+        }
+        if (held === undefined) {
+          relayed.done();
+          return;
+        }
+        if (repeat) {
+          held.settle();
+          relayed.done();
+          owner.delivery.persist();
+          return;
+        }
+        return handDelivery(owner, relayed, rendered, identity, held, accepted);
+      });
+      owner.handoff = handoff.catch(() => undefined);
+      // release() can invoke deliver() again synchronously. Install the tail first. This only
+      // frees the pump: the frames still hold their slots in the consumer until done or nak.
+      relayed.release();
+      await handoff;
+    } catch (error) {
+      held?.release();
+      logger.warn(`envoy: failed to deliver envelope ${rendered.envelope?.event_id ?? "unknown"}`, {
+        error: messageFor(error),
+      });
+      throw error;
+    }
+  };
+
+  // Every reply and read names the addressed session, even if the host moved while the frame
+  // waited to be handed over. The current session is used only for a card with no fixed target.
+  const handDelivery = async (
+    owner: Relay,
+    relayed: ConsumerFrame,
+    initial: RenderInboundResult,
+    identity: DedupeIdentity | undefined,
+    held: DeliveryClaim,
+    accepted: AcceptedUserTurnDelivery | undefined
   ): Promise<void> => {
-    // Whether the session this frame was addressed to is still the one open here, read by this
-    // instance's own id and by the host's live one. Every branch that spends the person's
-    // attempt or asks the model for them reads this before it acts, since each await before it
-    // - the read of the body whole, the accept, the picture load - is a window a `/new` or a
-    // `/resume` lands in, and the work would then be another conversation's. A delivery's card
-    // needs no such read: `cardSession` below hands `UnwrittenFrames.sendCard` the session the
-    // delivery names, and that hands the card to nobody once the host has left that session.
-    const addressedSessionOpen = (): boolean => sessionOpen(session);
-    // Every reply to this frame names `session` and is signed as it, and `postDispatchReply`
-    // reads both halves from that one argument.
-    let rendered = renderInbound(raw, session, subject);
+    const session = owner.sessionID;
+    let rendered = initial;
     // The session a card of this frame is for, read as that card goes out. A Dispatch delivery
     // is the one frame held to the session it names: the person wrote to that session, and a
     // card handed to nobody leaves its claim released, so the relay naks the frame and the
@@ -2220,21 +2270,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // the conversation the host wrote it into is the one whose transcript now records it
     // (`writtenCardIdentity`, in `../src/missed-messages`).
     const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
-    // A human unsubscribed one of our topics: drop it locally too, the same way
-    // envoy_unsubscribe does. The event also reaches the issue's own topic (every subscriber,
-    // not just the removed session), so this only fires for a removal naming us, and only when
-    // the stream stored it after this session started following the topic it names
-    // (`closeReplayedRemoval`): a removal the stream kept while the session was away must not
-    // close a topic followed again since.
-    await closeRemovedSubscriptions(raw, relayed.storedAtMs);
-    const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
-    const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
-    const held = rendered.skip ? undefined : delivered.claim(identity);
-    if (held === undefined) {
-      // Skipped for this session, or a copy of a frame this process shows or has shown: nothing
-      relayed.done();
-      return;
-    }
+    const envelope = rendered.envelope;
     // A relay frame's claim answers the listener as the claim ends: `done` once it settles (the
     // host wrote the frame, or handled it with nothing to write, the ledger recording it first),
     // `nak` once it is released with nothing recorded (the host dropped the frame unwritten: a
@@ -2247,7 +2283,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       settle: () => {
         held.settle();
         relayed.done();
-        relay?.delivery.persist();
+        owner.delivery.persist();
       },
       release: () => {
         held.release();
@@ -2255,12 +2291,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         else relayed.nak();
       },
     };
-    // A repeat of a frame this session was shown before a restart, which the in-memory claim
-    // cannot know of: the delivery ledger, rebuilt from the transcript, holds it.
-    if (identity !== undefined && ledger?.delivered(identity) === true) {
-      claim.settle();
-      return;
-    }
+    // A targeted message's delivery is the Dispatch message the card's `details` name
+    // (`handCard`). A targeted comment is no message the session's message list holds.
+    const deliveredMessage =
+      rendered.delivery?.resource === "message" ? rendered.delivery.id : undefined;
     // A payload the card could not lay out is shown as the text its sender sent: said once, for
     // the frame this session is shown, and never for a repeat the checks above answered.
     if (rendered.payloadShownAsText !== undefined) {
@@ -2272,29 +2306,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       );
     }
-    // A body is bounded block by block, so one event can carry its first part alone, and an
-    // event the bus refused carries none of it (`cutItem`). The agent is prompted with the
-    // whole body the comment or message route answers, read as the session the frame is
-    // addressed to and through that session's own Dispatch; with no Dispatch configured, or a
-    // read that fails, it keeps what the event carried and the note that says so. This runs
-    // after the receipt and after every drop above, so no acknowledgement waits on it and no
-    // frame nobody sees costs a read. A switch landing in that read must not have this session
-    // read one person's message as another conversation, with that conversation's credential.
-    if (rendered.cutItem !== undefined) {
-      const dispatch = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
-      const body =
-        dispatch === undefined
-          ? undefined
-          : await wholeCarriedBody(dispatch, rendered.cutItem, session);
-      if (body !== undefined) rendered = renderInbound(raw, session, subject, body);
-    }
-    const envelope = rendered.envelope;
-    // The Dispatch message a card of this frame delivers to the session, which its `details` name
-    // (`handCard`): a targeted message's delivery, which Dispatch stores for the session. A
-    // targeted comment is no message the session's message list holds.
-    const deliveredMessage =
-      rendered.delivery?.resource === "message" ? rendered.delivery.id : undefined;
-    if (envelope !== undefined) noteInbox(envelope);
     // The host wrote the frame, or handled it without writing anything: the ledger records it,
     // so no redelivery shows it again, here or after a restart, and the claim is settled, so
     // nothing waits on it. The record reaches the transcript of the session
@@ -2321,15 +2332,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (identity !== undefined) await recordTaken(identity);
       claim.settle();
     };
-    // A delivery whose session is not the one open here any more: the accept below would spend
-    // the person's attempt, and whatever Dispatch then answered would be run and shown in the
-    // conversation the host moved to. So nothing is accepted and nothing is posted - Dispatch
-    // never recorded this attempt as taken - and the claim goes back: the relay answers `nak`,
-    // so the listener sends the frame again to the session it names and to no other, never
-    // answered by another session. The line below is what says here that a person's message
-    // went back unanswered.
-    // A card of such a frame goes back the same way, inside `UnwrittenFrames.sendCard`, which
-    // hands none to a session that is not open and leaves the pictures it carries unshown.
+    // A card whose addressed session closed while its body was read goes back to that session.
+    // Nothing is handed to the new session or marked as shown there.
     const goBack = (): void => {
       logger.warn("envoy: a delivery was not taken here; the session it names is closed", {
         addressed: session,
@@ -2348,14 +2352,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       await postDispatchReply(delivery, { error }, session);
       relayed.done();
     };
-    // Runs a side turn or a Dispatch reply off the caller (the relay's queue), so the next frame
-    // is handed without waiting on it, held for the addressed session until it ends
-    // (`underWay`). One that throws is handled as a delivery that throws: its claim is released
-    // and the relay frame is done (a BTW is in the ledger already, so its redelivery would be
-    // dropped). Its warning, as each warning of this delivery's own, goes through the tell gate
-    // (`logger`), so a reply that fails once the stop has begun writes no line.
+    // The ordered host handoff starts side turns and replies but does not wait for either.
+    // Their work holds the addressed session (`underWay`). One that throws releases the claim
+    // and is done (a BTW is in the ledger already, so its redelivery would be dropped).
     const offWorker = (work: () => Promise<void>): void => {
-      relayed.release();
       void underWay(session, work).catch((error: unknown) => {
         held.release();
         logger.warn(`envoy: failed to deliver envelope ${envelope?.event_id ?? "unknown"}`, {
@@ -2365,6 +2365,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     };
     try {
+      // Only a card or BTW needs the full body read. An accepted Send or Aside already has the
+      // stored body from Dispatch. A read that fails leaves the card with what the event carried.
+      const cut = accepted === undefined ? rendered.cutItem : undefined;
+      const wasOpen = sessionOpen(session);
+      if (cut !== undefined) {
+        const dispatch = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
+        const body =
+          dispatch === undefined ? undefined : await wholeCarriedBody(dispatch, cut, session);
+        if (body !== undefined) {
+          rendered = renderInbound(relayed.data, session, relayed.subject, body);
+        }
+      }
+      if (envelope !== undefined) noteInbox(envelope);
       if (rendered.rejectedDelivery !== undefined) {
         logger.warn(
           `envoy: rejecting malformed Dispatch targeted delivery ${rendered.rejectedDelivery.id}`
@@ -2375,6 +2388,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         logger.warn("envoy: dropping malformed Dispatch targeted delivery without a reply address");
         claim.settle();
       } else if (rendered.delivery?.mode === "btw" && relayed.late === true) {
+        if (shuttingDown) {
+          held.release();
+          relayed.nak();
+          return;
+        }
         // A BTW that arrives late (delivered before, or stored before this connection's epoch
         // began) never starts a side turn: it is one inert card, as a replayed BTW is, written to
         // the transcript and done then. Its answer, if any, is on Dispatch.
@@ -2404,7 +2422,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         const delivery = rendered.delivery;
         const answer = sideTurn(activeSessionContext);
-        if (!addressedSessionOpen()) {
+        if (!sessionOpen(session)) {
           // The session this BTW was asked of is not the one open here any more: the side turn
           // reads the context the host has now, so the conversation it moved to would answer a
           // question nobody asked it, under the name of the session the person wrote to.
@@ -2427,22 +2445,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           });
         }
-      } else if (rendered.delivery !== undefined && !addressedSessionOpen()) {
+      } else if (
+        cut !== undefined &&
+        rendered.delivery !== undefined &&
+        wasOpen &&
+        !sessionOpen(session)
+      ) {
         goBack();
       } else {
-        const accepted = await acceptedUserTurn(rendered, session);
         // The pictures the delivered text embeds reach the model beside it, read with the
         // addressed session's own Dispatch bearer, each picture once in this session. They count
         // as shown only once the host took the send: one that throws releases the claim, and the
         // delivery Dispatch retries must carry them again. `session` names the accept, the reads
-        // and the replies. The set below is read live, after the accept, so a `/new` or a
-        // `/resume` inside the accept has this text built against the set of the conversation
-        // the host moved to: a picture that conversation was shown is left out of it, and one it
-        // was not is carried again. Nothing is marked from it - each branch below marks the set
-        // it reads for itself, once the host was handed the card or the turn: a card for a
-        // session that is not the open one is handed to nobody (`UnwrittenFrames.sendCard`),
-        // and a turn is sent only past its own check. Both compare session ids, so a host that
-        // left this session and came back to it inside the accept reads as one that never left.
+        // and the replies. Read the current picture set at handoff, after the accept and after
+        // earlier frames have been handed over. Mark nothing until this card or turn is handed
+        // over too. A targeted card or turn still has to pass its own open-session check.
         const shown = shownPictures(sessionID);
         if (accepted === undefined) {
           const card = await withDeliveredPictures(
@@ -2473,15 +2490,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // and its pictures stay unshown, which is what the copy the relay sends that session
           // again carries. A frame that is no delivery has its card in the conversation the
           // host moved to, the one that took it (`cardSession`).
+          if (shuttingDown) {
+            held.release();
+            relayed.nak();
+            return;
+          }
+          const destination = cardSession();
           const outcome = unwritten.sendCard(
-            cardSession(),
+            destination,
             card.content,
             rendered.delivery?.mode === "aside" ? "aside" : "card",
             identity,
             claim,
             deliveredMessage
           );
-          if (outcome !== "closed") markPicturesShown(shownPictures(sessionID), card.shown);
+          if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
           const { turn } = accepted;
           // Sent exactly as Enter, or an aside, at the terminal sends it, the person's pictures
@@ -2520,7 +2543,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             answerAndSettle(refusal);
           } else if (command !== undefined) {
             runShellCommandTurn(accepted.delivery, session, turn, command, taken);
-          } else if (!addressedSessionOpen()) {
+          } else if (shuttingDown) {
+            answerAndSettle("The message was not sent: this OMP session is shutting down.");
+          } else if (!sessionOpen(session)) {
             // The session this message was accepted for stopped being the one open here while
             // the accept ran or the pictures loaded. The host is handed nothing: the line would
             // run as the conversation it moved to, and that conversation's answer would be
@@ -2572,17 +2597,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         }
       }
-    } catch (error) {
+    } finally {
       handing = false;
-      held.release();
-      logger.warn(`envoy: failed to deliver envelope ${envelope?.event_id ?? "unknown"}`, {
-        error: messageFor(error),
-      });
-      // The failure is the relay's to count: the frame comes again, or, from its third delivery
-      // on, the relay shows its failure notice (`createConsumerDelivery`).
-      throw error;
     }
-    handing = false;
     if (releasedWhileHanding) relayed.nak();
   };
 
@@ -2881,6 +2898,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   interface Relay {
     readonly sessionID: string;
     readonly delivery: ConsumerDelivery;
+    // Ordered calls into the host, independent of the consumer's serial accept stage.
+    handoff: Promise<void>;
     subscription: InboundSubscription | undefined;
     /** Why the last open of the relay subject failed, or why its subscription ended, in words a
      *  notice may hold (`natsFailureReason`): a registration sent while the subject is missing
@@ -2910,9 +2929,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // every answer to it names that session, whatever the host does while it is delivered. The
     // session is held from here, in the same run as that check, until the delivery and the work
     // it hands off end (`underWay`).
-    await underWay(owner.sessionID, () =>
-      deliver(owner.sessionID, frame.subject, frame.data, frame)
-    );
+    await underWay(owner.sessionID, () => deliver(owner, frame));
   };
   // The relay of session `id`, its snapshot restored from `entries` (before any `setFollowed`),
   // and every later change of it appended to the transcript of the session it is for
@@ -2963,7 +2980,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const restored = consumerSnapshot(entries, id);
     if (restored !== undefined) delivery.restore(restored);
     persistedFollows = JSON.stringify(delivery.snapshot().follows);
-    return { sessionID: id, delivery, subscription: undefined, missing: undefined };
+    return {
+      sessionID: id,
+      delivery,
+      handoff: Promise.resolve(),
+      subscription: undefined,
+      missing: undefined,
+    };
   };
 
   // Subscribes the relay subject, unless it is open: a subscription on a connection the listener

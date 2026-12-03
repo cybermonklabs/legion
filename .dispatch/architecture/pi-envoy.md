@@ -10,6 +10,13 @@ The plugin's two serial task queues, each task's deadline and fence, and the reg
 
 `src/dispatch-session.ts` and the extension's listener client present the `credential` that `ActiveDispatchConfig` and `EnabledEnvoySettings` carry (`.dispatch/architecture/envoy-client.md`), traded under the session this process is acting as at that moment, so a pod with no Dispatch bearer gets its token from the secrets broker with nothing else of the session changed.
 
+The relay validates each frame and checks for repeats in receive order.
+For an eligible direct Send or Aside, `acceptUserTurn` records the attempt in the addressed session's transcript before it asks Dispatch to accept it.
+Once Dispatch answers, or if the frame needed no accept, the relay adds it to that relay's ordered host handoff and releases the consumer pump.
+Earlier Open Asks, full-card-body and picture reads do not delay the next accept.
+An accepted turn uses Dispatch's stored body; a human card still waits for its own Open Asks read before it can wake the host.
+Releasing the pump is not settlement: each frame occupies a slot in the consumer's window until its own `done` or `nak`.
+
 AskGate's rules check (`extensions/askgate/rules-check.ts`) reads the new asks out of a gated write's own arguments and judges each opener against its two rules. For an upload it leaves out the openers the current version of that document already holds: one naming a block id that version holds, and one naming no id whose question is word for word a question that version holds, because the server gives such a block the live block's id (`pmdoc`'s `carryBlockIDs`) and the upload opens no ask for it, so judging it would refuse a re-upload of an unchanged document for its own ask block. Both sides are read with one scan (`askBlocks`) over the markdown the check already fetched, so it makes no second read and a match means the same text, trimmed, on each side. An opener whose question matches none of them is judged as before.
 
 The ask gate's rules (`extensions/askgate/rules.md`) name the citations an ask may rest on, and one of them is a decision Dispatch already holds. That sentence is written as "a decision already recorded" rather than in the words Dispatch's related-item check once printed over an earlier answered ask: the check makes no such claim since dispatch://INFRA-2337, whose own check `k-claim-gone` greps the tree for those words at review time. No check of CI greps for them.

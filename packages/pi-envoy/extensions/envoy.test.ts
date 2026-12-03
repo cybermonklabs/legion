@@ -1524,6 +1524,95 @@ describe("envoy OMP extension", () => {
       }),
     });
 
+  test("accepts two Sends while a preceding human card waits on Open Asks, then hands them over in order", async () => {
+    const readingAsks = Promise.withResolvers<void>();
+    const releaseAsks = Promise.withResolvers<void>();
+    const requestedBoth = Promise.withResolvers<"accepts">();
+    const firstBody = "First stored Send";
+    const secondBody = "Second stored Send";
+    const { accepts, agent, context, delivered, fixture, posts, recordedWhenDelivered, sends } =
+      await bootDirectSession("send-accept-before-card-arming", {
+        accept: (count) => {
+          if (count === 2) requestedBoth.resolve("accepts");
+          return { accepted: true, body: count === 1 ? firstBody : secondBody };
+        },
+        dispatch: async (url) => {
+          if (url.pathname !== "/api/v1/asks/open") return undefined;
+          readingAsks.resolve();
+          await releaseAsks.promise;
+          return noOpenAsks("ses_delivery");
+        },
+        idle: () => true,
+        sideTurn: () => "PROCEEDING",
+      });
+    const inbox = "_INBOX.send-accept-before-card-arming.";
+    const repliesFor = (reply: string) =>
+      natsState.published
+        .filter(
+          (published) =>
+            published.subject.startsWith(inbox) && new TextDecoder().decode(published.data) === reply
+        )
+        .map((published) => published.subject.slice(inbox.length));
+
+    try {
+      agent.push(targetedCommentEnvelope("aside", "card-before-sends"), `${inbox}card`);
+      await settled("the card's Open Asks request", readingAsks.promise);
+      agent.push(
+        directDispatchEnvelope("steer", "first-queued-send", {
+          body: "Only the first part",
+          bodyTruncated: true,
+        }),
+        `${inbox}first`
+      );
+      agent.push(
+        directDispatchEnvelope("steer", "second-queued-send", { messageID: NEXT_MESSAGE_ID }),
+        `${inbox}second`
+      );
+
+      // If the card's read times out instead of letting the accepts through, the host handoff
+      // wins this race; the test cannot pass by waiting for the read's own timeout.
+      expect(
+        await settled(
+          "the two accept requests or the first host handoff",
+          Promise.race([requestedBoth.promise, delivered(1).then(() => "handoff")])
+        )
+      ).toBe("accepts");
+      expect(accepts.map((accept) => accept.path)).toEqual([
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
+      ]);
+      expect(sends).toEqual([]);
+      expect(repliesFor("received")).toEqual(["card", "first", "second"]);
+      expect(repliesFor("done")).toEqual([]);
+      expect(repliesFor("nak")).toEqual([]);
+    } finally {
+      releaseAsks.resolve();
+    }
+
+    await settled("the card and both Sends to be handed to the host", delivered(3));
+    expect(sends.map((send) => send.content)).toEqual([
+      expect.stringContaining("Comment card-before-sends"),
+      firstBody,
+      secondBody,
+    ]);
+    expect(recordedWhenDelivered).toEqual([2, 2, 2]);
+    expect(posts).toEqual([]); // The accepted Send uses the stored body, not a separate GET.
+    expect(repliesFor("done")).toEqual([]);
+
+    const [card] = fixture.deliveries;
+    if (card === undefined) throw new Error("the session showed no card");
+    const messages = [
+      { ...card, role: "custom", timestamp: 10 },
+      { content: [{ text: firstBody, type: "text" }], role: "user", timestamp: 11 },
+      { content: [{ text: secondBody, type: "text" }], role: "user", timestamp: 12 },
+    ];
+    for (const message of messages) {
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+    }
+    expect(repliesFor("done")).toEqual(["card", "first", "second"]);
+  });
+
   test("arms the session a person's card goes to when the host moves during the arming read", async () => {
     let host = "ses_delivery";
     const queries: string[] = [];
@@ -16098,30 +16187,9 @@ console.log(JSON.stringify(args));
         ).toEqual([]);
       });
 
-      // The two windows before the capture. Every row above moves the host after the session
-      // the message was addressed to has been read off the live id; these two move it before,
-      // which is what each earlier patch lost the message on: what was captured was the live
-      // session, not the one the person addressed, so `sessionOpen` answered for the
-      // conversation the host had moved to and the command ran there, in its directory, framed
-      // to it, copied to it and replied as it.
-      //
-      // The frame both rows use carries its body in part (`body_truncated`), so the delivery
-      // reads the message whole through Dispatch before it renders it. That read is the one
-      // window this fixture can hold a switch open across: a `session_switch` is async, and
-      // every other step between the acknowledgement and the capture runs without awaiting
-      // anything the fixture can answer late.
-      //
-      // Both windows stand before the accept, and there the delivery takes nothing at all: the
-      // session the frame names is not the one open here, so the claim goes back unspent and
-      // the listener's next send of the frame reaches that session rather than this
-      // conversation. So what each row reads is the `session` the whole-body read carries and
-      // then the absence of every later step: no accept, no reply, no command in either
-      // directory, no frame on either stream, no copy in the conversation the host moved to,
-      // and no ledger record. The credential each request presents is not among them: this
-      // Dispatch answers one URL and one token for every session (DISPATCH_URL and
-      // DISPATCH_TOKEN, written once at the boot) and a session name reaches the wire only on a
-      // broker route, which it has none of, so both rows pass whether the credential is traded
-      // for the addressed session or for the one open here.
+      // The relay names the session before a shell command can be accepted or run. A move at
+      // receipt leaves the attempt unspent; a move after a refusal, while the fallback card is
+      // prepared, leaves that card unwritten. Neither can hand work to the new conversation.
       /** The directory the conversation the host moves to is in: a command run there leaves the
        *  file it writes behind, which these rows read. */
       const otherSessionDirectory = (): string => {
@@ -16149,103 +16217,68 @@ console.log(JSON.stringify(args));
           .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
           .filter((frame) => frame.kind === "message");
 
-      // The first window: the acknowledgement. The listener forwards a role lane's event to the
-      // holder's direct subject and waits two seconds for the receipt, so a frame that arrives
-      // that way is acknowledged before anything else happens to it, and the host can leave from
-      // inside that publish. The switch it starts there is still running when the delivery
-      // reaches the whole-body read, and this row holds that read until it has settled: from
-      // there on every live read of the session names ses_after_shell, and the message is
-      // ses_delivery's. Nothing is accepted and nothing is answered: the claim goes back, so
-      // the frame comes again and reaches ses_delivery when ses_delivery is open.
+      // The host can move while the receipt is published, before the relay takes the frame.
+      // OMP's live id moves first; the asynchronous switch then establishes the new session.
       test("takes nothing and holds the frame when the host left at the acknowledgement", async () => {
         const other = otherSessionDirectory();
         const inbox = "_INBOX.shell-ack-gap";
-        // The `session` each whole-body read named, which is the session the message is read as.
-        const reads: (string | null)[] = [];
-        const warnings: string[] = [];
-        const stopSink = logger.registerLogSink((entry) => {
-          if (entry.level === "warn") warnings.push(entry.message);
-        });
+        const refused = Promise.withResolvers<void>();
+        let host = "ses_delivery";
         let switched: Promise<void> | undefined;
-        const move: { fire?: () => Promise<void> } = {};
-        try {
-          const { accepts, agent, fixture, replies, sends, work } = await bootShellSession(
-            "shell-command-switched-at-ack",
-            {
-              accept: () => ({ accepted: true, body: "!touch ran" }),
-              dispatch: async (url) => {
-                if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}`) return undefined;
-                reads.push(url.searchParams.get("session"));
-                // The move the acknowledgement started settles before this read answers, so the
-                // session open here is ses_after_shell for every step that follows.
-                await switched;
-                return response({
-                  message: { body: "!touch ran", id: DIRECT_MESSAGE_ID },
-                  replies: [],
-                });
-              },
-            }
-          );
-          move.fire = () => moveHost(fixture, other);
-          natsState.onPublish = (subject) => {
-            if (subject !== inbox || switched !== undefined) return;
-            switched = move.fire?.();
-          };
+        const { accepts, agent, fixture, posts, replies, sends, work } = await bootShellSession(
+          "shell-command-switched-at-ack",
+          {
+            accept: () => ({ accepted: true, body: "!touch ran" }),
+            hostSessionID: () => host,
+          }
+        );
+        natsState.onPublish = (subject) => {
+          if (subject !== inbox) return;
+          const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+          if (reply === "received") {
+            host = "ses_after_shell";
+            switched = moveHost(fixture, other);
+          } else if (reply === "nak") refused.resolve();
+        };
 
-          agent.push(
-            directDispatchEnvelope("steer", "shell-command-switched-at-ack", {
-              bodyTruncated: true,
-              topic: "notifications.role.legion-controller",
-            }),
-            inbox
-          );
-          await until("the delivery the moved host did not take to be reported", () =>
-            warnings.some((warning) => warning.includes("the session it names is closed"))
-          );
-          // The acknowledgement went out and started the move, so the window this row is about
-          // is the one the move landed in.
-          expect(switched).toBeDefined();
-          await switched;
+        agent.push(
+          directDispatchEnvelope("steer", "shell-command-switched-at-ack", {
+            bodyTruncated: true,
+            topic: "notifications.role.legion-controller",
+          }),
+          inbox
+        );
+        await settled("the closed session to nak the frame", refused.promise);
+        expect(switched).toBeDefined();
+        await switched;
 
-          // The read of the message names the session the person wrote to. This one holds
-          // before the fix as well: the read's own id is taken as the read is made, and the
-          // move started at the acknowledgement settles only inside it.
-          expect(reads).toEqual(["ses_delivery"]);
-          // Nothing after it: the session the message names is open nowhere, so the attempt is
-          // not spent and the person is answered nothing, since their message still stands.
-          expect(accepts).toEqual([]);
-          expect(replies).toEqual([]);
-          expect(existsSync(join(other, "ran"))).toBe(false);
-          expect(existsSync(join(work, "ran"))).toBe(false);
-          // Nothing of it reached the conversation the host moved to: no frame on its stream,
-          // no copy in its context, and no card of the report.
-          expect(movedSessionFrames()).toEqual([]);
-          expect(streamFrames()).toEqual([]);
-          expect(
-            sends.filter((send) => String(send.content).includes("A person ran this shell command"))
-          ).toEqual([]);
-          expect(
-            fixture.deliveries.filter((delivery) =>
-              delivery.content.includes("A person ran this shell command")
-            )
-          ).toEqual([]);
-          // Nothing is recorded either, so the frame is still the addressed session's to be
-          // shown: a sweep of that session finds it unrecorded.
-          expect(ledgerRecords(fixture.entries)).not.toContain(
-            "dispatch-shell-command-switched-at-ack"
-          );
-        } finally {
-          stopSink();
-        }
+        // The move at receipt prevents both the accept and a read of the message body.
+        expect(posts).toEqual([]);
+        expect(accepts).toEqual([]);
+        expect(replies).toEqual([]);
+        expect(existsSync(join(other, "ran"))).toBe(false);
+        expect(existsSync(join(work, "ran"))).toBe(false);
+        // Nothing of it reached the conversation the host moved to: no frame on its stream,
+        // no copy in its context, and no card of the report.
+        expect(movedSessionFrames()).toEqual([]);
+        expect(streamFrames()).toEqual([]);
+        expect(
+          sends.filter((send) => String(send.content).includes("A person ran this shell command"))
+        ).toEqual([]);
+        expect(
+          fixture.deliveries.filter((delivery) =>
+            delivery.content.includes("A person ran this shell command")
+          )
+        ).toEqual([]);
+        // Nothing is recorded either, so the frame is still the addressed session's to be shown.
+        expect(ledgerRecords(fixture.entries)).not.toContain(
+          "dispatch-shell-command-switched-at-ack"
+        );
       });
 
-      // The second window: the read of the message whole. A person's message whose body the
-      // event carried in part is read through Dispatch before anything is captured, and a
-      // `/new` whose `session_switch` lands inside that read has moved the plugin's own
-      // `sessionID`, and its directory, before the delivery reads either. The message is still
-      // ses_delivery's, so nothing is accepted and nothing is answered: the claim goes back and
-      // the frame comes again for that session.
-      test("takes nothing and holds the frame when the host left inside the whole-body read", async () => {
+      // A refused accept keeps the fallback card. If the host leaves while that card reads its
+      // whole body, it is still the addressed session's card; the new session takes nothing.
+      test("holds the fallback card when the host left inside the whole-body read", async () => {
         const other = otherSessionDirectory();
         const reads: (string | null)[] = [];
         const warnings: string[] = [];
@@ -16258,7 +16291,7 @@ console.log(JSON.stringify(args));
           const { accepts, agent, fixture, replies, sends, work } = await bootShellSession(
             "shell-command-switched-in-body-read",
             {
-              accept: () => ({ accepted: true, body: "!touch ran" }),
+              accept: () => ({ code: "ACCEPT_FAILED", status: 409 }),
               dispatch: async (url) => {
                 if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}`) return undefined;
                 reads.push(url.searchParams.get("session"));
@@ -16286,14 +16319,16 @@ console.log(JSON.stringify(args));
           expect(switched).toBe(true);
           expect(reads).toEqual(["ses_delivery"]);
 
-          expect(accepts).toEqual([]);
+          expect(accepts.map((accept) => accept.body)).toEqual([
+            { actor: { id: "ses_delivery", kind: "session" } },
+          ]);
           expect(replies).toEqual([]);
           expect(existsSync(join(other, "ran"))).toBe(false);
           expect(existsSync(join(work, "ran"))).toBe(false);
           expect(movedSessionFrames()).toEqual([]);
           expect(streamFrames()).toEqual([]);
           expect(
-            sends.filter((send) => String(send.content).includes("A person ran this shell command"))
+            sends.filter((send) => String(send.content).includes("!touch ran"))
           ).toEqual([]);
           expect(
             fixture.deliveries.filter((delivery) =>
@@ -16958,77 +16993,53 @@ console.log(JSON.stringify(args));
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(to));
       };
 
-      // Before the accept: the read of the body whole. The accept would spend the person's
-      // attempt for a conversation they never wrote to, so nothing is accepted and the claim
-      // goes back. This row sends the frame again, to the session that is open once more, and
-      // the person's line reaches the host there: a claim still held would have dropped that
-      // copy as a repeat of a frame this session was shown.
+      // A host move before acceptance leaves the attempt unspent. The frame can still be
+      // accepted after the addressed session resumes; no claim or handled entry bars its copy.
       test("accepts nothing for a typed Send whose session the host left before the accept, and takes the frame again once that session is open", async () => {
-        const warnings: string[] = [];
-        const stopSink = logger.registerLogSink((entry) => {
-          if (entry.level === "warn") warnings.push(entry.message);
-        });
-        const move: { fire?: () => Promise<void> } = {};
-        let moved = false;
-        try {
-          const { accepts, agent, context, fixture, inputs, replies } = await bootDirectSession(
-            "typed-send-left-before-accept",
-            {
-              dispatch: async (url) => {
-                if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}`) return undefined;
-                if (!moved) {
-                  moved = true;
-                  await move.fire?.();
-                }
-                return response({
-                  message: { body: DIRECT_MESSAGE_BODY, id: DIRECT_MESSAGE_ID },
-                  replies: [],
-                });
-              },
-              sendUserInput: async () => ({ handled: "prompt" }),
-            }
-          );
-          move.fire = () => moveHost(fixture, "ses_after_send");
-          const frame = directDispatchEnvelope("steer", "typed-send-left-before-accept", {
-            bodyTruncated: true,
-          });
+        const inbox = "_INBOX.typed-send-left-before-accept";
+        const refused = Promise.withResolvers<void>();
+        let host = "ses_delivery";
+        const { accepts, agent, context, fixture, inputs, replies } = await bootDirectSession(
+          "typed-send-left-before-accept",
+          {
+            hostSessionID: () => host,
+            sendUserInput: async () => ({ handled: "prompt" }),
+          }
+        );
+        natsState.onPublish = (subject) => {
+          if (subject !== inbox) return;
+          const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+          if (reply === "received") host = "ses_after_send";
+          else if (reply === "nak") refused.resolve();
+        };
+        const frame = directDispatchEnvelope("steer", "typed-send-left-before-accept");
 
-          agent.push(frame);
-          await until(
-            "the delivery to be accepted or reported as not taken",
-            () =>
-              accepts.length > 0 ||
-              warnings.some((warning) => warning.includes("the session it names is closed"))
-          );
+        agent.push(frame, inbox);
+        await settled("the closed session to nak the frame", refused.promise);
 
-          // Nothing was accepted, so Dispatch still holds the attempt to send; nothing reached
-          // the host, and the person was told nothing, since their message still stands.
-          expect(moved).toBe(true);
-          expect(accepts).toEqual([]);
-          expect(inputs).toEqual([]);
-          expect(fixture.userMessages).toEqual([]);
-          expect(replies).toEqual([]);
-          expect(
-            fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
-          ).toEqual([]);
+        // The attempt was not spent. Nothing reached the host or replied to the person.
+        expect(accepts).toEqual([]);
+        expect(inputs).toEqual([]);
+        expect(fixture.userMessages).toEqual([]);
+        expect(replies).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
+        ).toEqual([]);
 
-          // The session the message names is open again, and the copy the listener sends again
-          // is taken: accepted as that session, and run as the person typed it.
-          await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
-          await until(
-            "the resumed session's agent subject to be subscribed again",
-            () => natsState.controls.get("notifications.agent.ses_delivery") !== agent
-          );
-          natsState.controls.get("notifications.agent.ses_delivery")?.push(frame);
-          await until("the person's line to reach the host", () => inputs.length === 1);
+        await moveHost(fixture, "ses_after_send");
+        host = "ses_delivery";
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        await until(
+          "the resumed session's agent subject to be subscribed again",
+          () => natsState.controls.get("notifications.agent.ses_delivery") !== agent
+        );
+        natsState.controls.get("notifications.agent.ses_delivery")?.push(frame);
+        await until("the person's line to reach the host", () => inputs.length === 1);
 
-          expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
-          expect(inputs).toEqual([
-            { options: { tag: DIRECT_MESSAGE_ID, origin: "outside" }, text: DIRECT_MESSAGE_BODY },
-          ]);
-        } finally {
-          stopSink();
-        }
+        expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
+        expect(inputs).toEqual([
+          { options: { tag: DIRECT_MESSAGE_ID, origin: "outside" }, text: DIRECT_MESSAGE_BODY },
+        ]);
       });
 
       // The same window on the three deliveries that are never a person's own turn: an issue
