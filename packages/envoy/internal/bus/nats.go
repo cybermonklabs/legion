@@ -1248,7 +1248,9 @@ const streamSubjectsRefresh = 60 * time.Second
 // publish, which would otherwise read it as a refusal of its own (confirmPublished).
 const firstStreamSubjectsRead = 2 * time.Second
 
-// streamSubjectsRead bounds each later read of the deployed stream's subjects.
+// streamSubjectsRead bounds each later read of the deployed stream's subjects (followRead), for a
+// client that set no request wait (WithRequestWait): one that set it waits that long, since the
+// read is a wait for one answer of the NATS server.
 const streamSubjectsRead = 10 * time.Second
 
 // ensureStream ensures the stream through js, for at, the caller that ensures it (streamEnsure),
@@ -1391,12 +1393,12 @@ func (c *Client) followDeployedSubjects(every time.Duration) {
 	}
 }
 
-// followRead is one read of followDeployedSubjects, within streamSubjectsRead and until the client
-// stops.
+// followRead is one read of followDeployedSubjects, within the client's request wait or
+// streamSubjectsRead, and until the client stops.
 func (c *Client) followRead(conn *nats.Conn) bool {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	return c.readDeployedSubjects(ctx, conn, streamSubjectsRead)
+	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, streamSubjectsRead))
 }
 
 // startKeeperOnce is the reconnect hook of an owning client that connects in the background: it
