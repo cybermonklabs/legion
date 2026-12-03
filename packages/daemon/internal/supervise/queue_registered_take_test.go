@@ -7,12 +7,12 @@ import (
 
 // A new task is numbered at its queue only while numbered delivery is on and either the claim's
 // plugin takes tasks or no agent has registered on the claim yet; after a contract-0
-// registration it stays a push row (task a of dispatch://INFRA-6222/artifact/plan-md, the
-// approved update). A claim whose agent registered at contract 0 and whose idle pod was then
+// registration it stays a push row.
+// A claim whose agent registered at contract 0 and whose idle pod was then
 // released has had an agent register, so the task the workflow queues while it is suspended,
 // which resumes it, gets no number and writes no value.
-// The negative control is queuesTake numbering every gone claim at contract 0
-// (IsGone(m.claim.State)), as 0316ef1d does: the task is numbered and its value written.
+// The negative control is queuesTake numbering every suspended claim at contract 0: the task
+// is numbered and its value written.
 func TestATaskQueuedWhileAContractZeroAgentIsReleasedIsAPushRow(t *testing.T) {
 	const id, text = "released-task", "the task queued while the agent's pod is released"
 	h := newTakeHarnessOf(t, queuedClaim(), func(d *Deps) {
@@ -41,7 +41,7 @@ func TestATaskQueuedWhileAContractZeroAgentIsReleasedIsAPushRow(t *testing.T) {
 }
 
 // With numbered delivery off, a task queued before any agent registers on the claim is a push
-// row (R1 of dispatch://INFRA-6222/spec): no number, nothing written, and the ready prompts it.
+// row: no number, nothing written, and the ready prompts it.
 // A fresh spawn queues its task this way at every daemon start, so this is the path production
 // takes at zero. The negative control is queuesTake without its TaskTakeContract != 0: the task
 // is numbered at its queue and its value written.

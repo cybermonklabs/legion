@@ -32,8 +32,9 @@ func (m *Machine) takeClaim() bool {
 	return takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract)
 }
 
-// queuesTake reports whether a new task gets a number: the claim can take tasks, or takes are
-// enabled and the claim has a zero plugin contract and no recorded registration session.
+// queuesTake uses the recorded session as proof that an agent has registered on the claim.
+// A claim whose agent registered at contract 0 keeps its session, even while suspended or
+// after its pod is released, so its tasks stay push rows.
 func (m *Machine) queuesTake() bool {
 	return m.takeClaim() || (m.deps.TaskTakeContract != 0 && m.claim.PluginContract == 0 &&
 		m.claim.Session == "")
