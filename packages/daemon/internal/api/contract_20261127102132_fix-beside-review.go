@@ -15,7 +15,11 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // `fixFrom` and `moveTo` where it acted on them: `fixDir`, the fix's directory, and `movedTo`. A
 // shim built before this entry ignores all three members and answers with neither echo, which the
 // daemon reads as a pod that its update round must replace, and the fix's task waits, with no
-// charge to its prompt budget, until the round does.
+// charge to its prompt budget, until the round does. The shim's `hello2` takes an optional
+// `fixCopy`, true from a shim that acts on those three members. A fix's adoption waits for no
+// turn in the issue's shared working copy only where the claim's shim said `fixCopy`: to a shim
+// that said nothing, a shim built before this entry, it waits for the turns there, as an
+// adoption of the shared working copy does.
 // `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` serve an issue's `fix` while a
 // fix of its task runs, and an issue's `holdReason` takes two more values: `fix`, an issue held
 // before its retro while a fix of its task runs, and `ci`, an issue held before its retro until
@@ -42,10 +46,10 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 //
 // FixBesideReviewContract is the id of this entry, at whose number
 // (entryNumber(FixBesideReviewContract)) a failed CI check starts a fix beside the other steps:
-// the adoption's `fixFrom`, `moveTo` and `fixBranch` with the echoes of the first two, an issue's
-// `fix` in the served state, the hold reasons `fix` and `ci` with their held words `fix_running`
-// and `ci_at_head`. Every served value that
-// arrives with the fix arrives at that number, and a caller below it is served none.
+// the adoption's `fixFrom`, `moveTo` and `fixBranch` with the echoes of the first two, the
+// hello's `fixCopy`, an issue's `fix` in the served state, the hold reasons `fix` and `ci` with
+// their held words `fix_running` and `ci_at_head`. Every served value that arrives with the fix
+// arrives at that number, and a caller below it is served none.
 const FixBesideReviewContract = 20261127102132
 
 func init() {
