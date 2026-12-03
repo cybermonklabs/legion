@@ -111,7 +111,7 @@ type ReleaseWokenRow func(role claim.Role, generation uint64, wake DroppedWake) 
 // suspension (ReleaseSuspendedClaim), and that record can fail, or the daemon can stop before it.
 // A wake of such a role reads as a wake of a role outside the set, which cancels the release
 // (releaseOvertaken), and its start is the role's one start, in the pod that stayed: the cancel
-// queues no resume of a role whose start is queued for the issue's generation (startQueued, as a
+// queues no resume of a role whose start is queued for the issue's generation (StartQueuedTx, as a
 // wake reads it before it takes anything). A role of this kind with no start queued, as where no
 // wake of it was taken, is resumed as a role of the set is, or recorded stopped by the pause while
 // the project is paused (below): nothing else brings it back, since its stop's row, run again,
@@ -319,7 +319,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		// cancel resumes it, or records it stopped by the pause while the project is paused, as it
 		// does a role of the set.
 		for _, r := range unrecordedReleased {
-			queued, err := startQueued(ctx, tx, issue, r.role, standing.generation)
+			queued, err := StartQueuedTx(ctx, tx, issue, r.role, standing.generation)
 			if err != nil {
 				return err
 			}

@@ -346,7 +346,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 //
 // The owner is the issue's own architect whether its claim holds its role or not: the acceptance
 // is that architect's step, the owner-step that tells it goes to that architect alone and waits
-// for its claim (the daemon's noticeArchitect), and the claim's failure at the acceptance starts
+// for its claim (record.NoticeArchitect), and the claim's failure at the acceptance starts
 // it again at once (restartFailedOwner). So the record of a child's acceptance never names an
 // architect above the child, which keeps sign_off and request_backward_move on the child in
 // accepting all the same. It is the one place both a start of accepting and the boot's open of a

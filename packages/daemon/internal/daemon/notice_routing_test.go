@@ -207,7 +207,7 @@ func mustClaimToken(t *testing.T, issue string, role claim.Role) claim.Token {
 // parent, so the architect above the child hears it even while the child's own architect is
 // launching. The phase-finished of a root's gate opening, the one that names no role, starts at
 // the root, whose own architect hears it. A catch-up goes to the architect of its own issue alone
-// (noticeArchitect). The walk stays inside the issue's tree: admission records a Dispatch
+// (record.NoticeArchitect). The walk stays inside the issue's tree: admission records a Dispatch
 // re-parent as it comes and leaves the issue's tree as it was, so a parent that is not an issue of
 // that tree — not recorded, or recorded in another tree — ends the walk at the tree's root. The
 // runs are the outbox's own (holdsRole), over the claim's state alone. A case that names no kind
@@ -690,10 +690,12 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 // While a start that brings the architect back is queued, as the wake of a role message queues one
 // (workflow's listenerWakeExited), the attempt resumes nothing and the row waits 30 seconds for
 // that start, a routine wait, as the delivery for a released role waits for a queued start. A
-// resume made then would leave the start to hand its task, that the architect's own exit stopped
-// its session and this wake starts it again, to a session already running. Once no start is
-// queued, the row's next attempt resumes the claim. With exitWake's read of the queued start taken
-// away, the first attempt resumes the claim under the start.
+// resume made then would race the start, which carries the task that the architect's own exit
+// stopped its session and this wake starts it again: a start that found the claim running would
+// finish without acting (record.SuperviseRequest.ExitWake), and the session would start again with
+// no word of why. Once no start is queued, the row's next attempt resumes the claim. With
+// exitWake's read of the queued start taken away, the first attempt resumes the claim under the
+// start.
 func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -734,11 +736,12 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				t.Fatalf("no machine supervises %s", token)
 			}
 			if tc.startQueued {
-				// The start the wake of a role message queues for the architect (workflow's wakeRow),
-				// due an hour on: it is still to run on its own lane, and no attempt here runs it.
+				// The start the wake of a role message queues for the architect (workflow's
+				// listenerWakeExited), due an hour on: it is still to run on its own lane, and no
+				// attempt here runs it.
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.SuperviseRequest{
 					Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
-					Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit),
+					Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit), ExitWake: true,
 				}, clock.Add(time.Hour)))
 				_, _, err := runner.wakeForDelivery(context.Background(), token, "a notice of LEGION-2", 0)
 				if at, until := wait.UntilAt(err); !until || !at.Equal(clock.Add(deliveryWakeInRelease)) || !routineWait(err) ||

@@ -16,9 +16,34 @@ func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromPar
 	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
 }
 
+// NoticeArchitect is the architect claim notice, of issue in tree, goes to. A catch-up goes to the
+// architect of its own issue and to no other: it states what that architect owns
+// (workflow.QueueCatchUp, which queues it on that issue), so a child's catch-up that walked up to
+// the architect above it while the child's own architect was stopped would be read there as that
+// architect's own state. It waits for its architect, and finishes undelivered once that claim
+// will not hold its role again or, for a child's catch-up, once the child is out of the workflow
+// by its status or its phase (the daemon's deliverNotice, InWorkflow), since a park leaves that
+// claim suspended rather than ended. A root's catch-up gets no such check: besides the endings
+// every notice has, the daemon's catchUpSuperseded, stoppedWithTree and architectEnded end it. An
+// owner-step goes to the owner of its issue's acceptance by rule (OwnerClaim), the issue's own
+// architect, whether its claim runs or not, since the acceptance is that owner's and no architect
+// above it is told it: it waits for that claim, as a catch-up does. Every other notice goes to the
+// architect that owns its issue (OwningArchitect), by runs, from the issue's parent for a notice
+// the architect above it must hear (NoticeStartsAtParent). The daemon's publish (deliverNotice),
+// its fence (earlierNoticeFor) and a ready's release (releaseWaiting) all ask this, and so does the
+// silence sweep's read of the work a child's own architect is owed (workflow's
+// readChildArchitectDebt), so each finds a notice the same architect. project is the tree's claim
+// project token.
+func NoticeArchitect(project string, tree map[string]Issue, issue Issue, notice Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.CatchUp != nil || notice.Kind == OwnerStepNotice {
+		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	}
+	return OwningArchitect(project, tree, issue, NoticeStartsAtParent(notice.Kind, notice.Role), runs)
+}
+
 // OwnerClaim is the claim of the owner of issue's acceptance by rule: the architect of issue
 // itself, whatever architect runs now. The start record of the acceptance names it, and the
-// notice owner-step reaches it and no architect above it (the daemon's noticeArchitect), so a
+// notice owner-step reaches it and no architect above it (NoticeArchitect), so a
 // child's acceptance waits for the child's own architect while that claim does not hold its role.
 // An architect above keeps sign_off and request_backward_move on the issue in accepting.
 func OwnerClaim(issue Issue) (claim.Token, error) {

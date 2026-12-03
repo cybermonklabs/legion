@@ -1100,12 +1100,13 @@ func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
 
 // exitWakeStart is the one start row a wake of LEGION-208's architect its own exit suspended
 // queued, failing the test unless the outbox holds exactly that start, of the architect with kind,
-// whose task names the exit and none of a release, and no pod resume: an exit pairs with no release.
+// marked as an exit's wake (record.SuperviseRequest.ExitWake), whose task names the exit and none
+// of a release, and no pod resume: an exit pairs with no release.
 func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.SuperviseRequest {
 	t.Helper()
 	starts := superviseRowsOf(t, pool, "LEGION-208", "start")
-	if len(starts) != 1 || starts[0].Role != claim.RoleArchitect || starts[0].WakeKind != kind {
-		t.Fatalf("start rows = %+v, want the one %s wake of the architect", starts, kind)
+	if len(starts) != 1 || starts[0].Role != claim.RoleArchitect || starts[0].WakeKind != kind || !starts[0].ExitWake {
+		t.Fatalf("start rows = %+v, want the one %s wake of the architect, marked as an exit's wake", starts, kind)
 	}
 	if task := starts[0].Task; !strings.HasPrefix(task, exitWakePreamble) || strings.Contains(task, "released") {
 		t.Fatalf("the woken architect's task = %q, want it to begin %q and name no release", task, exitWakePreamble)
@@ -1118,15 +1119,15 @@ func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.Supervi
 
 // Each listener report kind that wakes a released claim wakes a tree
 // root's architect its own exit suspended, through the released claim's gate: a role message, a
-// message to its session and a message on a topic it follows each queue one start of it, whose
-// task says its own exit stopped the session, and record no pod resume. Over every suspension
-// source supervise records (supervise.SuspendSources), a role message wakes the architect only
-// where its own exit or an idle release suspended it: the operator's, the controller's, the
-// daemon's and an unknown suspension hold, and a source with no row fails the test. An exit
-// suspension of an issue that left the workflow, or of a lingering tree, wakes nothing, a start
-// already queued for the architect takes the wake, and a wake while a pause holds the project
-// carries the pause on its start. With listenerWakeExited taken away, listenerWake marks the
-// exit-suspended claim and queues no start.
+// message to its session and a message on a topic it follows each queue one start of it, marked as
+// an exit's wake, whose task says its own exit stopped the session, and record no pod resume. Over
+// every suspension source supervise records (supervise.SuspendSources), a role message wakes the
+// architect only where its own exit or an idle release suspended it: the operator's, the
+// controller's, the daemon's and an unknown suspension hold, and a source with no row fails the
+// test. An exit suspension of an issue that left the workflow, or of a lingering tree, wakes
+// nothing, a start already queued for the architect takes the wake, and a wake while a pause holds
+// the project carries the pause on its start. With listenerWakeExited taken away, listenerWake
+// marks the exit-suspended claim and queues no start.
 func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	t.Parallel()
 	architect := func(t *testing.T) string { return string(wakeToken(t, claim.RoleArchitect)) }

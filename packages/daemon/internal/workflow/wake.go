@@ -541,7 +541,9 @@ func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released s
 // the workflow and its tree does not linger (pods.InWorkflowNotLingering), the pause that holds the
 // wake is read (Pods.PauseOfWake) and carried on the start, a start already queued for the role
 // takes the wake (Pods.StartQueued), and the one start row the wake queues names the exit as what
-// stopped the session (WakeTask, StoppedByExit). It records no pod resume (Pods.TakePodWake,
+// stopped the session (WakeTask, StoppedByExit) and is marked as an exit's wake
+// (record.SuperviseRequest.ExitWake), so the outbox's start finishes without acting once the claim
+// is no longer suspended by its exit. It records no pod resume (Pods.TakePodWake,
 // Pods.ClosePodGoneResume): those pair a resume with a release, and an exit is none. The start
 // resumes the claim, since an exit's suspension is one the daemon's rules may lift
 // (supervise.Claim.RuleMayResume) and the outbox's start passes over only the daemon's own.
@@ -579,7 +581,9 @@ func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited super
 	}
 	e.logOnCommit(ctx, "wake: a role its own exit stopped is starting again", "issue", issue.Key, "role", exited.Role,
 		"kind", kind, "detail", detail, "pause", pause)
-	return e.enqueue(ctx, tx, issue.Key, wakeRow(*issue, exited.Role, kind, detail, pause, WakeTask(kind, detail, StoppedByExit)))
+	start := wakeRow(*issue, exited.Role, kind, detail, pause, WakeTask(kind, detail, StoppedByExit))
+	start.ExitWake = true
+	return e.enqueue(ctx, tx, issue.Key, start)
 }
 
 // listenerWakeInRelease is a report that found held, a live claim whose issue's release mark,

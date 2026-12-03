@@ -1648,6 +1648,19 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// ExitWake marks the start of a wake of a tree root's architect that its own exit suspended
+	// (workflow's listenerWakeExited, the one writer that sets it). Its task says that the
+	// architect's own exit stopped its session and that this wake starts it again (workflow.WakeTask,
+	// StoppedByExit), so the start executor finishes it without acting once the claim is no longer
+	// suspended by its exit: another start or the daemon's exitWake resumed it, or another holder
+	// took it over, and those words would then be false. It is a start of the architect with a wake
+	// kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a
+	// retro's finding (RetroWake), and the validation refuses any other row that carries it. The
+	// field is decoded strictly, as every field is (DecodeOutboxPayload), so a daemon of an earlier
+	// release refuses a row this one wrote and retries it on its backoff until this release runs
+	// again; a rollback deletes such rows first (docs/kubernetes.md, "Rolling back the release that
+	// reports a silent child architect"). Every other request carries none.
+	ExitWake bool `json:"exitWake,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
@@ -3533,6 +3546,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.RetroWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
 			value.Entry != 0 || value.CheckLook != 0 || value.News || value.NeedsSlot) {
 			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot")
+		}
+		if value.ExitWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
+			value.Entry != 0 || value.CheckLook != 0 || value.RetroRun != 0 || value.RetroWake || value.News || value.NeedsSlot) {
+			return fmt.Errorf("a supervise exit wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a retro's finding")
 		}
 		if value.Awaiting != nil && (value.Op != "start" || value.Role != claim.RoleArchitect || value.Task != "" || value.Phase != "" || value.Kept != nil) {
 			return fmt.Errorf("a supervise start that carries an answered wait is an architect's start with no task, no phase and no kept decisions")

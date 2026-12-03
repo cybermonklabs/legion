@@ -560,8 +560,11 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 // for such a start (startQueuedWait). That start resumes the claim when it runs, and the start a
 // wake of the role queued carries a task that tells the role its own exit stopped its session and
 // this wake starts it again (workflow's listenerWakeExited, workflow.WakeTask). A resume made here
-// first would leave that start to hand its task to a session that is already running. A start that
-// finishes without acting is deleted, and the row's next attempt then resumes the claim.
+// first would race that start, which would then find the claim running and finish without acting,
+// so the session would start again with no word of why. A start that finishes without acting is
+// deleted, and the row's next attempt then resumes the claim. A start a wake queues after this read
+// finds the claim running and finishes without acting (the outbox's start executor,
+// record.SuperviseRequest.ExitWake), so no stale task reaches the session.
 //
 // The pause is read before the start. While a project's pause stands (Deps.Paused), nothing is
 // resumed and the delivery holds as a notice to a suspended root architect holds: the pause's

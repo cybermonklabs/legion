@@ -265,7 +265,7 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 // run now — its id, the moment it is due, and whether it is a catch-up the wake pacing still
 // holds in its queue — or 0, the zero moment and false when there is none. Each earlier notice's
 // architect is resolved again rather than recorded when it was held, since a sub-architect can
-// start or end while it waits, and by the rule its own publish follows (noticeArchitect). An
+// start or end while it waits, and by the rule its own publish follows (record.NoticeArchitect). An
 // earlier row whose architect cannot be resolved is no architect's, so it holds back no later
 // notice; it finishes on its own attempt (notice).
 //
@@ -292,7 +292,7 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 		if !ok {
 			continue
 		}
-		if owner, err := noticeArchitect(tree.project, tree.issues, issue, notice, runs); err == nil && owner == architect {
+		if owner, err := record.NoticeArchitect(tree.project, tree.issues, issue, notice, runs); err == nil && owner == architect {
 			if record.CatchUpIsHeld(other.NextAt) {
 				return other.ID, time.Time{}, true
 			}
@@ -302,30 +302,6 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 	return 0, time.Time{}, false
 }
 
-// noticeArchitect is the architect claim notice, of issue in tree, goes to. A catch-up goes to the
-// architect of its own issue and to no other: it states what that architect owns
-// (workflow.QueueCatchUp, which queues it on that issue), so a child's catch-up that walked up to
-// the architect above it while the child's own architect was stopped would be read there as that
-// architect's own state. It waits for its architect, and finishes undelivered once that claim
-// will not hold its role again or, for a child's catch-up, once the child is out of the workflow
-// by its status or its phase (deliverNotice's record.InWorkflow), since a park leaves that claim
-// suspended rather than ended. A root's catch-up gets no such check: besides the endings every
-// notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
-// the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
-// whether its claim runs or not, since the acceptance is that owner's and no architect above it
-// is told it: it waits for that claim, as a catch-up does. Every other notice
-// goes to the architect that owns its issue (record.OwningArchitect), by runs, from the issue's
-// parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
-// publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)
-// all ask this, so each finds a notice the same architect. project is the tree's claim project
-// token.
-func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
-		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
-	}
-	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
-}
-
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's
 // rule holds (supervise.HoldsRole: it has not ended, and it is not suspended unless the idle
 // release suspended it), and that decision is not stopping its process for good
@@ -333,7 +309,7 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 // so no notice but a catch-up is routed to a sub-architect whose session is being stopped: such a
 // notice goes on up the tree while the stop runs. It goes on up after the stop too, unless the
 // stop is the idle release's, whose released claim holds its role again (supervise.HoldsRole). A
-// catch-up waits for the architect of its own issue (noticeArchitect).
+// catch-up waits for the architect of its own issue (record.NoticeArchitect).
 func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
 }

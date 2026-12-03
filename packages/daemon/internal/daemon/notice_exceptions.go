@@ -526,7 +526,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 }
 
 // releaseWaiting makes due at once every notice waiting for a later attempt that goes to one of
-// architects now (noticeArchitect), once their claims are ready: each agent said it can be
+// architects now (record.NoticeArchitect), once their claims are ready: each agent said it can be
 // prompted (supervise.SaidReady), having booted or taken its Envoy role back. A boot's ready comes
 // before the name — the session claims its role at its first turn — so a notice this releases, and
 // the catch-up that same ready writes, can still be refused no_holder and wait the outbox's own
@@ -574,7 +574,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			if err != nil {
 				return err
 			}
-			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.routesToArchitect(route)); err == nil && slices.Contains(architects, owner) {
+			if owner, err := record.NoticeArchitect(route.project, route.issues, issue, notice, r.routesToArchitect(route)); err == nil && slices.Contains(architects, owner) {
 				released = append(released, row)
 			}
 		}

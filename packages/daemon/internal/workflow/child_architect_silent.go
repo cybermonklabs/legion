@@ -288,7 +288,7 @@ func readChildArchitectDebt(ctx context.Context, tx pgx.Tx, project string, tree
 		if !ok {
 			continue
 		}
-		owner, err := noticeArchitectForDebt(project, tree, rowIssue, notice, rawRuns)
+		owner, err := record.NoticeArchitect(project, tree, rowIssue, notice, rawRuns)
 		if err == nil && owner == token {
 			consider("notice", row.CreatedAt)
 		}
@@ -320,18 +320,6 @@ func readChildArchitectDebt(ctx context.Context, tx pgx.Tx, project string, tree
 	}
 
 	return best, !best.Since.IsZero(), nil
-}
-
-// noticeArchitectForDebt resolves which architect claim a notice targets under runs, matching
-// internal/daemon's noticeArchitect: catch-ups and owner-steps target the issue's own architect,
-// and every other notice walks from the issue or its parent.
-func noticeArchitectForDebt(project string, tree map[string]record.Issue, issue record.Issue,
-	notice record.Notice, runs func(claim.Token) bool,
-) (claim.Token, error) {
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
-		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
-	}
-	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
 }
 
 // ancestorHoldsRole reports whether the architect the owner walk finds above issue in tree, from

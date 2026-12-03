@@ -604,7 +604,7 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 // and the end names the session and the model the daemon reads of that token (the start names
 // neither: startStep); so does the end of a run of accepting the release before started, which no
 // start counted. The one owner-step of the start is queued on the child's key, which the daemon's
-// executor sends to the child's own architect alone (noticeArchitect) and holds for that claim,
+// executor sends to the child's own architect alone (record.NoticeArchitect) and holds for that claim,
 // with the run it tells and the task of the acceptance. The root's architect keeps its two acts on
 // the child in accepting: its sign_off is taken, and so is its request_backward_move. This holds
 // for each state of the child's own claim: it holds its role, it failed, it has no claim, and the

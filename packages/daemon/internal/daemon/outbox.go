@@ -601,7 +601,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // one left behind would keep naming the child's own tree as its Sandbox's home
 // (store.IssueSandboxHome) for good. The child stays where it is until a person labels it, which
 // admits it as an orphan. A message row Dispatch refused tells the architect that owns the issue
-// (noticeArchitect) what was not posted and Dispatch's own refusal (messagePostRefused), since
+// (record.NoticeArchitect) what was not posted and Dispatch's own refusal (messagePostRefused), since
 // nothing else would: the message is the daemon's only word on the issue for what it carries. A
 // hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
 // for its role's undelivered prompts, one held for an hour from the first of them
@@ -2062,9 +2062,9 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 	return nil, nil
 }
 
-// notice publishes a notice row to its architect (noticeArchitect), on that architect's own role
-// topic, and to nothing else: a catch-up to the architect of its own issue, whose state it states,
-// and every other notice to the architect that owns its issue. Every notice kind is for an
+// notice publishes a notice row to its architect (record.NoticeArchitect), on that architect's own
+// role topic, and to nothing else: a catch-up to the architect of its own issue, whose state it
+// states, and every other notice to the architect that owns its issue. Every notice kind is for an
 // architect, and no claim subscribes to an issue topic (packages/pi-legion/src/claim-session.ts),
 // so no issue topic carries one. The architect, the earlier notices it waits behind, and whether
 // its tree lingers are read from one snapshot of the tree (notice_routing.go). A notice waits
@@ -2134,10 +2134,10 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // what matters to its reader, since one grep over the daemon's log finds every wake of a restart
 // or a plugin wave, whichever lane caused it, and counts the wakes of a minute against the rate
 // and burst each line names. The claim is the architect the catch-up goes to, the architect of
-// the row's own issue (noticeArchitect; QueueCatchUp writes the row on that issue), spelled as a
-// machine's own lines spell a claim, since this logger is the runner's and carries no claim of its
-// own — where a machine's logger carries one already, which is why the field is this caller's to
-// add.
+// the row's own issue (record.NoticeArchitect; QueueCatchUp writes the row on that issue), spelled
+// as a machine's own lines spell a claim, since this logger is the runner's and carries no claim of
+// its own — where a machine's logger carries one already, which is why the field is this caller's
+// to add.
 //
 // The line is written on the attempt that publishes, and so once for the row: a row that waits
 // behind an earlier notice of the same architect (errNoticeWaits, wait.Until), finds its role
@@ -2235,11 +2235,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
-	// A catch-up goes to the architect of its own issue and to no other (noticeArchitect), so it is
+	// A catch-up goes to the architect of its own issue and to no other (record.NoticeArchitect), so it is
 	// judged against that architect's claim and that issue's generation: a child's catch-up is
 	// superseded by the child's architect's later launch, never by its tree root's.
 	runs := r.routesToArchitect(tree.noticeRoute)
-	architect, err := noticeArchitect(tree.project, tree.issues, issue, payload, runs)
+	architect, err := record.NoticeArchitect(tree.project, tree.issues, issue, payload, runs)
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
 	}
@@ -3432,11 +3432,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A wake of the retro after a close (retroStart: its agent's, or the tree root's architect
 		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
 		// linger suspended that claim, and the retro's open record, which fenced the row above, is
-		// what says it is wanted back.
+		// what says it is wanted back. The wake of a tree root's architect its own exit suspended
+		// (record.SuperviseRequest.ExitWake) finishes here too, once the claim is no longer
+		// suspended by its exit: another start or a delivery's exitWake resumed it, or another
+		// holder took it over, and its task, which says that exit stopped the session and this wake
+		// starts it again, would reach a session that is running or held.
 		if payload.WakeKind != "" && !retroStart && found {
-			if held := machine.Claim(); held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
+			held := machine.Claim()
+			if held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
 				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
 					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
+				return nil
+			}
+			if payload.ExitWake && (held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByExit) {
+				r.log.Info("outbox wake start of a role its own exit no longer holds suspended; finished without acting", "row", row.ID,
+					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "state", held.State, "suspendedBy", held.SuspendedBy)
 				return nil
 			}
 		}

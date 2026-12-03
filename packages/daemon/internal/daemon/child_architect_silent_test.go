@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -199,6 +200,17 @@ func (r *childSilentRig) owesAMessage(issue string) {
 	}
 }
 
+// owesAnOpenWake takes a role message wake of issue's released architect claim at the clock's
+// moment, as the workflow's wake of a released claim takes one (store.Store.TakePodWake): an open
+// pod resume that no turn has stamped, and no message mark on the claim.
+func (r *childSilentRig) owesAnOpenWake(issue string) {
+	r.t.Helper()
+	token := mustClaimToken(r.t, issue, claim.RoleArchitect)
+	if taken, err := r.st.TakePodWake(r.ctx, "legion", issue, token, pods.WakeRoleMessage, r.clock.Now(), 0); err != nil || !taken {
+		r.t.Fatalf("take a role message wake of %s = %t, %v; want it taken", token, taken, err)
+	}
+}
+
 // reports is every unpublished report of a silent child architect the outbox holds, oldest first:
 // those written for an architect and those written for the controller.
 func (r *childSilentRig) reports() (architect, controller []record.Notice) {
@@ -327,7 +339,9 @@ func requireReason(t *testing.T, report record.Notice, words ...string) {
 // goes to the claim again. A claim that is working, one an operator or a controller suspended, a
 // claim of an issue that left the workflow, a tree root's architect and a claim that starts a turn
 // inside the bound get no report. supervise.HoldsRole is the rule it was: the claim still holds its
-// role.
+// role. A role message is owed as the claim's message mark, or as the open pod resume that a role
+// message's wake of a released claim records (store.OpenMessageWakeTx) where no mark stands, and
+// either is reported past the bound.
 func TestAChildArchitectThatStartsNoTurnPastTheBoundIsReported(t *testing.T) {
 	t.Parallel()
 	root, child := "LEGION-1", "LEGION-2"
@@ -392,6 +406,7 @@ func TestAChildArchitectThatStartsNoTurnPastTheBoundIsReported(t *testing.T) {
 			says string
 		}{
 			{name: "a role message", owe: func(r *childSilentRig) { r.owesAMessage(child) }, says: "a role message"},
+			{name: "an open message wake", owe: func(r *childSilentRig) { r.owesAnOpenWake(child) }, says: "a role message"},
 			{name: "a task", owe: func(r *childSilentRig) { r.owesATask(child) }, says: "a task"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
