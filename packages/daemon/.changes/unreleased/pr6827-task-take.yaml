@@ -1,7 +1,8 @@
 kind: Added
 body: |-
-  The daemon holds the take model of INFRA-2811 beside the push path, switched off: every claim
-  still gets its task pushed, as before. Contract entry `20261202160649_task-take` serves
+  The daemon holds the take model, in which a worker takes its task by number, beside the push
+  path, switched off: every claim still gets its task pushed, as before. Contract entry
+  `20261202160649_task-take` serves
   `POST /legion/v1/claims/task`, `claims/take` and `claims/task-seen`, takes `task`, `providerError`
   and `held` on `claims/turn-outcome`, answers `task` and `finished` on a registration whose claim
   holds a numbered task, serves `unseenTaskValues` on the state, and adds the failure cause

@@ -1,7 +1,7 @@
 package daemon
 
-// The round's early end waits for an owed report (row 39k of dispatch://INFRA-2811's plan): a
-// claim whose take's turn ended with the report naming the task's number still to come holds the
+// The round's early end waits for an owed report: a claim whose take's turn ended with the report
+// naming the task's number still to come holds the
 // round's early end, beside a claim stored working, since a pod replaced between that turn's end
 // and its report takes the report with it and the relaunched process runs the task again. The
 // claim is read from its machine's published view (supervise.Claim.ReportOwed) and kept in a
