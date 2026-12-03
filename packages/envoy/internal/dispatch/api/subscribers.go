@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -98,11 +99,41 @@ func exactTopics(topics []string, base string) []string {
 	return exact
 }
 
+// listIssueSubscribers answers GET /api/v1/issues/{key}/subscribers: the sessions whose Envoy
+// interests deliver the issue's events. An issue the caller may not read answers as an issue no
+// session follows, [], as a key no issue holds answers, so the listener's list of the sessions
+// that follow it never reaches a reader who may not read it (hiddenIssueAnswersAsMissing).
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
-	s.writeSubscribers(w, r, issueSubscriberBase(r.PathValue("key")))
+	key := r.PathValue("key")
+	hidden, ok := s.hiddenIssueAnswersAsMissing(w, r, key)
+	if !ok {
+		return
+	}
+	if hidden {
+		WriteJSON(w, http.StatusOK, []subscriber{})
+		return
+	}
+	s.writeSubscribers(w, r, issueSubscriberBase(key))
+}
+
+// hiddenIssueAnswersAsMissing reports whether the /api/v1 subscriber routes answer key as an
+// issue that no session follows, without asking the listener: where the listener is configured
+// and the request's viewer reads no issue of that key, whether none exists or the caller may not
+// read it. With no listener the route's own refusal of that stands for every key, as the base's
+// did. It writes a failed read itself and answers false.
+func (s *server) hiddenIssueAnswersAsMissing(w http.ResponseWriter, r *http.Request, key string) (hidden, ok bool) {
+	if s.deps.Envoy == nil {
+		return false, true
+	}
+	var readable bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&readable); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read whether the caller reads issue %s: %w", key, err))
+		return false, false
+	}
+	return !readable, true
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -185,12 +216,24 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 	return result, true
 }
 
+// unsubscribeIssueSession answers DELETE /api/v1/issues/{key}/subscribers/{session_id}. An issue
+// the caller may not read answers as one the session does not follow, 404 SUBSCRIBER_NOT_FOUND,
+// as a key no issue holds answers, and the listener is neither asked nor told
+// (hiddenIssueAnswersAsMissing).
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
 	key := r.PathValue("key")
+	hidden, ok := s.hiddenIssueAnswersAsMissing(w, r, key)
+	if !ok {
+		return
+	}
+	if hidden {
+		s.finishPendingRemoval(w, r, issueOwner(key), r.PathValue("session_id"), actor)
+		return
+	}
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
 }
 
