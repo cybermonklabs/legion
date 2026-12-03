@@ -36,5 +36,6 @@ It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`
 `Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
 It loads a snapshot through `LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
 Each pass counts every GitHub request it makes for a repository, by endpoint, repository, installation and answer, through the same observer the reconcile uses (`githubapp.WithRequestObserver`), and logs the counts as `requests`: its token mints, its App identity read, its check-run reads and its check-run writes, refused ones included.
+A pass whose check-token mint fails logs its line too, with the installation lookup and grant read that mint made.
 It stores each published verdict in `merge_window_verdicts`.
 With no repository in `DISPATCH_MERGE_WINDOW_REPOS`, neither `WindowReconcile` nor `Evaluator` runs, so the window reads nothing from GitHub and posts no check run.

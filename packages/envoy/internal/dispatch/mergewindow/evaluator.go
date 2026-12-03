@@ -252,6 +252,14 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	// read context, the App identity read and the check-run reads.
 	var cost passCost
 	ctx = cost.observeRequests(ctx, repo)
+	// The pass line is written on every return from here on, so a pass whose check-token mint
+	// fails still logs the installation and grant reads that mint made; its other counts are zero.
+	defer func() {
+		log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
+			"unanswered", cost.failed, "carries", cost.carries, "carries_unanswered", cost.carryFailed, "created", cost.created,
+			"patched", cost.patched, "deferred", cost.deferred, "refused", cost.refused, "queue_stays_kept", cost.kept,
+			"queue_stays_withheld", cost.withheld, "github_unread", s.Unread, "requests", cost.requestCounts())
+	}()
 	token, err := e.repoToken(ctx, owner, name, repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
 	if err != nil {
 		if errors.Is(err, githubapp.ErrNoChecksWrite) {
@@ -293,10 +301,6 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	var posted bool
 	due, posted = e.post(ctx, lease, log, repo, owner, name, token, verdicts, queueStays(s), now, &cost, reads)
 	complete = carried && asked && posted
-	log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
-		"unanswered", cost.failed, "carries", cost.carries, "carries_unanswered", cost.carryFailed, "created", cost.created,
-		"patched", cost.patched, "deferred", cost.deferred, "refused", cost.refused, "queue_stays_kept", cost.kept,
-		"queue_stays_withheld", cost.withheld, "github_unread", s.Unread, "requests", cost.requestCounts())
 	return due
 }
 

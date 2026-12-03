@@ -936,8 +936,9 @@ A temporary patch failure retains the run; only an answer that the run is gone p
 Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation.
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
 Failures post first, and deferred writes wait until both limits allow them.
-Each pass of the evaluator logs one line per repository (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
+Each pass of the evaluator logs one line for each repository it may call GitHub for (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
+A pass whose check-token mint fails logs the line too, with every other count zero and the requests the mint made: the installation lookup, whose answer carries the installation's grant, and a read of the grant alone where the client still held the installation but no longer its grant (`githubapp.Client.installationGrant`); so an App without Checks write, which the evaluator tries again every minute, shows what those tries cost.
 The evaluator asks for a token restricted to the configured repository and Checks write.
 Without that grant it posts nothing and logs one error per repository until it can mint the token.
 The conflict worker receives a separate token restricted to the repository and Contents read.

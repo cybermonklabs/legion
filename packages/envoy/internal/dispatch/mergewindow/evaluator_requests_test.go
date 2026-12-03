@@ -114,77 +114,135 @@ func countsOf(gh *mergewindowtest.GitHub, seen []seenRequest) []loggedRequestCou
 }
 
 // Each pass counts every GitHub request it makes, by endpoint, repository, App installation and
-// answer (dispatch://INFRA-6534/spec#b-r-rate-first): its token mints, the App identity read, the
-// check-run reads and the check-run writes, the one GitHub refuses among them.
+// answer (dispatch://INFRA-6534/spec#b-r-rate-first), and logs them on every return once it may
+// call GitHub: its token mints, the App identity read, the check-run reads and the check-run
+// writes, the one GitHub refuses among them, and the reads of a check-token mint that fails.
 func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	x := newPair(t)
-	h := x.h
-	h.Approve(2, x.q)
-	// A create whose answer is lost leaves an unresolved write, so the measured pass reads the
-	// App's identity and the head's check runs before it writes anything.
-	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", LoseResponse: true})
-	h.Pass()
-	// Q at a new head gives the measured pass a create GitHub takes beside the one it refuses.
-	q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
-	h.Push(2, q2)
-	h.Settle(2, q2)
-	h.Approve(2, q2)
+	for _, row := range []struct {
+		name string
+		// arrange readies the window before the measured pass.
+		arrange func(x *pair)
+		// kinds are the requests the measured pass must make: a count of nothing matches a log of
+		// nothing, so a pass that made none of them proves nothing.
+		kinds []string
+		// noChecksWrite is whether the measured pass's check-token mint fails because the App
+		// lacks Checks write (githubapp.ErrNoChecksWrite), which its one error line says.
+		noChecksWrite bool
+	}{
+		{
+			name: "posts, one of them refused",
+			arrange: func(x *pair) {
+				h := x.h
+				h.Approve(2, x.q)
+				// A create whose answer is lost leaves an unresolved write, so the measured pass
+				// reads the App's identity and the head's check runs before it writes anything.
+				h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", LoseResponse: true})
+				h.Pass()
+				// Q at a new head gives the measured pass a create GitHub takes beside the one
+				// it refuses.
+				q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
+				h.Push(2, q2)
+				h.Settle(2, q2)
+				h.Approve(2, q2)
+				h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnprocessableEntity, 1)
+			},
+			kinds: []string{"token mint", "App identity read", "check-run read",
+				"check-run write GitHub took", "check-run write GitHub refused"},
+		},
+		{
+			name: "an App without Checks write",
+			arrange: func(x *pair) {
+				x.h.Approve(2, x.q)
+				x.h.GitHub.SetChecksPermission("read")
+			},
+			// The installation's answer carries its grant, which the client keeps
+			// (githubapp.Client.installation), so a cold mint reads the grant from there.
+			kinds:         []string{"installation read"},
+			noChecksWrite: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newPair(t)
+			h := x.h
+			row.arrange(x)
 
-	var logged logtest.Buffer
-	recorder := &requestRecorder{}
-	// Another process's evaluator of the same window, holding none of the setup's tokens, so the
-	// measured pass mints its own and the recorder sees every request that pass makes.
-	counted := replica(h.Evaluator)
-	counted.Log = slog.New(slog.NewJSONHandler(&logged, nil))
-	counted.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
-	h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnprocessableEntity, 1)
-	counted.Pass(t.Context())
+			var logged logtest.Buffer
+			recorder := &requestRecorder{}
+			// Another process's evaluator of the same window, holding none of the setup's
+			// tokens or grants, so the measured pass mints its own and the recorder sees every
+			// request that pass makes.
+			counted := replica(h.Evaluator)
+			counted.Log = slog.New(slog.NewJSONHandler(&logged, nil))
+			counted.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
+			counted.Pass(t.Context())
 
-	seen := recorder.requests()
-	// The pass is no proof of the count unless it made each kind of request: a count of nothing
-	// matches a log of nothing.
-	kinds := map[string]bool{}
-	for _, request := range seen {
-		switch {
-		case strings.HasSuffix(request.path, "/access_tokens"):
-			kinds["token mint"] = true
-		case request.path == "/app":
-			kinds["App identity read"] = true
-		case request.method == http.MethodGet && strings.HasSuffix(request.path, "/check-runs"):
-			kinds["check-run read"] = true
-		case request.method == http.MethodPost && request.status == http.StatusCreated:
-			kinds["check-run write GitHub took"] = true
-		case request.method == http.MethodPost && request.status == http.StatusUnprocessableEntity:
-			kinds["check-run write GitHub refused"] = true
-		}
-	}
-	for _, kind := range []string{"token mint", "App identity read", "check-run read",
-		"check-run write GitHub took", "check-run write GitHub refused"} {
-		if !kinds[kind] {
-			t.Fatalf("the pass made no %s, so its counts prove nothing; GitHub saw %+v", kind, seen)
-		}
-	}
+			seen := recorder.requests()
+			kinds := map[string]bool{}
+			for _, request := range seen {
+				switch {
+				case strings.HasSuffix(request.path, "/access_tokens"):
+					kinds["token mint"] = true
+				case request.method == http.MethodGet && request.path == "/repos/"+mergewindowtest.Repo+"/installation":
+					kinds["installation read"] = true
+				case request.path == "/app":
+					kinds["App identity read"] = true
+				case request.method == http.MethodGet && strings.HasSuffix(request.path, "/check-runs"):
+					kinds["check-run read"] = true
+				case request.method == http.MethodPost && request.status == http.StatusCreated:
+					kinds["check-run write GitHub took"] = true
+				case request.method == http.MethodPost && request.status == http.StatusUnprocessableEntity:
+					kinds["check-run write GitHub refused"] = true
+				}
+			}
+			for _, kind := range row.kinds {
+				if !kinds[kind] {
+					t.Fatalf("the pass made no %s, so its counts prove nothing; GitHub saw %+v", kind, seen)
+				}
+			}
 
-	lines := strings.Split(strings.TrimSpace(logged.Lines("dispatch: merge window pass")), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("the pass logged %d lines, want one:\n%s", len(lines), logged.String())
-	}
-	var record struct {
-		Requests []loggedRequestCount `json:"requests"`
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
-		t.Fatalf("the pass log line is no JSON: %v\n%s", err, lines[0])
-	}
-	var total int
-	for _, entry := range record.Requests {
-		total += entry.Count
-	}
-	if total != len(seen) {
-		t.Errorf("the pass counted %d requests, GitHub received %d", total, len(seen))
-	}
-	if want := countsOf(h.GitHub, seen); !slices.Equal(record.Requests, want) {
-		t.Errorf("the pass's request counts:\n got %+v\nwant %+v\nGitHub received %+v", record.Requests, want, seen)
+			var passLines []string
+			var noChecksWrite int
+			for line := range strings.Lines(logged.String()) {
+				var record map[string]any
+				if err := json.Unmarshal([]byte(line), &record); err != nil {
+					t.Fatalf("a log line that is no JSON: %q", line)
+				}
+				if record["msg"] == "dispatch: merge window pass" {
+					passLines = append(passLines, line)
+				}
+				if record["level"] == "ERROR" && record["permission"] == "checks" {
+					noChecksWrite++
+				}
+			}
+			want := 0
+			if row.noChecksWrite {
+				want = 1
+			}
+			if noChecksWrite != want {
+				t.Fatalf("logged %d errors naming the Checks permission, want %d:\n%s", noChecksWrite, want, logged.String())
+			}
+			if len(passLines) != 1 {
+				t.Fatalf("the pass logged %d pass lines, want one:\n%s", len(passLines), logged.String())
+			}
+			var record struct {
+				Requests []loggedRequestCount `json:"requests"`
+			}
+			if err := json.Unmarshal([]byte(passLines[0]), &record); err != nil {
+				t.Fatalf("the pass log line is no JSON: %v\n%s", err, passLines[0])
+			}
+			var total int
+			for _, entry := range record.Requests {
+				total += entry.Count
+			}
+			if total != len(seen) {
+				t.Errorf("the pass counted %d requests, GitHub received %d", total, len(seen))
+			}
+			if want := countsOf(h.GitHub, seen); !slices.Equal(record.Requests, want) {
+				t.Errorf("the pass's request counts:\n got %+v\nwant %+v\nGitHub received %+v", record.Requests, want, seen)
+			}
+		})
 	}
 }
