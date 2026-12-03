@@ -109,11 +109,16 @@ func (f *recorderFake) GraphQL(_ context.Context, query string, variables map[st
 		}
 	case "RecorderCommits":
 		key = fmt.Sprintf("commits|%v|%v", variables["number"], variables["after"])
-		if !f.fork(variables["number"]) {
-			f.t.Errorf("the recorder read the commits of #%v, which is no fork's pull request", variables["number"])
+		if !f.fork(variables["number"]) && !f.headBreak(variables["number"]) {
+			f.t.Errorf("the recorder read the commits of #%v, which is no fork's pull request and whose branch's activity does not break", variables["number"])
 		}
 		if !strings.Contains(query, "commits(first:100,after:$after)") || !strings.Contains(query, "checkSuites(first:10)") {
 			f.t.Errorf("the commits query does not page the commits by 100 with ten check suites of each: %s", query)
+		}
+	case "RecorderHistory":
+		key = fmt.Sprintf("history|%v|%v", variables["oid"], variables["after"])
+		if !strings.Contains(query, "object(oid:$oid){...on Commit{history(first:100,after:$after)") || !strings.Contains(query, "parents(first:2){nodes{oid}}") {
+			f.t.Errorf("the history query does not page a commit's history by 100 with the parents of each: %s", query)
 		}
 	case "RecorderChecks":
 		key = "checks"
@@ -148,12 +153,44 @@ func (f *recorderFake) GraphQL(_ context.Context, query string, variables map[st
 	return json.Marshal(data)
 }
 
-// fork is whether the fixture's pull request n is a fork's, as its own query answers it.
-func (f *recorderFake) fork(n any) bool {
+// pullDetail is the fixture's pull request n as its own query answers it.
+func (f *recorderFake) pullDetail(n any) map[string]any {
 	answer, _ := f.graphQL[fmt.Sprintf("pull|%v", n)].(map[string]any)
 	repository, _ := answer["repository"].(map[string]any)
 	pull, _ := repository["pullRequest"].(map[string]any)
-	return pull["isCrossRepository"] == true
+	return pull
+}
+
+// fork is whether the fixture's pull request n is a fork's, as its own query answers it.
+func (f *recorderFake) fork(n any) bool {
+	return f.pullDetail(n)["isCrossRepository"] == true
+}
+
+// headBreak is whether the repository activity of the fixture's pull request n's branch breaks:
+// an item on the branch moves it from a commit the item before it did not leave it at.
+func (f *recorderFake) headBreak(n any) bool {
+	ref := fmt.Sprintf("refs/heads/%v", f.pullDetail(n)["headRefName"])
+	var chain []map[string]any // newest first, as the activity answers it
+	seen := map[string]bool{}
+	for path := activityPage1; !seen[path]; {
+		seen[path] = true
+		answer, ok := f.rest[path]
+		if !ok {
+			break
+		}
+		for _, it := range answer.body.([]any) {
+			if a := it.(map[string]any); a["ref"] == ref {
+				chain = append(chain, a)
+			}
+		}
+		path = answer.next
+	}
+	for k := 1; k < len(chain); k++ {
+		if chain[k-1]["before"] != chain[k]["after"] {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *recorderFake) REST(_ context.Context, path string) (json.RawMessage, string, error) {
@@ -355,8 +392,10 @@ const (
 //     Dispatch answers 404.
 //   - #2 (branch two) opens at 5m at h3, is pushed to h4 at 15m and, after a push the activity
 //     does not hold (h4 to h5), to h6 at 35m; its base moves from one to main at 20m and its title
-//     changes at 25m; ci is in progress at h4. Dispatch's resolve names no issue. Its body's
-//     Dispatch: trailer names RPL-2, and RPL-2's log moves it to RPL-3 at 30m.
+//     changes at 25m; ci is in progress at h4. Its commits, which the recorder reads for the break
+//     of its branch's activity, give h5 (committed at 20m) a push run's check suite alone, which
+//     bounds no push. Dispatch's resolve names no issue. Its body's Dispatch: trailer names RPL-2,
+//     and RPL-2's log moves it to RPL-3 at 30m.
 //   - #3 (a fork's branch) opens at 50m at h7, committed at 45m, whose one check suite is a push
 //     workflow run's, which bounds no push; its reviews' second page fails four times, and
 //     Dispatch resolves it to RPL-4, whose event log reads fail four times.
@@ -410,6 +449,11 @@ func recorderFixture(t *testing.T) *recorderFake {
 			map[string]any{"totalCount": 2, "pageInfo": page("r1")["pageInfo"], "nodes": []any{review(301, "dave", "APPROVED", min(52), h7)}},
 			page("", map[string]any{"__typename": "PullRequestCommit", "commit": map[string]any{"oid": h7, "committedDate": ts(min(45))}})),
 		"commits|3|<nil>": commitsPage("", prCommit(h7, min(45), false, checkSuite("push", min(46)))),
+		"commits|2|<nil>": commitsPage("",
+			prCommit(h3, min(4), false, checkSuite("pull_request", min(5))),
+			prCommit(h4, min(14), false, checkSuite("pull_request", min(15))),
+			prCommit(h5, min(20), false, checkSuite("push", min(21))),
+			prCommit(h6, min(34), false, checkSuite("pull_request", min(35)))),
 	}
 	f.limits = map[string]map[string]any{"pulls|null|<nil>": {"remaining": 100}}
 	f.fail["RecorderReviews|3|r1"] = 4
@@ -1123,7 +1167,8 @@ func forkFour(f *recorderFake) {
 // suites than the ten read, is its head from its commit date, its push time unread to the next
 // head; a force push is exact. Where a page of its commits is unread, every commit is its head
 // from its commit date as before, the notes say why, and its other facts stand read. The fake
-// fails the test on a read of the commits of a pull request that is no fork's.
+// fails the test on a read of the commits of a pull request that is no fork's and whose branch's
+// activity does not break.
 func TestRecorderBoundsAForksPushTimesByItsFirstPullRequestSuites(t *testing.T) {
 	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
 	opened := -2 * time.Hour
@@ -1193,6 +1238,228 @@ func TestRecorderBoundsAForksPushTimesByItsFirstPullRequestSuites(t *testing.T) 
 				if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, note) }) {
 					t.Errorf("the notes say nothing of %q:\n%s", note, strings.Join(rec.Notes, "\n"))
 				}
+			}
+		})
+	}
+}
+
+// pairSHA is a commit SHA of one repeated pair of digits.
+func pairSHA(pair string) string { return strings.Repeat(pair, 20) }
+
+// The default branch's commits apiMerges adds: mA and mB, the merge commits of #5 and #6, whose
+// branches' commits are b5 and b6; and mX, a commit no pull request merged.
+var mA, mB, mX, b5, b6 = pairSHA("a1"), pairSHA("b2"), pairSHA("c3"), pairSHA("d4"), pairSHA("e5")
+
+// histCommit is a commit of a history as the history query answers it: committed at d, with
+// parents.
+func histCommit(sha string, d time.Duration, parents ...string) map[string]any {
+	nodes := []any{}
+	for _, parent := range parents {
+		nodes = append(nodes, map[string]any{"oid": parent})
+	}
+	return map[string]any{"oid": sha, "committedDate": ts(d), "parents": map[string]any{"nodes": nodes}}
+}
+
+// historyPage is a page of a commit's history as the history query answers it.
+func historyPage(next string, commits ...any) map[string]any {
+	return map[string]any{"repository": map[string]any{"object": map[string]any{"history": page(next, commits...)}}}
+}
+
+// apiMerges adds to the fixture two pull requests opened at 1m that an App merged through the
+// API, which the repository activity does not list: #5 (branch five, at b5), merged at five into
+// mA, whose first parent is m0, and #6 (branch six, at b6), merged at six into mB, whose first
+// parent is mA. The merge queue merge at 40m then moves main from mB, where the push at -50m left
+// it at m0. mB's history is two pages: mB and b6, then mA, b5 and m0.
+func apiMerges(f *recorderFake, five, six time.Duration) {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	merged := func(n int, branch, head, merge string, at time.Duration) map[string]any {
+		node := pullNode(n, branch, branch, head, "o/r", min(1), at+2*time.Second, new(at+time.Second), new(at), merge)
+		f.graphQL[fmt.Sprintf("pull|%d", n)] = detail(node, "merged through the API", nil,
+			map[string]any{"totalCount": 0, "pageInfo": page("")["pageInfo"], "nodes": []any{}},
+			page("", item("MergedEvent", at, map[string]any{"commit": map[string]any{"oid": merge}}), item("ClosedEvent", at+time.Second, nil)))
+		f.dispatch[fmt.Sprintf("resolve|o/r#%d", n)] = fakeNotFound{}
+		f.commits[head] = map[string]any{"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}
+		return node
+	}
+	nodes := []any{merged(5, "five", b5, mA, five), merged(6, "six", b6, mB, six)}
+	for _, key := range []string{"search|repo:o/r is:pr created:2026-06-01|<nil>", "search|repo:o/r is:pr closed:2026-06-01|<nil>"} {
+		search := f.graphQL[key].(map[string]any)["search"].(map[string]any)
+		search["nodes"] = append(search["nodes"].([]any), nodes...)
+	}
+	walk := f.graphQL["pulls|null|<nil>"].(map[string]any)["repository"].(map[string]any)["pullRequests"].(map[string]any)
+	walk["nodes"] = append(walk["nodes"].([]any), nodes...)
+	for _, it := range f.rest[activityPage1].body.([]any) {
+		if a := it.(map[string]any); a["id"] == 8 {
+			a["before"] = mB
+		}
+	}
+	f.graphQL["history|"+mB+"|<nil>"] = historyPage("g1", histCommit(mB, min(19), mA, b6), histCommit(b6, min(2), m0))
+	f.graphQL["history|"+mB+"|g1"] = historyPage("", histCommit(mA, min(19), m0, b5), histCommit(b5, min(1), m0), histCommit(m0, min(-50), m00))
+}
+
+// Where the repository activity misses moves of the default branch (apiMerges), the recorder
+// follows the first parents of the commit the next item moves it from back to the head the item
+// before left it at. Where each commit after that head is the merge commit of a pull request of
+// the record merged in the break, the default branch moves to each at its merge, oldest first and
+// never back in time, and its head is not unread; where a commit is no merged pull request's, a
+// merge lies outside the break, the history does not reach the head before within the pages read,
+// or the history is unread, the head is unread over the break, and the notes say why.
+func TestRecorderFillsABreakOfTheDefaultBranchFromItsFirstParents(t *testing.T) {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	// GitHub stamps #6 merged a second before #5, whose merge commit is mB's first parent.
+	five, six := min(20)+time.Second, min(20)
+	unfilled := []MainAt{{At: at(0), SHA: m0}, {At: at(min(40)), SHA: m1}}
+	unread := []Unread{{Fact: "the default branch", Kind: UnreadState, From: at(0), To: at(min(40))}}
+	breakWords := "the repository activity's merge_queue_merge 8 at " + ts(min(40)) + " moves refs/heads/main from " + short(mB) +
+		", and the item before it left it at " + short(m0)
+	unfilledNote := "the default branch: unread from " + ts(min(-50)) + " to " + ts(min(40)) + ": " + breakWords +
+		"; its first-parent history does not fill the break: "
+	neverHeads := []string{
+		"#5 merged at " + ts(five) + ", and its merge commit " + short(mA) + " is never a head of main in the window",
+		"#6 merged at " + ts(six) + ", and its merge commit " + short(mB) + " is never a head of main in the window",
+	}
+	historyKey, nextKey := "history|"+mB+"|<nil>", "history|"+mB+"|g1"
+	for _, row := range []struct {
+		name   string
+		six    time.Duration
+		spoil  func(*recorderFake)
+		main   []MainAt
+		unread []Unread
+		sent   map[string]int
+		notes  []string
+	}{
+		{"two merges, the later stamped a second earlier", six, nil,
+			[]MainAt{{At: at(0), SHA: m0}, {At: at(five), SHA: mA}, {At: at(five), SHA: mB}, {At: at(min(40)), SHA: m1}}, nil,
+			map[string]int{historyKey: 1, nextKey: 1},
+			[]string{"the default branch: read from " + ts(min(-50)) + " to " + ts(min(40)) + " by its first-parent history: " + breakWords +
+				"; the commits after " + short(m0) + " up to " + short(mB) + " along its first parents are the merge commits of pull requests merged in between, " +
+				"and the head moves to each, oldest first, at its pull request's merge, or at the move before it where that is later: " +
+				short(mA) + " of #5 (merged at " + ts(five) + ") at " + ts(five) + ", " + short(mB) + " of #6 (merged at " + ts(six) + ") at " + ts(five)}},
+		{"a first parent that no merged pull request names", six, func(f *recorderFake) {
+			f.graphQL[historyKey] = historyPage("", histCommit(mB, min(19), mX), histCommit(mX, min(10), mA), histCommit(mA, min(19), m0, b5))
+		}, unfilled, unread, map[string]int{historyKey: 1, nextKey: 0},
+			append([]string{unfilledNote + short(mX) + ", a first parent between " + short(m0) + " and " + short(mB) +
+				", is the merge commit of no pull request of the record that merged"}, neverHeads...)},
+		{"a merge after the break", min(45), nil, unfilled, unread, map[string]int{historyKey: 1, nextKey: 0},
+			[]string{unfilledNote + short(mB) + " is the merge commit of #6, merged at " + ts(min(45)) + ", outside the break", neverHeads[0]}},
+		{"a history that does not reach the head before within the pages read", six, func(f *recorderFake) {
+			f.graphQL[historyKey] = historyPage("g1", histCommit(mB, min(19), mA))
+			for k := 1; k < historyPages; k++ {
+				f.graphQL[fmt.Sprintf("history|%s|g%d", mB, k)] = historyPage(fmt.Sprintf("g%d", k+1), histCommit(b6, min(-k), m0))
+			}
+		}, unfilled, unread, map[string]int{historyKey: 1, "history|" + mB + "|g9": 1, "history|" + mB + "|g10": 0},
+			append([]string{unfilledNote + "its history read from " + short(mB) + ", 10 commits back to one committed at " + ts(min(-9)) +
+				", does not reach " + short(m0) + " by first parents"}, neverHeads...)},
+		{"its history unread", six, func(f *recorderFake) { f.fail[historyKey] = readAttempts }, unfilled, unread,
+			map[string]int{historyKey: readAttempts, nextKey: 0},
+			append([]string{unfilledNote + "its history from " + short(mB) + " is unread: 4 reads failed, the last with: the fake fails " + historyKey}, neverHeads...)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := recorderFixture(t)
+			apiMerges(f, five, row.six)
+			if row.spoil != nil {
+				row.spoil(f)
+			}
+			rec, _, err := recordFixture(f, RecordOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			same(t, "Main", rec.Main, row.main)
+			var unread []Unread
+			for _, u := range rec.Unread {
+				if u.Fact == "the default branch" {
+					unread = append(unread, u)
+				}
+			}
+			same(t, "the Unread of the default branch", unread, row.unread)
+			for key, want := range row.sent {
+				if f.sent[key] != want {
+					t.Errorf("the recorder sent %s %d times, want %d", key, f.sent[key], want)
+				}
+			}
+			for _, note := range row.notes {
+				if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, note) }) {
+					t.Errorf("the notes say nothing of %q:\n%s", note, strings.Join(rec.Notes, "\n"))
+				}
+			}
+			if row.unread == nil && slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, "is never a head of main") }) {
+				t.Errorf("the notes say a merge commit the default branch holds is never its head:\n%s", strings.Join(rec.Notes, "\n"))
+			}
+		})
+	}
+}
+
+// Where the repository activity misses a push to a pull request's branch (the fixture's #2, from
+// h4 to h5), the recorder reads the pull request's commits. Where the first check suite of a
+// pull_request or pull_request_target workflow run at the commit the next item moves the branch
+// from (h5) was created in the break while the pull request is open, h5 is its head from then, and
+// the head is unread only from the later of the item before and h5's commit date to then; else the
+// head is unread over the break, and the notes say why.
+func TestRecorderBoundsABreakOfAPullRequestsBranchByItsFirstSuite(t *testing.T) {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	headUnread := func(from, to time.Duration) []Unread {
+		return []Unread{{Fact: "the head of #2", Pull: 2, Kind: UnreadState, From: at(from), To: at(to)}}
+	}
+	unbounded := []HeadAt{{At: at(min(5)), SHA: h3}, {At: at(min(15)), SHA: h4}, {At: at(min(35)), SHA: h6}}
+	bounded := []HeadAt{{At: at(min(5)), SHA: h3}, {At: at(min(15)), SHA: h4}, {At: at(min(25)), SHA: h5}, {At: at(min(35)), SHA: h6}}
+	breakWords := "the repository activity's push 7 at " + ts(min(35)) + " moves refs/heads/two from " + short(h5) +
+		", and the item before it left it at " + short(h4)
+	unboundNote := "the head of #2: unread from " + ts(min(15)) + " to " + ts(min(35)) + ": " + breakWords +
+		"; no check suite bounds the push of " + short(h5) + ": "
+	// h5Commit makes the fixture's commits of #2 give h5 a commit date and check suites, more past
+	// them where more is set.
+	h5Commit := func(committed time.Duration, more bool, suites ...any) func(*recorderFake) {
+		return func(f *recorderFake) {
+			commits := f.graphQL["commits|2|<nil>"].(map[string]any)["repository"].(map[string]any)["pullRequest"].(map[string]any)["commits"].(map[string]any)
+			commits["nodes"].([]any)[2] = prCommit(h5, committed, more, suites...)
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		spoil  func(*recorderFake)
+		heads  []HeadAt
+		unread []Unread
+		sent   int
+		note   string
+	}{
+		{"a suite in the break", h5Commit(min(20), false, checkSuite("push", min(21)), checkSuite("pull_request", min(25))), bounded, headUnread(min(20), min(25)), 1,
+			"the head of #2: " + short(h5) + " from " + ts(min(25)) + ", unread from " + ts(min(20)) + " to then: " + breakWords +
+				"; the first check suite of a pull_request or pull_request_target workflow run at " + short(h5) + " was created at " + ts(min(25)) +
+				", and its push came after the item before and after its commit date " + ts(min(20))},
+		{"a commit date before the item before", h5Commit(min(10), false, checkSuite("pull_request_target", min(25))), bounded, headUnread(min(15), min(25)), 1,
+			"the head of #2: " + short(h5) + " from " + ts(min(25)) + ", unread from " + ts(min(15)) + " to then: " + breakWords},
+		{"no pull_request suite", nil, unbounded, headUnread(min(15), min(35)), 1,
+			unboundNote + "it is no commit of #2 that GitHub answers with a check suite of a pull_request or pull_request_target workflow run among the ten read"},
+		{"a suite after the break", h5Commit(min(20), false, checkSuite("pull_request", min(36))), unbounded, headUnread(min(15), min(35)), 1,
+			unboundNote + "its first pull_request check suite, created at " + ts(min(36)) + ", is not within the break while #2 is open"},
+		{"more suites than the ten read", h5Commit(min(20), true, checkSuite("pull_request", min(25))), unbounded, headUnread(min(15), min(35)), 1,
+			unboundNote + "it holds more check suites than the ten read, so its first pull_request check suite is not known"},
+		{"its commits unread", func(f *recorderFake) { f.fail["commits|2|<nil>"] = readAttempts }, unbounded, headUnread(min(15), min(35)), readAttempts,
+			unboundNote + "the check suites of its commits are unread (4 reads failed, the last with: the fake fails commits|2|<nil>)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := recorderFixture(t)
+			f.commits[h5] = f.commits[h3]
+			if row.spoil != nil {
+				row.spoil(f)
+			}
+			rec, _, err := recordFixture(f, RecordOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			same(t, "#2's Heads", rec.Pulls[1].Heads, row.heads)
+			var unread []Unread
+			for _, u := range rec.Unread {
+				if u.Fact == "the head of #2" {
+					unread = append(unread, u)
+				}
+			}
+			same(t, "the Unread of #2's head", unread, row.unread)
+			if f.sent["commits|2|<nil>"] != row.sent {
+				t.Errorf("the recorder sent commits|2|<nil> %d times, want %d", f.sent["commits|2|<nil>"], row.sent)
+			}
+			if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, row.note) }) {
+				t.Errorf("the notes say nothing of %q:\n%s", row.note, strings.Join(rec.Notes, "\n"))
 			}
 		})
 	}

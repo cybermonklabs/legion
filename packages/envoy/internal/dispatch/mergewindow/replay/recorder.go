@@ -64,9 +64,11 @@ type RecordOptions struct {
 	// Log logs each phase and wait; nil logs nothing.
 	Log *slog.Logger
 	// Concurrency is how many independent GitHub reads may run at once: per-pull-request queries
-	// and their pages, and batched check runs. Population and activity walks always run
-	// sequentially. <= 1 runs sequentially. The recorded output is the same whatever Concurrency
-	// and DispatchConcurrency are. When either is > 1, Wait and Now may be called concurrently.
+	// and their pages, and batched check runs. Population and activity walks, and the reads of a
+	// break in a branch's activity (the default branch's history, a pull request's commits),
+	// always run sequentially. <= 1 runs sequentially. The recorded output is the same whatever
+	// Concurrency and DispatchConcurrency are. When either is > 1, Wait and Now may be called
+	// concurrently.
 	Concurrency int
 	// DispatchConcurrency is how many Dispatch reads (the resolves and the issues' event logs)
 	// may run at once; GitHub reads keep Concurrency. <= 1 runs them sequentially; the command's
@@ -133,14 +135,17 @@ type dispatchPacer struct {
 // Dispatch's event logs: the pull requests open at some time in it with their heads, push times,
 // reviews, required checks' runs, merge queue stays, base and draft and title changes, states and
 // native stacks; the default branch's head over time; Dispatch's attribution of each pull request
-// over time, and each attributed issue's fields over time with its ancestors'. It reads Dispatch
-// by the event logs, the resolve of each pull request (once, as of now) and the projects, never
-// by an issue's own route or as of a time. A read that fails is sent again three times, with
-// backoff; then its fact is an Unread over the span it covers. An answer no retry mends (a
-// stalled cursor, an activity page out of order, a search over its cap) is refused, and so is a
-// failed read of the population or the default branch's history, which no record can stand
-// without. The record it answers passes Validate; its Commits, Paths, Answers and ForwardMerges
-// are empty (Fold fills them).
+// over time, and each attributed issue's fields over time with its ancestors'. Where GitHub's
+// repository activity misses a move of the default branch, it fills the gap from the branch's
+// first-parent history and the merged pull requests whose merge commits it holds; where it misses
+// a move of a pull request's branch, it narrows the gap by the first pull_request check suite of
+// the commit the branch moved to. It reads Dispatch by the event logs, the resolve of each pull
+// request (once, as of now) and the projects, never by an issue's own route or as of a time. A
+// read that fails is sent again three times, with backoff; then its fact is an Unread over the
+// span it covers. An answer no retry mends (a stalled cursor, an activity page out of order, a
+// search over its cap) is refused, and so is a failed read of the population or the default
+// branch's activity, which no record can stand without. The record it answers passes Validate;
+// its Commits, Paths, Answers and ForwardMerges are empty (Fold fills them).
 func RecordWindow(ctx context.Context, gh GitHubReader, d DispatchReader, repo string, from, to time.Time, opt RecordOptions) (*Record, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
