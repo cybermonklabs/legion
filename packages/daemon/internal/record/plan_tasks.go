@@ -171,34 +171,3 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, gen
 	noteRecordWrite(ctx)
 	return nil
 }
-
-// SetHeldStart writes start as the start of task of the plan of issue at generation that the open
-// Dispatch children of its issue hold (PlanTask.HeldStart), in place of what the task held, on a
-// task that stands running at the place of that start, and the zero HeldStart clears it. No write
-// of the workflow calls it at this release: the move into awaiting_children writes its wait on the
-// issue (Issue.ChildrenWait) whatever the plan's count of tasks. A start holds its phase, one
-// OpenChildHolds accepts, its task and its reason, and the zero HeldStart none of them. A start
-// that is neither, a start on a task that is not running, and a task the plan does not hold are
-// refused, naming it; the zero HeldStart clears the start of a task in any state.
-func (s *Postgres) SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start HeldStart) error {
-	describe := fmt.Sprintf("write the held start %q of task %s of %s at generation %d", start.Start, task, issue, generation)
-	held := start != HeldStart{}
-	if held && (!OpenChildHolds(start.Start) || start.Task == "" || start.Reason == "") {
-		return fmt.Errorf("%s: a held start is of planning through accepting or of step, with its task and its reason; this one has a task of %d bytes and reason %q",
-			describe, len(start.Task), start.Reason)
-	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set children_wait_start = $4, children_wait_task = $5, children_wait_reason = $6
-		where issue = $1 and generation = $2 and task = $3 and (not $7 or state = 'running')`,
-		issue, int64(generation), task, string(start.Start), start.Task, start.Reason, held)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		if held {
-			return fmt.Errorf("%s: the plan holds no such task that is running", describe)
-		}
-		return fmt.Errorf("%s: the plan holds no such task", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}

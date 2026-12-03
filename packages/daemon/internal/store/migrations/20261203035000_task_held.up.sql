@@ -13,7 +13,7 @@
 --
 -- plan_tasks.children_wait_start, children_wait_task and children_wait_reason are the start of the
 -- task that the open Dispatch children of its issue hold, where the issue's plan holds several tasks
--- (record.PlanTask.HeldStart, record's SetHeldStart): the phase of that start, one of planning,
+-- (record.PlanTask.HeldStart): the phase of that start, one of planning,
 -- implementing, testing, reviewing, step and accepting (record.OpenChildHolds,
 -- plan_tasks_children_wait_start_check), the task that start gives its worker, and the reason its
 -- transition gave, which the return out of awaiting_children names (record.ChildrenWait.Reason);

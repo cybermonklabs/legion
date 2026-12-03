@@ -191,7 +191,7 @@ type ReturnCounts struct {
 // it one (AssignTaskBranch), and JoinConflicts is the id of each need whose merge into that branch
 // GitHub refused as a conflict (SetJoinConflicts). Needs and JoinConflicts are nil where they hold
 // none. HeldStart is the start of the task that the open Dispatch children of its issue hold, where
-// the plan holds several tasks (SetHeldStart), and the zero HeldStart for every other task.
+// the plan holds several tasks, and the zero HeldStart for every other task.
 type PlanTask struct {
 	Issue       string
 	Generation  uint64
