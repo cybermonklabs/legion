@@ -69,6 +69,7 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
  */
 
 const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
+const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
 /** A tool call and, once it lands, its result. Folded by default: tool traffic is the bulk of a
  *  session's output and a viewer is usually reading the prose around it. */
@@ -661,18 +662,15 @@ export function AgentThread({
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
   const hintId = useId();
-  // A file pasted or dropped into the composer is the session's own artifact, as one pasted into
-  // a direct message on the Agents page is, and its line joins the draft rather than replacing
-  // it: the person keeps what they had typed.
+  // Each file chosen, pasted or dropped belongs to the displayed session. Its reference joins
+  // the draft rather than replacing what the person typed.
   const aui = useAui();
   const upload = useDraftUpload((text) =>
     aui.composer.setText(appendToDraft(aui.composer.getState().text, text))
   );
-  // The picture is in the draft only once the upload lands, so a message sent before that would
-  // go without it and the picture's line would join whatever is typed next. Send says the upload
-  // is what holds it and the form refuses the send under it, so neither way out of this box
-  // sends a message the picture would miss - the rule every upload host keeps
-  // (`MentionComposer`, `AskBody`).
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  // A file's reference joins the draft only once the upload succeeds. The Send control says
+  // why it waits, and the form refuses a send while the upload is pending.
   const uploading = upload.pending > 0;
   // The keys the reference doors serve that assistant-ui does not (`ReferenceTriggers`), handed
   // to them before the composer reads the key.
@@ -792,9 +790,9 @@ export function AgentThread({
           onDrop={(event) => upload.drop(event, { session: sessionId })}
           onPaste={(event) => upload.paste(event, { session: sessionId })}
           // Where both ways out of this box arrive - the button's press and Enter, which
-          // assistant-ui's input turns into this form's own submit - so this is the one place a
-          // picture still uploading holds the message: the composer root runs its send only
-          // where this handler has not prevented the default (`composeEventHandlers`).
+          // assistant-ui's input turns into this form's own submit - so this is the one place an
+          // upload holds the message. The composer root sends only if this handler has not
+          // prevented the default (`composeEventHandlers`).
           onSubmit={(event) => {
             if (uploading) event.preventDefault();
           }}
@@ -803,6 +801,14 @@ export function AgentThread({
           <SlashCommands commands={commands ?? NO_COMMANDS} modes={modes} onPickMode={onPickMode} />
           {/* The three reference doors, beside the `/` above: one input, four triggers. */}
           <ReferenceTriggers keys={referenceKeys} />
+          <input
+            hidden
+            multiple
+            onChange={(event) => upload.selectFiles(event, { session: sessionId })}
+            ref={fileInputRef}
+            type="file"
+          />
+          {/* The flexible message box, then Attach file, the phone's keyboard toggle, and Send. */}
           <div className="flex items-end gap-2">
             {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
                 the textarea's autosize can leave it far taller than its text (a load at a
@@ -811,7 +817,7 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <ComposerPrimitive.Input
-              className={`max-h-[40dvh] min-h-11 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+              className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
               data-agent-message=""
@@ -821,18 +827,34 @@ export function AgentThread({
               placeholder={placeholder}
               ref={inputRef}
               rows={1}
-              // Enter stays the send's key while a picture uploads: taking it off the box would
-              // hand the reader a stray line break in their message instead of the reason the
-              // send waits, which the form's own refusal above gives them (`onSubmit`).
+              // Enter stays the send's key during an upload. The form refuses the send rather
+              // than leaving a stray line break in the draft.
               submitMode="enter"
             />
+            <button
+              aria-label="Attach file"
+              className={composerIconButton}
+              onClick={() => fileInputRef.current?.click()}
+              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+              title="Attach file"
+              type="button"
+            >
+              <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24">
+                <path
+                  d="M21.4 11.6 12.2 20.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.9-2.9l8.5-8.5"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeWidth="2"
+                />
+              </svg>
+            </button>
             {/* The phone's keyboard, put away while the box has focus and brought back while it
                 holds a draft. A focus the script gives a textarea puts its selection back. A press
                 here keeps the box's focus until the click decides. */}
             {phone && (typing || !boxEmpty) ? (
               <button
                 aria-label={keyboardLabel}
-                className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+                className={composerIconButton}
                 onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
                 onMouseDown={(event) => event.preventDefault()}
                 title={keyboardLabel}
@@ -858,8 +880,7 @@ export function AgentThread({
               Send
             </RefusableButton>
           </div>
-          {/* An upload still out, and the reason one was refused with its Retry, under the box
-              the file was dropped into. */}
+          {/* A pending upload or its refusal and Retry, below the draft it belongs to. */}
           <DraftUploadStatus upload={upload} />
           {/* The Send control's own words, and nothing else: while a switch is pending this line
               says what the box's placeholder says, which the text typed may hide, and once a

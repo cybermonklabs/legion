@@ -247,9 +247,9 @@ export function appendToDraft(draft: string, text: string): string {
 }
 
 /**
- * What an uploaded file adds to the draft it was pasted or dropped into. A picture (a PNG, JPEG,
- * GIF or WebP by the browser's reading of its type, the four kinds the server stores as a picture
- * and a model is shown) is Markdown's image syntax captioned with the file's name and addressed by
+ * What an uploaded file adds to its draft. A picture (a PNG, JPEG, GIF or WebP by the browser's
+ * reading of its type, the four kinds the server stores as a picture and a model is shown) is
+ * Markdown's image syntax captioned with the file's name and addressed by
  * its own reference at the version the upload created -
  * `![shot.png](dispatch://CORE-1/artifact/shot-png@v1)` - so the picture is part of what is sent
  * and shows wherever the text renders. Any other file, an SVG included, is its plain reference.
@@ -273,9 +273,9 @@ export function uploadedFileText(
   return `![${caption}](${buildDispatchReference({ ...route, version: pinned })})`;
 }
 
-/** Files pasted or dropped into a draft's field, each uploaded and its text added to the draft:
- *  the one the paste or the drop names (`Draft`) where a host draws one field for one draft after
- *  another, and the field's own where it names none. */
+/** Files selected, pasted or dropped into a draft's field, each uploaded and its text added to
+ *  the draft the caller names (`Draft`) where a host draws one field for one draft after another,
+ *  and the field's own where it names none. */
 export interface DraftUpload<Draft = void> {
   /** Uploads the files a paste holds to `owner`, in place of the paste, and adds their text to
    *  `draft`; a paste of text alone is left to the field. */
@@ -283,6 +283,8 @@ export interface DraftUpload<Draft = void> {
   /** Uploads the files a drop holds to `owner`, in place of the drop, and adds their text to
    *  `draft`. */
   drop(event: DragEvent<HTMLElement>, owner: ArtifactOwner, draft: Draft): void;
+  /** Uploads the selected files to `owner`, adds their text to `draft`, and resets the picker. */
+  selectFiles(event: ChangeEvent<HTMLInputElement>, owner: ArtifactOwner, draft: Draft): void;
   /** Uploads still out. */
   pending: number;
   error: unknown;
@@ -297,11 +299,11 @@ export interface DraftUpload<Draft = void> {
   /** The draft the newest press was made for, which the refusal on screen is about and to which
    *  Retry adds the file's text (`retry`); undefined before any press. */
   refusedDraft: Draft | undefined;
-  /** Uploads the last refused file again, to the owner it was sent to and for the draft it was
-   *  pasted into. Where that refusal is one the reader stopped, the press behind it may have
-   *  reached Dispatch, so this makes that press again, base and all: it goes under its key, and
-   *  Dispatch answers it with what the first one did rather than storing the file a second time.
-   *  A paste of several files is several presses at once, and the reader can stop more than one
+  /** Uploads the last refused file again, to the same owner and for the same draft. Where that
+   *  refusal is one the reader stopped, the press behind it may have reached Dispatch, so this
+   *  makes that press again, base and all, under its key.
+   *  Dispatch answers with what the first press did rather than storing the file a second time.
+   *  Several files are several presses at once, and the reader can stop more than one
    *  of them, so the press made again is the one of the file whose refusal is on screen
    *  (`stopped`), never whichever press stopped last. Where Dispatch itself decided the refusal,
    *  that file has no stopped press: it is sent afresh, its base read again and the press under a
@@ -311,7 +313,7 @@ export interface DraftUpload<Draft = void> {
 
 /**
  * The one upload behind a draft's field - a composer's, an ask's answer, a reply under an ask:
- * every file pasted or dropped into it uploads to the owner the paste or drop named, and once the
+ * every file selected, pasted or dropped uploads to the owner the caller names. Once the
  * server has it, `insert` receives the text to add (`uploadedFileText`) and the draft to add it
  * to. The owner rides the upload as its own mutation variable, as a send carries its request:
  * TanStack gives a pending mutation each new render's options before `mutationFn` runs, so an
@@ -319,7 +321,7 @@ export interface DraftUpload<Draft = void> {
  * refreshed lists and a Retry all read that same owner. The draft rides with it for the same
  * reason: `insert` is the newest render's, and a host may draw one field for one draft after
  * another - an ask's card for the next ask - so the text of a file that lands, or that Retry
- * makes again, after the field moved on goes into the draft it was pasted into, not the one the
+ * makes again, after the field moved on goes into the draft that received it, not the one the
  * field shows. The base rides too (`captureUploadBase`), read once for the press before the write
  * is made, so every attempt of that press sends the same bytes.
  */
@@ -371,15 +373,15 @@ export function useDraftUpload<Draft = void>(
     }
   };
   const receive = (
-    files: FileList,
+    files: FileList | null,
     owner: ArtifactOwner,
     draft: Draft,
-    event: { preventDefault(): void }
+    event?: { preventDefault(): void }
   ) => {
-    if (files.length === 0) {
+    if (files === null || files.length === 0) {
       return;
     }
-    event.preventDefault();
+    event?.preventDefault();
     upload.forgetUnanswered();
     // The files are taken here: a clipboard event's own list is good for this task alone.
     void send([...files], owner, draft);
@@ -417,6 +419,11 @@ export function useDraftUpload<Draft = void>(
         setPending((count) => count + 1);
         upload.again(stopped);
       });
+    },
+    selectFiles: (event, owner, draft) => {
+      const input = event.currentTarget;
+      receive(input.files, owner, draft);
+      input.value = "";
     },
   };
 }
