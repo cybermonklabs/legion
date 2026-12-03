@@ -350,7 +350,7 @@ func TestASignInRevokeCountsTheReadTokensItEnds(t *testing.T) {
 		{"narrowed-other-box", other, "15 minutes"},
 		{"narrowed-expired", held, "-1 second"},
 	} {
-		storeNarrowedToken(t, st, c.signature, signInPerson, c.credential, c.expires)
+		storeNarrowedToken(t, st.Pool, c.signature, signInPerson, c.credential, c.expires)
 	}
 	target := signInFor(t, st, signInPerson, signInBoxOne)
 	thumbprint, ended, err := revokeSignIn(t, st, target.ID, signInPerson)
@@ -514,10 +514,16 @@ func storeCredential(t *testing.T, st *store.Store, thumbprint string) string {
 	return id
 }
 
-// storeNarrowedToken writes one active oauth_narrowed_access_tokens row shaped as a person's read
-// trade writes one: bound to a holder's key (signInBoxThree) rather than the box key, naming the
-// launcher credential credential, and expiring expires (a Postgres interval) from now.
-func storeNarrowedToken(t *testing.T, st *store.Store, signature, person, credential, expires string) {
+// execer is what a fixture writes through: the pool, or a transaction of the test's that the row
+// must land in.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// storeNarrowedToken writes, through db, one active oauth_narrowed_access_tokens row shaped as a
+// person's read trade writes one: bound to a holder's key (signInBoxThree) rather than the box key,
+// naming the launcher credential credential, and expiring expires (a Postgres interval) from now.
+func storeNarrowedToken(t *testing.T, db execer, signature, person, credential, expires string) {
 	t.Helper()
 	request, err := json.Marshal(map[string]any{
 		"client_id": "dispatch-token-exchange",
@@ -529,7 +535,7 @@ func storeNarrowedToken(t *testing.T, st *store.Store, signature, person, creden
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = st.Pool.Exec(context.Background(), `insert into oauth_narrowed_access_tokens (signature, request_id, credential_id, request, expires_at, jwk_thumbprint)
+	_, err = db.Exec(context.Background(), `insert into oauth_narrowed_access_tokens (signature, request_id, credential_id, request, expires_at, jwk_thumbprint)
 		values ($1, $1, $2, $3, now() + $4::interval, $5)`, signature, credential, request, expires, signInBoxThree)
 	if err != nil {
 		t.Fatalf("store the narrowed token %s: %v", signature, err)
@@ -635,96 +641,147 @@ func TestATradeRacingTheRevokeThatCommitsFirstIsRefused(t *testing.T) {
 }
 
 // TestARevokeEndsATokenATradeCommitsWhileItWaits: a trade holds the sign-in's row from its write
-// of it (RecordPersonSignIn) to its commit and mints an approve token in that time; a revoke of the
-// sign-in waits on the row, the trade commits, and the revoke still ends that token and counts it.
-// The revoke reads the tokens in a statement after the one that waited for the row's lock, so its
-// snapshot holds what the trade committed (RevokePersonSignInTx). The order is fixed here, where
-// TestADecisionRacingARevokeLeavesNoLiveApproveToken (internal/cipher/machine) leaves it to the
-// scheduler and meets it in about one run of 40.
+// of it (RecordPersonSignIn) to its commit and mints a token in that time; a revoke of the sign-in
+// waits on the row, the trade commits, and the revoke still counts that token and, for a token it
+// ends itself, ends it. The revoke reads the tokens in a statement after the one that waited for
+// the row's lock, so its snapshot holds what the trade committed (RevokePersonSignInTx). One row's
+// token is an approve token, which the revoke ends; the other's is a read token, which ends with
+// the launcher credential it names (enroll.Service.RevokePersonSignIn's half) and which the revoke
+// counts. The order is fixed here, where TestADecisionRacingARevokeLeavesNoLiveApproveToken
+// (internal/cipher/machine) leaves it to the scheduler.
 //
-// Control: the revoke that locks the row and ends the tokens in one statement (person_signin.go
-// at e778a6d6) leaves the trade's token live and counts none, on every run.
+// Control: the revoke that locks the row and ends the tokens in one statement leaves the approve
+// token live and counts neither token, on every run.
 func TestARevokeEndsATokenATradeCommitsWhileItWaits(t *testing.T) {
-	st := storetest.Open(t, "pool_max_conns=6")
+	for _, read := range []bool{false, true} {
+		name := "an approve token"
+		if read {
+			name = "a read token"
+		}
+		t.Run(name, func(t *testing.T) {
+			st := storetest.Open(t, "pool_max_conns=6")
+			ctx := context.Background()
+			if err := record(t, st, signInPerson, signInBoxOne, signInMachine); err != nil {
+				t.Fatalf("the first trade: %v", err)
+			}
+			signIn := signInFor(t, st, signInPerson, signInBoxOne)
+			var credential string
+			if read {
+				credential = storeCredential(t, st, signInBoxOne)
+			}
+
+			// The trade, held open: its write of the row holds the row's lock until it commits. An
+			// approve token is written as TestADecisionRacingARevokeLeavesNoLiveApproveToken's trade
+			// writes it: the person and the box key in its stored session and no credential_id, so
+			// this function is the only part of the revoke that can end it. A read token is written
+			// as a person's read trade writes it (storeNarrowedToken), naming the sign-in's credential.
+			trading, err := st.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the trade: %v", err)
+			}
+			defer trading.Rollback(ctx)
+			if _, err := store.RecordPersonSignIn(ctx, trading, store.SignInTrade{
+				Person: signInPerson, Thumbprint: signInBoxOne, MachineAccount: signInMachine, Account: accountOf(signInPerson), EndUnrecorded: true,
+			}); err != nil {
+				t.Fatalf("the trade's RecordPersonSignIn: %v", err)
+			}
+			const token = "token-of-the-trade"
+			if read {
+				storeNarrowedToken(t, trading, token, signInPerson, credential, "15 minutes")
+			} else if _, err := trading.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
+				values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',
+				jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text))),
+				now() + interval '15 minutes')`, token, signInBoxOne, signInPerson); err != nil {
+				t.Fatalf("the trade's approve token: %v", err)
+			}
+
+			// The revoke, on a connection of its own. Its goroutine owns its transaction once it
+			// starts, so a test that fails before the trade commits uses no connection from two
+			// goroutines: the trade's rollback releases the row, and the revoke ends by itself.
+			revoking, err := st.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the revoke: %v", err)
+			}
+			revoker := revoking.Conn().PgConn().PID()
+			type revoke struct {
+				thumbprint string
+				ended      int
+				err        error
+			}
+			revoked := make(chan revoke, 1)
+			go func() {
+				defer revoking.Rollback(ctx)
+				var r revoke
+				r.thumbprint, r.ended, r.err = store.RevokePersonSignInTx(ctx, revoking, signIn.ID, signInPerson)
+				if r.err == nil {
+					if err := revoking.Commit(ctx); err != nil {
+						r.err = fmt.Errorf("commit the revoke: %w", err)
+					}
+				}
+				revoked <- r
+			}()
+
+			// The revoke's backend waits on a lock the trade's backend holds: the sign-in's row.
+			if waiting := storetest.AwaitLockWaiters(t, st.Pool, trading, 1); !slices.Contains(waiting, revoker) {
+				t.Fatalf("the backends waiting behind the trade are %v, and the revoke's (%d) is not among them", waiting, revoker)
+			}
+			if err := trading.Commit(ctx); err != nil {
+				t.Fatalf("commit the trade: %v", err)
+			}
+			got := testwait.Receive(t, "the revoke to commit once the trade has", revoked)
+			if got.err != nil {
+				t.Fatalf("the revoke: %v", got.err)
+			}
+
+			if !read {
+				var live int
+				if err := st.Pool.QueryRow(ctx, `select count(*) from oauth_access_tokens
+					where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`,
+					signInPerson, signInBoxOne).Scan(&live); err != nil {
+					t.Fatalf("count the sign-in's live access tokens: %v", err)
+				}
+				if active := tokenActive(t, st, token); live != 0 || active {
+					t.Fatalf("after the revoke the sign-in holds %d live access token(s), and %s, which the trade committed while the revoke waited on the sign-in's row, has active=%t; want no live token",
+						live, token, active)
+				}
+			}
+			if got.thumbprint != signInBoxOne || got.ended != 1 {
+				t.Fatalf("the revoke answered box key %q and %d token(s) ended, want %q and 1: %s (%s), which the trade committed while it waited",
+					got.thumbprint, got.ended, signInBoxOne, token, name)
+			}
+		})
+	}
+}
+
+// TestASignInRevokeRefusesATransactionThatIsNotReadCommitted: the revoke reads the sign-in's
+// tokens in a statement after the one that waits for its row, which ends a token a trade committed
+// during the wait only under READ COMMITTED (RevokePersonSignInTx). In a transaction at REPEATABLE
+// READ or SERIALIZABLE it answers ErrSignInRevokeNeedsReadCommitted before it locks anything:
+// another transaction takes the row's lock at once, and the sign-in stays live.
+func TestASignInRevokeRefusesATransactionThatIsNotReadCommitted(t *testing.T) {
+	st := storetest.Open(t)
 	ctx := context.Background()
 	if err := record(t, st, signInPerson, signInBoxOne, signInMachine); err != nil {
 		t.Fatalf("the first trade: %v", err)
 	}
 	signIn := signInFor(t, st, signInPerson, signInBoxOne)
-
-	// The trade, held open: its write of the row holds the row's lock until it commits. Its token
-	// is an approve token as TestADecisionRacingARevokeLeavesNoLiveApproveToken's trade writes it:
-	// the person and the box key in its stored session and no credential_id, so this function is
-	// the only part of the revoke that can end it.
-	trading, err := st.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the trade: %v", err)
-	}
-	defer trading.Rollback(ctx)
-	if _, err := store.RecordPersonSignIn(ctx, trading, store.SignInTrade{
-		Person: signInPerson, Thumbprint: signInBoxOne, MachineAccount: signInMachine, Account: accountOf(signInPerson), EndUnrecorded: true,
-	}); err != nil {
-		t.Fatalf("the trade's RecordPersonSignIn: %v", err)
-	}
-	const token = "token-of-the-trade"
-	if _, err := trading.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
-		values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',
-		jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text))),
-		now() + interval '15 minutes')`, token, signInBoxOne, signInPerson); err != nil {
-		t.Fatalf("the trade's approve token: %v", err)
-	}
-
-	// The revoke, on a connection of its own. Its goroutine owns its transaction once it starts,
-	// so a test that fails before the trade commits uses no connection from two goroutines: the
-	// trade's rollback releases the row, and the revoke ends by itself.
-	revoking, err := st.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the revoke: %v", err)
-	}
-	revoker := revoking.Conn().PgConn().PID()
-	type revoke struct {
-		thumbprint string
-		ended      int
-		err        error
-	}
-	revoked := make(chan revoke, 1)
-	go func() {
-		defer revoking.Rollback(ctx)
-		var r revoke
-		r.thumbprint, r.ended, r.err = store.RevokePersonSignInTx(ctx, revoking, signIn.ID, signInPerson)
-		if r.err == nil {
-			if err := revoking.Commit(ctx); err != nil {
-				r.err = fmt.Errorf("commit the revoke: %w", err)
+	for _, level := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable} {
+		t.Run(string(level), func(t *testing.T) {
+			tx, err := st.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: level})
+			if err != nil {
+				t.Fatalf("begin a %s transaction: %v", level, err)
 			}
-		}
-		revoked <- r
-	}()
-
-	// The revoke's backend waits on a lock the trade's backend holds: the sign-in's row.
-	if waiting := storetest.AwaitLockWaiters(t, st.Pool, trading, 1); !slices.Contains(waiting, revoker) {
-		t.Fatalf("the backends waiting behind the trade are %v, and the revoke's (%d) is not among them", waiting, revoker)
+			defer tx.Rollback(ctx)
+			if _, _, err := store.RevokePersonSignInTx(ctx, tx, signIn.ID, signInPerson); !errors.Is(err, store.ErrSignInRevokeNeedsReadCommitted) {
+				t.Fatalf("RevokePersonSignInTx in a %s transaction = %v, want %v", level, err, store.ErrSignInRevokeNeedsReadCommitted)
+			}
+			if _, err := st.Pool.Exec(ctx, `select 1 from person_signins where id = $1 for no key update nowait`, signIn.ID); err != nil {
+				t.Fatalf("lock the sign-in's row while the refused revoke's %s transaction is open = %v, want the row free: the refusal locks nothing", level, err)
+			}
+		})
 	}
-	if err := trading.Commit(ctx); err != nil {
-		t.Fatalf("commit the trade: %v", err)
-	}
-	got := testwait.Receive(t, "the revoke to commit once the trade has", revoked)
-	if got.err != nil {
-		t.Fatalf("the revoke: %v", got.err)
-	}
-
-	var live int
-	if err := st.Pool.QueryRow(ctx, `select count(*) from oauth_access_tokens
-		where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`,
-		signInPerson, signInBoxOne).Scan(&live); err != nil {
-		t.Fatalf("count the sign-in's live access tokens: %v", err)
-	}
-	if active := tokenActive(t, st, token); live != 0 || active {
-		t.Fatalf("after the revoke the sign-in holds %d live access token(s), and %s, which the trade committed while the revoke waited on the sign-in's row, has active=%t; want no live token",
-			live, token, active)
-	}
-	if got.thumbprint != signInBoxOne || got.ended != 1 {
-		t.Fatalf("the revoke answered box key %q and %d token(s) ended, want %q and 1: %s, which the trade committed while it waited",
-			got.thumbprint, got.ended, signInBoxOne, token)
+	if live := onlySignIn(t, st, signInPerson); live.ID != signIn.ID {
+		t.Fatalf("the live sign-in is %s after the refused revokes, want %s", live.ID, signIn.ID)
 	}
 }
 

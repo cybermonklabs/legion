@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Revoking a person's sign-in on a box (`POST /v1/person-signins/{id}/revoke`) now counts in `tokens_ended` a read token that a session on that box traded while the revoke waited for the sign-in. That token ended with the revoke before too, because it names the box's launcher credential, which the revoke also ends, but the answer left it out, so `tokens_ended` could be one lower than the number of tokens the revoke ended.
+  The revoke now runs at the database isolation level READ COMMITTED whatever the database's default is, and so does the revoke of a replaced Google account (`POST /v1/person-subjects/revoke`), which ends that account's sign-ins the same way. On a database whose default level is REPEATABLE READ, a sign-in revoke that waited for a trade of the same sign-in failed with a serialization error and left the sign-in live.
+time: 2026-12-03T03:35:15Z
+custom:
+    Issue: pr6826

@@ -84,7 +84,10 @@ type SubjectRevoked struct {
 // a later replacement at the address has been applied since (store.RecordReplacedSubjectTx). holder
 // equal to subject is store.ErrSubjectIsHolder.
 func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subject, holder string, sessionGeneration int64) (SubjectRevoked, error) {
-	tx, err := s.Store.Pool.Begin(ctx)
+	// READ COMMITTED whatever the pool's default: each read after the person's lock must see what a
+	// trade the lock waited for committed, and store.RevokePersonSignInTx, which endSignIn calls,
+	// refuses any other level.
+	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return SubjectRevoked{}, err
 	}

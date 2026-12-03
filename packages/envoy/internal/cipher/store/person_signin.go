@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,6 +49,10 @@ var ErrSignInMachineChanged = errors.New("store: this sign-in was made on anothe
 
 // ErrNoSignIn is a sign-in id that is not that person's, or is no sign-in at all.
 var ErrNoSignIn = errors.New("store: no sign-in of this person has that id")
+
+// ErrSignInRevokeNeedsReadCommitted is RevokePersonSignInTx called in a transaction that does not
+// run at READ COMMITTED, which the revoke refuses before it locks anything.
+var ErrSignInRevokeNeedsReadCommitted = errors.New("store: a sign-in revoke runs only in a READ COMMITTED transaction")
 
 // ErrSignInSubjectChanged is a trade presenting a sign-in's box key with a person token of
 // another account than the one that made the sign-in. A sign-in is the account that made it as
@@ -296,6 +301,16 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // it waits for this transaction; once the revoke commits, its insert's conflict update checks
 // revoked_at is null again and refuses it (ErrSignInRevoked), so it mints nothing.
 //
+// So the caller's transaction must run at READ COMMITTED, the one level at which each statement
+// takes a snapshot of its own. Under REPEATABLE READ or SERIALIZABLE every statement reads the
+// snapshot the transaction's first statement took, so the second statement would miss what the
+// lock waited for, and the lock itself fails with a serialization error (SQLSTATE 40001) once a
+// trade that held the row commits: the revoke would fail and leave the sign-in live. The callers
+// name the level (enroll.Service.RevokePersonSignIn and enroll.Service.RevokePersonSubject), and
+// this reads it before it locks anything and refuses any other with
+// ErrSignInRevokeNeedsReadCommitted, so a caller that names none on a database whose default level
+// is another one fails at once and by name rather than only when a trade races it.
+//
 // The revoke is dated clock_timestamp(), the statement's own moment, not now(), its
 // transaction's start. A transaction that waited for a trade to commit, as the revoke of a
 // replaced account waits on the person's lock (enroll.Service.RevokePersonSubject), began before
@@ -308,6 +323,13 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 // rule introspection ends it by, so it is every token the revoke ends: the ones its second
 // statement ends, and the read tokens that end with the credential.
 func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (string, int, error) {
+	var level string
+	if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation')`).Scan(&level); err != nil {
+		return "", 0, err
+	}
+	if level != "read committed" {
+		return "", 0, fmt.Errorf("%w; this transaction runs at %s", ErrSignInRevokeNeedsReadCommitted, level)
+	}
 	locked, err := tx.Exec(ctx, `select id from person_signins where id = $1 and person = $2 for no key update`, id, person)
 	if err != nil {
 		return "", 0, err

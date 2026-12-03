@@ -2911,7 +2911,9 @@ func RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id string) error {
 // `agent-secrets login` made for this sign-in and no other. A sign-in whose box has not traded
 // since it was recorded holds no credential yet, and nothing is ended but the row.
 func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor string) (int, error) {
-	tx, err := s.Store.Pool.Begin(ctx)
+	// READ COMMITTED whatever the pool's default: store.RevokePersonSignInTx reads the sign-in's
+	// tokens in a statement after the one that waits for its row, and refuses any other level.
+	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, err
 	}
