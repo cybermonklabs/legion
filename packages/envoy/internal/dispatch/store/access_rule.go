@@ -94,8 +94,6 @@ func lostProjectSQL(join, who, projectAlias string) string {
 			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
 }
 
-// insertReachedSQL writes a pair (session, project) for each session lost (lostProjectSQL) names,
-// with key the project's key, where no row holds the pair.
 func insertReachedSQL(key, lost string) string {
 	return `insert into session_reached_projects (session_id, project_key)
 	select distinct tied.session_id, ` + key + ` ` + lost + `

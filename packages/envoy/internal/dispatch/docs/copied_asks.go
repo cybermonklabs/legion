@@ -161,9 +161,6 @@ type blockAsks struct {
 	owner   *artifactOwner
 }
 
-// copySourcesRead is how readBlockAsks reads the asks the blocks no row indexes are copies of:
-// copiedAskSources, which takes the owner's copy lock first, or readCopiedAskSources, which takes
-// none.
 type copySourcesRead func(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -351,7 +348,6 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 	`, ownerKey
 }
 
-// documentAsks is asks of one document, artifactID, whose owner is owner.
 type documentAsks struct {
 	artifactID string
 	owner      artifactOwner
@@ -569,7 +565,6 @@ func likeLiteral(text string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text)
 }
 
-// asks reports whether block asks exactly what content does.
 func (block askBlock) asks(content model.AskEditPrevious) bool {
 	return block.question == content.Question && slices.Equal(block.options, content.Options) &&
 		block.multiple == content.Multiple && block.urgency == content.Urgency
@@ -608,8 +603,6 @@ type askWording struct {
 	from, until int64
 }
 
-// askDecision is one ask.answered or ask.resolved event: its id, and the at of the answer or
-// resolution it records.
 type askDecision struct {
 	event int64
 	at    time.Time
@@ -655,8 +648,6 @@ func (history askHistory) decidedAt(ask model.Ask) (event int64, known bool) {
 	return 0, false
 }
 
-// askHistories is the history of each of the asks ids names, keyed by ask id, read from the
-// events that record it (copiedAskHistoryQuery).
 func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askHistory, error) {
 	rows, err := tx.Query(ctx, copiedAskHistoryQuery, ids)
 	if err != nil {

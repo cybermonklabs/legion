@@ -2,9 +2,9 @@
 """What each output of `.github/workflows/ci.yaml#changes` job evaluates to for one event, one
 ref, one set of pull request labels, one set of workflow_dispatch inputs and one set of
 paths-filter verdicts, read as GitHub Actions evaluates an expression. Its harness,
-ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: `full-ci` turns on
-every slow suite, a `lane:<output>` label turns on that one output, and a label that names no
-output turns on nothing (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request);
+ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: a `lane:<output>`
+label turns on that one output, and every other label, `full-ci` among them, turns on nothing
+(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request);
 it holds a dispatched run's selection and the workflow's cancel key to what they promise: a
 dispatch of main selects every job, a dispatch of a branch selects what a merge group with the
 same verdicts selects and its filters are measured against its merge base with main as a merge
@@ -93,6 +93,9 @@ import tempfile
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_ok_classes import classes  # noqa: E402
 
 TOKEN = re.compile(r"""\s*(?:
     (?P<string>'(?:[^']|'')*')
@@ -467,16 +470,15 @@ def steps_of(workflow, document, job_id, outputs, context, result):
     return out
 
 
-def held_back(document):
+def held_back(document, read):
     """The outputs of the changes job that a pull request holds back without a label: the slow
     suites'. Each reads the pull request's labels, found in its text rather than by evaluating it,
-    so a broken label term cannot drop it from the list. The output of a job that
-    CI_OK_PULL_REQUEST_ONLY names is left out: dispatch_browser_pr reads the labels too, to give way
-    to the full browser lane, but holds nothing back. --held-back prints them, and lane-verdicts.py
-    reads them."""
+    so a broken label term cannot drop it from the list. The output of a job ci-ok reads as pull
+    request only (`read`, the caller's reading of ci-ok's classes through ci_ok_classes.py, off each
+    job's own `if:`) is left out: dispatch_browser_pr reads the labels too, to give way to the full
+    browser lane, but holds nothing back. --held-back prints them, and lane-verdicts.py reads them."""
     outputs = document["jobs"]["changes"]["outputs"]
-    selected_by = json.loads(document["env"]["CI_OK_SELECTED_BY"])
-    pr_only = {selected_by[job] for job in json.loads(document["env"]["CI_OK_PULL_REQUEST_ONLY"])}
+    pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
     return [name for name, expression in outputs.items()
             if name not in pr_only and "github.event.pull_request.labels" in str(expression)]
 
@@ -507,7 +509,7 @@ def main():
     document = yaml.safe_load(Path(args.workflow).read_text())
     outputs = document["jobs"]["changes"]["outputs"]
     if args.held_back:
-        for name in held_back(document):
+        for name in held_back(document, classes(document)):
             print(name)
         return 0
     if not args.event or not args.filters:

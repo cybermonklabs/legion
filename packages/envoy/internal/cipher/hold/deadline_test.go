@@ -59,16 +59,16 @@ func TestHoldGateEnforcesNotHeldUntil(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
 	r := newRig(dispatch.URL, dispatch.Account, st)
-	deadline := r.clock.read().Add(10 * time.Second)
+	deadline := r.clock.Now().Add(10 * time.Second)
 	dispatch.SetNotHeldUntil(ada, deadline)
 
-	r.clock.advance(10*time.Second - time.Millisecond)
+	r.clock.Advance(10*time.Second - time.Millisecond)
 	until, err := r.gate.CheckUntil(ctx, ada)
 	wantServedUntil(t, until, err, ada, deadline, "a millisecond before not_held_until, from Dispatch's answer")
-	r.clock.advance(time.Millisecond)
+	r.clock.Advance(time.Millisecond)
 	until, err = r.gate.CheckUntil(ctx, ada)
 	wantUncheckable(t, until, err, ada, lapsedReason, "at not_held_until, the answer still cached")
-	r.clock.advance(time.Second)
+	r.clock.Advance(time.Second)
 	until, err = r.gate.CheckUntil(ctx, ada)
 	wantUncheckable(t, until, err, ada, lapsedReason, "a second past not_held_until, the answer still cached")
 	if calls := dispatch.Calls(); calls != 1 {
@@ -78,32 +78,32 @@ func TestHoldGateEnforcesNotHeldUntil(t *testing.T) {
 		t.Fatalf("person_standing for %s keeps the deadline %v (found %t), want %v", ada, kept, found, deadline)
 	}
 
-	r.clock.advance(projectaccess.CacheTTL)
+	r.clock.Advance(projectaccess.CacheTTL)
 	until, err = r.gate.CheckUntil(ctx, ada)
 	wantUncheckable(t, until, err, ada, lapsedReason, "from a fresh answer whose not_held_until has passed")
 	if calls := dispatch.Calls(); calls != 2 {
 		t.Fatalf("the check after the cache lapsed asked Dispatch %d times in all, want 2", calls)
 	}
 
-	asOf := r.clock.read().Format(time.RFC3339Nano)
+	asOf := r.clock.Now().Format(time.RFC3339Nano)
 	unavailable := newRig(answering(t, http.StatusOK, `{"person":"`+ada+`","member_kind":"full","held":false,"as_of":"`+asOf+`","not_held_until":"`+asOf+`"}`),
 		projectaccesstest.StaticAccount("token"), storetest.Open(t))
-	unavailable.clock.advance(r.clock.read().Sub(unavailable.clock.read()))
+	unavailable.clock.Advance(r.clock.Now().Sub(unavailable.clock.Now()))
 	until, err = unavailable.gate.CheckUntil(ctx, ada)
 	wantUncheckable(t, until, err, ada, lapsedReason, "from Dispatch's unavailable answer, not_held_until equal to as_of")
 
 	dispatch.SetDown(true)
-	r.clock.advance(projectaccess.CacheTTL)
+	r.clock.Advance(projectaccess.CacheTTL)
 	until, err = r.gate.CheckUntil(ctx, ada)
 	wantUncheckable(t, until, err, ada, lapsedReason, "with Dispatch stopped, from the kept answer whose not_held_until has passed")
 	if warned := r.logs.at(slog.LevelWarn, servedWarning, ada); len(warned) != 0 {
 		t.Fatalf("refusing %s on a kept answer past its deadline logged %+v, want no line saying she was served", ada, warned)
 	}
 
-	renewed := r.clock.read().Add(24 * time.Hour)
+	renewed := r.clock.Now().Add(24 * time.Hour)
 	dispatch.SetNotHeldUntil(ada, renewed)
 	dispatch.SetDown(false)
-	r.clock.advance(5 * time.Second)
+	r.clock.Advance(5 * time.Second)
 	until, err = r.gate.CheckUntil(ctx, ada)
 	wantServedUntil(t, until, err, ada, renewed, "once Dispatch answers a new active answer with a later deadline")
 }
@@ -123,7 +123,7 @@ func TestHoldGateReadsAnUnavailableAnswerByDispatchsTimes(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	st := openStore(t, databaseURL)
 	// Every rig's clock starts at the same instant: Dispatch's as_of is five minutes after it.
-	asOf := newRig("http://127.0.0.1:1", projectaccesstest.StaticAccount("token"), st).clock.read().Add(5 * time.Minute)
+	asOf := newRig("http://127.0.0.1:1", projectaccesstest.StaticAccount("token"), st).clock.Now().Add(5 * time.Minute)
 	answer := func(until time.Time) string {
 		return `{"person":"` + ada + `","member_kind":"full","held":false,"as_of":"` + asOf.Format(time.RFC3339Nano) +
 			`","not_held_until":"` + until.Format(time.RFC3339Nano) + `"}`
@@ -161,7 +161,7 @@ func TestHoldGateKeepsAHeldAnswerPastItsDeadline(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
 	r := newRig(dispatch.URL, dispatch.Account, st)
-	deadline := r.clock.read().Add(10 * time.Second)
+	deadline := r.clock.Now().Add(10 * time.Second)
 	dispatch.SetNotHeldUntil(ada, deadline)
 	until, err := r.gate.CheckUntil(ctx, ada)
 	wantServedUntil(t, until, err, ada, deadline, "before Dispatch holds her")
@@ -174,10 +174,10 @@ func TestHoldGateKeepsAHeldAnswerPastItsDeadline(t *testing.T) {
 		}
 	}
 	dispatch.SetHeld(ada, true)
-	r.clock.advance(projectaccess.CacheTTL)
+	r.clock.Advance(projectaccess.CacheTTL)
 	held(r.gate, ada, "past her old not_held_until, from Dispatch's held answer")
 	dispatch.SetDown(true)
-	r.clock.advance(projectaccess.CacheTTL)
+	r.clock.Advance(projectaccess.CacheTTL)
 	held(r.gate, ada, "with Dispatch stopped, from the kept held answer")
 	held(newRig(dispatch.URL, dispatch.Account, st).gate, ada, "at a new gate, Dispatch stopped")
 
@@ -207,7 +207,7 @@ func TestHoldGateRequiresADeadlineUnderIAP(t *testing.T) {
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull, bob: projectaccess.MemberFull, dave: projectaccess.MemberFull})
 	iap := newRigWith(dispatch.URL, dispatch.Account, st, true)
 	plain := newRig(dispatch.URL, dispatch.Account, st)
-	deadline := iap.clock.read().Add(24 * time.Hour)
+	deadline := iap.clock.Now().Add(24 * time.Hour)
 	dispatch.SetNotHeldUntil(ada, deadline)
 	dispatch.SetHeld(dave, true)
 
@@ -223,8 +223,8 @@ func TestHoldGateRequiresADeadlineUnderIAP(t *testing.T) {
 	}
 
 	dispatch.SetDown(true)
-	iap.clock.advance(projectaccess.CacheTTL)
-	plain.clock.advance(projectaccess.CacheTTL)
+	iap.clock.Advance(projectaccess.CacheTTL)
+	plain.clock.Advance(projectaccess.CacheTTL)
 	until, err = iap.gate.CheckUntil(ctx, carol)
 	wantUncheckable(t, until, err, carol, noAnswerReason, "under RequireDeadline, Dispatch stopped and no answer kept for her")
 	until, err = iap.gate.CheckUntil(ctx, bob)
@@ -265,7 +265,7 @@ func TestHoldGateDeadlineSurvivesARestart(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull, bob: projectaccess.MemberFull})
 	first := newRig(dispatch.URL, dispatch.Account, openStore(t, databaseURL))
-	deadline := first.clock.read().Add(10 * time.Second)
+	deadline := first.clock.Now().Add(10 * time.Second)
 	dispatch.SetNotHeldUntil(ada, deadline)
 	dispatch.SetHeld(bob, true)
 	until, err := first.gate.CheckUntil(ctx, ada)
@@ -276,10 +276,10 @@ func TestHoldGateDeadlineSurvivesARestart(t *testing.T) {
 	dispatch.SetDown(true)
 
 	second := newRigWith(dispatch.URL, dispatch.Account, openStore(t, databaseURL), true)
-	second.clock.advance(10*time.Second - time.Millisecond)
+	second.clock.Advance(10*time.Second - time.Millisecond)
 	until, err = second.gate.CheckUntil(ctx, ada)
 	wantServedUntil(t, until, err, ada, deadline, "at a new gate, Dispatch stopped, a millisecond before the kept not_held_until")
-	second.clock.advance(time.Millisecond)
+	second.clock.Advance(time.Millisecond)
 	until, err = second.gate.CheckUntil(ctx, ada)
 	wantUncheckable(t, until, err, ada, lapsedReason, "at a new gate, Dispatch stopped, at the kept not_held_until")
 	if err := second.gate.Check(ctx, bob); !isHeld(err) {
