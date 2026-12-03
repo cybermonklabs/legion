@@ -116,7 +116,12 @@ filegroup(
     ]) + [
         # The sign-ins' key label table the web app and the CLI share (signins.test.ts).
         "fixtures/short-thumbprint.json",
-    ],
+    ] + glob(
+        # The stop control's stream fixture that AgentConversationPage.test.tsx imports.
+        # cybermonklabs/legion#6904 adds the file; until then the glob matches nothing.
+        ["fixtures/agent-stream-stop.json"],
+        allow_empty = True,
+    ),
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
