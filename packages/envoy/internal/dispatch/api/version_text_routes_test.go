@@ -1,0 +1,443 @@
+// The inventory of every GET route the server serves, classified by how it touches stored
+// artifact_versions rows (INFRA-7476, plan S3 and S6). A GET route added later fails
+// TestEveryGETRowIsClassifiedForVersionText until someone reads its handler and classes it here.
+// TestADeltaRowReadsAsItsWholeRow ranges over the returnsVersionText entries of versionTextRoutes.
+
+package api
+
+import (
+	"net/http"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// versionTextClass is how one GET row of the route table touches artifact_versions.
+// returnsVersionText and parsesStoredVersion combine with | where one route does both;
+// versionMetadata and noVersion stand alone.
+type versionTextClass uint8
+
+const (
+	// returnsVersionText marks a GET row that returns stored version text, size, hash, or values
+	// derived from stored version text (plan S6, R1–R15).
+	returnsVersionText versionTextClass = 1 << iota
+	// parsesStoredVersion marks a GET row that reaches a refusing parse branch of plan S3 (B1–B24).
+	parsesStoredVersion
+	// versionMetadata marks a GET row that reads version metadata alone (number, size, dates,
+	// authors) and returns no version text, size or hash.
+	versionMetadata
+	// noVersion marks a GET row that reads no artifact_versions row.
+	noVersion
+)
+
+// versionTextRoute is one production GET row of the route table with its classification, the
+// handler function the table dispatches it to, its S6 row id (when returnsVersionText is set), and
+// its S3 branch ids (when parsesStoredVersion is set).
+type versionTextRoute struct {
+	route    string
+	class    versionTextClass
+	handler  string
+	s6Row    string
+	branches []string
+}
+
+func (r versionTextRoute) returnsText() bool {
+	return r.class&returnsVersionText != 0
+}
+
+func (r versionTextRoute) parsesVersion() bool {
+	return r.class&parsesStoredVersion != 0
+}
+
+// versionTextRoutes classes every production GET row mounted by (&server{}).routes() (test hooks
+// excluded, since Deps.TestHooksEnabled is false and test hooks are never served in production).
+// Entries are ordered by pattern, matching the route table's order.
+var versionTextRoutes = []versionTextRoute{
+	// /api/v1 routes.
+	{route: "GET /api/v1", class: noVersion, handler: "(*server).getRouteIndex"},
+	{route: "GET /api/v1/agents", class: noVersion, handler: "(*server).listAgents"},
+	{route: "GET /api/v1/agents/known", class: noVersion, handler: "(*server).listKnownSessions"},
+	{route: "GET /api/v1/agents/{session_id}/answers", class: noVersion, handler: "(*server).listSessionAnswers"},
+	{route: "GET /api/v1/agents/{session_id}/artifacts", class: returnsVersionText, handler: "(*server).listAgentArtifacts", s6Row: "R3"},
+	{route: "GET /api/v1/agents/{session_id}/artifacts/{slug}", class: returnsVersionText, handler: "(*server).getArtifact", s6Row: "R3"},
+	// An agent conversation holds no document (artifacts.go), so this twin stays a file read of R1 with no B2 parse.
+	{route: "GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}", class: returnsVersionText, handler: "(*server).getArtifactVersion", s6Row: "R1"},
+	{route: "GET /api/v1/agents/{session_id}/messages", class: noVersion, handler: "(*server).listAgentMessages"},
+	{route: "GET /api/v1/artifacts/{id}", class: returnsVersionText, handler: "(*server).getArtifact", s6Row: "R3"},
+	// Calls documentOwnerForHandler -> loadArtifact (runs artifactVersionsStatement, discards artifact.Versions).
+	{route: "GET /api/v1/artifacts/{id}/asks", class: versionMetadata, handler: "(*server).listArtifactAsks"},
+	// Refuses as_of (asOfNoHistory), so B3/versionAtTheCut is unreachable; loadArtifact reads and discards artifact.Versions, and live blocks come from Docs.Blocks.
+	{route: "GET /api/v1/artifacts/{id}/blocks", class: versionMetadata, handler: "(*server).getArtifactBlocks"},
+	// Calls loadArtifactForRequest -> loadArtifact (discards artifact.Versions) and Docs.BlockPath on live tree.
+	{route: "GET /api/v1/artifacts/{id}/blocks/{block_id}", class: versionMetadata, handler: "(*server).getArtifactBlockPath"},
+	{route: "GET /api/v1/artifacts/{id}/changes", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactChanges", s6Row: "R6", branches: []string{"B1"}},
+	// Calls documentOwnerForHandler -> loadArtifact (discards artifact.Versions).
+	{route: "GET /api/v1/artifacts/{id}/comments", class: versionMetadata, handler: "(*server).listArtifactComments"},
+	// S6 R12: reads the artifact.version event diff appended by POST /api/v1/artifacts/{id}/versions (also runs loadArtifact via documentOwnerForHandler).
+	{route: "GET /api/v1/artifacts/{id}/events", class: returnsVersionText, handler: "(*server).listArtifactEvents", s6Row: "R12"},
+	// Plan S6 omits this route; handler calls refs.Outgoing (S5 model.VersionSize) and returns cited artifacts' version sizes.
+	{route: "GET /api/v1/artifacts/{id}/references", class: returnsVersionText, handler: "(*server).getArtifactReferences", s6Row: "R3"},
+	// Calls loadArtifact (discards artifact.Versions) and loadReviews on artifact_reviews.
+	{route: "GET /api/v1/artifacts/{id}/reviews", class: versionMetadata, handler: "(*server).listArtifactReviews"},
+	{route: "GET /api/v1/artifacts/{id}/spec-form", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactSpecForm", s6Row: "R7", branches: []string{"B21", "B22", "B23"}},
+	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
+	{route: "GET /api/v1/artifacts/{id}/subscribers", class: versionMetadata, handler: "(*server).listArtifactSubscribers"},
+	{route: "GET /api/v1/artifacts/{id}/text", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactText", s6Row: "R4", branches: []string{"B4", "B12"}},
+	{route: "GET /api/v1/artifacts/{id}/versions/{number}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactVersion", s6Row: "R1", branches: []string{"B2"}},
+	{route: "GET /api/v1/asks/open", class: noVersion, handler: "(*server).listOpenAsks"},
+	{route: "GET /api/v1/asks/{id}", class: noVersion, handler: "(*server).getAsk"},
+	{route: "GET /api/v1/asks/{id}/followers", class: noVersion, handler: "(*server).listAskFollowers"},
+	// Calls refs.Node("artifact") and refs.BlockLinks -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
+	{route: "GET /api/v1/block-links", class: versionMetadata, handler: "(*server).getBlockLinks"},
+	{route: "GET /api/v1/broadcasts", class: noVersion, handler: "(*server).listBroadcasts"},
+	{route: "GET /api/v1/broadcasts/{id}", class: noVersion, handler: "(*server).getBroadcast"},
+	{route: "GET /api/v1/ci-reconcile/passes", class: noVersion, handler: "(*server).listCIReconcilePasses"},
+	{route: "GET /api/v1/comments/{id}", class: noVersion, handler: "(*server).getComment"},
+	{route: "GET /api/v1/comments/{id}/blocks", class: noVersion, handler: "(*server).getCommentBlocks"},
+	{route: "GET /api/v1/comments/{id}/history", class: noVersion, handler: "(*server).getCommentHistory"},
+	{route: "GET /api/v1/credential-grants", class: noVersion, handler: "(*server).listCredentialGrants"},
+	{route: "GET /api/v1/credential-requests", class: noVersion, handler: "(*server).listCredentialPending"},
+	{route: "GET /api/v1/credentials/capabilities", class: noVersion, handler: "(*server).getCredentialCapabilities"},
+	{route: "GET /api/v1/dashboard/builds", class: noVersion, handler: "(*server).getDashboardBuilds"},
+	{route: "GET /api/v1/delivery/measures", class: noVersion, handler: "(*server).getDeliveryMeasures"},
+	{route: "GET /api/v1/delivery/pipeline", class: noVersion, handler: "(*server).getDeliveryPipeline"},
+	{route: "GET /api/v1/delivery/runs/{id}", class: noVersion, handler: "(*server).getDeliveryRun"},
+	{route: "GET /api/v1/delivery/timeline", class: noVersion, handler: "(*server).getDeliveryTimeline"},
+	{route: "GET /api/v1/deploys", class: noVersion, handler: "(*server).listDeploys"},
+	{route: "GET /api/v1/events/log", class: noVersion, handler: "(*server).listEventLog"},
+	{route: "GET /api/v1/github/app-installation/{owner}/{repo}", class: noVersion, handler: "(*server).getAppInstallation"},
+	{route: "GET /api/v1/going/capability", class: noVersion, handler: "(*server).getGoingCapability"},
+	{route: "GET /api/v1/going/catalogue", class: noVersion, handler: "(*server).getGoingCatalogue"},
+	{route: "GET /api/v1/going/requests/{id}/stream", class: noVersion, handler: "(*server).streamGoingAnswer"},
+	{route: "GET /api/v1/handoffs/{id}", class: noVersion, handler: "(*server).getHandoff"},
+	{route: "GET /api/v1/inbox", class: noVersion, handler: "(*server).listInbox"},
+	// Plan S6 R11 omits this route; at ?as_of= (asOfAnswers) it calls readIssueListing -> issueSummariesAtTheCut -> tasksAtTheCut (S5 v.markdown).
+	{route: "GET /api/v1/issues", class: returnsVersionText, handler: "(*server).listIssues", s6Row: "R11"},
+	{route: "GET /api/v1/issues/resolve", class: noVersion, handler: "(*server).resolveIssue"},
+	// S6 R11 at ?as_of= (tasksAtTheCut, S5); also returns artifacts[].versions[].size via readIssueDetails -> artifactVersionsStatement (S5, like R3).
+	{route: "GET /api/v1/issues/{key}", class: returnsVersionText, handler: "(*server).getIssue", s6Row: "R11"},
+	{route: "GET /api/v1/issues/{key}/artifacts", class: returnsVersionText, handler: "(*server).listArtifacts", s6Row: "R3"},
+	{route: "GET /api/v1/issues/{key}/artifacts/{slug}", class: returnsVersionText, handler: "(*server).getArtifact", s6Row: "R3"},
+	{route: "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactBlocks", s6Row: "R5", branches: []string{"B3"}},
+	// Refuses as_of (asOfNoHistory), so B4 is unreachable; reaches storedText (S5), versionOfText (S5) and storedAskedText (B12).
+	{route: "GET /api/v1/issues/{key}/artifacts/{slug}/text", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactText", s6Row: "R4", branches: []string{"B12"}},
+	{route: "GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactVersion", s6Row: "R1", branches: []string{"B2"}},
+	{route: "GET /api/v1/issues/{key}/asks", class: noVersion, handler: "(*server).listIssueAsks"},
+	{route: "GET /api/v1/issues/{key}/collaborators", class: noVersion, handler: "(*server).getIssueCollaborators"},
+	{route: "GET /api/v1/issues/{key}/comments", class: noVersion, handler: "(*server).listComments"},
+	{route: "GET /api/v1/issues/{key}/coverage", class: noVersion, handler: "(*server).getIssueCoverage"},
+	{route: "GET /api/v1/issues/{key}/decisions", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getIssueDecisions", s6Row: "R8", branches: []string{"B7"}},
+	{route: "GET /api/v1/issues/{key}/events", class: noVersion, handler: "(*server).listIssueEvents"},
+	{route: "GET /api/v1/issues/{key}/handoffs", class: noVersion, handler: "(*server).listHandoffs"},
+	{route: "GET /api/v1/issues/{key}/handoffs/bodies", class: noVersion, handler: "(*server).getHandoffBodies"},
+	{route: "GET /api/v1/issues/{key}/handoffs/{phase}/latest", class: noVersion, handler: "(*server).getLatestHandoff"},
+	{route: "GET /api/v1/issues/{key}/legion", class: noVersion, handler: "(*server).getLegionIssue"},
+	{route: "GET /api/v1/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessages"},
+	{route: "GET /api/v1/issues/{key}/messages/{id}", class: noVersion, handler: "(*server).getMessage"},
+	// Plan S6 omits this route; handler calls issueReferenceMembers -> loadArtifactsByRefKey (S5 select * + versionColumns/model.VersionSize) and returns member versions' sizes.
+	{route: "GET /api/v1/issues/{key}/references", class: returnsVersionText, handler: "(*server).getIssueReferences", s6Row: "R3"},
+	{route: "GET /api/v1/issues/{key}/results", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listCheckResults", s6Row: "R11", branches: []string{"B5"}},
+	{route: "GET /api/v1/issues/{key}/role-holders", class: noVersion, handler: "(*server).getIssueRoleHolders"},
+	{route: "GET /api/v1/issues/{key}/steps", class: noVersion, handler: "(*server).listIssueSteps"},
+	{route: "GET /api/v1/issues/{key}/subscribers", class: noVersion, handler: "(*server).listIssueSubscribers"},
+	// Reads max(v.number) via summaryLatestVersion.
+	{route: "GET /api/v1/issues/{key}/summary", class: versionMetadata, handler: "(*server).getIssueSummary"},
+	{route: "GET /api/v1/limits", class: noVersion, handler: "(*server).getLimits"},
+	{route: "GET /api/v1/machine-logins", class: noVersion, handler: "(*server).listMachineLogins"},
+	{route: "GET /api/v1/me/agent-tokens", class: noVersion, handler: "(*server).listAgentTokens"},
+	{route: "GET /api/v1/me/agents/state", class: noVersion, handler: "(*server).getUserAgentState"},
+	{route: "GET /api/v1/me/answers", class: noVersion, handler: "(*server).listMyAnswers"},
+	// Calls loadArtifact (discards artifact.Versions) and reads user_document_reads.
+	{route: "GET /api/v1/me/documents/{id}/read", class: versionMetadata, handler: "(*server).getDocumentRead"},
+	{route: "GET /api/v1/me/replies", class: noVersion, handler: "(*server).listMyReplies"},
+	{route: "GET /api/v1/me/state", class: noVersion, handler: "(*server).getUserState"},
+	{route: "GET /api/v1/messages/{id}", class: noVersion, handler: "(*server).getMessageThread"},
+	{route: "GET /api/v1/messages/{id}/blocks", class: noVersion, handler: "(*server).getMessageBlocks"},
+	{route: "GET /api/v1/messages/{id}/history", class: noVersion, handler: "(*server).getMessageHistory"},
+	{route: "GET /api/v1/near-copy-checks", class: noVersion, handler: "(*server).getNearCopyChecks"},
+	{route: "GET /api/v1/near-copy-checks/{id}", class: noVersion, handler: "(*server).getNearCopyCheck"},
+	{route: "GET /api/v1/people/{login}/nodes", class: noVersion, handler: "(*server).listPersonNodes"},
+	{route: "GET /api/v1/priorities", class: noVersion, handler: "(*server).listPriorities"},
+	{route: "GET /api/v1/priorities/{id}/history", class: noVersion, handler: "(*server).priorityHistory"},
+	{route: "GET /api/v1/projects", class: noVersion, handler: "(*server).listProjects"},
+	{route: "GET /api/v1/projects/{key}/architecture", class: noVersion, handler: "(*server).getArchitectureTree"},
+	{route: "GET /api/v1/projects/{key}/architecture-source", class: noVersion, handler: "(*server).getArchitectureSource"},
+	{route: "GET /api/v1/projects/{key}/architecture-sources", class: noVersion, handler: "(*server).listProjectArchitectureSources"},
+	{route: "GET /api/v1/projects/{key}/artifacts", class: returnsVersionText, handler: "(*server).listProjectArtifacts", s6Row: "R3"},
+	{route: "GET /api/v1/projects/{key}/artifacts/{slug}", class: returnsVersionText, handler: "(*server).getArtifact", s6Row: "R3"},
+	{route: "GET /api/v1/projects/{key}/artifacts/{slug}/blocks", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactBlocks", s6Row: "R5", branches: []string{"B3"}},
+	// Reads max(v.number) via summaryLatestVersion.
+	{route: "GET /api/v1/projects/{key}/artifacts/{slug}/summary", class: versionMetadata, handler: "(*server).getProjectDocumentSummary"},
+	// Refuses as_of (asOfNoHistory), so B4 is unreachable; reaches storedText (S5), versionOfText (S5) and storedAskedText (B12).
+	{route: "GET /api/v1/projects/{key}/artifacts/{slug}/text", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactText", s6Row: "R4", branches: []string{"B12"}},
+	{route: "GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactVersion", s6Row: "R1", branches: []string{"B2"}},
+	{route: "GET /api/v1/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
+	{route: "GET /api/v1/projects/{key}/legion/board", class: noVersion, handler: "(*server).getLegionBoard"},
+	{route: "GET /api/v1/projects/{key}/legion/daemon", class: noVersion, handler: "(*server).getLegionSetting"},
+	{route: "GET /api/v1/projects/{key}/plans", class: noVersion, handler: "(*server).listProjectPlans"},
+	{route: "GET /api/v1/projects/{key}/related", class: returnsVersionText, handler: "(*server).getRelated", s6Row: "R10"},
+	{route: "GET /api/v1/projects/{key}/results", class: noVersion, handler: "(*server).listSpecCheckResults"},
+	// Plan S6 R7 lists this route, but listProjectSpecSources reads spec_sources and projects alone (no artifact or version).
+	{route: "GET /api/v1/projects/{key}/spec-sources", class: noVersion, handler: "(*server).listProjectSpecSources"},
+	{route: "GET /api/v1/reference-targets", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getReferenceTargets", s6Row: "R9", branches: []string{"B6"}},
+	{route: "GET /api/v1/references", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getReferences", s6Row: "R9", branches: []string{"B6"}},
+	{route: "GET /api/v1/references/questions", class: returnsVersionText, handler: "(*server).getReferenceQuestions", s6Row: "R9"},
+	{route: "GET /api/v1/related-checks", class: noVersion, handler: "(*server).getRelatedChecks"},
+	{route: "GET /api/v1/schema/blocks", class: noVersion, handler: "(*server).getBlockSchema"},
+	{route: "GET /api/v1/search", class: returnsVersionText, handler: "(*server).search", s6Row: "R10"},
+	// Calls readSearchRecordItems -> refs.TargetNodes -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
+	{route: "GET /api/v1/search-records", class: versionMetadata, handler: "(*server).listSearchRecords"},
+	{route: "GET /api/v1/search/coverage", class: noVersion, handler: "(*server).searchCoverage"},
+	{route: "GET /api/v1/search/results", class: returnsVersionText, handler: "(*server).search", s6Row: "R10"},
+	{route: "GET /api/v1/settings/architecture-sources", class: noVersion, handler: "(*server).listArchitectureSources"},
+	{route: "GET /api/v1/settings/delivery", class: noVersion, handler: "(*server).getDeliverySettings"},
+	{route: "GET /api/v1/settings/new-issue", class: noVersion, handler: "(*server).getNewIssueSettings"},
+	{route: "GET /api/v1/settings/project-default-assignees", class: noVersion, handler: "(*server).listProjectDefaultAssignees"},
+	{route: "GET /api/v1/signins", class: noVersion, handler: "(*server).listSignIns"},
+	{route: "GET /api/v1/users", class: noVersion, handler: "(*server).listUsers"},
+	{route: "GET /api/v1/whoami", class: noVersion, handler: "(*server).whoami"},
+
+	// /api/v2 routes.
+	{route: "GET /api/v2", class: noVersion, handler: "(*server).getRouteIndexV2"},
+	{route: "GET /api/v2/agents", class: noVersion, handler: "(*server).listAgentsV2"},
+	{route: "GET /api/v2/agents/{session_id}/answers", class: noVersion, handler: "(*server).listSessionAnswersV2"},
+	{route: "GET /api/v2/agents/{session_id}/artifacts", class: returnsVersionText, handler: "(*server).listAgentArtifactsV2", s6Row: "R3"},
+	{route: "GET /api/v2/agents/{session_id}/messages", class: noVersion, handler: "(*server).listAgentMessagesV2"},
+	// Returns latest_version_size (R3-like) and with include=text reaches documentText -> storedText/versionOfText (S5) + storedAskedText (B12); refuses as_of so B4 is unreachable.
+	{route: "GET /api/v2/artifacts/{id}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactV2", s6Row: "R4", branches: []string{"B12"}},
+	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
+	{route: "GET /api/v2/artifacts/{id}/asks", class: versionMetadata, handler: "(*server).listArtifactAsksV2"},
+	{route: "GET /api/v2/artifacts/{id}/blocks/{block_id}", class: noVersion, handler: "(*server).getArtifactBlockPathV2"},
+	{route: "GET /api/v2/artifacts/{id}/changes", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactChangesV2", s6Row: "R6", branches: []string{"B1"}},
+	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
+	{route: "GET /api/v2/artifacts/{id}/comments", class: versionMetadata, handler: "(*server).listArtifactCommentsV2"},
+	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions) and reads events.
+	{route: "GET /api/v2/artifacts/{id}/events", class: versionMetadata, handler: "(*server).listArtifactEventsV2"},
+	// Plan S6 omits this route; with direction=out handler calls refs.Outgoing (S5 model.VersionSize) -> citedArtifactV2 -> newArtifactV2 (returns latest_version_size).
+	{route: "GET /api/v2/artifacts/{id}/references", class: returnsVersionText, handler: "(*server).listArtifactReferencesV2", s6Row: "R3"},
+	{route: "GET /api/v2/artifacts/{id}/reviews", class: noVersion, handler: "(*server).listArtifactReviewsV2"},
+	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
+	{route: "GET /api/v2/artifacts/{id}/subscribers", class: versionMetadata, handler: "(*server).listArtifactSubscribersV2"},
+	{route: "GET /api/v2/artifacts/{id}/versions", class: returnsVersionText, handler: "(*server).listArtifactVersionsV2", s6Row: "R3"},
+	{route: "GET /api/v2/artifacts/{id}/versions/{number}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactVersionV2", s6Row: "R2", branches: []string{"B2"}},
+	// Plan S6 R9 omits this route; with ?source= it calls readQuestionMap -> refs.QuestionMap -> questionMap (S5 v.markdown), the /api/v2 successor of GET /api/v1/references/questions.
+	{route: "GET /api/v2/asks", class: returnsVersionText, handler: "(*server).listAsksV2", s6Row: "R9"},
+	{route: "GET /api/v2/asks/{id}", class: noVersion, handler: "(*server).getAskV2"},
+	// Calls refs.Node("artifact") and refs.BlockLinks -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
+	{route: "GET /api/v2/block-links", class: versionMetadata, handler: "(*server).getBlockLinksV2"},
+	{route: "GET /api/v2/block-schema", class: noVersion, handler: "(*server).getBlockSchema"},
+	{route: "GET /api/v2/broadcasts", class: noVersion, handler: "(*server).listBroadcastsV2"},
+	{route: "GET /api/v2/broadcasts/{id}", class: noVersion, handler: "(*server).getBroadcast"},
+	{route: "GET /api/v2/ci-reconcile-passes", class: noVersion, handler: "(*server).listCIReconcilePassesV2"},
+	{route: "GET /api/v2/comments/{id}", class: noVersion, handler: "(*server).getCommentV2"},
+	{route: "GET /api/v2/comments/{id}/corrections", class: noVersion, handler: "(*server).listCommentCorrectionsV2"},
+	{route: "GET /api/v2/credential-grants", class: noVersion, handler: "(*server).listCredentialGrantsV2"},
+	{route: "GET /api/v2/credential-requests", class: noVersion, handler: "(*server).listCredentialRequestsV2"},
+	{route: "GET /api/v2/dashboard-builds", class: noVersion, handler: "(*server).listDashboardBuildsV2"},
+	{route: "GET /api/v2/delivery/measures", class: noVersion, handler: "(*server).getDeliveryMeasures"},
+	{route: "GET /api/v2/delivery/pipeline", class: noVersion, handler: "(*server).getDeliveryPipeline"},
+	{route: "GET /api/v2/delivery/timeline", class: noVersion, handler: "(*server).getDeliveryTimeline"},
+	{route: "GET /api/v2/deploy-runs/{id}", class: noVersion, handler: "(*server).getDeliveryRun"},
+	{route: "GET /api/v2/deploys", class: noVersion, handler: "(*server).listDeploysV2"},
+	{route: "GET /api/v2/events", class: noVersion, handler: "(*server).listEventLogV2"},
+	{route: "GET /api/v2/going-actions", class: noVersion, handler: "(*server).listGoingActionsV2"},
+	{route: "GET /api/v2/going-requests/{id}/stream", class: noVersion, handler: "(*server).streamGoingAnswer"},
+	{route: "GET /api/v2/handoffs/{id}", class: noVersion, handler: "(*server).getHandoffV2"},
+	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
+	{route: "GET /api/v2/issues", class: noVersion, handler: "(*server).listIssuesV2"},
+	// Plan S6 omits this route; calls readIssueParts -> readIssueDetails -> queueArtifactDetails -> artifactVersionsStatement (S5) -> artifactRowsV2 -> newArtifactV2 (returns artifacts[].latest_version_size).
+	{route: "GET /api/v2/issues/{key}", class: returnsVersionText, handler: "(*server).getIssueV2", s6Row: "R3"},
+	// Returns latest_version_size (R3-like) and with include=text reaches documentText -> storedText/versionOfText (S5) + storedAskedText (B12); refuses as_of so B4 is unreachable.
+	{route: "GET /api/v2/issues/{key}/artifacts", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listIssueArtifactsV2", s6Row: "R4", branches: []string{"B12"}},
+	{route: "GET /api/v2/issues/{key}/asks", class: noVersion, handler: "(*server).listIssueAsksV2"},
+	// Plan S3 B5 and S6 R11 list ?as_of= here, but Read.AsOf is asOfNoHistory (declaredRead -> v2AsOf) and issueChecksV2Query does not declare as_of; asOfGate refuses as_of so checkBlocksAtTheCut (B5) and versionAtTheCut (S5) are unreachable and only live Docs.TextWithBlocks runs.
+	{route: "GET /api/v2/issues/{key}/checks", class: noVersion, handler: "(*server).listIssueChecksV2"},
+	{route: "GET /api/v2/issues/{key}/collaborators", class: noVersion, handler: "(*server).listIssueCollaboratorsV2"},
+	{route: "GET /api/v2/issues/{key}/comments", class: noVersion, handler: "(*server).listIssueCommentsV2"},
+	{route: "GET /api/v2/issues/{key}/coverage", class: noVersion, handler: "(*server).getIssueCoverageV2"},
+	{route: "GET /api/v2/issues/{key}/decisions", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listIssueDecisionsV2", s6Row: "R8", branches: []string{"B7"}},
+	{route: "GET /api/v2/issues/{key}/events", class: noVersion, handler: "(*server).listIssueEventsV2"},
+	{route: "GET /api/v2/issues/{key}/handoffs", class: noVersion, handler: "(*server).listIssueHandoffsV2"},
+	{route: "GET /api/v2/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessagesV2"},
+	// Plan S6 omits this route; calls referenceRowsV2 -> loadReferenceRowsV2 -> referenceRowsV2Statement (S5 model.VersionSize) and returns items[].artifact.latest_version_size.
+	{route: "GET /api/v2/issues/{key}/references", class: returnsVersionText, handler: "(*server).listIssueReferencesV2", s6Row: "R3"},
+	{route: "GET /api/v2/issues/{key}/role-holder-set", class: noVersion, handler: "(*server).getIssueRoleHolders"},
+	{route: "GET /api/v2/issues/{key}/step-tasks", class: noVersion, handler: "(*server).listIssueStepTasksV2"},
+	{route: "GET /api/v2/issues/{key}/steps", class: noVersion, handler: "(*server).listIssueStepsV2"},
+	{route: "GET /api/v2/issues/{key}/subscribers", class: noVersion, handler: "(*server).listIssueSubscribersV2"},
+	{route: "GET /api/v2/known-sessions", class: noVersion, handler: "(*server).listKnownSessionsV2"},
+	{route: "GET /api/v2/limit-set", class: noVersion, handler: "(*server).getLimits"},
+	{route: "GET /api/v2/machine-logins", class: noVersion, handler: "(*server).listMachineLoginsV2"},
+	{route: "GET /api/v2/me", class: noVersion, handler: "(*server).getMeV2"},
+	{route: "GET /api/v2/me/agent-tokens", class: noVersion, handler: "(*server).listAgentTokensV2"},
+	{route: "GET /api/v2/me/answers", class: noVersion, handler: "(*server).listMyAnswersV2"},
+	{route: "GET /api/v2/me/marks", class: noVersion, handler: "(*server).listMarksV2"},
+	{route: "GET /api/v2/me/marks/{kind}/{id}", class: noVersion, handler: "(*server).getMarkV2"},
+	{route: "GET /api/v2/me/signins", class: noVersion, handler: "(*server).listSignInsV2"},
+	{route: "GET /api/v2/me/threads", class: noVersion, handler: "(*server).listMyThreadsV2"},
+	{route: "GET /api/v2/messages/{id}", class: noVersion, handler: "(*server).getMessageV2"},
+	{route: "GET /api/v2/messages/{id}/corrections", class: noVersion, handler: "(*server).listMessageCorrectionsV2"},
+	{route: "GET /api/v2/near-copy-checks/{id}", class: noVersion, handler: "(*server).getNearCopyCheckV2"},
+	{route: "GET /api/v2/nodes", class: noVersion, handler: "(*server).listPersonNodesV2"},
+	{route: "GET /api/v2/priorities", class: noVersion, handler: "(*server).listPrioritiesV2"},
+	{route: "GET /api/v2/priorities/{id}/acts", class: noVersion, handler: "(*server).listPriorityActsV2"},
+	{route: "GET /api/v2/projects", class: noVersion, handler: "(*server).listProjectsV2"},
+	{route: "GET /api/v2/projects/{key}/architecture", class: noVersion, handler: "(*server).getArchitectureTreeV2"},
+	{route: "GET /api/v2/projects/{key}/architecture-sources", class: noVersion, handler: "(*server).listProjectArchitectureSourcesV2"},
+	// Returns latest_version_size (R3-like) and with include=text reaches documentText -> storedText/versionOfText (S5) + storedAskedText (B12); refuses as_of so B4 is unreachable.
+	{route: "GET /api/v2/projects/{key}/artifacts", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listProjectArtifactsV2", s6Row: "R4", branches: []string{"B12"}},
+	{route: "GET /api/v2/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
+	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
+	{route: "GET /api/v2/projects/{key}/issues", class: noVersion, handler: "(*server).listProjectIssuesV2"},
+	{route: "GET /api/v2/projects/{key}/legion/board", class: noVersion, handler: "(*server).getLegionBoard"},
+	{route: "GET /api/v2/projects/{key}/legion/daemon", class: noVersion, handler: "(*server).getLegionSetting"},
+	{route: "GET /api/v2/projects/{key}/near-copy-checks", class: noVersion, handler: "(*server).listNearCopyChecksV2"},
+	{route: "GET /api/v2/projects/{key}/plans", class: noVersion, handler: "(*server).listProjectPlansV2"},
+	{route: "GET /api/v2/reference-targets", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listReferenceTargetsV2", s6Row: "R9", branches: []string{"B6"}},
+	{route: "GET /api/v2/references", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listReferencesV2", s6Row: "R9", branches: []string{"B6"}},
+	{route: "GET /api/v2/related-check-stats", class: noVersion, handler: "(*server).getRelatedCheckStatsV2"},
+	{route: "GET /api/v2/repositories/{owner}/{repo}/app-installation", class: noVersion, handler: "(*server).getAppInstallation"},
+	{route: "GET /api/v2/search-coverage", class: noVersion, handler: "(*server).searchCoverage"},
+	// Calls readSearchRecordItems -> refs.TargetNodes -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
+	{route: "GET /api/v2/search-records", class: versionMetadata, handler: "(*server).listSearchRecords"},
+	// S6 R10 (present searchPresentTexts, S5); refuses as_of because Read.AsOf is asOfNoHistory (declaredRead -> v2AsOf).
+	{route: "GET /api/v2/search-results", class: returnsVersionText, handler: "(*server).searchResultsV2", s6Row: "R10"},
+	{route: "GET /api/v2/settings/credential-broker", class: noVersion, handler: "(*server).getCredentialCapabilities"},
+	{route: "GET /api/v2/settings/delivery", class: noVersion, handler: "(*server).getDeliverySettings"},
+	{route: "GET /api/v2/settings/new-issue", class: noVersion, handler: "(*server).getNewIssueSettings"},
+	{route: "GET /api/v2/settings/text-model", class: noVersion, handler: "(*server).getGoingCapability"},
+	{route: "GET /api/v2/users", class: noVersion, handler: "(*server).listUsersV2"},
+}
+
+// handlerFuncName returns the package-local Go function name for handler (e.g. "(*server).getArtifact").
+func handlerFuncName(handler any) string {
+	fn := runtime.FuncForPC(reflect.ValueOf(handler).Pointer())
+	if fn == nil {
+		return ""
+	}
+	name := fn.Name()
+	if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+	}
+	name = strings.TrimPrefix(name, "api.")
+	return strings.TrimSuffix(name, "-fm")
+}
+
+// productionGETHandlers returns every non-hook GET row's dispatched handler name by "<method> <pattern>",
+// read directly from routeRegistry (excluding TestHook declarations) and (&server{}).routeRows().
+func productionGETHandlers() map[string]string {
+	served := &server{}
+	handlers := make(map[string]string)
+	for _, decl := range routeRegistry {
+		if decl.TestHook || decl.Method != http.MethodGet {
+			continue
+		}
+		handlers[decl.Method+" "+decl.Pattern] = handlerFuncName(decl.Handler)
+	}
+	for _, row := range served.routeRows() {
+		if row.Method != http.MethodGet {
+			continue
+		}
+		name := handlerFuncName(row.Handler)
+		if row.Versions != onlyV2 {
+			handlers[row.Method+" "+versionPrefix(apiV1)+row.Pattern] = name
+		}
+		handlers[row.Method+" "+versionPrefix(apiV2)+row.Pattern] = name
+	}
+	return handlers
+}
+
+// TestEveryGETRowIsClassifiedForVersionText holds the classification table (versionTextRoutes) to
+// the production route table ((&server{}).routes(), which excludes test hooks because
+// Deps.TestHooksEnabled is false). A GET row added to the server fails here until someone reads
+// its handler and classes it, and an entry naming a removed route fails too.
+func TestEveryGETRowIsClassifiedForVersionText(t *testing.T) {
+	t.Parallel()
+
+	// (&server{}).routes() mounts every /api/v1 declaration with TestHook == false and every
+	// /api/v2 routeRow (at /api/v2 and, unless onlyV2, /api/v1), leaving out test hooks.
+	mounted := map[string]bool{}
+	for _, route := range (&server{}).routes() {
+		if route.Method != http.MethodGet {
+			continue
+		}
+		mounted[route.Method+" "+route.Pattern] = true
+	}
+	if len(mounted) == 0 {
+		t.Fatal("the production route table holds no GET route, so the walk read nothing")
+	}
+
+	handlers := productionGETHandlers()
+	var problems []string
+	seen := make(map[string]bool, len(versionTextRoutes))
+	var returnsOnly, both, parsesOnly, metadata, none int
+
+	for _, entry := range versionTextRoutes {
+		if seen[entry.route] {
+			problems = append(problems, entry.route+": listed more than once in versionTextRoutes")
+			continue
+		}
+		seen[entry.route] = true
+
+		if !mounted[entry.route] {
+			problems = append(problems, entry.route+": in versionTextRoutes, but names no production GET row of the route table")
+			continue
+		}
+
+		// Validate the entry's class flags, S6 row id, and S3 branch ids.
+		validFlags := returnsVersionText | parsesStoredVersion | versionMetadata | noVersion
+		switch {
+		case entry.class == 0 || entry.class&^validFlags != 0:
+			problems = append(problems, entry.route+": invalid versionTextClass")
+		case entry.class&(versionMetadata|noVersion) != 0 && entry.class != versionMetadata && entry.class != noVersion:
+			problems = append(problems, entry.route+": versionMetadata and noVersion cannot combine with another class")
+		}
+		if entry.returnsText() && entry.s6Row == "" {
+			problems = append(problems, entry.route+": returnsVersionText must name an S6 row id")
+		}
+		if !entry.returnsText() && entry.s6Row != "" {
+			problems = append(problems, entry.route+": names S6 row "+entry.s6Row+" without returnsVersionText")
+		}
+		if entry.parsesVersion() && len(entry.branches) == 0 {
+			problems = append(problems, entry.route+": parsesStoredVersion must name at least one S3 branch id")
+		}
+		if !entry.parsesVersion() && len(entry.branches) > 0 {
+			problems = append(problems, entry.route+": names S3 branches without parsesStoredVersion")
+		}
+
+		wantHandler := handlers[entry.route]
+		if entry.handler == "" {
+			problems = append(problems, entry.route+": missing handler name")
+		} else if entry.handler != wantHandler {
+			problems = append(problems, entry.route+": handler "+entry.handler+", route table dispatches to "+wantHandler)
+		}
+
+		switch entry.class {
+		case returnsVersionText:
+			returnsOnly++
+		case returnsVersionText | parsesStoredVersion:
+			both++
+		case parsesStoredVersion:
+			parsesOnly++
+		case versionMetadata:
+			metadata++
+		case noVersion:
+			none++
+		}
+	}
+
+	for name := range mounted {
+		if !seen[name] {
+			problems = append(problems, name+": production GET row is not classified in versionTextRoutes (dispatches to "+handlers[name]+")")
+		}
+	}
+
+	slices.Sort(problems)
+	t.Logf("walked %d production GET rows (test hooks excluded): %d returnsVersionText (%d alone, %d also parsesStoredVersion), %d parsesStoredVersion alone, %d versionMetadata, %d noVersion",
+		len(mounted), returnsOnly+both, returnsOnly, both, parsesOnly, metadata, none)
+	if len(problems) > 0 {
+		t.Errorf("versionTextRoutes has %d problem(s):\n%s", len(problems), strings.Join(problems, "\n"))
+	}
+}
