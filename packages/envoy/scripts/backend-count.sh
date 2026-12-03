@@ -76,6 +76,7 @@ events="$work/events.json"
 artifacts=()
 if [ -n "${RUNNER_TEMP:-}" ]; then
   mkdir -p "$RUNNER_TEMP/go-test-events"
+  # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
   artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/backend-count-XXXXXX")")
 fi
 pipeline_status=(0 0)

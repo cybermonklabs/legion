@@ -701,11 +701,25 @@ printf 'module example.com/closure/nested\n\ngo 1.27.3\n' > "$closure/nested/go.
 printf 'package nested\nimport _ "example.com/closure/internal/storetest"\n' > "$closure/nested/nested.go"
 printf 'package variable\nimport _ "example.com/closure/varbridge"\n' > "$closure/variable/variable_test.go"
 printf 'package varbridge\nconst dsn = "DISPATCH_TEST_DATABASE_URL"\n' > "$closure/varbridge/varbridge.go"
+for package in own external no_tests; do
+  mkdir -p "$closure/$package"
+done
+printf 'package own\nimport _ "example.com/closure/hook"\n' > "$closure/own/own.go"
+printf 'package own\n' > "$closure/own/own_test.go"
+printf 'package external\nimport _ "example.com/closure/internal/storetest"\n' > "$closure/external/external.go"
+printf 'package external_test\n' > "$closure/external/external_test.go"
+printf 'package no_tests\nimport _ "example.com/closure/internal/storetest"\n' > "$closure/no_tests/no_tests.go"
 read_run postgres-packages --root "$closure"
 check "it exits 0" "$(is "$status" 0)"
 check "the indirect package shows every edge to the harness" "$(is "$(pick packages package=indirect postgres why)" $'yes\tindirect/indirect_test.go imports example.com/closure/hook, which imports example.com/closure/internal/storetest')"
 check "only real non-test imports of this module are followed" "$(is "$(pick packages package=plain postgres why)" $'no\t-')"
 check "a dependency naming a database variable shows the edge and the file" "$(is "$(pick packages package=variable postgres why)" $'yes\tvariable/variable_test.go imports example.com/closure/varbridge, whose varbridge/varbridge.go names DISPATCH_TEST_DATABASE_URL')"
+check "an in-package test reaches Postgres through its own non-test imports" \
+  "$(is "$(pick packages package=own postgres why)" $'yes\town/own.go imports example.com/closure/hook, which imports example.com/closure/internal/storetest')"
+check "an external test also links the package's non-test files" \
+  "$(is "$(pick packages package=external postgres why)" $'yes\texternal/external.go imports example.com/closure/internal/storetest')"
+check "a Postgres import in a package with no test file does not count" \
+  "$(is "$(pick packages package=no_tests postgres why)" $'no\t-')"
 
 echo "case F5 Envoy: the cipher helper's tests reach the broker harness through ciphertest"
 read_run postgres-packages --root "$script_dir/../../packages/envoy"
@@ -857,6 +871,40 @@ import go_cpu_record as r
 print(*r.GO_JOBS, sep="\n")')
 check "both inventories have the same nine job names" \
   "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
+
+echo "case R0 step names: the reader's copied names match named workflow steps"
+step_specs=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import go_cpu_record as r
+
+def step(symbol, files, match="exact"):
+    print(symbol, files, match, getattr(r, symbol), sep="\t")
+
+step("SKIP_COUNTER_STEP", "ci-job-envoy-go.yaml")
+step("POOL_WAIT_STEP", "ci-job-test.yaml")
+step("GO_CPU_RECORD_STEP", "ci.yaml ci-job-test.yaml")
+step("FORCED_ORDER_STEP", "ci-job-envoy-go-race.yaml")
+step("UPLOAD_EVENTS_STEP", "ci-job-envoy-go.yaml")
+step("CHECK_EVENTS_STEP", "ci-job-envoy-go.yaml")
+step("IDLE_ROUNDTRIPS_STEP_PREFIX", "ci-job-envoy-go.yaml", "prefix")
+# Run, setup and cleanup labels come from Actions rather than workflow step names.
+for prefix in r.SETUP_STEPS:
+    if prefix not in ("Set up job", "Initialize containers", r.IDLE_ROUNDTRIPS_STEP_PREFIX) and not prefix.startswith("Run "):
+        print("SETUP_STEPS", "ci-job-envoy-go.yaml", "prefix", prefix, sep="\t")
+')
+while IFS=$'\t' read -r symbol workflow_list match step_name; do
+  read -ra workflow_files <<< "$workflow_list"
+  found=false
+  for workflow_file in "${workflow_files[@]}"; do
+    step_names=$(yq -r '.jobs[].steps[] | select(has("name")) | .name' "$script_dir/../workflows/$workflow_file")
+    while IFS= read -r workflow_step; do
+      if [[ $workflow_step == "$step_name" || ( $match == prefix && $workflow_step == "$step_name"* ) ]]; then
+        found=true
+        break 2
+      fi
+    done <<< "$step_names"
+  done
+  check "$symbol ($step_name) matches a step in $workflow_list" "$found"
+done <<< "$step_specs"
 
 echo "case R1: roundtrips selects executions, and keeps invocation, service and exact window"
 rt="$work/roundtrips"
@@ -1409,6 +1457,18 @@ check "naming the NATS negative control invalidates every verdict, even with the
 for run in 91003 91004 91005 91006; do
   mv "$rt/legion-$run" "$rt/artifacts/go-test-events-$(rt_job "$run" 2)/same.jsonl"
 done
+
+rt_missing="$work/roundtrips-missing-control"
+cp -R "$rt" "$rt_missing"
+for run in 91001 91002 91003 91004 91005 91006; do
+  art="$rt_missing/artifacts/go-test-events-$(rt_job "$run" 2)"
+  # Keep the job's CPU and probe evidence but remove the control from every arm.
+  rt_binary "$art" same internal/fold 0 10 1
+done
+read_with "$rt_missing" roundtrips "${full[@]}"
+check "a missing negative control invalidates the method and names internal/dispatch/legion" \
+  "$(is "$status:$(contains "$out" '^method invalid$'):$(pick 'roundtrips method' where=internal/dispatch/legion check figures result)" \
+    $'1:true:negative-control\tno estimate rows\tfails')"
 
 echo "case R3: coverage does not read pg/ or controls/"
 cp -R "$work/run1" "$work/coverage-rt"
@@ -2192,6 +2252,30 @@ kept_expect "a passing skip counter case line missing from the head fails" 1 'co
 kept_skip_ranks="$work/kept-skip-ranks"
 kept_stage "$kept_skip_ranks" 93001 "$skip_h" "$skip_h" "$kept_base"
 kept_stage "$kept_skip_ranks" 93002 143658820420 143658820420 "$kept_changed_skip_harness"
+kept_direct="$work/kept-direct-verdict"
+cp -R "$kept_skip_ranks" "$kept_direct"
+log="$kept_direct/logs/143658820420.txt"
+kept_read "$kept_direct" "$kept_changed_skip_harness"
+kept_expect "the unchanged direct harness log passes" 0 '0 failure(s)'
+for failure in 'FAIL: a new check failed' '##[error]Process completed with exit code 7.'; do
+  cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
+  printf '2026-12-02T18:22:21.5000000Z %s\n' "$failure" >> "$log"
+  kept_read "$kept_direct" "$kept_changed_skip_harness"
+  kept_expect "the direct harness fails on $failure" 1 "harness $skip_harness did not pass"
+done
+cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
+printf '%s\n' \
+  '2026-12-02T18:22:21.5000000Z ##[error]Process completed with exit code 0.' \
+  '2026-12-02T18:22:22.0000000Z ##[group]Run another-step' \
+  '2026-12-02T18:22:22.5000000Z ##[error]Process completed with exit code 1.' >> "$log"
+kept_read "$kept_direct" "$kept_changed_skip_harness"
+kept_expect "exit code zero and a later step's failure do not fail the direct harness" 0 '0 failure(s)'
+cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
+k_change "$kept_direct/jobs-93002-all-p1.json" \
+  '.jobs[0] |= (.conclusion="failure" | .steps += [{name:"Test the database skip counter", conclusion:"failure"}])'
+kept_read "$kept_direct" "$kept_changed_skip_harness"
+kept_expect "the direct harness fails on its step conclusion even with no log error" 1 "harness $skip_harness did not pass"
+
 description='control 4: the same run without --timeout passes'
 log="$kept_skip_ranks/logs/$skip_h.txt"
 repeat=$(grep -F "PASS: $description — " "$log")

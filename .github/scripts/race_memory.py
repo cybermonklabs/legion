@@ -356,6 +356,7 @@ def main(argv: list[str]) -> int:
     try:
         if directory is not None:
             directory.mkdir(parents=True, exist_ok=True)
+        # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
         event_file = tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", buffering=1, dir=directory,
             prefix="race-memory-", suffix=".jsonl", delete=directory is None,
