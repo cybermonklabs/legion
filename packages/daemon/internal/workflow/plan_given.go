@@ -299,12 +299,13 @@ func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []
 // startedBasesMoved compares the version's pull request bases without writing it.
 // The version keeps branch assignments for tasks the generation already knows.
 func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) ([]plan.Refusal, error) {
-	isRefused := func(id string) bool {
-		return slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == id })
+	var started []record.PlanTask
+	for _, task := range given.stored.Tasks {
+		if task.State.RunningOrHeld() && !slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
+			started = append(started, task)
+		}
 	}
-	if !slices.ContainsFunc(given.stored.Tasks, func(task record.PlanTask) bool {
-		return task.State.RunningOrHeld() && !isRefused(task.Task)
-	}) {
+	if len(started) == 0 {
 		return nil, nil
 	}
 	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.now())
@@ -318,10 +319,7 @@ func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, gi
 		next.Steps[step.Task] = append(next.Steps[step.Task], step)
 	}
 	var reasons []plan.Refusal
-	for _, task := range given.stored.Tasks {
-		if !task.State.RunningOrHeld() || isRefused(task.Task) {
-			continue
-		}
+	for _, task := range started {
 		before, err := given.stored.BaseOf(issue, task.Task)
 		if err != nil {
 			return nil, err
