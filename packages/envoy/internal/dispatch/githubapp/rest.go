@@ -271,6 +271,17 @@ type restReadError struct{ error }
 
 func (e *restReadError) Unwrap() error { return e.error }
 
+type noAnswerError struct{ error }
+
+func (e *noAnswerError) Unwrap() error { return e.error }
+
+// NoAnswer reports whether a REST request failed before receiving a response or while reading
+// a successful response body. It does not report status errors, body size limits or decode errors.
+func NoAnswer(err error) bool {
+	var noAnswer *noAnswerError
+	return errors.As(err, &noAnswer)
+}
+
 func isMintPath(path string) bool {
 	id, ok := strings.CutPrefix(path, "/app/installations/")
 	id, suffix, more := strings.Cut(id, "/")
@@ -415,6 +426,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		var tooLarge *ResponseTooLargeError
 		var readErr *restReadError
 		var incomplete *ResponseReadError
+		var noAnswer bool
 		switch {
 		case errors.As(err, &incomplete):
 			err = fmt.Errorf("read %s %s response: %w", method, target, ShownErr(incomplete))
@@ -422,8 +434,14 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 			err = fmt.Errorf("%s %s: %w", method, target, tooLarge)
 		case errors.As(err, &readErr):
 			err = fmt.Errorf("read %s %s response: %w", method, target, ShownErr(readErr.error))
+			noAnswer = true
 		default:
+			_, transportError := err.(*url.Error)
+			noAnswer = response == nil && transportError
 			err = fmt.Errorf("%s %s: %w", method, target, ShownErr(err))
+		}
+		if noAnswer {
+			err = &noAnswerError{err}
 		}
 		noteFailure(call.caller, err)
 		return nil, 0, nil, err

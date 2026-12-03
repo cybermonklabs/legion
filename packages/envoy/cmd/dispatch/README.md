@@ -6217,15 +6217,18 @@ Each item below names a path with its method and identity, then its purpose.
   Without Actions read, `/actions/runs` answers `403` and the checks pill is not shown; issue and pull-request reads remain available.
   A method other than GET is `405 METHOD_NOT_ALLOWED`.
   The proxy refuses an unlisted path, an unsupported query or a repository name rejected by `refs.ParseGitHubRepo` with `404 GITHUB_PATH_REFUSED`, before looking up a token.
-  A repository with no App installation is `404 GITHUB_APP_NOT_INSTALLED`.
+  A missing or suspended App installation is `404 GITHUB_APP_NOT_INSTALLED`.
+  The error text says when the installation is suspended.
   A GitHub `404` for a missing pull request or issue still passes through without that code.
   A deployment with no App key answers `503 GITHUB_TOKEN_UNAVAILABLE` and logs `dispatch: GitHub proxy has no App key` at WARN.
   A failed mint that is not a rate limit answers `502 GITHUB_UPSTREAM` and logs `dispatch: GitHub proxy could not mint an installation token` at WARN.
 
-  - If GitHub returns a `5xx` or a rate limit holds the read, the proxy serves the cached answer if it was validated at most ten minutes ago.
+  - The proxy serves a cached answer when GitHub returns a `5xx`, the read fails with no answer, or a rate limit holds the read.
+    The answer must have been validated at most ten minutes ago.
     The proxy sends `Age` in whole seconds and does not renew the validation time.
-    It logs `dispatch: GitHub proxy served a kept answer` at WARN with `path`, `age_seconds` and the GitHub `status` or `limit`.
+    It logs `dispatch: GitHub proxy served a kept answer` at WARN with `path`, `age_seconds` and the GitHub `status`, the `limit` or the read's `error`.
     Without a kept answer, an upstream `5xx` becomes `502 GITHUB_UPSTREAM` with the text `GitHub answered <status>`.
+    Without a kept answer, a read with no answer, such as a timeout or dropped connection, stays `502 GITHUB_UPSTREAM` with `GitHub read failed`.
     The `dispatch: GitHub proxy read failed` WARN line gives the `path` and the GitHub `status`, or the `error` for another read failure.
     A rate limit without a kept answer is `503 GITHUB_RATE_LIMITED` with `Retry-After` rounded up to whole seconds, at least one.
     The `dispatch: GitHub proxy answered a rate limit` WARN line gives the `path` and `limit`.
@@ -6247,8 +6250,9 @@ Each item below names a path with its method and identity, then its purpose.
     A `200` that changes a commit's check runs makes the kept workflow runs of that commit stale, and a read of them still out keeps its answer stale too, so their next read asks GitHub, with their ETag, rather than answering runs older than the checks the pill joins them to.
     The cache holds at most 256 answers and at most 16 MiB of bodies together, evicts the least recently used, and keeps at most 256 KiB of a body; a larger answer passes through without being kept.
     It keeps the trimmed check-runs and workflow-runs JSON, not error responses.
-    A `5xx` from GitHub or a rate limit on the read leaves the previous entry in place, while any other non-`200` answer except `304` removes it.
-    A repository whose lookup finds no installation is answered `404 GITHUB_APP_NOT_INSTALLED` for a minute without another lookup.
+    A `5xx` from GitHub, a read with no answer, or a rate limit leaves the previous entry in place.
+    Any other non-`200` answer except `304` removes it.
+    For a missing or suspended installation, the proxy returns the same `404 GITHUB_APP_NOT_INSTALLED` for one minute without another lookup.
     The process remembers at most 256 such repositories.
     The method, path, repository name and token checks run before any kept answer is served.
 

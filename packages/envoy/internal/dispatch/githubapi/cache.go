@@ -34,14 +34,14 @@ const (
 	// request deadline, and lies past the client's own bound on the GitHub call
 	// (githubapp.RequestTimeout).
 	proxySharedReadTimeout = 30 * time.Second
-	// A repository whose installation lookup found none is answered 404 GITHUB_APP_NOT_INSTALLED
+	// A repository with no installation or a suspended one is answered 404 GITHUB_APP_NOT_INSTALLED
 	// for this long without a lookup. Each lookup spends the App's own rate limit, which
-	// every installation's lookups and mints share. The client caches only a found installation.
+	// every installation's lookups and mints share. The client caches only an active installation.
 	proxyAbsentWindow = time.Minute
-	// The absent set keeps at most this many repositories. An entry is a repository's name and a
-	// time, about a hundred bytes, so the set stays under 30 KB. A link names a repository without
-	// the App far less often than 256 times a minute; past the bound, the entry whose window ends
-	// soonest leaves, which costs that repository one more lookup.
+	// The absent set keeps at most this many repositories. An entry is a repository's name, a
+	// time and a flag, about a hundred bytes, so the set stays under 30 KB. A link names a
+	// repository with no active installation far less often than 256 times a minute; past the
+	// bound, the entry whose window ends soonest leaves, which costs that repository one more lookup.
 	proxyAbsentRepositories = 256
 )
 
@@ -68,6 +68,7 @@ type proxyRead struct {
 	proxyResponse
 	keptAge      time.Duration
 	failedStatus int
+	failedErr    error
 	limited      *githubapp.RateLimitError
 }
 
@@ -88,19 +89,23 @@ type pendingResponse struct {
 	stale  bool
 }
 
+type absentInstallation struct {
+	until     time.Time
+	suspended bool
+}
+
 // Entries and in-flight reads share the lock, so a miss cannot race a just-completed fetch.
 // Bodies and headers are immutable once published; neither serving nor coalescing copies a body.
-// bytes is the length of every kept body together, which proxyCacheBytes bounds. absent holds, by
-// client and owner/repo, when each repository whose installation lookup found none may be looked
-// up again (proxyAbsentWindow), at most proxyAbsentRepositories of them; it takes the same lock
-// only to keep the cache one lock.
+// bytes is the length of every kept body together, which proxyCacheBytes bounds. absent holds
+// the cause and expiry of a repository's missing or suspended installation, by client and
+// owner/repo. proxyAbsentWindow and proxyAbsentRepositories bound the window and the set.
 type responseCache struct {
 	mu          sync.Mutex
 	entries     map[responseKey]*list.Element
 	lru         list.List
 	bytes       int
 	pending     map[responseKey]*pendingResponse
-	absent      map[responseKey]time.Time
+	absent      map[responseKey]absentInstallation
 	clock       func() time.Time
 	readTimeout time.Duration
 }
@@ -111,7 +116,7 @@ func newResponseCache() *responseCache {
 	return &responseCache{
 		entries:     map[responseKey]*list.Element{},
 		pending:     map[responseKey]*pendingResponse{},
-		absent:      map[responseKey]time.Time{},
+		absent:      map[responseKey]absentInstallation{},
 		clock:       time.Now,
 		readTimeout: proxySharedReadTimeout,
 	}
@@ -159,7 +164,7 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 // for key when it starts: its ETag goes as If-None-Match, and a 304 renews its answer. A 200 whose
 // body is not that entry's makes stale every entry, and every fetch in flight, that stales names,
 // so the next read of each asks GitHub with its ETag rather than answering from before the change.
-// A GitHub 5xx or rate limit leaves the entry in place and can serve it without renewing its age.
+// A GitHub 5xx, rate limit or read with no answer can serve the entry without renewing its age.
 func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pending *pendingResponse, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) {
 	ctx, cancel := context.WithTimeout(ctx, c.readTimeout)
 	defer cancel()
@@ -220,12 +225,16 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 	} else if element != nil {
 		upstreamFailure := answer.status/100 == 5
 		limited, rateLimited := githubapp.AsRateLimit(err)
-		if !upstreamFailure && !rateLimited {
+		var failedErr error // the error of a read GitHub did not answer
+		if githubapp.NoAnswer(err) {
+			failedErr = err
+		}
+		if !upstreamFailure && !rateLimited && failedErr == nil {
 			c.remove(element)
 		} else {
 			entry := element.Value.(*cachedResponse)
 			if age := now.Sub(entry.validated); age <= proxyStaleIfError {
-				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, limited: limited}
+				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, failedErr: failedErr, limited: limited}
 				err = nil
 			}
 		}
@@ -244,26 +253,27 @@ func (c *responseCache) remove(element *list.Element) {
 	c.bytes -= len(entry.answer.body)
 }
 
-// knownAbsent reports whether repository's installation lookup found none less than
-// proxyAbsentWindow ago.
-func (c *responseCache) knownAbsent(repository responseKey) bool {
+// knownAbsent reports whether the lookup found no active installation less than
+// proxyAbsentWindow ago. If so, suspended distinguishes a suspended installation from none.
+func (c *responseCache) knownAbsent(repository responseKey) (suspended, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	until, ok := c.absent[repository]
-	return ok && c.clock().Before(until)
+	entry, ok := c.absent[repository]
+	return entry.suspended, ok && c.clock().Before(entry.until)
 }
 
-// rememberAbsent records that repository's installation lookup found none. It keeps at most
+// rememberAbsent records that a lookup found no active installation. It keeps at most
 // proxyAbsentRepositories such repositories: a new one first drops those whose window has passed,
 // then, at the bound, the one whose window ends soonest.
-func (c *responseCache) rememberAbsent(repository responseKey) {
+func (c *responseCache) rememberAbsent(repository responseKey, suspended bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.clock()
 	if _, held := c.absent[repository]; !held && len(c.absent) >= proxyAbsentRepositories {
 		var soonest responseKey
 		var soonestUntil time.Time
-		for key, until := range c.absent {
+		for key, entry := range c.absent {
+			until := entry.until
 			if !now.Before(until) {
 				delete(c.absent, key)
 			} else if soonestUntil.IsZero() || until.Before(soonestUntil) {
@@ -274,5 +284,5 @@ func (c *responseCache) rememberAbsent(repository responseKey) {
 			delete(c.absent, soonest)
 		}
 	}
-	c.absent[repository] = now.Add(proxyAbsentWindow)
+	c.absent[repository] = absentInstallation{until: now.Add(proxyAbsentWindow), suspended: suspended}
 }

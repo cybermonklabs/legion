@@ -2,8 +2,12 @@ kind: Fixed
 body: |-
   Dispatch follows GitHub's pagination links, reads larger App token responses and honors
   GitHub's rate-limit waits without cutting them to an hour. The dashboard's GitHub proxy
-  returns `404 GITHUB_APP_NOT_INSTALLED` for a repository without an installation. If GitHub
-  fails or rate-limits a read, the proxy can serve a cached answer validated within ten minutes.
+  returns `404 GITHUB_APP_NOT_INSTALLED` for a missing or suspended installation and remembers
+  either result for one minute. The error text says when the installation is suspended.
+  The proxy can serve a cached answer validated within ten minutes after a GitHub `5xx`, a read
+  with no answer, or a rate limit. The warning names the status, read error, or rate limit.
+  A read with no answer, such as a timeout or dropped connection, leaves the cached answer in
+  place. Without one, the proxy returns `502 GITHUB_UPSTREAM` with `GitHub read failed`.
 time: 2026-12-03T10:31:52Z
 custom:
     Issue: INFRA-7397

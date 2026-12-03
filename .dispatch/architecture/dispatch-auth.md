@@ -45,14 +45,20 @@ The check readers decode go-github's `CheckRun`, `CheckSuite` and `RepoStatus` t
 
 The proxy checks the repository name with `refs.ParseGitHubRepo` before looking up its token.
 A refused name is `404 GITHUB_PATH_REFUSED`.
-No installation is `404 GITHUB_APP_NOT_INSTALLED`, which the proxy remembers for one minute without another lookup.
+No installation or a suspended installation is `404 GITHUB_APP_NOT_INSTALLED`.
+The error text says when the installation is suspended.
+The proxy remembers either result for one minute without another lookup.
 No App key is `503 GITHUB_TOKEN_UNAVAILABLE`.
 The web app retries neither of these last two answers and stops polling them.
 A GitHub `404` for a missing pull request or issue still passes through.
 
-If GitHub returns a `5xx` or a rate limit holds the read, the proxy can serve a cached answer validated at most ten minutes ago.
+The proxy can serve a cached answer when GitHub returns a `5xx`, the read fails with no answer, or a rate limit holds the read.
+The answer must have been validated at most ten minutes ago.
 It sends `Age` in whole seconds without renewing the validation time.
 Without such an answer, an upstream `5xx` becomes `502 GITHUB_UPSTREAM` with `GitHub answered <status>`, and a rate limit remains `503 GITHUB_RATE_LIMITED` with `Retry-After`.
+A read with no answer, such as a timeout or dropped connection, stays `502 GITHUB_UPSTREAM` with `GitHub read failed` when there is no kept answer.
+A `5xx`, a read with no answer, or a rate limit leaves the entry in place.
 Other non-`200` answers remove the entry, except `304`, which validates it again.
 A failed token mint never uses a cached answer.
 The proxy logs a warning for a kept answer or a proxy `5xx`, apart from canceled reads or mints classified as client closure.
+The kept-answer warning names the GitHub `status`, the `limit` or the read's `error`.
