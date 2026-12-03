@@ -319,23 +319,27 @@ func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {
 	pool := storetest.SentStore(t, database, sent).Pool
 	var ran []string
 	refusal := errors.New("step refused")
-	for _, label := range []string{"one", "two"} {
-		ctx = store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			if !store.TransactionWrote(ctx) {
-				ran = append(ran, label+" (no ID)")
-				return nil
-			}
-			ran = append(ran, label)
-			var id int
-			if err := tx.QueryRow(ctx, `select max(id) from classed_items`).Scan(&id); err != nil {
-				return err
-			}
-			if id == 2 && label == "two" {
-				return refusal
-			}
-			return nil
-		})
-	}
+	ctx = store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		ran = append(ran, "one")
+		var assigned bool
+		// Read the ID without adding a fixture statement to the class census.
+		if err := storetest.InnerConn(tx).QueryRow(ctx, `select txid_current_if_assigned() is not null`).Scan(&assigned); err != nil {
+			return err
+		}
+		store.RecordTransactionWrote(ctx, assigned)
+		return nil
+	})
+	ctx = store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		ran = append(ran, "two")
+		var id *int
+		if err := tx.QueryRow(ctx, `select max(id) from classed_items`).Scan(&id); err != nil {
+			return err
+		}
+		if id != nil && *id == 2 {
+			return refusal
+		}
+		return nil
+	})
 	for _, noWrite := range []string{`select 1`, `select pg_advisory_xact_lock(94)`} {
 		tx := begin(t, ctx, pool)
 		execute(t, ctx, tx, noWrite)
@@ -354,13 +358,17 @@ func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {
 	if len(ran) != 0 {
 		t.Fatalf("steps ran without a write: %v", ran)
 	}
-	tx = begin(t, ctx, pool)
+	attemptCtx, attempt := store.WithAttempt(ctx)
+	tx = begin(t, attemptCtx, pool)
 	execute(t, ctx, tx, `update classed_items set id = 0 where false`)
 	commit(t, ctx, tx)
+	if attempt.MadeDurable() {
+		t.Fatal("a transaction with no ID counted as durable")
+	}
 	tx = begin(t, ctx, pool)
 	execute(t, ctx, tx, writeItem, 1)
 	commit(t, ctx, tx)
-	attemptCtx, attempt := store.WithAttempt(ctx)
+	attemptCtx, attempt = store.WithAttempt(ctx)
 	tx = begin(t, attemptCtx, pool)
 	execute(t, ctx, tx, writeItem, 2)
 	if err := tx.Commit(ctx); !errors.Is(err, refusal) {
@@ -369,7 +377,7 @@ func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {
 	if durable, why := attempt.Durable(); durable {
 		t.Fatalf("rolled back commit counted as durable: %v", why)
 	}
-	if !slices.Equal(ran, []string{"one (no ID)", "two (no ID)", "one", "two", "one", "two"}) {
+	if !slices.Equal(ran, []string{"one", "two", "one", "two", "one", "two"}) {
 		t.Fatalf("steps ran out of order: %v", ran)
 	}
 	if blind := sent.Blind(); len(blind) != 0 {

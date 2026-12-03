@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // How a handler's error becomes a response: one function, writeHandlerError, that every route's
@@ -127,9 +128,11 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	var ownConflict bool
 	if r != nil {
 		if answer, _ := r.Context().Value(answeredWriteErrorKey{}).(*answeredWriteError); answer != nil {
-			w = errorStatusWriter{ResponseWriter: w, answer: answer, err: err}
+			ownConflict = store.AttemptFrom(r.Context()).RefusedWith(err)
+			w = errorStatusWriter{ResponseWriter: w, answer: answer, err: err, ownConflict: ownConflict}
 		}
 	}
 	// Only what the operator reads changes for a request its own client closed: its line says
@@ -159,7 +162,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		}
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed && !ownConflict {
 			slog.Error("dispatch: API handler failed", "code", name, "error", err)
 		}
 		return
@@ -313,7 +316,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 			return
 		}
 		writeError(w, r, apicode.DocSchemaInternal, err.Error())
-		slog.Error("dispatch: API document outside Proof schema", "error", err)
+		if !ownConflict {
+			slog.Error("dispatch: API document outside Proof schema", "error", err)
+		}
 		return
 	}
 	if errors.Is(err, docs.ErrIssueClosed) {
@@ -325,7 +330,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
-	if !closed {
+	if !closed && !ownConflict {
 		slog.Error("dispatch: API handler failed", "error", err)
 	}
 }

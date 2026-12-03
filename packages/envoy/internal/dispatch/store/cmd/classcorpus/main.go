@@ -187,6 +187,12 @@ func label(texts []string, observations map[string]sqlclass.Class, path string, 
 	return w.Error()
 }
 
+type missingTextsError int
+
+func (n missingTextsError) Error() string {
+	return fmt.Sprintf("labeled TSV lacks %d SQL texts", n)
+}
+
 func diff(texts []string, path string, stdout, stderr io.Writer) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -247,7 +253,7 @@ func diff(texts []string, path string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stderr, "passed %d unlabelled utility texts classed Write\n", utilityWrites)
 	if missing != 0 {
-		return fmt.Errorf("labeled TSV lacks %d SQL texts", missing)
+		return missingTextsError(missing)
 	}
 	return nil
 }

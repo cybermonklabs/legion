@@ -45,7 +45,7 @@ func (route recoveryRoute) onlyWhen(when func(*http.Request) bool) recoveryRoute
 func bindRecoveryRoute[T recoveryPoint](
 	handle recoveryHandle[T], handler func(recoveryHandle[T]) http.HandlerFunc,
 	replay func(http.ResponseWriter, *http.Request, T, []byte),
-	refuse func(http.ResponseWriter, *http.Request, error, *T),
+	refuse func(http.ResponseWriter, *http.Request, error, *T, error),
 ) recoveryRoute {
 	keyed := keyedRoute{
 		resumes: handle.resumes,
@@ -61,15 +61,15 @@ func bindRecoveryRoute[T recoveryPoint](
 	if refuse != nil {
 		keyed.refuse = func(w http.ResponseWriter, r *http.Request, err error, raw json.RawMessage) {
 			if raw == nil {
-				refuse(w, r, err, nil)
+				refuse(w, r, err, nil, nil)
 				return
 			}
 			point, decodeErr := handle.decode(raw)
 			if decodeErr != nil {
-				refuse(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
+				refuse(w, r, err, nil, decodeErr)
 				return
 			}
-			refuse(w, r, err, &point)
+			refuse(w, r, err, &point, nil)
 		}
 	}
 	return recoveryRoute{handler: handler(handle), keyed: keyed}
@@ -300,7 +300,7 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 // scoped to the request's own claim, so an attempt whose key another attempt took over is refused
 // (errRequestKeyTakenOver), and tx then rolls back with the comment. A request with no key marks
 // nothing.
-func (recoveryHandle[T]) markStatusChangeFinished(ctx context.Context, tx pgx.Tx, issue model.Issue) error {
+func markStatusChangeFinished(_ recoveryHandle[statusChangeRecovery], ctx context.Context, tx pgx.Tx, issue model.Issue) error {
 	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
 	if !keyed {
 		return nil
@@ -337,7 +337,8 @@ func (recoveryHandle[T]) markStatusChangeFinished(ctx context.Context, tx pgx.Tx
 // reads them into events, the step's own events on the named issue (issueWriteResult.namedEvents).
 // The statement is scoped to the request's own claim, so a step whose key another attempt took over
 // rolls back (errRequestKeyTakenOver).
-func (recoveryHandle[T]) queueStatusChangeStep(
+func queueStatusChangeStep(
+	_ recoveryHandle[statusChangeRecovery],
 	b *store.WriteBatch, step *issueWriteCallStep, entry statusChangeEntry, moved *statusChangeMove, namedLastSeq int,
 	holdsNamed bool, withdrawn []string, events *[]int64,
 ) error {

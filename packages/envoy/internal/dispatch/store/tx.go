@@ -67,29 +67,12 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 }
 
 type transactionWriteCheck struct {
-	tx      pgx.Tx
 	checked bool
 	wrote   bool
-	err     error
-}
-
-// TransactionWrote reports whether Postgres assigned an ID to the transaction whose
-// before-commit step is running. Only the first step that needs this answer asks Postgres.
-// A failed read returns false and causes Commit to roll back and return the read error.
-func TransactionWrote(ctx context.Context) bool {
-	check, _ := ctx.Value(transactionWroteKey{}).(*transactionWriteCheck)
-	if check == nil {
-		return false
-	}
-	if !check.checked {
-		check.err = check.tx.QueryRow(ctx, `select txid_current_if_assigned() is not null`).Scan(&check.wrote)
-		check.checked = true
-	}
-	return check.err == nil && check.wrote
 }
 
 // RecordTransactionWrote shares the transaction-ID check from a before-commit step
-// that already read it in its own statement, so later steps need not ask Postgres again.
+// that already read it in its own statement, so Commit can use that answer.
 func RecordTransactionWrote(ctx context.Context, assigned bool) {
 	if check, _ := ctx.Value(transactionWroteKey{}).(*transactionWriteCheck); check != nil && !check.checked {
 		check.checked = true
@@ -242,15 +225,10 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	}
 	if wrote && (len(s.steps) != 0 || s.attempt.hasFault()) && t.inner.Conn().PgConn().TxStatus() == 'T' {
 		if len(s.steps) != 0 {
-			check := &transactionWriteCheck{tx: t.inner}
+			check := new(transactionWriteCheck)
 			stepCtx := context.WithValue(ctx, transactionWroteKey{}, check)
 			for _, step := range s.steps {
-				err := step(stepCtx, t)
-				if check.err != nil {
-					err = check.err
-					s.attempt.refused(err, AtStatement)
-				}
-				if err != nil {
+				if err := step(stepCtx, t); err != nil {
 					endRead(ctx, t.inner)
 					return err
 				}

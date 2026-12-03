@@ -823,7 +823,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 	}
 	defer tx.Rollback(ctx)
 	if body == "" {
-		if err := run.recovery.markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := markStatusChangeFinished(run.recovery, ctx, tx, issue); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
@@ -838,7 +838,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return err
 	}
 	if run.pointed {
-		if err := run.recovery.markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := markStatusChangeFinished(run.recovery, ctx, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -983,7 +983,10 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 }
 
 // refuseStatusChangeKey answers the keyed layer's refusal with the steps its point holds.
-func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, point *statusChangeRecovery) {
+func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, point *statusChangeRecovery, decodeErr error) {
+	if decodeErr != nil {
+		err = fmt.Errorf("read the recovery point of a status change: %w", decodeErr)
+	}
 	var changed []statusChangeEntry
 	if point != nil {
 		changed = point.Changed

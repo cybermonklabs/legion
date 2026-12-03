@@ -11,6 +11,7 @@
   - TestAConflictRunsAgainOnlyWhileNothingIsDurable
   - TestAFailedAttemptsLedgerAndSlotAreReleasedBeforeTheNextJoins
   - TestTheCauseOfAnAttemptsAnswerDecidesARetry
+  - TestAnotherWritesCommitConflictDoesNotRetryThisWrite
   - TestEachRecoveryPointRoundTripsThroughItsHandle
   - TestEveryRouteThatKeepsARecoveryPointTakesItsWriterAndReaderFromOneBinding
   - TestABearerMayReadTheSocket  # 0.3 s
@@ -955,6 +956,7 @@
   - TestAConditionalEditAdmittedByAFailedAttemptIsAdmittedAgain
   - TestAConflictThatRunsOutOfAttemptsAnswersWriteConflict
   - TestTheConflictHookFailsTheTransactionItNames
+  - TestOnlyTheWriteConflictThatReachesTheClientLogsAnError
   - TestABinaryVersionLeavesTheDocumentsRowAsItWas  # 1.5 s
   - TestABlockPointerAttributeLinksEachDistinctTargetOnce  # 0.3 s
   - TestABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType  # 0.7 s
@@ -1894,6 +1896,7 @@
   - TestWrittenTextReachesTheDocumentWithLineFeeds  # 11.1 s
 3:
   - TestAttemptsShareOneClaimOfTheKey
+  - TestAnAbandonedWriteAttemptIsLoggedAs499
   - TestOnlyTheLastAttemptsAnswerAndValuesReachTheClientAndTheKey
   - TestAReadWorkerStillRunningStopsASecondAttempt
   - TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository  # 0.8 s

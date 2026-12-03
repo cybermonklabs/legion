@@ -179,8 +179,19 @@ func (a *Attempt) Refusals() []Refusal {
 	return slices.Clone(a.refusals)
 }
 
-// IsRetryableConflict reports whether err wraps a PostgreSQL serialization failure or deadlock.
-func IsRetryableConflict(err error) bool { return retryableConflict(err) != nil }
+// RefusedWith reports whether err wraps a PostgreSQL conflict recorded by this attempt.
+func (a *Attempt) RefusedWith(err error) bool {
+	if a == nil {
+		return false
+	}
+	pg := retryableConflict(err)
+	if pg == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.hasRefusalLocked(pg)
+}
 
 func retryableConflict(err error) *pgconn.PgError {
 	var pg *pgconn.PgError
@@ -191,6 +202,10 @@ func retryableConflict(err error) *pgconn.PgError {
 }
 
 func retryableSQLState(code string) bool { return code == "40001" || code == "40P01" }
+
+func (a *Attempt) hasRefusalLocked(pg *pgconn.PgError) bool {
+	return slices.ContainsFunc(a.refusals, func(r Refusal) bool { return r.cause == pg })
+}
 
 func (a *Attempt) refused(err error, place RefusalPlace) {
 	if a == nil || err == nil {
@@ -203,7 +218,7 @@ func (a *Attempt) refused(err error, place RefusalPlace) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// Scan, Rows.Err and Batch.Close can all return the same PostgreSQL answer.
-	if !slices.ContainsFunc(a.refusals, func(r Refusal) bool { return r.cause == pg }) {
+	if !a.hasRefusalLocked(pg) {
 		a.refusals = append(a.refusals, Refusal{SQLState: pg.Code, Place: place, cause: pg})
 	}
 }

@@ -145,7 +145,11 @@ func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {
 		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
 		return
 	}
-	if err := hooks.HoldFailedEviction(artifactID.String(), time.Duration(input.DelayMS)*time.Millisecond); err != nil {
+	var hold func()
+	if delay := time.Duration(input.DelayMS) * time.Millisecond; delay > 0 {
+		hold = func() { time.Sleep(delay) }
+	}
+	if err := hooks.HoldFailedEviction(artifactID.String(), hold); err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}

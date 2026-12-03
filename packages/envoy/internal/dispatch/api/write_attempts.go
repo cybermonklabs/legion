@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -67,24 +68,31 @@ type keyedAttempts struct {
 type answeredWriteErrorKey struct{}
 
 type answeredWriteError struct {
-	err    error
-	status int
+	err         error
+	status      int
+	ownConflict bool
+	number      int
 }
 
 func (e answeredWriteError) conflict(status int) bool {
-	return status >= 500 && status < 600 && status == e.status && store.IsRetryableConflict(e.err)
+	return status == e.status && e.ownConflict
 }
 
 // errorStatusWriter records the status the error writer actually produced, including a rich
 // refusal rendered into a temporary answer before its handler copies it to the final writer.
 type errorStatusWriter struct {
 	http.ResponseWriter
-	answer *answeredWriteError
-	err    error
+	answer      *answeredWriteError
+	err         error
+	ownConflict bool
 }
 
 func (w errorStatusWriter) WriteHeader(status int) {
-	*w.answer = answeredWriteError{err: w.err, status: status}
+	ownConflict := w.ownConflict && status >= 500 && status < 600
+	w.answer.err, w.answer.status, w.answer.ownConflict = w.err, status, ownConflict
+	if ownConflict {
+		slog.Warn("dispatch: write attempt conflicted", "attempt", w.answer.number, "error", w.err)
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
@@ -183,7 +191,7 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 		}
 		for number := 1; ; number++ {
 			attemptCtx, attempt := store.WithAttempt(ctx)
-			answered := new(answeredWriteError)
+			answered := &answeredWriteError{number: number}
 			attemptCtx = context.WithValue(attemptCtx, answeredWriteErrorKey{}, answered)
 			answer := &keyedAnswer{w: w, followsClient: keyed == nil}
 			if outer, ok := ctx.Value(successorValuesKey{}).(*successorValues); ok {
@@ -213,17 +221,17 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 				trace.EndedAt = s.clock().Now()
 				updateRooms = s.conflictHook.record(r, trace, status, attempt)
 			}
-			if live != nil && live.err != nil {
+			if live != nil && live.err != nil && status != http.StatusUnauthorized && !answer.passed {
 				// There is no complete prefix to replay. Keep the existing exception for a
 				// 401, and do not replace an answer that already reached the client.
-				if status == http.StatusUnauthorized || answer.passed {
-					answer.deliver()
-				} else {
-					s.writeHandlerError(w, r, live.refusal(limit))
-				}
+				s.writeHandlerError(w, r, live.refusal(limit))
 				return
 			}
-			if !answered.conflict(status) || answer.passed || attempt.MadeDurable() {
+			conflict := answered.conflict(status)
+			if !conflict || answer.passed || attempt.MadeDurable() {
+				if conflict {
+					slog.Error("dispatch: API handler failed", "status", status, "attempt", number, "error", answered.err)
+				}
 				answer.deliver()
 				return
 			}
@@ -234,6 +242,8 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			if client.Err() != nil {
 				if keyed != nil {
 					keyed.abandoned = true
+				} else {
+					accesslog.MarkClosedByClient(w)
 				}
 				return
 			}
@@ -242,6 +252,8 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 				w.Header().Set("Cache-Control", "no-store")
 				err := errorf(apicode.WriteConflict, "the write conflicted with another transaction; try again")
 				err.retryAfter = 1
+				code, status := refusalPair(r, apicode.WriteConflict)
+				slog.Error("dispatch: write attempts ended in conflict", "code", code, "status", status, "attempt", number, "error", answered.err)
 				if keyed != nil {
 					keyed.refuse(w, r, err)
 				} else {

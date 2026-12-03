@@ -2,9 +2,9 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"maps"
 	"os"
-	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -63,7 +63,7 @@ func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {
 				Data: []byte("create function string_body() returns void language sql as " + body + ";"),
 			}}
 			_, err := functionlist.Read(fixture, "sql")
-			if err == nil || !strings.Contains(err.Error(), "read body of string_body: use a dollar quote or BEGIN ATOMIC") {
+			if !errors.Is(err, functionlist.ErrUnsupportedBody) {
 				t.Fatalf("reading function with body %s returned %v, want a refusal of that body form", body, err)
 			}
 		})

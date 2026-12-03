@@ -13,12 +13,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -110,7 +113,7 @@ func TestTheCauseOfAnAttemptsAnswerDecidesARetry(t *testing.T) {
 			t.Fatalf("reply answered %d %s; attempts: %+v", response.Code, response.Body.String(), trace)
 		}
 	})
-	for _, result := range []string{"wrapped cause", "unrelated 500"} {
+	for _, result := range []string{"wrapped cause", "same SQLSTATE from elsewhere", "unrelated 500"} {
 		t.Run(result, func(t *testing.T) {
 			var rig *keyedRig
 			rig = newKeyedRigWith(t, testServerOptions{wrapWriteAttempts: true}, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
@@ -136,6 +139,8 @@ func TestTheCauseOfAnAttemptsAnswerDecidesARetry(t *testing.T) {
 				switch result {
 				case "wrapped cause":
 					rig.server.writeHandlerError(w, r, fmt.Errorf("read a row: %w", err))
+				case "same SQLSTATE from elsewhere":
+					rig.server.writeHandlerError(w, r, &pgconn.PgError{Code: "40001"})
 				default:
 					rig.server.writeHandlerError(w, r, errors.New("unrelated failure"))
 				}
@@ -199,7 +204,12 @@ func TestAConflictRunsAgainOnlyWhileNothingIsDurable(t *testing.T) {
 						return
 					}
 				}
-				rig.server.writeHandlerError(w, r, serializationFailure())
+				err := storetest.SerializationFailure(ctx, rig.database.Pool)
+				var conflict *pgconn.PgError
+				if !errors.As(err, &conflict) || conflict.Code != "40001" {
+					t.Fatalf("expected a PostgreSQL serialization failure after %s, got %v", action, err)
+				}
+				rig.server.writeHandlerError(w, r, err)
 			})
 			if action == "unanswered commit" {
 				cut = storetest.CutAfterCommit(t, rig.database)
@@ -259,7 +269,7 @@ func TestOnlyTheLastAttemptsAnswerAndValuesReachTheClientAndTheKey(t *testing.T)
 		w.Header().Set("Location", fmt.Sprintf("/item/%d", run))
 		if run == 1 {
 			w.Header().Set("X-Losing-Answer", "not kept")
-			rig.server.writeHandlerError(w, r, serializationFailure())
+			rig.server.writeHandlerError(w, r, storetest.SerializationFailure(r.Context(), rig.database.Pool))
 			return
 		}
 		if err := write(r.Context(), nil); err != nil {
@@ -313,7 +323,7 @@ func TestAttemptsShareOneClaimOfTheKey(t *testing.T) {
 						return ctx.Err()
 					}
 				})
-				rig.server.writeHandlerError(w, r, serializationFailure())
+				rig.server.writeHandlerError(w, r, storetest.SerializationFailure(r.Context(), rig.database.Pool))
 				return
 			}
 			if !got.Equal(deadline) {
@@ -358,7 +368,7 @@ func TestAConflictThatRunsOutOfAttemptsAnswersWriteConflict(t *testing.T) {
 	t.Parallel()
 	var rig *keyedRig
 	rig = newKeyedRigWith(t, testServerOptions{wrapWriteAttempts: true}, keyedRigPattern, func(_ int32, w http.ResponseWriter, r *http.Request) {
-		rig.server.writeHandlerError(w, r, serializationFailure())
+		rig.server.writeHandlerError(w, r, storetest.SerializationFailure(r.Context(), rig.database.Pool))
 	})
 	for _, key := range []string{"free", ""} {
 		before := rig.runs.Load()
@@ -492,6 +502,144 @@ func TestAFailedAttemptsLedgerAndSlotAreReleasedBeforeTheNextJoins(t *testing.T)
 	}
 	if read := readDocumentPrecondition(t, handler, document); read.Markdown != "once\n" {
 		t.Fatalf("final document: %q", read.Markdown)
+	}
+}
+
+func TestAnotherWritesCommitConflictDoesNotRetryThisWrite(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{
+		testHooks: true, documentTestHooks: true, documentSocket: true, settle: time.Hour, metrics: registry,
+	})
+	issue := createInteractionIssue(t, handler, "ROOM", "One failed room, two writers", "before")
+	document := issue.PrimaryArtifactID
+	service := deps.Docs.(*docs.Service)
+	connectBrowserPeer(t, service, document)
+	firstPath := "/api/v1/artifacts/" + document + "/edits"
+	secondPath := "/api/v2/artifacts/" + document + "/edits"
+	id := armTestConflict(t, handler, http.MethodPost, firstPath, "40001", 1, store.CommitConflict, 1, "")
+	evicting := make(chan struct{})
+	release, recoverRoom := heldUntilReleased(t)
+	if err := service.HoldFailedEviction(document, func() {
+		close(evicting)
+		<-release
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"ops":[{"op":"replace","find":"before","with":"after"}]}`
+	edit := func(path, login string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.Header.Set("X-Dispatch-User", login)
+		r.Header.Set("Content-Type", "application/json")
+		return r
+	}
+	first := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(first, edit(firstPath, "alice"))
+	}()
+	t.Cleanup(func() {
+		recoverRoom()
+		testwait.Receive(t, "the first writer to return after room recovery", done)
+	})
+	testwait.Receive(t, "the first writer's conflict to fail the room", evicting)
+
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, edit(secondPath, "bob"))
+	trace := readTestAttempts(t, handler, http.MethodPost, secondPath)
+	if code, _ := refusalOf(t, second); second.Code != 503 || code != "DOC_SERVICE_UNAVAILABLE" ||
+		len(trace) != 1 || trace[0].Status != 503 || len(trace[0].Refusals) != 0 {
+		t.Errorf("second writer: %d %s; attempts %+v", second.Code, second.Body.String(), trace)
+	}
+	scrape := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	const noRetries = "\nenvoy_dispatch_write_attempts_retried_total{route=\"POST /api/v2/artifacts/{id}/edits\"} 0\n"
+	if !strings.Contains(scrape.Body.String(), noRetries) {
+		t.Errorf("second writer's route did not report zero retries")
+	}
+
+	recoverRoom()
+	testwait.Receive(t, "the first writer to return after room recovery", done)
+	trace = readTestAttempts(t, handler, http.MethodPost, firstPath)
+	if first.Code != 200 || len(trace) != 2 || trace[0].CaseID != id || trace[0].SQLState != "40001" || trace[0].Place != store.AtCommit {
+		t.Errorf("first writer: %d %s; attempts %+v", first.Code, first.Body.String(), trace)
+	}
+}
+
+func TestAnAbandonedWriteAttemptIsLoggedAs499(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	for _, key := range []string{"", "closed-client"} {
+		t.Run("key="+key, func(t *testing.T) {
+			ctx, closeClient := context.WithCancel(t.Context())
+			defer closeClient()
+			var rig *keyedRig
+			rig = newKeyedRigWith(t, testServerOptions{wrapWriteAttempts: true}, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
+				if run != 1 {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				store.AttemptFrom(r.Context()).AddWait(func(wait context.Context) error {
+					closeClient()
+					<-wait.Done()
+					return wait.Err()
+				})
+				rig.server.writeHandlerError(w, r, storetest.SerializationFailure(r.Context(), rig.database.Pool))
+			})
+			logged := captureLog(t)
+			request := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil).WithContext(ctx)
+			request.Header.Set("X-Dispatch-User", "alice")
+			if key != "" {
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			}
+			response := httptest.NewRecorder()
+			accesslog.Handler(keyedRigPattern, rig.handler).ServeHTTP(response, request)
+			lines := routeLines(t, logged, http.MethodPost, keyedRigPattern)
+			if len(lines) != 1 || !strings.Contains(lines[0], " status=499 ") {
+				t.Errorf("access log lines = %q, want one with status=499", lines)
+			}
+			if rig.runs.Load() != 1 || response.Body.Len() != 0 {
+				t.Errorf("abandoned write ran %d times and wrote %q", rig.runs.Load(), response.Body.String())
+			}
+			if key != "" && rig.rows(t) != 0 {
+				t.Error("abandoned write left its claimed key")
+			}
+		})
+	}
+}
+
+func TestOnlyTheWriteConflictThatReachesTheClientLogsAnError(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	for _, exhaust := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exhausted=%t", exhaust), func(t *testing.T) {
+			var rig *keyedRig
+			rig = newKeyedRigWith(t, testServerOptions{wrapWriteAttempts: true}, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
+				if !exhaust && run == 2 {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				rig.server.writeHandlerError(w, r, storetest.SerializationFailure(r.Context(), rig.database.Pool))
+			})
+			logged := captureLog(t)
+			reply := rig.send(t, "a", nil, "alice", "log-conflicts")
+			faults := errorLines(logged)
+			if exhaust {
+				requireWriteConflict(t, reply, "log-conflicts")
+				if len(faults) != 1 || !strings.Contains(faults[0], " code=WRITE_CONFLICT ") {
+					t.Errorf("exhausted write logged ERROR lines %q, want one naming WRITE_CONFLICT", faults)
+				}
+			} else if reply.Code != 204 || len(faults) != 0 {
+				t.Errorf("successful write answered %d, logged ERROR lines %q", reply.Code, faults)
+			}
+			warnings := logged.Lines("level=WARN")
+			wantWarnings := 1
+			if exhaust {
+				wantWarnings = 3
+			}
+			if n := strings.Count(warnings, "SQLSTATE 40001"); n != wantWarnings {
+				t.Errorf("logged %d conflict warnings, want %d: %q", n, wantWarnings, warnings)
+			}
+		})
 	}
 }
 

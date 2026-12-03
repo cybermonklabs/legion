@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,7 +34,8 @@ func TestDiffMatchesNormalizedTextAndRequiresWriteForUtility(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	err := run([]string{"diff", "--texts", dir, "--tsv", tsv}, &stdout, &stderr)
-	if err == nil || err.Error() != "labeled TSV lacks 3 SQL texts" {
+	var missing missingTextsError
+	if !errors.As(err, &missing) || missing != 3 {
 		t.Errorf("diff error = %v, want 3 unlabelled texts", err)
 	}
 	const wantOut = `utility expects Write, store.ClassOf=Lock: "lock table things"

@@ -2,6 +2,7 @@
 package functionlist
 
 import (
+	"errors"
 	"fmt"
 	"go/format"
 	"io/fs"
@@ -12,6 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
+
+// ErrUnsupportedBody marks a string body form the inventory cannot read.
+var ErrUnsupportedBody = errors.New("use a dollar quote or BEGIN ATOMIC")
 
 type signature struct{ schema, name, args string }
 
@@ -162,7 +166,7 @@ func (t tokens) create(at int, definitions map[signature]effects) (int, error) {
 			} else if strings.HasPrefix(raw, "'") {
 				body = strings.ReplaceAll(raw[1:len(raw)-1], "''", "'")
 			} else {
-				return 0, fmt.Errorf("read body of %s: use a dollar quote or BEGIN ATOMIC", sig.name)
+				return 0, fmt.Errorf("read body of %s: %w", sig.name, ErrUnsupportedBody)
 			}
 		}
 		if t.word(i, "begin") && t.word(i+1, "atomic") {

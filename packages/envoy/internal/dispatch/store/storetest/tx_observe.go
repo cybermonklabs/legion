@@ -31,6 +31,32 @@ func CopyFromText(ctx context.Context, tx pgx.Tx, source io.Reader, sql string) 
 	return store.CopyFromTextForTest(ctx, tx, source, sql)
 }
 
+// SerializationFailure makes a read in the current attempt return SQLSTATE 40001.
+// It uses the conflict hook so the store records the refusal without recording fixture SQL.
+func SerializationFailure(ctx context.Context, db interface {
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}) error {
+	attempt := store.AttemptFrom(ctx)
+	if attempt == nil {
+		return errors.New("no write attempt for the failure")
+	}
+	const statement = "select 21"
+	fault := store.ConflictFault{
+		SQLState: "40001", Place: store.BeforeStatement,
+		Transaction: attempt.WritingTransactions() + 1, Statement: statement,
+	}
+	if err := attempt.SetConflictFault(fault); err != nil {
+		return err
+	}
+	tx, err := store.SnapshotOn(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, statement)
+	return err
+}
+
 func hiddenObservation(sql string) bool {
 	return strings.HasPrefix(sql, txrecord.OracleComment) || strings.HasPrefix(sql, txrecord.CensusComment)
 }
@@ -44,7 +70,7 @@ type writeOracle struct {
 // xidRecordings counts the XidTracer measurements recording now (XidTracer.Measure). The oracle's
 // statement is a round trip between a transaction's last statement and its COMMIT that no pgx
 // tracer sees, so inside a measured xid window it would read as a gap the code made, which the
-// rig judges a violation (INFRA-636 D6). The oracle checks no commit while one records, and counts
+// rig judges a violation. The oracle checks no commit while one records, and counts
 // what it left unchecked.
 var xidRecordings atomic.Int32
 

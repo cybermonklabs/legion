@@ -497,6 +497,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		runs = context.WithValue(runs, keyedAttemptsKey{}, attempts)
 		run(answer, r.WithContext(runs))
 		if attempts.abandoned {
+			accesslog.MarkClosedByClient(w)
 			return
 		}
 		// The lease stops moving before the answer is kept, so a renewal never lands on a row the
@@ -1644,7 +1645,7 @@ func (a *keyedAnswer) transferTo(outer *keyedAnswer) {
 }
 
 // MarkClosedByClient lets logging recognize cancellation without letting a handler reach the
-// connection through Unwrap. A claimed write has always hidden the client's cancellation.
+// connection through Unwrap.
 func (a *keyedAnswer) MarkClosedByClient() bool {
 	return a.followsClient && accesslog.MarkClosedByClient(a.w)
 }

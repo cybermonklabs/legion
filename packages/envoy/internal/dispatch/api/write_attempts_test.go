@@ -17,18 +17,34 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
-func serializationFailure() error {
-	return fmt.Errorf("write the row: %w", &pgconn.PgError{Code: "40001", Message: "serialization failure"})
+// serializationFailure passes a stand-in driver's refusal through the store's transaction,
+// so the runner tests can drive its response and clock without a database.
+func serializationFailure(r *http.Request) error {
+	return fmt.Errorf("write the row: %w", storetest.SerializationFailure(r.Context(), refusingAttemptTx{}))
 }
+
+type refusingAttemptTx struct{ pgx.Tx }
+
+func (tx refusingAttemptTx) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+	return tx, nil
+}
+
+func (refusingAttemptTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, &pgconn.PgError{Code: "40001", Message: "serialization failure"}
+}
+
+func (refusingAttemptTx) Rollback(context.Context) error { return nil }
 
 func testAttempt(s *server, handler http.HandlerFunc) http.HandlerFunc {
 	return s.writeAttempts(http.MethodPost, "/writes", uploadBodyLimit, nil, handler)
@@ -58,7 +74,7 @@ func TestAnAnswerThatLeftItsAttemptStandsWithNoSecondAttempt(t *testing.T) {
 				if response.Body.Len() != want {
 					t.Errorf("client has %d bytes before the handler returns, want %d", response.Body.Len(), want)
 				}
-				s.writeHandlerError(w, r, serializationFailure())
+				s.writeHandlerError(w, r, serializationFailure(r))
 			})
 			handler(response, httptest.NewRequest(http.MethodPost, "/writes", nil))
 			if size > writeAttemptAnswerHeld {
@@ -84,7 +100,7 @@ func TestANewAttemptWaitsAtMostTenMilliseconds(t *testing.T) {
 					runs++
 					if runs == 1 {
 						defer func() { firstReturned = time.Now() }()
-						s.writeHandlerError(w, r, serializationFailure())
+						s.writeHandlerError(w, r, serializationFailure(r))
 						return
 					}
 					if got, want := time.Since(firstReturned), min(delay, 10*time.Millisecond); got != want {
@@ -116,7 +132,7 @@ func TestTheWriteAttemptMetricsCountByRoute(t *testing.T) {
 			w.WriteHeader(204)
 			return
 		}
-		s.writeHandlerError(w, r, serializationFailure())
+		s.writeHandlerError(w, r, serializationFailure(r))
 	}))
 	check := func(retried, conflicts int) {
 		t.Helper()
@@ -322,7 +338,7 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 					}
 				}
 				if calls == 1 {
-					s.writeHandlerError(w, r, serializationFailure())
+					s.writeHandlerError(w, r, serializationFailure(r))
 					return
 				}
 				w.WriteHeader(204)
@@ -375,7 +391,7 @@ func checkCanceledAttempt(t *testing.T) {
 			cancel()
 			return ctx.Err()
 		})
-		s.writeHandlerError(w, r, serializationFailure())
+		s.writeHandlerError(w, r, serializationFailure(r))
 	})
 	response := httptest.NewRecorder()
 	h(response, httptest.NewRequest(http.MethodPost, "/writes", nil).WithContext(ctx))
@@ -401,7 +417,7 @@ func checkRetryBudget(t *testing.T) {
 				}
 				return ctx.Err()
 			})
-			s.writeHandlerError(w, r, serializationFailure())
+			s.writeHandlerError(w, r, serializationFailure(r))
 		})
 		w := httptest.NewRecorder()
 		h(w, httptest.NewRequest(http.MethodPost, "/writes", nil))

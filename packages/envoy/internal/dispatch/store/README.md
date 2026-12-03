@@ -58,14 +58,13 @@ The generated list uses the migrations' apply order and treats a call as writing
 `Pool.Begin`, `Pool.BeginTx` and `BeginOn` return the same `pgx.Tx` wrapper.
 It records writes in the active savepoint, keeps them on release, and drops them on rollback.
 `WithBeforeCommit` appends a step; the steps run in order only when a recorded Write or Copy survives rollback.
-The request-key mark checks for a transaction ID in its update and shares that answer with later steps.
-If no step has checked for an ID, the first call to `TransactionWrote` asks PostgreSQL and caches the answer for that commit.
+The request-key mark checks for a transaction ID in its update and shares that answer with the transaction record.
 `Pool.Snapshot` and `SnapshotOn` open repeatable-read, read-only transactions that refuse non-read statements and transaction-mode changes before sending them.
 The transaction refuses raw connection and prepared-statement access, rewritten SQL arguments, and transaction-control SQL; use its methods to begin, commit and roll back.
 On the bare pool, a batch of `BEGIN`, reads or locks, and `COMMIT` is allowed for the event horizon.
 
 `WithAttempt` starts a request's attempt record.
-The store records committed writes, commits whose answer it lost, bare writes, and the SQLSTATE and call site of each serialization failure or deadlock.
+The store records committed writes, commits whose answer it lost, bare writes, and the SQLSTATE and the place of each serialization failure or deadlock.
 `storetest.Run` checks committing transactions against a write oracle unless `DISPATCH_TEST_WRITE_ORACLE=off`.
 For a SQL census, set `DISPATCH_TEST_CLASSED_TEXTS` to an output directory.
 Set `DISPATCH_TEST_CLASSED_OBSERVE=1` as well to sample command tags, rows, transaction IDs, and locks while the statements run.

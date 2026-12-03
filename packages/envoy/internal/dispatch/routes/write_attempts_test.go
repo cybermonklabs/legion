@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,7 +37,7 @@ func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 		}
 		numbers = append(numbers, number)
 		if number == 1 {
-			return &pgconn.PgError{Code: "40001", Message: "the first attempt is refused"}
+			return storetest.SerializationFailure(r.Context(), database.Pool)
 		}
 		return errors.New("stop before running this route's handler")
 	}
