@@ -42,7 +42,7 @@ The daemon could not ask the session store for a role's start. Open one finding 
 
 ## `pod-wait-held`
 
-Act as `skill://legion-controller/references/operations-steps.md#a-role-waiting-for-its-pod` says. It comes once per wait.
+Act as `skill://legion-controller/references/operations-steps.md#a-role-waiting-for-its-pod` says. It comes once per wait and hold.
 
 ## `provider-errors`
 
