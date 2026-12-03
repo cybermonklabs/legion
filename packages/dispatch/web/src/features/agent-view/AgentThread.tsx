@@ -13,7 +13,16 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -34,6 +43,8 @@ import {
   dangerText,
   disclosureButtonText,
   inputClasses,
+  linkHoverText,
+  linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
   secondaryButtonBorder,
@@ -56,7 +67,7 @@ import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
-import type { LivePlace } from "./live-views";
+import { type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
@@ -681,16 +692,27 @@ export function AgentThread({
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
   const hintId = useId();
-  // Each file chosen, pasted or dropped belongs to the displayed session. Its reference joins
-  // the draft rather than replacing what the person typed.
-  const aui = useAui();
-  const upload = useDraftUpload((text) =>
-    aui.composer.setText(appendToDraft(aui.composer.getState().text, text))
+  // Finish in the session's draft even if its composer went to sleep while the file was out.
+  const views = useLiveViews();
+  const attachmentsPending = useSyncExternalStore(views.subscribe, () =>
+    views.pendingAttachments(sessionId)
+  );
+  const interrupted = useSyncExternalStore(views.subscribe, () =>
+    views.hasInterruptedAttachment(sessionId)
+  );
+  const upload = useDraftUpload(
+    (reference) => views.finishAttachment(sessionId, (text) => appendToDraft(text, reference)),
+    {
+      finishedWithoutReference: () => views.finishAttachment(sessionId),
+      started: (count) => views.startAttachments(sessionId, count),
+    }
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
   // A file's reference joins the draft only once the upload succeeds. The Send control says
   // why it waits, and the form refuses a send while the upload is pending.
-  const uploading = upload.pending > 0;
+  const uploading = attachmentsPending > 0;
+  const uploadStatus =
+    upload.pending === attachmentsPending ? upload : { ...upload, pending: attachmentsPending };
   // The keys the reference doors serve that assistant-ui does not (`ReferenceTriggers`), handed
   // to them before the composer reads the key.
   const referenceKeys = useRef<ReferenceKeys | null>(null);
@@ -813,7 +835,7 @@ export function AgentThread({
           // upload holds the message. The composer root sends only if this handler has not
           // prevented the default (`composeEventHandlers`).
           onSubmit={(event) => {
-            if (uploading) event.preventDefault();
+            if (views.pendingAttachments(sessionId) > 0) event.preventDefault();
           }}
           ref={composerRef}
         >
@@ -899,7 +921,23 @@ export function AgentThread({
             </RefusableButton>
           </div>
           {/* A pending upload or its refusal and Retry, below the draft it belongs to. */}
-          <DraftUploadStatus upload={upload} />
+          <DraftUploadStatus upload={uploadStatus} />
+          {interrupted ? (
+            <div className="flex flex-wrap items-center gap-x-3">
+              <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+                The page reloaded before it could add every file reference. Attach any missing files
+                again.
+              </p>
+              <button
+                aria-label="Dismiss attachment notice"
+                className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
+                onClick={() => views.dismissInterruptedAttachment(sessionId)}
+                type="button"
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : null}
           {/* The Send control's own words, and nothing else: while a switch is pending this line
               says what the box's placeholder says, which the text typed may hide, and once a
               person has pressed Send with nothing typed it says why that press was refused. At

@@ -331,7 +331,13 @@ export interface DraftUpload<Draft = void> {
  * The picker marker rides with the same file, owner and draft, through both kinds of Retry.
  */
 export function useDraftUpload<Draft = void>(
-  insert: (text: string, draft: Draft) => void
+  insert: (text: string, draft: Draft) => void,
+  lifecycle?: {
+    /** Runs for all accepted files before the first await. A successful `insert` finishes one. */
+    started(count: number): void;
+    /** Finishes an attempt that passed no reference to `insert`. */
+    finishedWithoutReference(): void;
+  }
 ): DraftUpload<Draft> {
   const queryClient = useQueryClient();
   const [pending, setPending] = useState(0);
@@ -360,7 +366,8 @@ export function useDraftUpload<Draft = void>(
       void refreshOwnerArtifacts(queryClient, owner);
       if (landed !== null) insert(uploadedFileText(owner, file, landed), draft);
     },
-    onSettled: () => {
+    onSettled: (landed) => {
+      if (landed === null || landed === undefined) lifecycle?.finishedWithoutReference();
       setPending((count) => count - 1);
       retryGuard.release();
     },
@@ -376,6 +383,7 @@ export function useDraftUpload<Draft = void>(
     draft: Draft,
     uploadSource?: UploadSource
   ): Promise<void> => {
+    lifecycle?.started(files.length);
     for (const file of files) {
       setPending((count) => count + 1);
       const base = await captureUploadBase(owner, file);
@@ -427,6 +435,7 @@ export function useDraftUpload<Draft = void>(
         }
         // The very same press, base and all: nothing is read for it, so the write counts as
         // pending from here, as `send` counts one of its own.
+        lifecycle?.started(1);
         setPending((count) => count + 1);
         upload.again(stopped);
       });

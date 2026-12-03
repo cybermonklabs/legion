@@ -18,7 +18,11 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
-import { useLiveViews } from "./features/agent-view/live-views";
+import {
+  liveViewsSignedIn,
+  liveViewsSignedOut,
+  useLiveViews,
+} from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
@@ -1404,7 +1408,11 @@ export function AuthGate(): ReactNode {
   // shell goes among them (`DraftStore.signedOut`). It listens before the effect below tells the
   // write store who is signed in, since a lapse that effect tells of can land a sign-out.
   useEffect(
-    () => writesOf(queryClient).onSignedOut((person) => draftStoresSignedOut(queryClient, person)),
+    () =>
+      writesOf(queryClient).onSignedOut((person) => {
+        liveViewsSignedOut(queryClient, person);
+        draftStoresSignedOut(queryClient, person);
+      }),
     [queryClient]
   );
   // A write belongs to the person who pressed it: once someone else is signed in here - in place,
@@ -1432,9 +1440,10 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     if (!known) return;
     writesOf(queryClient).signedIn(login);
+    liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
     signIns.signedIn(login ?? null);
-    if (login !== undefined) setShellFor(login);
+    setShellFor(login);
   }, [known, login, queryClient]);
   useEffect(() => {
     const writes = writesOf(queryClient);

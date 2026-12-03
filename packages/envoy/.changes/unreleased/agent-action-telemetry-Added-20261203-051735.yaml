@@ -5,6 +5,7 @@ body: |-
   A successful direct message response logs its Dispatch message ID and can report the `live-view` marker.
   The markers come from the client and do not prove a person used the controls.
   The action fields do not include filenames or message text.
+  Reloading during a live-view file upload keeps the unsent draft and says when to attach a missing file again.
 time: 2026-12-03T05:17:35Z
 custom:
     Issue: agent-action-telemetry

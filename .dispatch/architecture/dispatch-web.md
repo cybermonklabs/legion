@@ -55,6 +55,15 @@ It keeps the chooser marker with the file, owner and draft for both retry paths.
 PNG, JPEG, GIF, and WebP use Markdown image references pinned to their uploaded versions. Other files use plain references.
 The composer blocks Send while an upload is pending. Retry uses the same rules as for a pasted or dropped file.
 
+`LiveViews` uses the `live` draft store to keep the exact unsent text for each session in the signed-in person's tab.
+The live composer writes edits as they happen.
+A completed upload adds its reference to the latest draft and reduces the pending count in the same update.
+The tab keeps a marker while any attachment is pending, even when the draft has no text.
+After a reload, the marker shows a notice about missing file references, not a verdict on the upload. The write store may resume the file upload without the old composer.
+The notice persists across reloads until the person dismisses it. Dismissing it does not remove the draft or change any pending upload.
+On sign-out or a different login, the old registry closes and discards its drafts.
+Composer cleanup only detaches subscriptions. Callbacks from the old registry cannot write to the next login's drafts.
+
 `AgentThread` reads an unresolved `ask` call's `html` only after its assistant message stops streaming.
 It reads the first `<form>` from an inert HTML template, or the whole fragment when no `<form>` is present.
 It requires a supported named field and readable text. It accepts form markup that the browser repairs.
