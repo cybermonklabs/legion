@@ -418,6 +418,54 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+func TestBrowserTimingIDJoinsOnlySuccessfulPersonRequests(t *testing.T) {
+	const id = "6b8adbc8-9422-4055-9250-4d858c646d17"
+	const read = "/api/v1/asks/{id}"
+	const write = "/api/v1/issues/{key}/comments"
+	for _, tt := range []struct {
+		name, method, route, kind string
+		values                    []string
+		status                    int
+		replayed, want            bool
+	}{
+		{"read", http.MethodGet, read, KindUser, []string{id}, http.StatusOK, false, true},
+		{"write", http.MethodPost, write, KindUser, []string{id}, http.StatusCreated, false, true},
+		{"no opt-in", http.MethodGet, read, KindUser, nil, http.StatusOK, false, false},
+		{"noncanonical", http.MethodGet, read, KindUser, []string{strings.ToUpper(id)}, http.StatusOK, false, false},
+		{"raw text", http.MethodGet, read, KindUser, []string{"not a UUID"}, http.StatusOK, false, false},
+		{"two IDs", http.MethodGet, read, KindUser, []string{id, id}, http.StatusOK, false, false},
+		{"unlisted route", http.MethodGet, "/api/v1/inbox", KindUser, []string{id}, http.StatusOK, false, false},
+		{"wrong method", http.MethodPost, read, KindUser, []string{id}, http.StatusOK, false, false},
+		{"session caller", http.MethodGet, read, KindSession, []string{id}, http.StatusOK, false, false},
+		{"anonymous caller", http.MethodGet, read, KindAnonymous, []string{id}, http.StatusOK, false, false},
+		{"failed read", http.MethodGet, read, KindUser, []string{id}, http.StatusNotFound, false, false},
+		{"replayed write", http.MethodPost, write, KindUser, []string{id}, http.StatusCreated, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(tt.method, "/fixture", nil)
+			for _, value := range tt.values {
+				request.Header.Add("Dispatch-Timing-Id", value)
+			}
+			HandlerFunc(tt.route, func(w http.ResponseWriter, r *http.Request) {
+				if tt.kind != KindAnonymous {
+					Note(r.Context(), tt.kind, "fixture")
+				}
+				if tt.replayed {
+					w.Header().Set("Idempotency-Replayed", "?1")
+				}
+				w.WriteHeader(tt.status)
+			}).ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			if tt.want {
+				carries(t, got, " request_id="+id)
+			} else if strings.Contains(got, " request_id=") || strings.Contains(got, "not a UUID") {
+				t.Fatalf("nonjoining request logged a timing ID or header text: %s", got)
+			}
+		})
+	}
+}
+
 // A method is the caller's own text on a route mounted for every method, so it is clipped too.
 func TestAnUnknownMethodIsClipped(t *testing.T) {
 	logged := capture(t)

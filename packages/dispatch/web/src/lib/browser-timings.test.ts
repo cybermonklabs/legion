@@ -1,11 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum";
 
+import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import {
+  beginNamedPress,
+  DISPATCH_TIMING_ID,
   displayTiming,
   identifyBrowserUser,
   recordSendPress,
+  registerNamedWrite,
   startBrowserVisit,
 } from "./browser-timings";
 import * as rum from "./rum";
@@ -187,6 +191,131 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
   } finally {
     identifyBrowserUser(undefined);
     history.replaceState(null, "", url);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
+    mark.mockRestore();
+    tracking.mockRestore();
+  }
+});
+
+test("named Send waits for its saved visible turn and drops failed or replayed sends", async () => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const originalURL = location.href;
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const front = document.createElement("div");
+  front.dataset.front = "true";
+  main.append(front);
+  document.body.append(main);
+  const session = "timing-fixture";
+  const path = `/agents/${session}/live`;
+  const body = { body: "Not telemetry", delivery: "steer" } as const;
+  const id = "00000000-0000-4000-8000-000000000001";
+  const send = (key: string, response: Promise<Response>) => {
+    registerNamedWrite(
+      key,
+      beginNamedPress("dispatch.agent-live.send", {
+        isTrusted: true,
+        target: front,
+        timeStamp: performance.now() - 1,
+        type: "click",
+      })
+    );
+    return createApiClient((_input, init) => {
+      const requestId = new Headers(init?.headers).get(DISPATCH_TIMING_ID);
+      expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+      requestIds.push(requestId);
+      return response;
+    }).createAgentMessage(session, body, { key });
+  };
+  const requestIds: (string | null)[] = [];
+  const draw = (turn: string, testId = "agent-message-user") => {
+    const row = document.createElement("div");
+    row.dataset.messageId = turn;
+    row.dataset.testid = testId;
+    const text = document.createElement("p");
+    text.setAttribute("elementtiming", "agent-live-content");
+    text.textContent = "Result";
+    text.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+    row.append(text);
+    front.append(row);
+  };
+  try {
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined, session);
+    const answer = Promise.withResolvers<Response>();
+    const pending = send("fresh", answer.promise);
+    draw("pending:fresh", "agent-send-held");
+    await nextFrame();
+    expect(mark).not.toHaveBeenCalled();
+    answer.resolve(Response.json({ id }, { status: 201 }));
+    await pending;
+    draw(`dispatch:${id}`, "agent-message-assistant");
+    await nextFrame();
+    await nextFrame();
+    expect(mark).not.toHaveBeenCalled();
+    draw(`dispatch:${id}`);
+    await nextFrame();
+    await nextFrame();
+    await nextFrame();
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledWith("dispatch.agent-live.send", {
+      duration_ms: expect.any(Number),
+      render_bound_ms: expect.any(Number),
+      render_source: "frame_bound",
+      request_id: requestIds[0],
+      request_ms: expect.any(Number),
+      request_route: "/api/v1/agents/{session_id}/messages",
+    });
+
+    const replay = "00000000-0000-4000-8000-000000000002";
+    await send(
+      "replay",
+      Promise.resolve(
+        Response.json(
+          { id: replay },
+          {
+            headers: { "Idempotency-Replayed": "?1" },
+            status: 201,
+          }
+        )
+      )
+    );
+    draw(`dispatch:${replay}`);
+    const failed = "00000000-0000-4000-8000-000000000003";
+    await expect(
+      send(
+        "failed",
+        Promise.resolve(
+          Response.json({ code: "UNAVAILABLE", error: "down", id: failed }, { status: 503 })
+        )
+      )
+    ).rejects.toThrow();
+    draw(`dispatch:${failed}`);
+
+    const left = Promise.withResolvers<Response>();
+    const sending = send("left", left.promise);
+    history.replaceState(null, "", "/");
+    startBrowserVisit("/", "/", undefined, undefined, null);
+    const afterLeaving = "00000000-0000-4000-8000-000000000004";
+    left.resolve(Response.json({ id: afterLeaving }, { status: 201 }));
+    await sending;
+    draw(`dispatch:${afterLeaving}`);
+    await nextFrame();
+    await nextFrame();
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(new Set(requestIds).size).toBe(4);
+  } finally {
+    identifyBrowserUser(undefined);
+    main.remove();
+    history.replaceState(null, "", originalURL);
     if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
     else Object.defineProperty(document, "hidden", hidden);
     startView.mockRestore();

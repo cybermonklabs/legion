@@ -20,6 +20,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
+import { beginNamedPress } from "../../lib/browser-timings";
 import { capSearchQuery } from "../../lib/query-param";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -76,6 +77,7 @@ import { ALL_GROUP_KEY, group, inFieldFilter, LATER_GROUP_KEY, sortRows } from "
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } from "./InboxBar";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import type { InboxOpenTiming } from "./inbox-open-timing";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
@@ -197,7 +199,7 @@ function InboxRowShell({
   group: string;
   onRelease: (() => void) | undefined;
   /** Selects this row, which is what the reading column shows; the short row alone has one. */
-  onSelect: ((id: string) => void) | undefined;
+  onSelect: ((id: string, event?: Event) => void) | undefined;
   row: InboxListRow;
   section: InboxSection;
   /** Whether this is the row the reading column is showing. */
@@ -220,6 +222,7 @@ function InboxRowShell({
       className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
         selected ? surfaceMutedBg : ""
       }`}
+      data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
       data-inbox-section={section}
@@ -235,7 +238,7 @@ function InboxRowShell({
               ) {
                 return;
               }
-              onSelect(id);
+              onSelect(id, event.nativeEvent);
             }
       }
       onPointerLeave={onRelease}
@@ -251,7 +254,7 @@ function InboxRowShell({
 interface ShortRowProps {
   /** The reader's pick of this row: beside the reading column it selects the row, and below
    *  that width it opens the row's reading view in place of the list. */
-  onSelect: (id: string) => void;
+  onSelect: (id: string, event?: Event) => void;
   /** Whether the row is drawn on a phone, where it shows who wrote, what it is about and its
    *  text (`ShortRowFrame`). */
   phone: boolean;
@@ -490,7 +493,7 @@ function ThreadShortRow({
         <ThreadTitle
           className="min-w-0 grow truncate text-sm"
           href={thread.ref}
-          onOpen={titleOpensRow ? () => onSelect(rowId(row)) : undefined}
+          onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
           thread={thread}
         />
       }
@@ -1179,7 +1182,7 @@ export function Inbox({
   const keysOnShownRow = mode === "columns" || mode === "reading";
   /** The reader's pick of a row: beside the list it selects the row, and below that width it
    *  opens the row's reading view and takes the reader to a target in it (`ReadingView`). */
-  const openRow = useReadingViewLanding({
+  const landOnRow = useReadingViewLanding({
     columns,
     open: (id) => {
       setRowLeft(false);
@@ -1189,11 +1192,26 @@ export function Inbox({
     reach,
     viewRef: paneRef,
   });
+  const openTiming = useRef<{ id: string; timing: InboxOpenTiming } | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (openTiming.current?.id !== paneSelection.id) openTiming.current = undefined;
+  }, [paneSelection.id]);
+  const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
+    if (id !== paneSelection.id) {
+      const press = beginNamedPress("dispatch.inbox.open", event);
+      const timing: InboxOpenTiming | undefined =
+        press === undefined
+          ? undefined
+          : { isCurrent: () => openTiming.current?.timing === timing, press };
+      openTiming.current = timing === undefined ? undefined : { id, timing };
+    }
+    landOnRow(id, target);
+  };
   /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its
    *  reading view: what Enter, `1`-`9`, `y` and `h` do there. */
-  const openFocused = (target?: ReadingViewTarget) => {
+  const openFocused = (target?: ReadingViewTarget, event?: Event) => {
     const id = focusedRow()?.dataset.inboxRow;
-    if (id !== undefined) openRow(id, target);
+    if (id !== undefined) openRow(id, event, target);
   };
   /** Below 1280 px with no row open, whether the focused short row is a question its view's head
    *  draws a Snooze for: one the reader has not snoozed already. */
@@ -1476,9 +1494,9 @@ export function Inbox({
       // Below 1280 px with no row open, the focused row holds no answer box: Enter opens its
       // reading view, the keyboard's way to the pick a click makes, and the box is there.
       label: mode === "list" ? "Open the focused row" : `Answer the ${acted} ask`,
-      run: () => {
+      run: (event) => {
         if (mode === "list") {
-          openFocused();
+          openFocused(undefined, event);
           return;
         }
         // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
@@ -2084,6 +2102,9 @@ export function Inbox({
           onAnswered={recordAnswered}
           onAssignWrite={markOwnWrite}
           onSnoozeLive={onSnoozeLive}
+          openTiming={
+            openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
+          }
           row={subject}
           viewer={viewer}
         />

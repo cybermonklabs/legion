@@ -37,6 +37,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -540,10 +542,45 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
 	}
+	if kind == KindUser && status >= 200 && status < 300 && !aborted {
+		if timingID := browserTimingID(r, route); timingID != "" &&
+			rec.Header().Get(contracts.IdempotencyReplayedHeader) == "" {
+			attrs = append(attrs, "request_id", timingID)
+		}
+	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)
 	}
 	slog.Info(Message, attrs...)
+}
+
+// browserTimingID admits only one canonical UUID on the routes the dashboard can time.
+// It is a log join, not part of authentication or idempotency.
+func browserTimingID(r *http.Request, route string) string {
+	values := r.Header.Values("Dispatch-Timing-Id")
+	if len(values) != 1 {
+		return ""
+	}
+	id := values[0]
+	if len(id) != 36 || strings.ContainsAny(id, "ABCDEF") || uuid.Validate(id) != nil {
+		return ""
+	}
+	switch r.Method {
+	case http.MethodGet:
+		switch route {
+		case "/api/v1/asks/{id}", "/api/v1/artifacts/{id}/comments",
+			"/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages",
+			"/api/v1/agents/{session_id}/messages":
+			return id
+		}
+	case http.MethodPost:
+		switch route {
+		case "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments",
+			"/api/v1/agents/{session_id}/messages":
+			return id
+		}
+	}
+	return ""
 }
 
 // peerAddress is the connection's own address without its port: the hop that reached Dispatch,

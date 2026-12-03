@@ -30,6 +30,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
+import { InboxOpenContext, type InboxOpenTiming } from "./inbox-open-timing";
 import type { InboxListRow } from "./list-row";
 import {
   artifactQueryOptions,
@@ -72,6 +73,7 @@ export interface ReadingPaneProps {
    *  keeps a live row listed, which is what keeps this column on it long enough for a refusal
    *  to be read. */
   onSnoozeLive: (askId: string, live: boolean) => void;
+  openTiming?: InboxOpenTiming | undefined;
   /** The selected row: an open ask, or a thread of the reader's own. */
   row: InboxListRow;
   viewer: string | undefined;
@@ -606,11 +608,16 @@ export function ReadingPane({
   onAnswered,
   onAssignWrite,
   onSnoozeLive,
+  openTiming,
   row,
   viewer,
 }: ReadingPaneProps): ReactNode {
   if (row.kind === "thread") {
-    return <ThreadPane thread={row.thread} />;
+    return (
+      <InboxOpenContext value={openTiming}>
+        <ThreadPane thread={row.thread} />
+      </InboxOpenContext>
+    );
   }
   const ask = row.ask;
   const subject = subjectOf(ask);

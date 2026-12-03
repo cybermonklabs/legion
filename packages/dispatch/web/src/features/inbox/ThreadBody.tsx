@@ -21,7 +21,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, askThreadQuery, issueQuery, myRepliesKey } from "../../api/queries";
+import { agentMessagesQuery, issueQuery, myRepliesKey } from "../../api/queries";
 import type {
   Actor,
   CommentWithTrees,
@@ -74,6 +74,7 @@ import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
 
@@ -343,13 +344,28 @@ function CommentThreadBody({
   // The reads the issue's Conversation and the document's margin already hold, under their own
   // keys: the same request, shared rather than made a second time.
   const commentsKey = commentListKey(owner);
+  const timing = useInboxOpenRead(commentsKey);
   const comments = useQuery({
     queryKey: commentsKey,
     queryFn: () =>
-      owner.kind === "issue"
-        ? api.listComments(owner.issueKey)
-        : api.listArtifactComments(owner.artifactId),
+      timing.read((press) => {
+        if (owner.kind === "issue") {
+          return press === undefined
+            ? api.listComments(owner.issueKey)
+            : api.listComments(owner.issueKey, undefined, press);
+        }
+        return press === undefined
+          ? api.listArtifactComments(owner.artifactId)
+          : api.listArtifactComments(owner.artifactId, press);
+      }),
   });
+  useInboxOpenResult(
+    timing.open,
+    timing.open !== undefined && comments.data?.some((comment) => comment.id === thread.thread_id)
+      ? comments.data
+      : undefined,
+    thread.thread_id
+  );
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -461,15 +477,22 @@ function MessageThreadBody({
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
   const messagesKey = ["issue-messages", issueKey];
+  const timing = useInboxOpenRead(messagesKey);
   const messages = useQuery({
     queryKey: messagesKey,
-    queryFn: () => api.listIssueMessages(issueKey),
+    queryFn: () =>
+      timing.read((press) =>
+        press === undefined
+          ? api.listIssueMessages(issueKey)
+          : api.listIssueMessages(issueKey, press)
+      ),
   });
+  const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
+  useInboxOpenResult(timing.open, read === undefined ? undefined : messages.data, thread.thread_id);
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
-  const read = messages.data.find((candidate) => candidate.message.id === thread.thread_id);
   const root = read?.message;
   const rootTurn = root === undefined ? undefined : messageTurn(root);
   const replies = (read?.replies ?? []).map((message) => messageTurn(message));
@@ -550,7 +573,8 @@ function AskThreadBody({
         ? undefined
         : { artifact: artifactId }
   );
-  const read = useQuery(askThreadQuery(thread.thread_id));
+  const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  useInboxOpenResult(open, read.data, thread.thread_id);
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -605,7 +629,17 @@ function AgentThreadBody({
   thread: MyReplyAgentRow;
 }): ReactNode {
   const sessionId = thread.session.id;
-  const messages = useQuery(agentMessagesQuery(sessionId));
+  const options = agentMessagesQuery(sessionId);
+  const timing = useInboxOpenRead(options.queryKey);
+  const messages = useQuery({
+    ...options,
+    queryFn: () =>
+      timing.read((press) =>
+        press === undefined
+          ? api.listAgentMessages(sessionId)
+          : api.listAgentMessages(sessionId, press)
+      ),
+  });
   const live = useQuery(agentsQuery());
   const agent = live.data?.find((candidate) => candidate.session_id === sessionId);
   const sendKey = threadSendKey(thread.thread_id);
@@ -615,6 +649,7 @@ function AgentThreadBody({
   const read: MessageRead | undefined = messages.data?.find(
     (candidate) => candidate.message.id === thread.thread_id
   );
+  useInboxOpenResult(timing.open, read === undefined ? undefined : messages.data, thread.thread_id);
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
   if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
   if (messages.isError) {

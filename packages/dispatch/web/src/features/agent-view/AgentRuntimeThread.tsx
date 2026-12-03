@@ -113,7 +113,7 @@ export function AgentRuntimeThread({
   /** Picks the mode the next message goes in, as the row under the message box does. */
   onPickMode: (mode: MessageDeliveryMode) => void;
   /** Hands `body` to the session as a write of its own, as the page's delivery mode stands. */
-  onSend: (body: string, pressedAt?: number) => void;
+  onSend: (body: string, press?: Event) => void;
   /** Bumped once per message this viewer sent that the session accepted, so their own send takes
    *  them back to the live end (`AgentThread`'s `useLiveFollow`). */
   ownSendCount: number;
@@ -234,7 +234,7 @@ export function AgentRuntimeThread({
   // unmounted altogether (D6). So neither the box nor this component owns what the person has
   // written or where they were reading: the session's entry in the live-view store does.
   const views = useLiveViews();
-  const submittedAt = useRef<number | undefined>(undefined);
+  const submittedAt = useRef<Event | undefined>(undefined);
 
   const runtime = useExternalStoreRuntime({
     // The frames already arrive in assistant-ui's own message shape, so the store's converter
@@ -262,9 +262,9 @@ export function AgentRuntimeThread({
         .map((part) => part.text ?? "")
         .join("\n")
         .trim();
-      const pressedAt = submittedAt.current;
+      const press = submittedAt.current;
       submittedAt.current = undefined;
-      onSend(body, pressedAt);
+      onSend(body, press);
     },
   });
 

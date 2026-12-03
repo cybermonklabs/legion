@@ -8,6 +8,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
+import { drawNamedAnswer, rememberTrustedPress } from "../../lib/browser-timings";
 import {
   growingField,
   inlineWarningText,
@@ -221,6 +222,7 @@ export function AskBody({
     isApproval,
     mutation,
     otherSelected,
+    ownCompletion,
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
@@ -251,6 +253,25 @@ export function AskBody({
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
   const answerFieldRef = useRef<MentionFieldHandle | null>(null);
+  const answerPress = useRef<Event | undefined>(undefined);
+  const answerResult = useRef<Element | null>(null);
+  const markCompletion = useCallback(
+    (element: Element | null) => {
+      answerResult.current = element;
+      const unmark = markRecord?.(element);
+      return () => {
+        unmark?.();
+        answerResult.current = null;
+      };
+    },
+    [markRecord]
+  );
+  useLayoutEffect(() => {
+    const result = answerResult.current?.querySelector("[data-ask-answer-result]");
+    if (ownCompletion && completed?.answer != null && result != null) {
+      return drawNamedAnswer(completed, result);
+    }
+  }, [completed, ownCompletion]);
   // Picking Request changes moves the person straight to the field the server insists on. The
   // form keeps whether the field stood for a reason at the last commit
   // (`reasonFieldShownBefore`), so the field takes the focus as it comes to, and a body drawn
@@ -369,11 +390,15 @@ export function AskBody({
           }
           held={refusing}
           look="secondary"
-          onPress={() => sendAnswer(answerText)}
+          onPress={() => {
+            const event = answerPress.current;
+            answerPress.current = undefined;
+            sendAnswer(answerText, event);
+          }}
           onRefusedPress={refusedPress.anyway}
           refusal={answerRefusal}
           refusalShownBy={reasonId.anyway}
-          wordsMark={marks?.pageChrome}
+          wordsMark={{ ...marks?.pageChrome, "data-dd-action-name": "Issue answer" }}
         >
           {ASK_FORM_WORDS.answer_anyway}
         </RefusableButton>
@@ -388,7 +413,7 @@ export function AskBody({
           refusal={answerRefusal}
           refusalShownBy={reasonId.answer}
           type="submit"
-          wordsMark={marks?.pageChrome}
+          wordsMark={{ ...marks?.pageChrome, "data-dd-action-name": "Issue answer" }}
         >
           {answerLabel}
         </RefusableButton>
@@ -507,7 +532,7 @@ export function AskBody({
           documentLink={documentLink}
           edits={edits}
           frame={frame}
-          markRef={markRecord}
+          markRef={markCompletion}
           onChangeAnswer={canChangeAnswer ? startChanging : undefined}
           owner={askOwner}
           palette={palette}
@@ -655,11 +680,26 @@ export function AskBody({
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
         className="mt-3 space-y-3"
+        onClickCapture={(event) => {
+          if (
+            event.target instanceof Element &&
+            event.target.closest('button[data-dd-action-name="Issue answer"]') !== null
+          ) {
+            rememberTrustedPress(answerPress, event.nativeEvent);
+          }
+        }}
+        onKeyDownCapture={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            rememberTrustedPress(answerPress, event.nativeEvent);
+          }
+        }}
         // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
         // or Enter in an option, still reaches it then (`refusing`).
         onSubmit={(event) => {
+          const press = answerPress.current;
+          answerPress.current = undefined;
           if (refusing) event.preventDefault();
-          else submit(event);
+          else submit(event, press);
         }}
         ref={trackForm}
         {...marks?.authorText}

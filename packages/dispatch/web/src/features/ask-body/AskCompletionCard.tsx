@@ -333,7 +333,13 @@ function AnsweredAsk({
               <>
                 {RECORD_DOT}
                 {`${ASK_RECORD_WORDS.answered_by} `}
-                <span className="font-semibold">{actorActText(answer.user, answer.act)}</span>{" "}
+                <span
+                  className="font-semibold"
+                  data-ask-answer-result=""
+                  {...{ elementtiming: "issue-answer-result" }}
+                >
+                  {actorActText(answer.user, answer.act)}
+                </span>{" "}
                 <Timestamp at={answer.at} />
               </>
             )

@@ -17,8 +17,21 @@ Its version tag uses the lower-case browser build ID; `context.web_build` keeps 
 It records no session replay, masks page text and removes the query and fragment from reported addresses.
 It posts batches to Dispatch's `/api/v2/rum/forward`, not to Datadog from the browser.
 
-The expert-path marks record the first screen and a named press of the Inbox, issue page and agent live view.
-The report counts custom actions, not automatic clicks. The Inbox includes the `/credentials/*` alias.
+The expert-path marks record the first screen of the Inbox, issue page and agent live view.
+Four named presses measure from the trusted click or key's native timestamp to the first visible result:
+
+- `dispatch.inbox.open`: the selected Reply or Agent row's reading pane draws the thread from its uncached primary read. A cached or already outstanding read does not qualify. A row whose text came with the Inbox needs no extra request.
+- `dispatch.issue.answer`: the ask card draws the completion record from the answer returned by its own Answer submission.
+- `dispatch.issue.comment`: the issue shows the saved comment with the ID returned by its own submission.
+- `dispatch.agent-live.send`: the front live view shows the saved user turn with the ID returned by Send. The pending turn and the agent's reply do not qualify.
+
+The API transport gives the first watched request a fresh `Dispatch-Timing-Id`. The mark contains that `request_id`, the fixed `request_route`, and the browser's `request_ms` through reading the response body.
+`duration_ms` includes the wait for the result to draw. Where Element Timing does not measure its paint, `render_bound_ms` gives the width of the two-frame bound.
+The mark includes Event Timing's parts when the browser observed them for that same press. Issue marks may include the route's `issue_key`.
+Failed or replayed requests, ambiguous retries and results that never appear produce no named mark. Signing out or changing the view drops pending named presses.
+The report counts these app marks, not automatic clicks. Filter, Details and Help remain ordinary RUM interactions.
+The Inbox includes the `/credentials/*` alias.
+
 A live-route Send mark carries the saved message ID and the route at the press, even if the answer arrives on another route.
 If more than one HTTP attempt could have produced the answer, the mark carries no press-to-request time.
 The report counts those marks separately and labels Send-to-turn elapsed time as a session-and-time estimate.

@@ -7,20 +7,34 @@ const FIRST_SCREEN_TARGETS = {
   live: "#main-content [data-front=true] [elementtiming=agent-live-content]",
 } as const;
 
-const PRESS_TARGETS = {
-  "dispatch.agent-live.help": "[data-front=true] [elementtiming=agent-help-result]",
-  "dispatch.inbox.filter": "#main-content [elementtiming=inbox-filter-result]",
-  "dispatch.issue.details": "[elementtiming=issue-details-result]",
+const WRITE_PRESS_ROUTES = {
+  "dispatch.agent-live.send": "/api/v1/agents/{session_id}/messages",
+  "dispatch.issue.answer": "/api/v1/asks/{id}/answer",
+  "dispatch.issue.comment": "/api/v1/issues/{key}/comments",
 } as const;
 
+export type InboxPressRoute =
+  | "/api/v1/agents/{session_id}/messages"
+  | "/api/v1/artifacts/{id}/comments"
+  | "/api/v1/asks/{id}"
+  | "/api/v1/issues/{key}/comments"
+  | "/api/v1/issues/{key}/messages";
+
+type WritePressName = keyof typeof WRITE_PRESS_ROUTES;
+type PressName = WritePressName | "dispatch.inbox.open";
+export type PressRoute = InboxPressRoute | (typeof WRITE_PRESS_ROUTES)[WritePressName];
+const PRESS_LIMIT_MS = 15_000;
+const PRESS_LIMIT = 32;
+export const DISPATCH_TIMING_ID = "Dispatch-Timing-Id";
+
 type Screen = keyof typeof FIRST_SCREEN_TARGETS;
-type PressName = keyof typeof PRESS_TARGETS;
 
 interface RouteVisit {
   readonly path: string;
   readonly pattern: string;
   readonly liveSession: string | null;
   readonly issueKey: string | undefined;
+  readonly screen: Screen | undefined;
 }
 
 interface ElementPaint extends PerformanceEntry {
@@ -48,7 +62,7 @@ let navigationPress: { readonly at: number; path: string } | undefined;
 let elementObserver: PerformanceObserver | undefined;
 let eventObserver: PerformanceObserver | undefined;
 const drawings = new Set<(entry: ElementPaint) => void>();
-const presses = new Set<(entry: EventPaint) => void>();
+const recentPresses: EventPaint[] = [];
 
 export function observeBrowserTimings(): void {
   initialPath = location.pathname;
@@ -77,8 +91,10 @@ function acceptDraws(entries: PerformanceEntry[]): void {
 }
 
 function acceptPresses(entries: PerformanceEntry[]): void {
+  if (!rumTracking()) return;
   for (const entry of entries as EventPaint[]) {
-    for (const press of presses) press(entry);
+    if (recentPresses.length === PRESS_LIMIT) recentPresses.shift();
+    recentPresses.push(entry);
   }
 }
 
@@ -123,7 +139,7 @@ function visible(element: Element): boolean {
   ) {
     return false;
   }
-  const scrollport = element.closest("[data-live-thread]");
+  const scrollport = element.closest("[data-live-thread], [data-testid=inbox-pane-scroller]");
   if (scrollport === null) return true;
   const clip = scrollport.getBoundingClientRect();
   return rect.bottom > clip.top && rect.top < clip.bottom;
@@ -135,10 +151,13 @@ function waitForDraw(
   route: RouteVisit,
   since: number,
   root: ParentNode & Node,
-  selector: string,
+  targetOf: string | Element,
   done: (draw: Draw) => void,
-  stopped?: () => void
+  stopped?: () => void,
+  watchScroll = false
 ): () => void {
+  const matches = (element: Element) =>
+    typeof targetOf === "string" ? element.matches(targetOf) : element === targetOf;
   let frame = 0;
   let lower: number | undefined;
   let target: Element | undefined;
@@ -146,6 +165,7 @@ function waitForDraw(
   const finish = () => {
     if (!drawings.delete(drawn)) return;
     observe.disconnect();
+    if (watchScroll) window.removeEventListener("scroll", queue, true);
     cancelAnimationFrame(frame);
     clearTimeout(timeout);
     stopped?.();
@@ -162,7 +182,7 @@ function waitForDraw(
       entry.element === null
     )
       return;
-    if (root.contains(entry.element) && entry.element.matches(selector) && visible(entry.element)) {
+    if (root.contains(entry.element) && matches(entry.element) && visible(entry.element)) {
       output({ at: entry.renderTime, context: { render_source: "element" } });
     }
   };
@@ -172,10 +192,14 @@ function waitForDraw(
     acceptDraws(elementObserver?.takeRecords() ?? []);
     if (!drawings.has(drawn)) return;
     let result: Element | undefined;
-    for (const found of root.querySelectorAll(selector)) {
-      if (!visible(found)) continue;
-      result = found;
-      break;
+    if (typeof targetOf === "string") {
+      for (const found of root.querySelectorAll(targetOf)) {
+        if (!visible(found)) continue;
+        result = found;
+        break;
+      }
+    } else if (root.contains(targetOf) && visible(targetOf)) {
+      result = targetOf;
     }
     if (result === undefined) {
       target = undefined;
@@ -198,7 +222,7 @@ function waitForDraw(
   function queue() {
     if (frame === 0) frame = requestAnimationFrame(bound);
   }
-  const timeout = setTimeout(finish, 15_000);
+  const timeout = setTimeout(finish, PRESS_LIMIT_MS);
   drawings.add(drawn);
   observe.observe(root, {
     attributeFilter: ["aria-hidden", "class", "data-markdown-pending", "elementtiming", "hidden"],
@@ -207,19 +231,27 @@ function waitForDraw(
     childList: true,
     subtree: true,
   });
+  if (watchScroll) window.addEventListener("scroll", queue, { capture: true, passive: true });
   queue();
   return finish;
 }
 
 let cancelFirstScreen: (() => void) | undefined;
-let cancelPress: (() => void) | undefined;
+const namedDraws = new Set<() => void>();
+
+function clearNamedPresses(): void {
+  for (const cancel of namedDraws) cancel();
+  namedWrites.clear();
+  recordedAnswers = new WeakMap();
+  recentPresses.length = 0;
+}
 
 export function identifyBrowserUser(login: string | undefined, signingOut?: string): void {
   const change = setRumUser(login, signingOut);
   if (change === undefined) return;
   if (change !== "navigation") firstVisit = false;
   cancelFirstScreen?.();
-  cancelPress?.();
+  clearNamedPresses();
   visit = undefined;
   navigationPress = undefined;
   sends.clear();
@@ -244,9 +276,9 @@ export function startBrowserVisit(
   firstVisit = false;
   navigationPress = undefined;
   cancelFirstScreen?.();
-  cancelPress?.();
+  clearNamedPresses();
   for (const cancel of liveDraws.values()) cancel();
-  const route = { issueKey, liveSession, path, pattern };
+  const route = { issueKey, liveSession, path, pattern, screen };
   visit = route;
   startRumView(pattern);
   const main = document.getElementById("main-content");
@@ -260,40 +292,146 @@ export function startBrowserVisit(
   );
 }
 
-export function timePanelPress(name: PressName, event: MouseEvent, opening: boolean): void {
-  if (!rumTracking() || !event.isTrusted) return;
+export interface NamedPress {
+  readonly name: PressName;
+  readonly started: number;
+  readonly eventType: string;
+  readonly target: EventTarget | null;
+  readonly visit: RouteVisit;
+  attempted: boolean;
+  request?: { id: string; route: PressRoute; at: number; ms: number };
+}
+
+export function beginNamedPress(
+  name: PressName,
+  event: Pick<Event, "isTrusted" | "target" | "timeStamp" | "type"> | undefined,
+  issueKey?: string | null
+): NamedPress | undefined {
+  const route = visit;
+  if (event?.isTrusted !== true || route === undefined || !stillHere(route)) return;
+  if (name === "dispatch.inbox.open") {
+    if (route.screen !== "inbox") return;
+  } else if (name === "dispatch.agent-live.send") {
+    if (route.screen !== "live" || route.liveSession === null) return;
+  } else if (route.issueKey === undefined || route.issueKey !== issueKey) {
+    return;
+  }
+  return {
+    attempted: false,
+    eventType: event.type,
+    name,
+    started: event.timeStamp,
+    target: event.target,
+    visit: route,
+  };
+}
+
+function recent(press: NamedPress): boolean {
+  const elapsed = performance.now() - press.started;
+  return elapsed >= 0 && elapsed < PRESS_LIMIT_MS && stillHere(press.visit);
+}
+
+const namedWrites = new Map<string, NamedPress>();
+
+/** Only the write the UI started with this key can consume the press. Retries never rearm it. */
+export function registerNamedWrite(key: string, press: NamedPress | undefined): void {
+  if (press === undefined || press.attempted || !recent(press)) return;
+  if (namedWrites.size === PRESS_LIMIT) {
+    const oldest = namedWrites.keys().next().value;
+    if (oldest !== undefined) namedWrites.delete(oldest);
+  }
+  namedWrites.set(key, press);
+}
+
+export function takeNamedWrite(key: string, route: string): NamedPress | undefined {
+  const press = namedWrites.get(key);
   if (
-    name === "dispatch.inbox.filter" &&
-    !(event.target instanceof Element && event.target.closest("#main-content"))
+    press === undefined ||
+    press.name === "dispatch.inbox.open" ||
+    WRITE_PRESS_ROUTES[press.name] !== route
   ) {
     return;
   }
-  cancelPress?.();
-  const route = visit;
-  if (!opening || route === undefined || !stillHere(route)) return;
-  const started = event.timeStamp;
-  const target = event.target;
-  let timing: EventPaint | undefined;
-  const match = (entry: EventPaint) => {
-    if (
-      entry.name === "click" &&
-      Math.abs(entry.startTime - started) < 1 &&
-      (entry.target === target || entry.target === null)
-    ) {
-      timing = entry;
-    }
-  };
-  const cancelDraw = waitForDraw(
+  namedWrites.delete(key);
+  return press;
+}
+
+/** A form may submit synchronously by click or from its key handler. A later submit is not that press. */
+export function rememberTrustedPress(slot: { current: Event | undefined }, event: Event): void {
+  if (!event.isTrusted || !rumTracking()) return;
+  slot.current = event;
+  setTimeout(() => {
+    if (slot.current === event) slot.current = undefined;
+  }, 0);
+}
+
+export interface NamedRequest {
+  readonly id: string;
+  readonly at: number;
+}
+
+/** Called immediately before the first transport attempt, not when the UI queues it. */
+export function startNamedRequest(press: NamedPress): NamedRequest | undefined {
+  if (press.attempted) return;
+  press.attempted = true;
+  if (!recent(press) || typeof crypto.randomUUID !== "function") return;
+  return { at: performance.now(), id: crypto.randomUUID() };
+}
+
+export function finishNamedRequest(
+  press: NamedPress,
+  route: PressRoute,
+  request: NamedRequest
+): void {
+  const at = performance.now();
+  if (recent(press) && at > request.at) {
+    press.request = { at, id: request.id, ms: at - request.at, route };
+  }
+}
+
+/** Redisplay from a different cache entry, route, or already painted row is not this result. */
+export function drawNamedResult(
+  press: NamedPress,
+  target: string | Element,
+  isCurrent?: () => boolean
+): (() => void) | undefined {
+  const request = press.request;
+  const main = document.getElementById("main-content");
+  if (request === undefined || main === null || !recent(press)) return;
+  if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.();
+  const route = press.visit;
+  const cancel = waitForDraw(
     route,
-    started,
-    document,
-    PRESS_TARGETS[name],
+    request.at,
+    main,
+    target,
     (draw) => {
-      // Finish at the draw so a quick navigation does not lose an already painted result.
-      for (const entry of (eventObserver?.takeRecords() ?? []) as EventPaint[]) match(entry);
-      rumMark(name, {
+      if (press.request !== request || !recent(press) || isCurrent?.() === false) return;
+      delete press.request;
+      acceptPresses(eventObserver?.takeRecords() ?? []);
+      let timing: EventPaint | undefined;
+      for (const entry of recentPresses) {
+        if (entry.name !== press.eventType || Math.abs(entry.startTime - press.started) >= 1) {
+          continue;
+        }
+        if (
+          entry.target !== press.target &&
+          (entry.target !== null || entry.startTime !== press.started)
+        ) {
+          continue;
+        }
+        if (timing !== undefined) {
+          timing = undefined;
+          break;
+        }
+        timing = entry;
+      }
+      rumMark(press.name, {
         ...draw.context,
-        duration_ms: draw.at - started,
+        duration_ms: draw.at - press.started,
+        request_id: request.id,
+        request_ms: request.ms,
+        request_route: request.route,
         ...(timing === undefined
           ? {}
           : {
@@ -305,17 +443,50 @@ export function timePanelPress(name: PressName, event: MouseEvent, opening: bool
               ),
               processing_ms: timing.processingEnd - timing.processingStart,
             }),
-        ...(name !== "dispatch.issue.details" || route.issueKey === undefined
-          ? {}
-          : { issue_key: route.issueKey }),
+        ...(route.issueKey === undefined ? {} : { issue_key: route.issueKey }),
       });
     },
-    () => presses.delete(match)
+    () => namedDraws.delete(cancel),
+    true
   );
-  // Each first result uses content the page already holds, so it waits for no request.
-  presses.add(match);
-  cancelPress = cancelDraw;
+  namedDraws.add(cancel);
+  return cancel;
 }
+
+let recordedAnswers = new WeakMap<object, NamedPress>();
+
+/** The issue card draws the exact returned answer object, not another read of the ask. */
+export function drawNamedAnswer(answer: object, element: Element): (() => void) | undefined {
+  const press = recordedAnswers.get(answer);
+  if (press === undefined) return;
+  return drawNamedResult(press, element);
+}
+
+/** The same answer was already on the card before the write returned. */
+export function ignoreNamedAnswer(answer: object): void {
+  recordedAnswers.delete(answer);
+}
+
+export function recordNamedWriteAnswer(press: NamedPress, answer: unknown): void {
+  if (press.request === undefined || typeof answer !== "object" || answer === null) return;
+  if (press.name === "dispatch.issue.answer") {
+    recordedAnswers.set(answer, press);
+    return;
+  }
+  if (!("id" in answer) || typeof answer.id !== "string" || !UUID.test(answer.id)) return;
+  const id = answer.id;
+  const main = document.getElementById("main-content");
+  if (main === null) return;
+  const live = press.name === "dispatch.agent-live.send";
+  const row = live
+    ? `[data-front=true] [data-testid=agent-message-user][data-message-id="dispatch:${id}"]`
+    : `[data-issue-comment-result="${id}"]`;
+  // A live update may have supplied the same record without the POST response.
+  if (main.querySelector(row) !== null) return;
+  drawNamedResult(press, live ? `${row} [elementtiming=agent-live-content]` : row);
+}
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 interface SendTiming {
   readonly pressedAt: number;
@@ -354,7 +525,7 @@ export function recordSendAnswer(key: string, answer: unknown, replayed: boolean
     answer === null ||
     !("id" in answer) ||
     typeof answer.id !== "string" ||
-    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(answer.id)
+    !UUID.test(answer.id)
   )
     return;
   sends.delete(key);

@@ -32,6 +32,12 @@ import type {
 } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import {
+  beginNamedPress,
+  ignoreNamedAnswer,
+  type NamedPress,
+  registerNamedWrite,
+} from "../../lib/browser-timings";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import {
@@ -112,6 +118,7 @@ interface AnswerPress extends AskPress {
   readonly input: AnswerAskInput;
   readonly at: FormRefusalPress;
   readonly questionWords: string;
+  timing?: NamedPress | undefined;
 }
 
 /** Whether a press changes an answer the server has already recorded, which its input names by
@@ -166,6 +173,7 @@ export interface AskAnswerForm {
   readonly clarificationRefusal: string | null;
   /** The settled ask whose record stands in place of the form, or null while the form is drawn. */
   readonly completed: AskWithTrees | null;
+  readonly ownCompletion: boolean;
   /** Outside `NoTooltips`, whether a write of the form is out, which disables its controls. */
   readonly disabledWhileOut: boolean;
   /** The ask the form is drawn for: the thread read's once the question changed or the ask
@@ -195,12 +203,12 @@ export interface AskAnswerForm {
   readonly refusing: boolean;
   readonly selectRealOption: (label: string) => void;
   readonly selected: string[];
-  readonly sendAnswer: (text: string) => void;
+  readonly sendAnswer: (text: string, event?: Event) => void;
   readonly sendClarification: () => void;
   readonly setAnswerText: Dispatch<SetStateAction<string>>;
   readonly setQuestionChoice: Dispatch<SetStateAction<boolean>>;
   readonly startChanging: () => void;
-  readonly submit: (event: FormEvent<HTMLFormElement>) => void;
+  readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
   readonly submitGuard: SubmitGuard;
   /** Whether the press that opened the change gives its focus to the newly drawn form. */
   readonly takeChangeFocus: () => boolean;
@@ -378,7 +386,11 @@ export function useAskAnswerForm({
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     method: "POST",
-    write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
+    write: (press: AnswerPress, bounds) => {
+      registerNamedWrite(bounds.key, press.timing);
+      delete press.timing;
+      return answer(press.ask.id, press.input, bounds);
+    },
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out.
     removesRow: (press) => !changesAnswer(press),
@@ -423,6 +435,12 @@ export function useAskAnswerForm({
     onSuccess: (updatedAsk, press) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
+      if (
+        updatedAsk !== null &&
+        (!drawnFor(press) || displayedAsk.answer?.at === updatedAsk.answer?.at)
+      ) {
+        ignoreNamedAnswer(updatedAsk);
+      }
       if (drawnFor(press)) {
         replacing.current = undefined;
         setChanging(false);
@@ -580,7 +598,7 @@ export function useAskAnswerForm({
       : selected.length > 0
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
-  const sendAnswer = (text: string) => {
+  const sendAnswer = (text: string, event?: Event) => {
     if (answerRefusal !== null) return;
     submitGuard.guard(() => {
       // Each press is answered on its own: the refusal of the last one goes with it.
@@ -591,6 +609,7 @@ export function useAskAnswerForm({
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
+        timing: beginNamedPress("dispatch.issue.answer", event, displayedAsk.issue_key),
       });
     });
   };
@@ -625,7 +644,7 @@ export function useAskAnswerForm({
     setOtherSelected(true);
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
     event.preventDefault();
     // The buttons swallow their own refused clicks, but Ctrl/Cmd+Enter in the field submits the
     // form without passing through one, so the form owes the same refusal.
@@ -639,7 +658,7 @@ export function useAskAnswerForm({
       setQuestionChoice(true);
       return;
     }
-    sendAnswer(answerText);
+    sendAnswer(answerText, press);
   };
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;
@@ -753,6 +772,7 @@ export function useAskAnswerForm({
     isApproval,
     mutation,
     otherSelected,
+    ownCompletion: completed !== null && completed === justAnswered,
     questionReads: question.reads,
     reasonFieldShownBefore,
     reasonRequired,

@@ -19,6 +19,7 @@ import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
+import { rememberTrustedPress } from "../../lib/browser-timings";
 import { rumTracking } from "../../lib/rum";
 import {
   cardHoverBorder,
@@ -643,7 +644,7 @@ export function AgentThread({
   /** The session being read: what an upload from this composer belongs to. */
   sessionId: string;
   /** A live send's original click or Enter, handed to the runtime's onNew callback at submit. */
-  submittedAt?: RefObject<number | undefined>;
+  submittedAt?: RefObject<Event | undefined>;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
@@ -679,15 +680,9 @@ export function AgentThread({
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
-  const pressedAt = useRef<number | undefined>(undefined);
+  const sendPress = useRef<Event | undefined>(undefined);
   const rememberPress = (event: Event) => {
-    if (submittedAt === undefined || !front || !event.isTrusted || !rumTracking()) return;
-    const at = event.timeStamp;
-    pressedAt.current = at;
-    // A refused click or Enter consumed by a picker must not time a later submission.
-    setTimeout(() => {
-      if (pressedAt.current === at) pressedAt.current = undefined;
-    }, 0);
+    if (submittedAt !== undefined && front) rememberTrustedPress(sendPress, event);
   };
   const hintId = useId();
   // A file pasted or dropped into the composer is the session's own artifact, as one pasted into
@@ -840,8 +835,8 @@ export function AgentThread({
             if (uploading) {
               event.preventDefault();
             } else if (submittedAt !== undefined) {
-              submittedAt.current = pressedAt.current;
-              pressedAt.current = undefined;
+              submittedAt.current = sendPress.current;
+              sendPress.current = undefined;
             }
           }}
           ref={composerRef}
