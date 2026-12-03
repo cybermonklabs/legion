@@ -85,8 +85,8 @@ func TestAnOrderedListStartTheMarkdownCannotCarryRendersAList(t *testing.T) {
 			if !ok || marker.Kind != MarkerOrdered {
 				t.Fatalf("a Yjs order of %v: first item marker = %+v, found = %t; want an ordered marker", order, marker, ok)
 			}
-			if marker.Number < 0 || marker.Number > 999_999_999 {
-				t.Fatalf("a Yjs order of %v reaches the renderer as %d; CommonMark holds 0 to 999999999", order, marker.Number)
+			if marker.Number != 1 {
+				t.Fatalf("a Yjs order of %v reaches the renderer as %d; CommonMark holds 0 to 999999999, so this order reads as the default 1", order, marker.Number)
 			}
 			markdown, err := Render(tree)
 			if err != nil {
