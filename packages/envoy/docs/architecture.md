@@ -846,7 +846,7 @@ with them, which a shared listener's takeover then keeps up to 3 hours and repor
 under that frame's key; that host can already write any message to any session.
 
 A role publish may also set `connected_only: true`, as a send may: when no live session takes it,
-it is refused `409` in the send route's body shape, naming that no live session holds the role
+it is refused `409` in the send route's body shape, naming the role as one with no live holder
 (`roleSend.noHolder`), with nothing handed off, nothing kept and no wake raised, and on a topic
 that is not a role's it is refused `400` naming the field.
 

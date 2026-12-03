@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   `GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, at most 200 distinct ids
-  (`listenerwire.MaxSessionQueryIDs`); more are refused `400` naming the bound and `ids`, and so is
-  a request that sends `ids` more than once.
+  (`listenerwire.MaxSessionQueryIDs`); more are refused `400` naming the bound and `ids`, and a
+  request that sends `ids` more than once is refused `400` naming `ids`.
   `GET /v1/interests/?subject=<subject>` now answers each interest with only its topics that match
   the subject, by the rule of live delivery, and leaves out an interest with none;
   `GET /v1/interests/<session_id>?subject=<subject>` narrows one session's topics the same way.
