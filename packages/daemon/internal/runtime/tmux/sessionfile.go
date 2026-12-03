@@ -359,69 +359,72 @@ func (r *Runtime) resumeDirsOf(spec runtime.SpawnSpec, launcher Launcher, workDi
 // user search. The carry reads the directories, so under a pane user they are resolved first,
 // whatever the claim recorded.
 func (r *Runtime) resumedSession(ctx context.Context, spec runtime.SpawnSpec, launcher Launcher, workDir string) (string, error) {
-	if spec.ResumeSessionFile != "" && r.pane == nil {
-		// A recorded path that is not there, or that cannot be checked, is sessionFileOf's to
-		// judge, over the directories resolved below.
-		if _, err := os.Stat(spec.ResumeSessionFile); err == nil {
-			backend := runtime.Of(spec.Backend)
-			r.log.Info("tmux runtime: resuming a recorded "+runtime.Backends[backend].Name+" session",
-				append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", spec.ResumeSessionFile)...)...)
-			return spec.ResumeSessionFile, nil
-		}
+	if spec.ResumeSessionFile != "" {
+		return r.resumeByRecordedFile(ctx, spec, launcher, workDir)
 	}
 	dirs, err := r.resumeDirsOf(spec, launcher, workDir)
 	if err != nil {
 		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	}
-	if spec.ResumeSessionFile != "" {
-		return r.resumeByRecordedFile(ctx, spec, dirs)
 	}
 	return r.resumeByID(ctx, spec, dirs)
 }
 
 // resumeByRecordedFile is the file a resume of the session file spec records
 // (ResumeSessionFile) continues: that file where it is, or the same session found by its name in
-// another folder of the recorded path's own sessions directory or of one of dirs
-// (sessionFileOf), which the pane resumes where it is and the launch warns of, naming the
-// directory where that is the older one (warnOlder). A recorded file standing under none of the
-// directories the pane keeps its own data in was recorded before the deployment named a pane
-// user — a registration under one names only the pane's own data (recordedBeforeThePaneUser,
-// supervise's checkSessionNames) — so its own sessions directory is one of this daemon's: the
-// daemon carries it over itself, before any search (carrySession), and the pane user's search
-// that follows a carry that carried nothing is held to the pane's own directories (DirsOnly),
-// where a copy an earlier launch carried stands. The daemon searches none of its own directories
-// by the claim's id for it: a file it does not carry is a session found nowhere, and the claim
-// starts a fresh agent.
-func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSpec, dirs resumeDirs) (string, error) {
+// another folder of the recorded path's own sessions directory or of one of the launch's
+// directories (sessionFileOf), which the pane resumes where it is and the launch warns of, naming
+// the directory where that is the older one (warnOlder). With no pane user an existing recorded
+// file resumes before any sessions directory is resolved; under a pane user the directories are
+// resolved first so a file recorded before the deployment named a pane user — one standing under
+// none of the directories the pane keeps its own data in (recordedBeforeThePaneUser, supervise's
+// checkSessionNames) — can be carried over by the daemon itself before any search (carrySession).
+// The pane user's search that follows a carry that carried nothing is held to the pane's own
+// directories (DirsOnly), where a copy an earlier launch carried stands. The daemon searches none
+// of its own directories by the claim's id for it: a file it does not carry is a session found
+// nowhere, and the claim starts a fresh agent.
+func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSpec, launcher Launcher, workDir string) (string, error) {
 	backend := runtime.Of(spec.Backend)
 	harness := runtime.Backends[backend].Name
 	recorded := spec.ResumeSessionFile
-	older := r.recordedBeforeThePaneUser(spec.Claim, backend, recorded)
 	found := ""
-	if older {
-		carried, err := r.carrySession(ctx, spec, recorded, spec.ResumeSessionID, dirs)
+	if r.pane == nil {
+		// A recorded path that is not there, or that cannot be checked, is sessionFileOf's to
+		// judge, over the directories resolved below.
+		if _, err := os.Stat(recorded); err == nil {
+			found = recorded
+		}
+	}
+	if found == "" {
+		dirs, err := r.resumeDirsOf(spec, launcher, workDir)
 		if err != nil {
 			return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
-		found = carried
-	}
-	if found == "" {
-		var (
-			searched []paneuser.SearchedDir
-			skipped  []string
-			err      error
-		)
-		found, searched, skipped, err = r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: recorded, Dirs: dirs.searched, DirsOnly: older})
-		r.warnSkipped(spec, skipped)
-		switch {
-		case err != nil:
-			return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
-		case found == "":
-			return "", fmt.Errorf("resume %s: %w: no %s session at %s, and no other folder %s holds that session",
-				spec.Claim, runtime.ErrSessionFileMissing, harness, recorded, searchedIn(searched))
-		case found != recorded && !r.warnOlder(spec, dirs, found):
-			r.log.Warn("tmux runtime: the recorded session is in another folder; resuming it there",
-				append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("recorded", recorded, "session", found)...)...)
+		older := r.recordedBeforeThePaneUser(spec.Claim, backend, recorded)
+		if older {
+			carried, err := r.carrySession(ctx, spec, recorded, spec.ResumeSessionID, dirs)
+			if err != nil {
+				return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+			}
+			found = carried
+		}
+		if found == "" {
+			var (
+				searched []paneuser.SearchedDir
+				skipped  []string
+				err      error
+			)
+			found, searched, skipped, err = r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: recorded, Dirs: dirs.searched, DirsOnly: older})
+			r.warnSkipped(spec, skipped)
+			switch {
+			case err != nil:
+				return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+			case found == "":
+				return "", fmt.Errorf("resume %s: %w: no %s session at %s, and no other folder %s holds that session",
+					spec.Claim, runtime.ErrSessionFileMissing, harness, recorded, searchedIn(searched))
+			case found != recorded && !r.warnOlder(spec, dirs, found):
+				r.log.Warn("tmux runtime: the recorded session is in another folder; resuming it there",
+					append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("recorded", recorded, "session", found)...)...)
+			}
 		}
 	}
 	r.log.Info("tmux runtime: resuming a recorded "+harness+" session", append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", found)...)...)

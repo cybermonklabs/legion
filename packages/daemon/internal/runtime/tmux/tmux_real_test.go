@@ -665,7 +665,7 @@ func (r *rig) spec(tree, issue string, role claim.Role) runtime.SpawnSpec {
 		Role:       role,
 		Generation: 1,
 		BootToken:  bootToken,
-		Env:        map[string]string{"PATH": filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH")},
+		PathDirs:   []string{"/legion-test-path-marker"},
 		Secrets:    map[string]string{"ENVOY_TOKEN": "envoy-" + randomHex(r.t, 8), "NATS_NKEY_SEED": "SU" + randomHex(r.t, 8)},
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            []string{r.rolePrompt},
@@ -1028,7 +1028,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	env := procEnviron(t, omp)
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
-		"PATH":                   spec.Env["PATH"],
+		"PATH":                   filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
 		"GH_CONFIG_DIR":          filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
 		"LEGION_GH_OWNERS_DIR":   filepath.Join(secrets, string(spec.Claim)+"-gh"),
 		"LEGION_GH_PATH":         fakeGH,
@@ -1942,7 +1942,7 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	env := procEnviron(t, descendant(t, pid, "sleep"))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
-		"PATH":                 spec.Env["PATH"],
+		"PATH":                 filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
 		"GH_CONFIG_DIR":        filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
 		"LEGION_GH_OWNERS_DIR": filepath.Join(secrets, string(spec.Claim)+"-gh"),
 		"LEGION_GH_PATH":       fakeGH,
@@ -2207,7 +2207,8 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 		}
 	}
 	spec := r.spec("LEGION-10", "LEGION-10", claim.RoleArchitect)
-	spec.Env["PATH"] = filepath.Join(r.stateDir, "bin") + ":" + decoy + ":" + os.Getenv("PATH")
+	spec.PathDirs = []string{decoy}
+	wantPath := filepath.Join(r.stateDir, "bin") + ":" + decoy + ":" + os.Getenv("PATH")
 
 	loc, err := r.rt.Spawn(ctx, spec)
 	if err != nil {
@@ -2217,8 +2218,8 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
 	bin := filepath.Join(r.stateDir, "bin")
 	launcher := filepath.Join(bin, "legion")
-	if env["PATH"] != spec.Env["PATH"] {
-		t.Fatalf("OMP's PATH = %q, want %q", env["PATH"], spec.Env["PATH"])
+	if env["PATH"] != wantPath {
+		t.Fatalf("OMP's PATH = %q, want %q", env["PATH"], wantPath)
 	}
 	// The pane's own PUBLIC_LEAK_CHECK is the check the daemon resolved on its machine through
 	// the pointer file, the route a real operator's box takes: the runtime told it, nothing of
@@ -2263,8 +2264,9 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	r := newRig(t)
 	git := fixturegit.CompiledGit(t)
 	spec := r.spec("LEGION-11", "LEGION-11", claim.RoleArchitect)
-	spec.Env["PATH"] = filepath.Join(r.stateDir, "bin") + ":" + filepath.Dir(git) + ":" + os.Getenv("PATH")
-	if err := workerbin.Install(r.stateDir, r.legion, spec.Env["PATH"], paneuser.Modes{}); err != nil {
+	spec.PathDirs = []string{filepath.Dir(git)}
+	wantPath := filepath.Join(r.stateDir, "bin") + ":" + filepath.Dir(git) + ":" + os.Getenv("PATH")
+	if err := workerbin.Install(r.stateDir, r.legion, wantPath, paneuser.Modes{}); err != nil {
 		t.Fatalf("workerbin.Install: %v", err)
 	}
 	loc, err := r.rt.Spawn(ctx, spec)
@@ -2274,8 +2276,8 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	r.daemon.awaitReady(t, spec.BootToken)
 	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
 	bin := filepath.Join(r.stateDir, "bin")
-	if env["PATH"] != spec.Env["PATH"] || env["LEGION_ROLE"] != "architect" {
-		t.Fatalf("OMP's PATH = %q and LEGION_ROLE = %q, want %q and architect", env["PATH"], env["LEGION_ROLE"], spec.Env["PATH"])
+	if env["PATH"] != wantPath || env["LEGION_ROLE"] != "architect" {
+		t.Fatalf("OMP's PATH = %q and LEGION_ROLE = %q, want %q and architect", env["PATH"], env["LEGION_ROLE"], wantPath)
 	}
 	repo := filepath.Join(t.TempDir(), "repo")
 	fixturegit.Isolated(t, t.TempDir()).Run(t.TempDir(), append([]string{git}, fixturegit.InitWorkTree(repo, "")[1:]...)...)

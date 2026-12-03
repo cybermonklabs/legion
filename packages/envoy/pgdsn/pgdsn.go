@@ -186,10 +186,10 @@ func refusalOf(dsn string) refusal {
 func printedRefusal(settings []keywordSetting) refusal {
 	for _, setting := range settings {
 		key, value := setting.key, setting.value
-		switch key {
-		case "password", "sslpassword":
+		switch {
+		case isPasswordKey(key):
 			continue
-		case "user", "dbname", "database", "host", "hostaddr":
+		case key == "user" || key == "dbname" || key == "database" || key == "host" || key == "hostaddr":
 		default:
 			if urlCredential.MatchString(value) {
 				return valueHoldsURLCredential
@@ -470,7 +470,7 @@ func URLHasPassword(dsn string) bool {
 		}
 	}
 	for _, setting := range settings {
-		if (setting.key == "password" || setting.key == "sslpassword") && setting.value != "" {
+		if isPasswordKey(setting.key) && setting.value != "" {
 			return true
 		}
 	}
@@ -567,13 +567,18 @@ func dsnSecrets(dsn string) []string {
 	var secrets []string
 	for _, setting := range settings {
 		switch at := embeddedPassword.FindStringIndex(setting.value); {
-		case setting.key == "password" || setting.key == "sslpassword":
+		case isPasswordKey(setting.key):
 			secrets = append(secrets, setting.value)
 		case at != nil:
 			secrets = append(secrets, setting.value[at[1]:])
 		}
 	}
 	return secrets
+}
+
+// isPasswordKey reports whether key names a Postgres DSN setting whose value holds a password.
+func isPasswordKey(key string) bool {
+	return key == "password" || key == "sslpassword"
 }
 
 // embeddedPassword is a password= inside another setting's value, as passwordSetting reads one.

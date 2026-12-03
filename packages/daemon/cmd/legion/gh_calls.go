@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
 
 // `legion gh` records each call once (ghCallRecord), and writes it as a line of its call log
@@ -241,12 +242,12 @@ func ghNoteForkRead(ctx context.Context, repo ghrepo.Repository) {
 }
 
 // openGuardFile makes the file the guard's visibility reads hand their counts to, under the role's
-// state home (leakguard.StateHome), the one its call log is kept under (appendGhCallLog), and
+// state home (xdgstate.StateHome), the one its call log is kept under (appendGhCallLog), and
 // answers the environment the guard's children start from, which names it. Where it cannot be
 // made the reads write lines of their own, and the guard starts from this process's environment
 // (nil).
 func (c *ghCallRecord) openGuardFile() []string {
-	state := leakguard.StateHome(func(name string) string { return c.env[name] })
+	state := xdgstate.StateHome(func(name string) string { return c.env[name] })
 	if state == "" {
 		return nil
 	}
@@ -426,11 +427,11 @@ func (c *ghCallRecord) writeLine(data []byte) bool {
 const ghCallLogBytes = 1 << 20
 
 // appendGhCallLog appends one line for this call to the role's call log, under the state home of
-// the environment the call ran in (leakguard.StateHome): a pane told no XDG_STATE_HOME, or a
+// the environment the call ran in (xdgstate.StateHome): a pane told no XDG_STATE_HOME, or a
 // relative one, keeps its log under the operator's own `.local/state`, and only a call told
 // neither an absolute XDG_STATE_HOME nor a HOME writes nothing.
 func appendGhCallLog(env map[string]string, repo, commandPath, visibility string, status int) {
-	state := leakguard.StateHome(func(name string) string { return env[name] })
+	state := xdgstate.StateHome(func(name string) string { return env[name] })
 	if state == "" {
 		return
 	}

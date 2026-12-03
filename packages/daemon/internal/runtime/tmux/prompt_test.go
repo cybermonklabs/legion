@@ -8,6 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 // writeLaunchPrompt writes spec's composed system prompt to the claim's prompt file under host's
@@ -98,29 +100,50 @@ func TestShimShellCommand(t *testing.T) {
 	if got := shimShellCommand(bare); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t -- omp" {
 		t.Errorf("no PATH, no provider keys: got %q", got)
 	}
-	const operator = "/state/bin:/opt/toolchain/bin:/usr/bin"
 	for _, tc := range []struct {
 		name     string
-		paneEnv  map[string]string
-		specPath string
-		path     func(f *fakeServerRuntime) string
+		paneEnv  func(launcher string) map[string]string
+		specDirs []string
+		path     func(f *fakeServerRuntime, launcher string) string
 	}{
-		{name: "pane_env's PATH", paneEnv: map[string]string{"PATH": operator}, path: func(*fakeServerRuntime) string { return operator }},
-		{name: "the daemon's own", path: func(f *fakeServerRuntime) string { return f.paneEnv["PATH"] }},
-		{name: "the spec's own directories, in front of pane_env's", paneEnv: map[string]string{"PATH": operator}, specPath: "/spec/bin:/usr/bin",
-			path: func(*fakeServerRuntime) string { return "/spec/bin:/usr/bin:" + operator }},
+		{
+			name: "pane_env's PATH",
+			paneEnv: func(launcher string) map[string]string {
+				return map[string]string{"PATH": launcher + ":/opt/toolchain/bin:/usr/bin"}
+			},
+			path: func(_ *fakeServerRuntime, launcher string) string { return launcher + ":/opt/toolchain/bin:/usr/bin" },
+		},
+		{
+			name: "the daemon's own",
+			path: func(f *fakeServerRuntime, launcher string) string { return launcher + ":" + f.paneEnv["PATH"] },
+		},
+		{
+			name: "the spec's own directories, behind the launcher directory and in front of pane_env's",
+			paneEnv: func(launcher string) map[string]string {
+				return map[string]string{"PATH": launcher + ":/opt/toolchain/bin:/usr/bin"}
+			},
+			specDirs: []string{"/spec/bin", "/usr/bin"},
+			path: func(_ *fakeServerRuntime, launcher string) string {
+				return launcher + ":/spec/bin:/usr/bin:/opt/toolchain/bin:/usr/bin"
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.PaneEnv = tc.paneEnv })
+			stateDir := t.TempDir()
+			launcher := workerbin.LauncherDir(stateDir)
+			f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+				o.StateDir = stateDir
+				if tc.paneEnv != nil {
+					o.PaneEnv = tc.paneEnv(launcher)
+				}
+			})
 			spec := f.spec(t, claim.RoleTester)
-			if spec.Env["PATH"] = tc.specPath; tc.specPath == "" {
-				delete(spec.Env, "PATH")
-			}
+			spec.PathDirs = tc.specDirs
 			if _, err := f.Spawn(context.Background(), spec); err != nil {
 				t.Fatalf("Spawn: %v", err)
 			}
-			command, path := f.paneCommand(t), tc.path(f)
-			for _, want := range []string{"export PATH=" + path + " && ", " --path " + path + " "} {
+			command, path := f.paneCommand(t), tc.path(f, launcher)
+			for _, want := range []string{"export PATH=" + shellprefix.Word(path) + " && ", " --path " + shellprefix.Word(path) + " "} {
 				if !strings.Contains(command, want) {
 					t.Errorf("the pane's command = %q, want %q in it", command, want)
 				}

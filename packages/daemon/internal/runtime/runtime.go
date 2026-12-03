@@ -919,7 +919,10 @@ func (k Known) Validate() error {
 // its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
 // model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
-// no model named to Claude Code.
+// no model named to Claude Code. PathDirs are directories a tmux launch prepends to the pane's
+// PATH behind the daemon's launcher directory (such as the reviewer's git shim directory from
+// workspace.InstallReviewGit); empty for every launch that adds none. The Sandbox runtime ignores
+// it: a pod's image already carries its wrappers on PATH.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -929,6 +932,7 @@ type SpawnSpec struct {
 	Generation        uint64
 	BootToken         string
 	Env               map[string]string
+	PathDirs          []string
 	Secrets           map[string]string
 	Prompt            PromptParts
 	Repository        ghrepo.Repository

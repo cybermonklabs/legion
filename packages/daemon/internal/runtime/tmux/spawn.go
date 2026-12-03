@@ -641,13 +641,13 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	// The pane's PATH is the pane's own — the operator's own pane variable
+	// The pane's PATH is the launcher directory first, then any directories this spec's role adds
+	// (spec.PathDirs), then the pane's own PATH — the operator's own pane variable
 	// (`runtime.tmux.pane_env`) where that names one, else the daemon's own as the pane
-	// environment carries it — with the directories this spec's role adds in front of it and the
-	// launcher directory first (launchPath). The operator leads the PATH they write with that
-	// directory, and boot refuses one that does not, the pane variable's included (daemon's
-	// readTmux, CheckLauncherFirst).
-	path := launchPath(spec.Env["PATH"], cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), r.paneEnv["PATH"], workerbin.LauncherDir(r.stateDir))
+	// environment carries it — with the launcher directory removed (launchPath). The operator leads
+	// the PATH they write with that directory, and boot refuses one that does not, the pane
+	// variable's included (daemon's readTmux, CheckLauncherFirst).
+	path := launchPath(spec.PathDirs, cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), workerbin.LauncherDir(r.stateDir))
 	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err

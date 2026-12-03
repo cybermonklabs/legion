@@ -605,7 +605,7 @@ func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 // check alone read makes no such read. Where the call can make no file for the hand-over (no state
 // directory), the read writes its own line, marked as the guard's read.
 //
-// The hand-over's file is under the state home the call log is under (leakguard.StateHome): a call
+// The hand-over's file is under the state home the call log is under (xdgstate.StateHome): a call
 // told no XDG_STATE_HOME, or a relative one, under a HOME hands its counts over all the same, and
 // keeps its call log under `$HOME/.local/state` and nothing beside its working directory.
 func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 	"golang.org/x/sys/unix"
 )
 
@@ -484,12 +485,12 @@ func visibilityCacheFile(slug string) string {
 	return fmt.Sprintf("%x.json", sum)
 }
 
-// stateHome is the state home of the environment the guard runs in (StateHome), which keeps
-// GitHub's public answers; "" where that environment names none, and the guard then keeps no
+// stateHome is the state home of the environment the guard runs in (xdgstate.StateHome), which
+// keeps GitHub's public answers; "" where that environment names none, and the guard then keeps no
 // public answer and reads none kept.
 func (g *Guard) stateHome() string {
 	base := g.base()
-	return StateHome(func(name string) string { return value(base, name) })
+	return xdgstate.StateHome(func(name string) string { return value(base, name) })
 }
 
 // visibilityCachePath is the file the guard keeps GitHub's public answer for slug in, under its

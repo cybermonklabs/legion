@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -189,6 +190,7 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 			o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, sudo)
 		})
 		spec := f.spec(t, claim.RoleTester)
+		spec.PathDirs = []string{"/legion/bin", "/usr/bin"}
 		if _, err := f.Spawn(context.Background(), spec); err != nil {
 			t.Fatalf("Spawn under a pane user: %v", err)
 		}
@@ -202,17 +204,17 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		if strings.Contains(marker, sudo) {
 			t.Errorf("the ownership marker runs through sudo: %q", marker)
 		}
-		// The PATH the launch composed — the directories this spec names, then the pane's own,
-		// which no `pane_env` names here so it is the daemon's (launchPath) — exported for the
-		// pane's own process and told to the shim again, since sudo's secure_path replaces it.
-		path := spec.Env["PATH"] + string(filepath.ListSeparator) + f.paneEnv["PATH"]
+		// The PATH the launch composed — the launcher directory, then the directories this spec
+		// adds, then the pane's own, which no `pane_env` names here so it is the daemon's
+		// (launchPath) — exported for the pane's own process and told to the shim again, since
+		// sudo's secure_path replaces it.
+		path := strings.Join(append([]string{workerbin.LauncherDir(f.stateDir)}, append(spec.PathDirs, f.paneEnv["PATH"])...), string(filepath.ListSeparator))
 		want := "export PATH=" + shellprefix.Word(path) + " && exec " +
 			shellprefix.Word(sudo) + " -n -E -H -u " + shellprefix.Word(account.Name) + " -- " +
 			shellprefix.Word(f.legion) + " worker-shim --path " + shellprefix.Word(path) + " --dir "
 		if !strings.HasPrefix(after, want) {
 			t.Errorf("the pane runs\n%s\nwant it to begin\n%s", after, want)
 		}
-
 		// A deployment that names no pane user runs the same shim with no sudo at all.
 		own := newFakeServerRuntimeWith(t, staticCredential, nil, nil)
 		if _, err := own.Spawn(context.Background(), own.spec(t, claim.RoleTester)); err != nil {

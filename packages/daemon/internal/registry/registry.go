@@ -1,7 +1,7 @@
 // Package registry is the Go daemon's record of the legions running on this box: which team each
 // one coordinates, the configuration it started from, and where to reach it.
 //
-// The file is `legions.json` in the state home (leakguard.StateHome): `$XDG_STATE_HOME/legion`, or
+// The file is `legions.json` in the state home (xdgstate.StateHome): `$XDG_STATE_HOME/legion`, or
 // `~/.local/state/legion` where that variable is unset or relative.
 package registry
 
@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
 
 // FileName is the registry's name under `<state home>/legion/`.
@@ -46,14 +46,14 @@ type Entry struct {
 }
 
 // Path is where the registry lives: `legion/legions.json` under the state home every Go reader of
-// one takes (leakguard.StateHome), with home as HOME: `$XDG_STATE_HOME/legion/legions.json`, and
+// one takes (xdgstate.StateHome), with home as HOME: `$XDG_STATE_HOME/legion/legions.json`, and
 // `<home>/.local/state/legion/legions.json` where that variable is unset or relative. A nil env
 // reads the process environment.
 func Path(env func(string) string, home string) string {
 	if env == nil {
 		env = os.Getenv
 	}
-	stateHome := leakguard.StateHome(func(name string) string {
+	stateHome := xdgstate.StateHome(func(name string) string {
 		if name == "HOME" {
 			return home
 		}

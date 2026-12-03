@@ -1555,7 +1555,7 @@ func TestLegionGhKeepsVisibilityAndLogsCalls(t *testing.T) {
 }
 
 // A call whose environment names no XDG_STATE_HOME writes its line under the home's own state
-// directory, `$HOME/.local/state` (leakguard.StateHome), rather than writing none: a tmux pane
+// directory, `$HOME/.local/state` (xdgstate.StateHome), rather than writing none: a tmux pane
 // inherits the operator's environment, which need name no state home, and a pane that wrote
 // nothing would leave no record of what its agent asked GitHub for.
 func TestTheGhCallLogFallsBackToHomeLocalState(t *testing.T) {

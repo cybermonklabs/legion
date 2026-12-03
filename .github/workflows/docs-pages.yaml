@@ -138,6 +138,7 @@ on:
       - 'packages/daemon/internal/wakepace/**'
       - 'packages/daemon/internal/workflow/**'
       - 'packages/daemon/internal/workspace/**'
+      - 'packages/daemon/internal/xdgstate/**'
       - 'packages/daemon/internal/yamlerr/**'
       - 'packages/envoy/go.mod'
       - 'packages/envoy/go.sum'

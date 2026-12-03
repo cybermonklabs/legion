@@ -475,7 +475,9 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 				t.Fatalf("InstallReviewGit: %v", err)
 			}
 			env := slices.Clone(exposed)
-			for name, value := range reviewGit.Env(tools, nil) {
+			pathDirs, extra := reviewGit.Env(nil)
+			env = append(env, "PATH="+strings.Join(append(pathDirs, tools), string(filepath.ListSeparator)))
+			for name, value := range extra {
 				env = append(env, name+"="+value)
 			}
 			return env

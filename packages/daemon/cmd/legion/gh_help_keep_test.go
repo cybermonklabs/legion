@@ -419,7 +419,7 @@ func TestGhHelpKeepReadsEachHelpOnce(t *testing.T) {
 }
 
 // With no role volume, as in a tmux pane, a call whose environment names no XDG_STATE_HOME keeps
-// the helps under the home's own state directory, `$HOME/.local/state` (leakguard.StateHome),
+// the helps under the home's own state directory, `$HOME/.local/state` (xdgstate.StateHome),
 // rather than keeping none: a tmux pane inherits the operator's environment, which need name no
 // state home, and a pane that kept nothing would start gh for every help of every call. A call
 // told a relative XDG_STATE_HOME keeps them there too, since a relative value is no state home,

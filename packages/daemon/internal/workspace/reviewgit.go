@@ -213,16 +213,15 @@ func InstallReviewGit(dir string, modes paneuser.Modes) (ReviewGit, error) {
 	return git, nil
 }
 
-// Env is a tmux reviewer's environment for its git: PATH, which is path with the shim's directory
-// first, exactly once, and ReviewGitEnv of base and then ReviewGitConfig.
-func (g ReviewGit) Env(path string, base [][2]string) map[string]string {
-	kept := slices.DeleteFunc(filepath.SplitList(path), func(dir string) bool { return dir == g.Bin })
-	env := map[string]string{"PATH": strings.Join(append([]string{g.Bin}, kept...), string(filepath.ListSeparator))}
+// Env is a tmux reviewer's environment for its git: the directories to prepend to PATH (the shim's
+// directory alone) and ReviewGitEnv of base and then ReviewGitConfig.
+func (g ReviewGit) Env(base [][2]string) (pathDirs []string, env map[string]string) {
+	env = map[string]string{}
 	for _, entry := range ReviewGitEnv(slices.Concat(base, ReviewGitConfig())) {
 		name, value, _ := strings.Cut(entry, "=")
 		env[name] = value
 	}
-	return env
+	return []string{g.Bin}, env
 }
 
 // reviewGitScript is the shim: it runs the first git on PATH after bin, the directory it is in,
