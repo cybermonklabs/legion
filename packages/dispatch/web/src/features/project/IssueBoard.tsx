@@ -24,6 +24,7 @@ import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
 import { filterChips } from "../../components/filter-chips";
+import { useFocusLossOwner } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
@@ -637,19 +638,25 @@ export function IssueBoard({
       return;
     focusAfterMove.current = { from, key: restored.key, laneId, status };
   }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` are the trigger, not a read; `boardNode` reads a ref
-  useLayoutEffect(() => {
+  const readMoveFocusLoss = (): boolean => {
     const pending = focusAfterMove.current;
-    if (pending === null) {
-      return;
-    }
+    if (pending === null) return false;
     focusAfterMove.current = null;
     const { from } = pending;
     const stands = document.activeElement === from || (!from?.isConnected && focusOnDocument());
-    if (!stands) return;
+    if (!stands) return false;
     const card = boardNode(`[data-board-card="${pending.key}"]`);
     const picker = pending.priorityPicker ? card?.querySelector("select") : null;
-    (picker ?? card ?? boardNode(laneColumnSelector(pending.status, pending.laneId)))?.focus();
+    const target = picker ?? card ?? boardNode(laneColumnSelector(pending.status, pending.laneId));
+    if (target == null) return false;
+    target.focus();
+    return document.activeElement === target;
+  };
+  useFocusLossOwner(boardRef, readMoveFocusLoss);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` trigger the read; the reader consults refs and the DOM
+  useLayoutEffect(() => {
+    readMoveFocusLoss();
   }, [columns, boardLanes]);
   /** The columns `j`/`k`/`h`/`l` and `Shift+J/K/H/L` act on: the swimlane holding the current
    *  focus (by its `data-board-lane` key) while lanes are on, the board's flat columns

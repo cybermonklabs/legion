@@ -22,6 +22,7 @@ import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
+import { useDialog } from "../features/shell/useDialog";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { CONTROL } from "./control-names";
 import {
@@ -39,6 +40,7 @@ import {
   pressOfWrite,
   repeatTookFocusFrom,
   returnFromPlaceOf,
+  useFocusLossOwner,
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
@@ -423,6 +425,42 @@ test("a dialog whose opener left in a landmark outside main hands the focus on t
     dialog.remove();
     aside.remove();
     main.remove();
+  }
+});
+
+test("a dialog opening during its owner's update finds the owner and calls its newest reader", () => {
+  const reads: string[] = [];
+  function Dialog({ open }: { open: boolean }) {
+    const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open });
+    return open ? createElement("div", { ref: dialog.containerRef, role: "dialog" }) : null;
+  }
+  function Owner({ stage }: { stage: "before" | "open" | "closed" }) {
+    const root = useRef<HTMLElement>(null);
+    const landing = useRef<HTMLButtonElement>(null);
+    useFocusLossOwner(root, () => {
+      reads.push(stage);
+      landing.current?.focus();
+      return document.activeElement === landing.current;
+    });
+    return createElement(
+      "main",
+      { ref: root },
+      createElement("button", { ref: landing, type: "button" }, "Owner's landing"),
+      stage !== "closed" && createElement("button", { type: "button" }, "Opener"),
+      createElement(Dialog, { open: stage === "open" })
+    );
+  }
+
+  const page = render(createElement(Owner, { stage: "before" }));
+  try {
+    page.getByRole("button", { name: "Opener" }).focus();
+    page.rerender(createElement(Owner, { stage: "open" }));
+    expect(document.activeElement).toBe(page.getByRole("dialog"));
+    page.rerender(createElement(Owner, { stage: "closed" }));
+    expect(reads).toEqual(["closed"]);
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Owner's landing" }));
+  } finally {
+    page.unmount();
   }
 });
 

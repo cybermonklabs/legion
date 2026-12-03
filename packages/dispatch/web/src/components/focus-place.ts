@@ -265,14 +265,24 @@ export function useFocusLossOwner(
   container: { readonly current: Element | null },
   read: FocusLossReader
 ): void {
+  const registered = useRef<Element | null>(null);
+  // A child dialog records its opener in a layout effect, before this component's layout
+  // setup runs. Keep a surviving root registered across commits so the dialog finds it.
   useLayoutEffect(() => {
     const element = container.current;
-    if (element === null) return;
-    focusLossOwners.set(element, read);
-    return () => {
-      focusLossOwners.delete(element);
-    };
+    if (registered.current !== null && registered.current !== element) {
+      focusLossOwners.delete(registered.current);
+    }
+    registered.current = element;
+    if (element !== null) focusLossOwners.set(element, read);
   });
+  useLayoutEffect(
+    () => () => {
+      if (registered.current !== null) focusLossOwners.delete(registered.current);
+      registered.current = null;
+    },
+    []
+  );
 }
 
 /** Finds the owner while `control` still has ancestors. Ask the current reader only after
