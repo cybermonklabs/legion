@@ -61,22 +61,26 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	}
 	wb := func(v int) wbStep { return wbStep{v, false, wayBackOf(t, v, fmt.Sprint(v))} }
 	steps := []wbStep{
-		wb(pullRequestsByTaskVersion), wb(migrations.TaskCopies), wb(mergedNewWorkVersion),
-		{doneByChecksVersion, true, doneA}, {doneByChecksVersion, false, doneB},
+		wb(branchRefusalsVersion), wb(pullRequestsByTaskVersion), wb(migrations.TaskCopies), wb(mergedNewWorkVersion),
+		{doneByChecksVersion, true, doneA}, {doneByChecksVersion, false, doneB}, wb(designNewsAgentsVersion),
 		{controllerPub, false, "delete from outbox where kind='project_controller_publish';"},
 		wb(observedStepRoleVersion), {deploymentRolesVersion, false, headerWayBack(t, deploymentRolesVersion)},
 		wb(claimStartWorkVersion), wb(stackedCheckWaitsVersion), wb(podReplacementHoldVersion),
 		wb(dropMergeHoldsVersion), wb(stepOwnerTold), wb(planStepAgentVersion),
 	}
-	// Each main's migration SQL matches the embedded set up to newest minus lacks.
+	// Each main's migration SQL matches the embedded set up to newest minus lacks: the branch's own
+	// versions, and each main version a later merge of main brought in under a number at or below
+	// that main's newest (20261201070351_design_news_agents came to main after e95fb04f and 4e9b03a4).
+	// The ways back run newest first and undo each version a main lacks, main's
+	// 20261202160500_branch_refusals among them for every arm.
 	// 3a202333 is first parent of 71ad531c (added 20261129041016_drop_merge_holds.up.sql).
 	for _, m := range []struct {
 		name          string
 		newest, count int
 		lacks         []int
 	}{
-		{"main_at_e95fb04f", mergedNewWorkVersion, 221, bLacks},
-		{"main_at_4e9b03a4", fleetAlerts, 218, append(slices.Clone(bLacks), stackedCheckWaitsVersion)},
+		{"main_at_e95fb04f", mergedNewWorkVersion, 221, append(slices.Clone(bLacks), designNewsAgentsVersion)},
+		{"main_at_4e9b03a4", fleetAlerts, 218, append(slices.Clone(bLacks), stackedCheckWaitsVersion, designNewsAgentsVersion)},
 		{"main_at_3a202333", conflictNoticeVersion, 207, append(slices.Clone(bLacks), planStepAgentVersion, stepOwnerTold, dropMergeHoldsVersion)},
 	} {
 		t.Run(m.name, func(t *testing.T) {
