@@ -754,7 +754,7 @@ func (r *handoffRecordsLive) bun(session string, extra []string, program string,
 // Dispatch from (liveCheckout). Without bun on PATH, or without that install, the test skips
 // naming what it lacks, and on GitHub Actions it fails naming liveJob too, the job that gives it
 // both (testprereq.Require).
-func liveCLICheckout(t *testing.T) string {
+func liveCLICheckout(t testing.TB) string {
 	t.Helper()
 	root := liveCheckout(t)
 	_, err := exec.LookPath("bun")
@@ -769,7 +769,7 @@ func liveCLICheckout(t *testing.T) string {
 // liveCheckout is the checkout a live proof builds Dispatch from: the one testbuild.RootEnv names,
 // else, as in the daemon-live job's `go test`, which runs in the package directory, the checkout
 // four directories up.
-func liveCheckout(t *testing.T) string {
+func liveCheckout(t testing.TB) string {
 	t.Helper()
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
