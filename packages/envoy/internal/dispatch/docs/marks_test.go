@@ -244,28 +244,91 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 
-	written := make(chan struct{})
+	// VerifyMark's wait is the row's own (markTimer): its arm hands the row the duration it was
+	// armed with and the channel the row fires it on, unbuffered, so the fire goes through only to
+	// a call that is waiting on it. The row writes the mark once the call has looked and missed it
+	// (afterMarkMiss), and fires the wait only once the write has returned, so the call's last read
+	// comes after the write however loaded the machine is: no verdict reads a wall clock or races a
+	// real timer. (A write 100 ms after the eviction raced the call's real 300 ms timer under the
+	// package's parallel load in envoy-go-race-docs job 139014202287, and the call refused the mark
+	// the document took a moment later.)
+	type armedWait struct {
+		d    time.Duration
+		fire chan time.Time
+	}
+	arms := make(chan armedWait, 1)
+	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+		fire := make(chan time.Time)
+		arms <- armedWait{d: d, fire: fire}
+		return fire, func() bool { return true }
+	}
+	var arm armedWait
+	// A row that fails before it fires the wait leaves no call waiting on it: a closed channel
+	// fires every receive.
+	testcleanup.Add(t, func() {
+		if arm.fire != nil {
+			close(arm.fire)
+		}
+	})
+	misses := make(chan struct{}, 1)
+	service.afterMarkMiss = func(string) {
+		select {
+		case misses <- struct{}{}:
+		default:
+		}
+	}
 	var replaced atomic.Int32
 	service.afterReadWarm = func(room string) {
 		if room != artifactID || !replaced.CompareAndSwap(0, 1) {
 			return
 		}
 		// The verification subscribes to this instance as the hook returns, so evicting it here
-		// leaves the mark to land in the instance that replaces it, announced to nobody. The
-		// write waits out the verification's first read, which must find nothing.
+		// leaves the mark to land in the instance that replaces it, announced to nobody.
 		if err := service.Evict(context.Background(), room); err != nil {
 			t.Errorf("evict the warm room: %v", err)
 		}
-		go func() {
-			defer close(written)
-			time.Sleep(100 * time.Millisecond)
-			browserMark(t, service, artifactID, "proofComment", "b1", "brown")
-		}()
 	}
-	anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "b1")
-	<-written
-	if err != nil || anchored.Quote != "brown" {
-		t.Fatalf("VerifyMark of a mark written into the room that replaced the subscribed one = %q, %v, want brown", anchored.Quote, err)
+
+	type verified struct {
+		anchored Anchored
+		err      error
+	}
+	found := make(chan verified, 1)
+	go func() {
+		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "b1")
+		found <- verified{anchored, err}
+	}()
+	waits := testwait.Context(t)
+	select {
+	case arm = <-arms:
+		if arm.d != 300*time.Millisecond {
+			t.Errorf("VerifyMark armed its wait for %v, want MarkWait, 300ms", arm.d)
+		}
+	case got := <-found:
+		t.Fatalf("VerifyMark answered %q, %v before it armed its wait", got.anchored.Quote, got.err)
+	case <-waits.Done():
+		t.Fatal("VerifyMark armed no wait")
+	}
+	select {
+	case <-misses:
+	case got := <-found:
+		t.Fatalf("VerifyMark answered %q, %v before it had looked and missed the mark", got.anchored.Quote, got.err)
+	case <-waits.Done():
+		t.Fatal("VerifyMark never looked and missed the mark")
+	}
+	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
+	// The fire goes through only while the call still waits on it, so no update of the instance
+	// it subscribed to woke it: what it answers is its last read's.
+	select {
+	case arm.fire <- time.Now():
+	case got := <-found:
+		t.Fatalf("VerifyMark answered %q, %v before its wait fired: the mark reached the instance it subscribed to, so this run proves nothing", got.anchored.Quote, got.err)
+	case <-waits.Done():
+		t.Fatal("VerifyMark neither waited on its wait nor answered")
+	}
+	got := testwait.Receive(t, "VerifyMark to answer once its wait fired", found)
+	if got.err != nil || got.anchored.Quote != "brown" {
+		t.Fatalf("VerifyMark of a mark written into the room that replaced the subscribed one = %q, %v, want brown", got.anchored.Quote, got.err)
 	}
 }
 
