@@ -4,13 +4,15 @@ import {
   copyFile,
   cp,
   mkdir,
+  mkdtemp,
   readdir,
   readFile,
   realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import {
   CHANGED_FILE,
   CHANGED_STATUS,
@@ -26,6 +28,7 @@ import {
   messageStream,
   type Request,
   serveStandin,
+  systemText,
   type ToolResult,
   toolResultsIn,
 } from "../../packages/pi-shared/test/omp-harness.ts";
@@ -121,13 +124,6 @@ function object(value: unknown): Record<string, unknown> {
 
 function items(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
-}
-
-function systemText({ body }: Request): string {
-  if (typeof body.system === "string") return body.system;
-  return items(body.system)
-    .map((block) => object(block).text ?? "")
-    .join("\n");
 }
 
 function tool(request: Request, name: string) {
@@ -452,7 +448,10 @@ function runLocal(argv: string[], cwd: string, env?: Record<string, string>): st
 async function writeProfile(profile: string, base: string, overlay: string, configFiles: string[]) {
   const agent = join(profile, "agent");
   await mkdir(agent, { recursive: true });
-  await copyFile(join(deployedProfile, "agent/lsp.yml"), join(agent, "lsp.yml"));
+  const deployedLsp = join(deployedProfile, "agent/lsp.yml");
+  if (await Bun.file(deployedLsp).exists()) {
+    await copyFile(deployedLsp, join(agent, "lsp.yml"));
+  }
   const deployedConfig = join(deployedProfile, "agent/config.yml");
   if (await Bun.file(deployedConfig).exists()) {
     await copyFile(deployedConfig, join(agent, "config.yml"));
@@ -613,13 +612,12 @@ async function run(options: Options): Promise<number> {
   const binary = process.env.LEGION_OMP_PATH;
   const configuredTmp = process.env.TMPDIR;
   if (!binary || !isAbsolute(binary)) throw new Error("LEGION_OMP_PATH must be absolute");
+  const protectedRoots = ["/tmp", checkout, process.env.HOME, process.env.LEGION_WORKSPACE];
   const tmpDir =
     configuredTmp && isAbsolute(configuredTmp) ? await realpath(configuredTmp) : undefined;
   if (
     !tmpDir ||
-    ["/tmp", checkout, process.env.HOME, process.env.LEGION_WORKSPACE].some(
-      (dir) => dir && (tmpDir === dir || tmpDir.startsWith(`${dir}/`))
-    )
+    protectedRoots.some((dir) => dir && (tmpDir === dir || tmpDir.startsWith(`${dir}/`)))
   ) {
     throw new Error(
       "TMPDIR must name an absolute scratch directory outside /tmp, HOME and the workspace"
@@ -627,7 +625,7 @@ async function run(options: Options): Promise<number> {
   }
   await access(binary, constants.X_OK);
   const deadline = performance.now() + runMs;
-  const scratch = runLocal(["mktemp", "-d", join(tmpDir, "codegraph-text.XXXXXX")], checkout);
+  const scratch = await mkdtemp(join(tmpDir, "codegraph-text."));
   const cleanup: Cleanup = [];
   const checks = new Checks();
   let requests: Request[] = [];
@@ -649,13 +647,13 @@ async function run(options: Options): Promise<number> {
       .map((file) => resolve(file));
     // Do not inherit any OMP_SESSION_* variable, credentials, or overrides of HOME/profile paths.
     const env = {
+      ...bunCacheOff,
       HOME: home,
       TMPDIR: scratch,
       PATH: `/opt/codegraph/bin:${process.env.PATH ?? "/usr/bin:/bin"}`,
       OMP_PROFILE: "legion",
       OMP_SESSION_STORAGE: "file",
       PI_CONFIG_FILES: [...overlays, overlay].join(delimiter),
-      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     };
     await mkdir(agents, { recursive: true });
     await mkdir(project);
@@ -671,8 +669,24 @@ async function run(options: Options): Promise<number> {
     const standin = serveStandin(cleanup, steps.answer);
     requests = standin.requests;
     await writeProfile(profile, standin.base, overlay, overlays);
-    // Keep the native cache helper's staging directory under this proof's one scratch root.
-    process.env.XDG_CACHE_HOME = scratch;
+    // Reuse the shared per-binary natives cache when it is outside the protected directories.
+    // Otherwise keep the cache and its staging directory under this run's scratch root.
+    const cache = process.env.XDG_CACHE_HOME;
+    const isProtected = (path: string) => {
+      return protectedRoots.some((root) => {
+        if (!root) return false;
+        const offset = relative(root, path);
+        return offset !== ".." && !offset.startsWith("../");
+      });
+    };
+    if (
+      !cache ||
+      !isAbsolute(cache) ||
+      isProtected(cache) ||
+      isProtected(await realpath(cache).catch(() => cache))
+    ) {
+      process.env.XDG_CACHE_HOME = scratch;
+    }
     await linkOmpNatives(binary, home);
     if (options.tree) {
       runLocal([binary, "plugin", "link", options.tree], workspace, env);
@@ -713,7 +727,9 @@ async function run(options: Options): Promise<number> {
   } finally {
     try {
       for (const stop of cleanup.reverse()) await stop();
-      await writeFile(join(scratch, "requests.json"), `${JSON.stringify(requests, null, 2)}\n`);
+      if (options.keep) {
+        await writeFile(join(scratch, "requests.json"), `${JSON.stringify(requests, null, 2)}\n`);
+      }
     } finally {
       if (options.keep) console.log(`scratch: ${scratch}`);
       else await rm(scratch, { recursive: true, force: true });

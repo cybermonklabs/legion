@@ -1093,7 +1093,7 @@ export function isSummarization(request: Request): boolean {
 }
 
 /** The text of a Messages request's system prompt: its string, or its text blocks joined. */
-function systemText(request: Request): string {
+export function systemText(request: Request): string {
   const system = request.body.system;
   if (typeof system === "string") return system;
   if (!Array.isArray(system)) return "";

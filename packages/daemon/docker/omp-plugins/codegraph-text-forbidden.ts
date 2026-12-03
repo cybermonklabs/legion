@@ -1,37 +1,37 @@
-export const FORBIDDEN_PATTERNS = [
+const FORBIDDEN_PATTERNS = [
   {
     id: 1,
     name: "CLI maintenance command",
-    pattern: /codegraph["'`\s]+(init|index|sync|unlock)\b/,
+    pattern: /codegraph["'`\s]+(init|index|sync|unlock)\b/g,
   },
   {
     id: 2,
     name: "tool maintenance example",
-    pattern: /action:\s*["'`](init|index|sync|unlock)["'`]/,
+    pattern: /action:\s*["'`](init|index|sync|unlock)["'`]/g,
   },
   {
     id: 3,
     name: "re-index, re-run, re-sync, or run init()",
-    pattern: /\bre-?(index|run|sync)\b|\brun\s+init\(\)/i,
+    pattern: /\bre-?(index|run|sync)\b|\brun\s+init\(\)/gi,
   },
   {
     id: 4,
     name: "index maintenance advice",
     pattern:
-      /\b(rebuild|re-build|refresh|repair|maintain)\w*\b[^.\n]*\bindex\b|\bindex\b[^.\n]*\b(rebuild|refresh|repair)\w*\b/i,
+      /\b(rebuild|re-build|refresh|repair|maintain)\w*\b[^.\n]*\bindex\b|\bindex\b[^.\n]*\b(rebuild|refresh|repair)\w*\b/gi,
   },
   {
     id: 5,
     name: "initial imperative about the index",
     pattern:
-      /(^|[.!?:;]\s+|^\W+)(build|rebuild|refresh|repair|update|sync|initiali[sz]e|init|unlock)\b[^.\n]*\b(index|graph|codegraph)\b/i,
+      /(^|[.!?:;]\s+|^\W+)(build|rebuild|refresh|repair|update|sync|initiali[sz]e|init|unlock)\b[^.\n]*\b(index|graph|codegraph)\b/gi,
   },
 ] as const;
 
 export function findForbiddenMatches(text: string) {
   return text.split(/\r?\n/).flatMap((line, index) =>
     FORBIDDEN_PATTERNS.flatMap(({ id, name, pattern }) =>
-      Array.from(line.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)), ([match]) => ({
+      Array.from(line.matchAll(pattern), ([match]) => ({
         id,
         name,
         lineNumber: index + 1,

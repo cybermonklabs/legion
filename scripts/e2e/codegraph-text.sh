@@ -16,7 +16,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-for tool in bun git flock mktemp; do
+for tool in bun git flock; do
   if ! command -v "$tool" >/dev/null; then
     printf 'fail setup: %s is not on PATH\n' "$tool" >&2
     exit 1

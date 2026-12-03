@@ -1598,6 +1598,12 @@ const exclusions: Exclusion[] = [
     fragment,
     reason: "Only the installer for external MCP clients uses this string.",
   })),
+  {
+    file: "installer/index.js",
+    fragment: "I\\'ll run `codegraph sync` myself",
+    reason:
+      "interactive clack.select option; the plugin spawns the CLI with stdin ignored, so it never prints",
+  },
   ...[
     ["bin/codegraph.js", "chalk.cyan('codegraph init')"],
     ["bin/codegraph.js", "when something re-indexes it"],

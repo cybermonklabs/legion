@@ -143,10 +143,10 @@ index ddf694b13fb47fa986d864fa5b478f9100f8a57e..330e29c509ceb2ba927cafe45b65436b
  			),
  		}),
 diff --git a/src/output.ts b/src/output.ts
-index 59a694e6dd12a654b32e005736c5b191b85ad4b2..9f417cc559d4543109ae20a3df95b94df693f9bf 100644
+index 59a694e6dd12a654b32e005736c5b191b85ad4b2..46fff37b4af4f5dcfb74bd0b63095737f0c5632e 100644
 --- a/src/output.ts
 +++ b/src/output.ts
-@@ -23,11 +23,508 @@ const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*[a-zA-Z]`, "g");
+@@ -23,11 +23,507 @@ const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*[a-zA-Z]`, "g");
  /** Matches OSC sequences like `ESC]0;title\x07`. */
  const OSC_RE = new RegExp(`${ESC}\\].*?(?:\\x07|${ESC}\\\\)`, "g");
  
@@ -391,7 +391,6 @@ index 59a694e6dd12a654b32e005736c5b191b85ad4b2..9f417cc559d4543109ae20a3df95b94d
 +			bundle_source("installer/index.js", "Until you re-sync, the CodeGraph index stays frozen"),
 +			bundle_source("installer/index.js", "Run `codegraph sync` after changing files to refresh the index."),
 +			bundle_source("installer/index.js", "Git sync hooks are already installed"),
-+			bundle_source("installer/index.js", "I'll run `codegraph sync` myself".replace("'", "\\'")),
 +			bundle_source("installer/index.js", "Skipped — run `codegraph sync` after changes to refresh the index."),
 +			bundle_source("installer/index.js", "the index refreshes in the background after each."),
 +			bundle_source("installer/index.js", "Run `codegraph sync` anytime to refresh immediately."),
@@ -660,7 +659,7 @@ index 59a694e6dd12a654b32e005736c5b191b85ad4b2..9f417cc559d4543109ae20a3df95b94d
  
  /** Shape returned by the streaming runner. */
  export type RunnerResult = {
-@@ -82,18 +579,17 @@ export const format_output = (
+@@ -82,18 +578,17 @@ export const format_output = (
  	runner: RunnerResult,
  	meta: OutputMeta,
  ): FormattedOutput => {
