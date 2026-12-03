@@ -186,7 +186,7 @@ require (
 // rel/v1.55.1-apply-check, which gives Doc.View (a read under the document's read lock, a Clone
 // and an encoded state taken inside it), WithCommitNote and SetCommitNote (a note of each commit
 // under the write lock, on LoggedUpdate.Note), with which a resident room keys its read entry on
-// its fragment's generation (internal/dispatch/docs/read_cache.go), and Doc.Speculate.
+// its fragment's generation (internal/dispatch/docs/resident_read.go), and Doc.Speculate.
 // A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
 // (stateFrameBytes), which the document sockets' bounds weigh
 // (internal/dispatch/docs/write_queue.go) and the test peer hands on frame by frame (docstest's
