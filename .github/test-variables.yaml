@@ -61,10 +61,6 @@ variables:
     class: set
     jobs: [broker-multiprocess, envoy-go, envoy-go-race, envoy-go-race-api]
     why: The Postgres server the broker's store tests make their databases on, a service of each job that runs them.
-  CI:
-    class: set
-    jobs: [envoy-go, envoy-go-build]
-    why: GitHub sets it in every job; pmdoc's engine readings skip without bun only where it is unset, and fail where it is set.
   DISPATCH_ASOF_CORPUS_URL:
     class: tool
     why: The database holding a copy of production's event log that BenchmarkAsOfCostOnACorpusCopy times reads at a cut on, which the person running it makes and hands it.
@@ -74,6 +70,9 @@ variables:
   DISPATCH_BENCH_DATABASE_URL:
     class: tool
     why: The measurement database a tool reads, which the person running one hands it; CI leaves it unset. Each package's BenchmarkStatementTimings, BenchmarkRelatedTermsRefreshTiming and BenchmarkCoverageReadsOfMainAndTheHead take a database seeded by cmd/dispatch-seed, BenchmarkSearchLatencyOnCorpus a restored copy of the production corpus, and BenchmarkThreadPagesHoldTheirBoundOnTheLargestIssues an empty database it migrates and seeds itself.
+  DISPATCH_BENCH_TIMING:
+    class: opt-out
+    why: A person sets it to run the live view's timing twin, TestAnIssuesLegionLiveViewOnTheClock, on a quiet machine, where each delta is held to the 5 seconds the view promises; no job sets it, and envoy-go-race-api runs the every-run twin, TestAnIssuesLegionLiveView, which logs each delta's time and holds it to no figure.
   DISPATCH_COVERAGE_FILL_URL:
     class: tool
     why: The copy of the coverage corpus at scale S that BenchmarkTheServerFillsTheCoverageCountsAtScale starts the head's server on, which scripts/coverage-scale.sh leaves and hands it.
@@ -205,14 +204,22 @@ variables:
     why: A run against a deployed https Dispatch sets it, and the plain-HTTP rows skip there; no job sets it, and dispatch-browser runs those rows.
   PMDOC_DIFF_BASE:
     class: set
-    jobs: [envoy-go]
+    jobs: [envoy-go-build]
     set_by_script: packages/envoy/internal/dispatch/pmdoc/gen/differential.sh
-    why: The base revision's dump TestDifferentialCompare judges the head's against; differential.sh writes it and sets this before the run of that test, and envoy-go-differential runs the script.
+    why: The base revision's dump TestDifferentialCompare judges the head's against; differential.sh writes it and sets this before the run of that test, and envoy-go-build's step 'Compare pmdoc's reading with the browser editor's' runs the script.
   PMDOC_DIFF_OUT:
     class: set
-    jobs: [envoy-go]
+    jobs: [envoy-go-build]
     set_by_script: packages/envoy/internal/dispatch/pmdoc/gen/differential.sh
-    why: The file TestDifferentialDump writes each revision's reading of the corpus to; differential.sh sets it before each of the two dump runs, and envoy-go-differential runs the script.
+    why: The file TestDifferentialDump writes each revision's reading of the corpus to; differential.sh sets it before each of the two dump runs, and envoy-go-build's step 'Compare pmdoc's reading with the browser editor's' runs the script.
+  PMDOC_DIFF_RENDERING_REPORTED:
+    class: set
+    jobs: [envoy-go-build]
+    set_by_script: packages/envoy/internal/dispatch/pmdoc/gen/differential.sh
+    why: Whether TestDifferentialCompare reports churn, engine-tree churn and lost fixed points and fails nothing on them; differential.sh sets it to 1 for --rendering-reported, which envoy-go-build's step 'Compare pmdoc's reading with the browser editor's' passes.
+  PMDOC_ENGINE_QUESTIONS:
+    class: opt-out
+    why: A person's flag that records the questions pmdoc's Go tests ask the browser editor, so that gen/engine-answers.sh can write testdata/engine-answers.json again, and a test then skips an answer the fixture lacks; no job sets it, and envoy-go and envoy-go-build run the tests with every answer committed.
   PMDOC_WRITE_DISPLAY:
     class: opt-out
     why: A person sets it to write testdata's display fixtures again, and TestReadForDisplayMatchesItsFixtures then writes them and returns before it compares; no job sets it, and envoy-go and envoy-go-build run the comparison.

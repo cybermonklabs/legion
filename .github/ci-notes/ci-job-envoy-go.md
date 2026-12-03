@@ -37,8 +37,9 @@ from:
   [What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads
   (`UNIT_ALONE_TESTS`);
-- the pmdoc differential's two tests (`DIFFERENTIAL_TESTS`), which envoy-go-differential runs
-  through `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`: in a leg each would only
+- the pmdoc differential's two tests (`DIFFERENTIAL_TESTS`), which envoy-go-build's step
+  "Compare pmdoc's reading with the browser editor's" runs through
+  `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`: in a leg each would only
   skip, since nothing there sets PMDOC_DIFF_BASE or PMDOC_DIFF_OUT;
 - the airlock's three comparisons with its Lean model (`AIRLOCK_MODEL_TESTS`), which airlock-lean
   runs with `AIRLOCK_MODEL` naming the model it builds: a leg builds none, and without one each

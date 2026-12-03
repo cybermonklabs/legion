@@ -524,7 +524,7 @@ the web display fixture's two tests, which `envoy-go-build` runs, of the five th
 `envoy-go-skips`' "Count the store-form rows on each backend" runs (`backend-count.sh`, above),
 of the 45 rows whose bound is on time, which `envoy-go-alone` runs on a runner nothing else
 loads (`UNIT_ALONE_TESTS` in `.github/scripts/ci_job_reads.py`), of the pmdoc differential's two,
-which `envoy-go-differential` runs, and of the airlock's three comparisons with its Lean model,
+which `envoy-go-build`'s step "Compare pmdoc's reading with the browser editor's" runs, and of the airlock's three comparisons with its Lean model,
 which `airlock-lean` runs (`AIRLOCK_MODEL_TESTS` there), `--count-table`, and a step
 limit of its own (`timeout-minutes: 30`) that its time budget counts; one go test a leg lets the
 broker's packages share its `-p` slots with the rest of the leg.

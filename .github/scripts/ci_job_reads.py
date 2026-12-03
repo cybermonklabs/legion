@@ -1973,11 +1973,10 @@ hold_database_skips_packages()
 # own: envoy-go-alone runs the rows whose bound is on time and the xid window rows, which need a
 # runner nothing else loads; envoy-go-race-impossible the rest of the plain run the race build
 # cannot make; envoy-go-skips the skip counter's test, the store-form count, the moto run, the
-# compile of cmd/dispatch's basebuild files and the route adopter; envoy-go-natslive the
-# container-backed matrix, the integration suite and the callout check; and envoy-go-differential
-# the pmdoc differential. The race step's legs are envoy-go-race-legs, of
-# ci-job-envoy-go-race.yaml. ci-ok reads the jobs of each file through ci.yaml's envoy-go and
-# envoy-go-race, which call them.
+# compile of cmd/dispatch's basebuild files and the route adopter; and envoy-go-natslive the
+# container-backed matrix, the integration suite and the callout check. The race step's legs are
+# envoy-go-race-legs, of ci-job-envoy-go-race.yaml. ci-ok reads the jobs of each file through
+# ci.yaml's envoy-go and envoy-go-race, which call them.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 ENVOY_PLAIN_JOB = "envoy-go"
 ENVOY_RACE_JOB = "envoy-go-race"
@@ -1988,7 +1987,6 @@ ENVOY_ALONE_JOB = "envoy-go-alone"
 ENVOY_RACE_IMPOSSIBLE_JOB = "envoy-go-race-impossible"
 ENVOY_SKIPS_JOB = "envoy-go-skips"
 ENVOY_NATSLIVE_JOB = "envoy-go-natslive"
-ENVOY_DIFFERENTIAL_JOB = "envoy-go-differential"
 ENVOY_RACE_LEGS_JOB = "envoy-go-race-legs"
 # The package envoy-go-natslive's integration step tests, which no leg runs.
 ENVOY_INTEGRATION_PACKAGE = "internal/integration"
@@ -2176,17 +2174,14 @@ for backend_package in BACKEND_COUNT_TESTS:
         raise ValueError(f"the backend count's tests of {backend_package} are skipped by the unit step, and no "
                          f"{ENVOY_PLAIN_JOB} leg of {GO_LEGS} runs that package, so the -skip below skips nothing; "
                          f"name the step that runs that package now and move the skip to it")
-# The pmdoc differential, which envoy-go-differential runs beside the legs through
-# packages/envoy/internal/dispatch/pmdoc/gen/differential.sh: the script builds a test binary per
-# revision with `go test -c` and runs each by name with -test.run, setting PMDOC_DIFF_BASE and
-# PMDOC_DIFF_OUT inline, so the unit legs leave both tests out by name - run there each would
-# only skip, which c-no-skip refuses - and the differential job is their one run.
-# why: .github/ci-notes/ci.md#the-pmdoc-differential-job-of-envoy-go
+# The pmdoc differential, which envoy-go-build's step "Compare pmdoc's reading with the browser
+# editor's" runs through packages/envoy/internal/dispatch/pmdoc/gen/differential.sh: the script
+# builds a test binary per revision with `go test -c` and runs each by name with -test.run,
+# setting PMDOC_DIFF_BASE and PMDOC_DIFF_OUT inline, so the unit legs leave both tests out by
+# name - run there each would only skip, which c-no-skip refuses - and that step is their one run.
+# why: .github/ci-notes/ci.md#the-pmdoc-differentials-two-tests-run-in-envoy-go-build
 DIFFERENTIAL_TESTS = ["TestDifferentialCompare", "TestDifferentialDump"]
 DIFFERENTIAL_PACKAGE = "internal/dispatch/pmdoc"
-DIFFERENTIAL_SCRIPT_PATH = f"{ENVOY}/{DIFFERENTIAL_PACKAGE}/gen/differential.sh"
-DIFFERENTIAL_STEP = "Compare pmdoc's reading of the corpus at the head with the base commit's"
-DIFFERENTIAL_BASE_STEP = "Fetch the base the differential compares with"
 if DIFFERENTIAL_PACKAGE not in ENVOY_UNIT_PACKAGES:
     raise ValueError(f"the pmdoc differential's tests are in {DIFFERENTIAL_PACKAGE}, which no {ENVOY_PLAIN_JOB} leg "
                      f"of {GO_LEGS} runs, so the unit step does not run them and the -skip below skips nothing; "
@@ -3200,6 +3195,7 @@ EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edi
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
     f'base=$(../../{EDITED_MIGRATIONS_BASE})',
+    'echo "base=$base" >> "$GITHUB_OUTPUT"',
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     '"$RUNNER_TEMP/edited-migrations" --base "$base"',
 ])

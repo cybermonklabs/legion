@@ -34,7 +34,7 @@
 # `--skip PATTERN` is go test's -skip, for a test another job runs in the same build: envoy-go's
 # unit legs leave out the backend count's tests, which envoy-go-skips runs, the rows whose bound is
 # on time, which envoy-go-alone runs, the web display fixture's two, which envoy-go-build runs, the
-# pmdoc differential's two, which envoy-go-differential runs, and the airlock's three comparisons
+# pmdoc differential's two, which envoy-go-build's differential step runs, and the airlock's three comparisons
 # with its Lean model, which airlock-lean runs with the model it builds. go test reports nothing
 # for a test -skip leaves out, so it is neither run twice nor counted as a skip here.
 # `-run=PATTERN` is go test's -run, in the one shape .github/scripts/go_legs.py prints for a leg
@@ -111,6 +111,7 @@ DEFAULT_EXCEPT=''
 # each line of the table is a line of this file of its own, which database-skips.test.sh's copies
 # of this script delete or rewrite whole.
 EXPECTED_SKIPS='
+github.com/sjawhar/envoy/internal/dispatch/api TestAnIssuesLegionLiveViewOnTheClock is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestGrowsLinearlyRejectsQuadraticFinalRungHelper is a subprocess helper, which its parent test starts with GROWS_LINEARLY_SLOW_FIRST set
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set'
 

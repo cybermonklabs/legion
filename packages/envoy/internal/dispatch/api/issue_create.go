@@ -587,7 +587,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	// The new issue holds no relation, so every id it names is stated and none is retracted.
 	if len(advances) > 0 {
-		if err := writeIssueAdvances(r.Context(), tx, key, nil, advances, actor, time.Now().UTC()); err != nil {
+		if err := writeIssueAdvances(r.Context(), tx, key, nil, advances, actor, s.clock().Now().UTC()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

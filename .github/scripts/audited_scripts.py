@@ -67,8 +67,8 @@ BACKEND_COUNT_TESTS = (
 
 # envoy-go's unit legs' -skip, quoted as ci_job_reads.UNIT_TEST_SCRIPT writes it from
 # UNIT_SKIP_TESTS: the web display fixture's two tests, the pmdoc differential's two, which
-# envoy-go-differential runs (ci_job_reads.DIFFERENTIAL_TESTS), BACKEND_COUNT_TESTS, the rows
-# whose bound is on time, which envoy-go-alone runs (ci_job_reads.UNIT_ALONE_TESTS), and the
+# envoy-go-build's differential step runs (ci_job_reads.DIFFERENTIAL_TESTS), BACKEND_COUNT_TESTS,
+# the rows whose bound is on time, which envoy-go-alone runs (ci_job_reads.UNIT_ALONE_TESTS), and the
 # airlock's three comparisons with its Lean model, which airlock-lean runs
 # (ci_job_reads.AIRLOCK_MODEL_TESTS). Which packages each leg runs is go_legs.py's, which the legs
 # step's lister runs.
@@ -158,7 +158,7 @@ AUDITED_SCRIPTS = {
             "--var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m":
                 "go test -count=1 -race -timeout 70m",
         },
-        sha256="12d0bc3ccbf885442061e8b644a7998133cee57434e080598faf70b64289ef4c",
+        sha256="8049948adcacaca0598d1f8ac931de28aea6b2050cec2c242628ee4591d99443",
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -count=1
     # -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` under .github/scripts/go-test.sh over the

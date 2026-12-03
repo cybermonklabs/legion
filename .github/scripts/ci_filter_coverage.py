@@ -2096,8 +2096,8 @@ ENV_ALLOWED = frozenset({
     "AIRLOCK_MUTANT_RUN_TIMEOUT",
     # The commit a test of internal/testbaseline compares this build with, which envoy-go-race-api's
     # fetch step hands its race step (TestNoRouteOrFieldTheForkPointServedIsGone reads that commit's
-    # committed OpenAPI document), and the commit envoy-go-differential's fetch step hands
-    # differential.sh's --base. testbaseline.Commit reads it at run time, and go reads it nowhere.
+    # committed OpenAPI document). testbaseline.Commit reads it at run time, and go reads it
+    # nowhere.
     "BASELINE_SHA",
     "BROKER_TEST_DATABASE_URL", "CI_OK_EXEMPT",
     # The file of the filters this run's changes job computed, which the lint job hands

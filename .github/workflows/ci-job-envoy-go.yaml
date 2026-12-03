@@ -8,7 +8,7 @@ name: CI job envoy-go
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# Six unit legs and five other jobs run beside one another. ci-ok reads them through the
+# Six unit legs and four other jobs run beside one another. ci-ok reads them through the
 # caller's result, which GitHub makes out of every job of this file: a job that failed or was
 # cancelled fails it, so no job here waits for them only to pass their result on.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
@@ -87,8 +87,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -256,8 +254,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -680,8 +676,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -719,17 +713,19 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # Every image the tests here start: testnats.HubImage, which the natslive step below runs
-      # Envoy on, testnats.VMHubImage, which only natsgrant's rows of the VM hub's $JS.API. reaches
-      # start, testnats.Image (nats:2.10), which only the tests of that server itself and of the
-      # listener's refusal of it start, and tests3.Image, pulled first for the reason the action
-      # gives.
+      # Every image the tests here start: testnats.Image and testnats.HubImage, which the
+      # natslive step below runs the two-image matrix on, testnats.VMHubImage, which only
+      # natsgrant's rows of the VM hub's $JS.API. reaches start, testnats.LegacyImage, the copy of
+      # nats:2.10 which only the tests of that server itself (that step's two older-server rows of
+      # internal/bus) and of the listener's refusal of it start, and tests3.Image, pulled first for
+      # the reason the action gives.
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go LegacyImage
             packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
       # What the natslive tag adds, one package at a time, each -run from go-tagged-tests.sh.
@@ -779,96 +775,6 @@ jobs:
         with:
           check-run-id: ${{ job.check_run_id }}
 
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: envoy-go
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The pmdoc differential, beside the legs and with no database of its own: pmdoc's reading of
-  # the repository's markdown at this commit against the base commit's, through
-  # packages/envoy/internal/dispatch/pmdoc/gen/differential.sh, whose header says what it holds.
-  # why: .github/ci-notes/ci.md#the-pmdoc-differential-job-of-envoy-go
-  envoy-go-differential:
-    name: envoy-go (pmdoc differential)
-    # The script's test binaries run with -timeout 0, so the step running it carries the bound.
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
-    env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The script reads each rendering back through the browser editor's engine (gen/differential.ts).
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
-      # them, each its share, and no other job builds, so they keep a family of their own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # The base commit the differential compares with: the commit the run's change lands onto
-      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). That is the merge group's
-      # base; on a dispatch of a branch other than main, the branch's merge base with main, which
-      # .github/scripts/edited-migrations-base.sh finds; and on any other run the checked-out
-      # commit's parent - on a pull request GitHub's merge commit's first parent. The shallow
-      # checkout lacks each of them, so this step fetches it and hands it on as its output, not
-      # through $GITHUB_ENV, which check-ci-filters.sh reads as able to move what every later go
-      # command compiles.
-      - name: Fetch the base the differential compares with
-        id: base
-        env:
-          BASELINE_SHA: ${{ github.event.merge_group.base_sha }}
-        run: |
-          base=$BASELINE_SHA
-          if [ -n "$base" ]; then
-            git fetch --no-tags --depth=1 origin "$base"
-          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            base=$(.github/scripts/edited-migrations-base.sh)
-          else
-            git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
-            base=$(git rev-parse HEAD^)
-          fi
-          echo "sha=$base" >> "$GITHUB_OUTPUT"
-      # Every tracked markdown file but the in-repo corpus, which differential.sh always reads itself.
-      - name: Build the corpus of this commit's markdown
-        run: |
-          mkdir -p "$RUNNER_TEMP/differential-corpus"
-          git ls-files -z -- '*.md' ':(exclude,glob)packages/envoy/internal/dispatch/pmdoc/testdata/corpus/*.md' ':(exclude,glob)packages/envoy/internal/dispatch/pmdoc/testdata/corpus-display/*.md' |
-            python3 -c 'import json, pathlib, sys
-          for document in sys.stdin.buffer.read().decode().split("\0")[:-1]:
-              md = pathlib.Path(document).read_bytes().decode("utf-8", "replace")
-              print(json.dumps({"id": document, "md": md}))' > "$RUNNER_TEMP/differential-corpus/repository-markdown.jsonl"
-      - name: Compare pmdoc's reading of the corpus at the head with the base commit's
-        timeout-minutes: 12
-        run: packages/envoy/internal/dispatch/pmdoc/gen/differential.sh --base "$BASELINE_SHA" --corpus "$RUNNER_TEMP/differential-corpus/repository-markdown.jsonl" --out "$RUNNER_TEMP/differential"
-        env:
-          BASELINE_SHA: ${{ steps.base.outputs.sha }}
-      # A failed gate names each flagged document in report.jsonl alone, so a failure keeps it.
-      - if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: {name: envoy-go-differential-report, path: '${{ runner.temp }}/differential/report.jsonl', if-no-files-found: ignore, overwrite: true}
-      # differential.sh writes each test binary run's test2json events under $RUNNER_TEMP/go-test-events.
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

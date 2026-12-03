@@ -1123,7 +1123,7 @@ def binary_runs(tree: GoTree, step: RunStep, line: str) -> list[GoRun]:
     words = words_of(line)
     while words and INLINE.match(words[0]):
         words = words[1:]
-    script = join(step.workdir, words[0]) if words else ""
+    script = repository_script(step.workdir, words) or ""
     if script not in TEST_BINARY_SCRIPTS:
         return []
     text = re.sub(r"\\\n\s*", " ", read_text(script))

@@ -1,10 +1,9 @@
 # The envoy_go filter's gate: what job envoy-go reads. Its steps are in the jobs of the file it
 # calls (ENVOY_GO_FILE): the unit step in the legs of envoy-go-legs, each over the packages
 # .github/go-legs.yaml lists for it, and the job's other steps beside them in envoy-go-alone,
-# envoy-go-race-impossible, envoy-go-skips, envoy-go-natslive and envoy-go-differential. ci-ok
-# reads them through the result of ci.yaml's envoy-go, and no job of the file carries that id, so
-# the gate names ci.yaml as the file that holds it (`workflow=CI`) and each citation names one of
-# those jobs.
+# envoy-go-race-impossible, envoy-go-skips and envoy-go-natslive. ci-ok reads them through the
+# result of ci.yaml's envoy-go, and no job of the file carries that id, so the gate names ci.yaml
+# as the file that holds it (`workflow=CI`) and each citation names one of those jobs.
 GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
              "go test ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
@@ -19,12 +18,6 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     # ADOPTER_PACKAGES' tests, under go-test.sh, after install-jj, in envoy-go-skips, built from the
     # one list that also puts the package with that job in the legs file (hold_envoy_legs).
     step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE),
-    # The pmdoc differential's own build: differential.sh builds a test binary per revision with
-    # `go test -c` in the pmdoc package - the head's from the working tree, the base's from a
-    # `git archive` of the base revision, which is not this tree - and runs each by name.
-    script_run(DIFFERENTIAL_SCRIPT_PATH, '(cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)',
-               f"its build of the head, run by {at(ENVOY_DIFFERENTIAL_JOB, DIFFERENTIAL_STEP, ENVOY_GO_FILE)}",
-               f"{ENVOY}/{DIFFERENTIAL_PACKAGE}", ["."], mode="test"),
     # Each job of the file with a Postgres service checks its ceiling in a step of its own.
     *[ceiling_run(job, ENVOY_GO_FILE)
       for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)],
@@ -90,9 +83,9 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     # and internal/cipher/api out (BACKEND_COUNT_TESTS), which envoy-go-skips' backend count runs
     # in the same build and environment, the rows whose bound is on time (UNIT_ALONE_TESTS),
     # which envoy-go-alone runs, the pmdoc differential's two tests (DIFFERENTIAL_TESTS), which
-    # envoy-go-differential runs, and the airlock's three comparisons with its Lean model
-    # (AIRLOCK_MODEL_TESTS), which airlock-lean runs against the model it builds. The tests stay
-    # compiled into this step's binary, which is what a skipped test is.
+    # envoy-go-build's differential step runs, and the airlock's three comparisons with its Lean
+    # model (AIRLOCK_MODEL_TESTS), which airlock-lean runs against the model it builds. The tests
+    # stay compiled into this step's binary, which is what a skipped test is.
     pinned_step(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY, UNIT_TEST_SCRIPT, [
         (ENVOY, [f"./{p}/" for p in ENVOY_UNIT_PACKAGES],
          f"database-skips.sh --count-table's go test -json -timeout {UNIT_TEST_TIMEOUT} over each unit leg's "
@@ -133,11 +126,6 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),
     (GO_LEGS_SCRIPT, at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)),
     (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
-    (DIFFERENTIAL_SCRIPT_PATH, at(ENVOY_DIFFERENTIAL_JOB, DIFFERENTIAL_STEP, ENVOY_GO_FILE) + " runs it"),
-    (f"{ENVOY}/{DIFFERENTIAL_PACKAGE}/gen/**",
-     f"{DIFFERENTIAL_SCRIPT_PATH}'s engineRead runs `bun $gen/differential.ts` on every rendering"),
-    ("packages/proof-editor/**", f"{DIFFERENTIAL_SCRIPT_PATH}: gen/differential.ts imports @legion/proof-editor"),
-    ("packages/contracts/src/**", f"{DIFFERENTIAL_SCRIPT_PATH}: gen/differential.ts reads the contracts @legion/proof-editor imports"),
     (".github/scripts/go-cpu-exec.py",
      f"{ENVOY_GO_FILE}'s env hands it to every go test of the file's jobs as GOFLAGS' -exec, so each test "
      f"binary of {at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} and of every other go test there runs through it"),
@@ -145,12 +133,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
 ) + CI_SELF + job_self("envoy-go") + go_cpu_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
-  + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
-  + setup_go(ENVOY_DIFFERENTIAL_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_DIFFERENTIAL_JOB, ENVOY_GO_FILE)
-  + edited_migrations_base_reads(ENVOY_DIFFERENTIAL_JOB, DIFFERENTIAL_BASE_STEP,
-                                 "runs it on a dispatch of a branch, for the branch's merge base with main",
-                                 ENVOY_GO_FILE)
-  + go_test_events(ENVOY_DIFFERENTIAL_JOB, ENVOY_GO_FILE)
+  + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE)
   + install_model_tools(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + [read for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)
      for read in go_test_runner(job, ENVOY_GO_FILE)])
