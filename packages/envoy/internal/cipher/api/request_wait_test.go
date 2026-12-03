@@ -172,8 +172,10 @@ type stepOrAnswer struct {
 }
 
 // nextOf waits until read has either armed its next step on fake, the server's clock, or answered.
-// Nothing else of the server arms a timer on that clock, so a pending timer is the read's step,
-// and the read answers nothing until it fires.
+// Nothing else of the server arms a timer on that clock while the read is held — GET
+// /v1/requests/{id} carries no bound, and any bounded route's own arm is disarmed when its
+// handler returns — so a pending timer is the read's step, and the read answers nothing until it
+// fires.
 func nextOf(t *testing.T, fake *clocktest.Fake, read heldRead) stepOrAnswer {
 	t.Helper()
 	return testwait.Until(t, "the held read to arm its next step or answer", func() (stepOrAnswer, bool) {

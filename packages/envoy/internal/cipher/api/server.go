@@ -204,10 +204,12 @@ type Deps struct {
 	// projectaccess presents). Nil is a broker that reads no Dispatch, where that route answers
 	// every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
-	// Clock is the time a held read of GET /v1/requests/{id}?wait= counts its wait on (readHeld),
-	// from the request's arrival, which the answer recorder reads on the clock
-	// answer.MiddlewareOn is given: the two are one clock. nil is clock.Real(), as cmd/cipherd
-	// leaves both (answer.Middleware); a test of the hold hands one clocktest.Fake to both.
+	// Clock is the clock the server arms its request timers on: a held read of
+	// GET /v1/requests/{id}?wait= counts its wait on it (readHeld) from the request's arrival,
+	// which the answer recorder reads on the clock answer.MiddlewareOn is given, and handle arms
+	// each bounded route's bound on it (routeHandler.bound, bounded). The two are one clock. nil
+	// is clock.Real(), as cmd/cipherd leaves both (answer.Middleware); a test of the hold or of a
+	// route's bound hands one clocktest.Fake to both.
 	Clock clock.Clock
 }
 
@@ -377,13 +379,14 @@ func Register(mux *http.ServeMux, deps Deps) {
 // the row's handler run. Register mounts every row through it, and RegisterEdge the edge's three
 // behind its gates, so a row runs one way on either listener. A row with a bound
 // (routeHandler.bound, bounded) runs all three on a request whose context ends that long after
-// handle starts, so every read they make and the answer's record see the one bound: a store that
-// outlasts it ends the request as context.DeadlineExceeded, the broker's own failure, and a
-// caller that leaves first still ends it as context.Canceled.
+// handle starts, armed on the server's clock (Deps.Clock, clock.Real() in a deployment), so every
+// read they make and the answer's record see the one bound: a store that outlasts it ends the
+// request as context.DeadlineExceeded, the broker's own failure, and a caller that leaves first
+// still ends it as context.Canceled.
 func (s *server) handle(route apiRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if route.Handler.bound > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), route.Handler.bound)
+			ctx, cancel := s.clock.WithTimeout(r.Context(), route.Handler.bound)
 			defer cancel()
 			r = r.WithContext(ctx)
 		}

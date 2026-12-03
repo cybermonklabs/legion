@@ -143,21 +143,22 @@ type routeHandler struct {
 	hold  func(s *server, w http.ResponseWriter, r *http.Request, who caller) bool
 	serve func(s *server, w http.ResponseWriter, r *http.Request, who caller)
 	// bound is how long handle lets the route work, authentication, the hold step and the handler
-	// together, before it ends the request's context; zero leaves the request to
-	// wire.RequestDeadline alone. Only bounded sets it.
+	// together, before it ends the request's context on the server's clock (Deps.Clock,
+	// clock.Real() in a deployment); zero leaves the request to wire.RequestDeadline alone. Only
+	// bounded sets it.
 	bound time.Duration
 }
 
 // bounded is h ending each request's context bound after handle starts it, inside
-// wire.RequestDeadline, for a route whose callers give up before RequestDeadline: with bound below
-// their timeout, a store or an upstream that stalls ends the request as the broker's own
-// context.DeadlineExceeded while the caller still waits, so the handler writes its failure line
-// and the answer is counted failed. A caller that leaves first still ends it as context.Canceled,
-// which writes no line and is counted cancelled. Each bound and the callers it sits below are
-// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline), and
-// TestEachBoundedRouteEndsBeforeItsCallersGiveUp holds each listed route below its callers'
-// timeouts. A row wraps its adapter in it, bounded(bound, adapter(…)), which is the one wrapper
-// cmd/cipher-refgen reads the adapter out of.
+// wire.RequestDeadline and armed on the server's clock (Deps.Clock, clock.Real() in a deployment),
+// for a route whose callers give up before RequestDeadline: with bound below their timeout, a
+// store or an upstream that stalls ends the request as the broker's own context.DeadlineExceeded
+// while the caller still waits, so the handler writes its failure line and the answer is counted
+// failed. A caller that leaves first still ends it as context.Canceled, which writes no line and
+// is counted cancelled. Each bound and the callers it sits below are wire's (ReleaseDeadline,
+// RelayedDeadline, OAuthDeadline), and TestEachBoundedRouteEndsBeforeItsCallersGiveUp holds each
+// listed route below its callers' timeouts. A row wraps its adapter in it,
+// bounded(bound, adapter(…)), which is the one wrapper cmd/cipher-refgen reads the adapter out of.
 func bounded(bound time.Duration, h routeHandler) routeHandler {
 	h.bound = bound
 	return h
