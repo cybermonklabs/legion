@@ -28,5 +28,6 @@ The program writes one file for each reply, in this order:
 
 Each file preserves the first reply's `Status` header value, all headers, and the original body as a string.
 The program sorts the outer JSON keys and header names but does not re-encode the reply body.
+`biome.json` excludes this directory, so Biome's formatter leaves each fixture as the program wrote it.
 No fixture values are expected to change between captures with the pinned version and a fresh store.
 Each stream starts at sequence `1`, the request uses a fixed message ID, and the random reply inbox does not appear in the fixture.
