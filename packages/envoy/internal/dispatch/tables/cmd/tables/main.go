@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,7 +22,6 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("tables", flag.ContinueOnError)
-	lintPackages := flags.Bool("lint-packages", false, "write lint-packages.txt from the module notes")
 	update := flags.Bool("update", false, "update generated fields in existing table records")
 	create := flags.Bool("new", false, "write missing table records with owner: TODO")
 	builtins := flags.String("builtins", "", "write the PostgreSQL and extension function inventory to this file")
@@ -38,19 +36,13 @@ func run(ctx context.Context, args []string) error {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
 	modes := 0
-	for _, selected := range []bool{*lintPackages, *create, *update, *builtins != ""} {
+	for _, selected := range []bool{*create, *update, *builtins != ""} {
 		if selected {
 			modes++
 		}
 	}
 	if modes != 1 {
-		return errors.New("specify exactly one of -lint-packages, -new, -update, or -builtins")
-	}
-	if *lintPackages {
-		if *migrate {
-			return errors.New("-migrate requires -new, -update, or -builtins")
-		}
-		return writeLintPackages()
+		return errors.New("specify exactly one of -new, -update, or -builtins")
 	}
 	if *dsn == "" {
 		return errors.New("-new, -update, and -builtins require -dsn")
@@ -76,15 +68,6 @@ func migrateDatabase(ctx context.Context, dsn string) error {
 		return fmt.Errorf("migrate database: %w", err)
 	}
 	return nil
-}
-
-func writeLintPackages() error {
-	patterns, err := tables.LintPackages("../..")
-	if err != nil {
-		return err
-	}
-	output := filepath.Join("../..", filepath.Dir(tables.BaselineDir), tables.LintPackagesFile)
-	return os.WriteFile(output, []byte(strings.Join(patterns, "\n")+"\n"), 0o644)
 }
 
 func writeBuiltins(ctx context.Context, dsn, path string) error {

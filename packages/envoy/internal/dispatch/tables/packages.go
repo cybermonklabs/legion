@@ -337,8 +337,8 @@ func (s *Set) claimPatterns(tree *sourceTree) ([]string, error) {
 
 func readLintTree(root string) (*Set, *sourceTree, error) {
 	repo := os.DirFS(root)
-	set := &Set{}
-	if err := set.readModules(repo); err != nil {
+	set, err := ReadModules(repo)
+	if err != nil {
 		return nil, nil, err
 	}
 	tree, err := newSourceTree(repo)

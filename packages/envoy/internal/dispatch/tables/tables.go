@@ -65,9 +65,10 @@ type Set struct {
 	FunctionOwners map[string]string
 	Modules        []Module
 
-	repo   fs.FS
-	claims []claim
-	stores func() map[string][]string
+	repo      fs.FS
+	claims    []claim
+	notePaths map[string][]string // Every note's paths, as it lists them, by note id.
+	stores    func() map[string][]string
 }
 
 // FunctionWrites lists the tables each owned function can write, in table-name

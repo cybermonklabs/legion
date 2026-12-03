@@ -90,7 +90,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 			patterns []string
 		}{{"lint-packages.txt", committed}, {"LintPackages", generated}} {
 			if problems := lintListProblems(t, root, list.patterns); len(problems) > 0 {
-				t.Errorf("%s; from packages/envoy run go run ./internal/dispatch/tables/cmd/tables -lint-packages:\n%s", list.name, strings.Join(problems, "\n"))
+				t.Errorf("%s; from packages/envoy run go run ./cmd/dispatch-modules write:\n%s", list.name, strings.Join(problems, "\n"))
 			}
 		}
 		for _, pattern := range lintRoots {

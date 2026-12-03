@@ -1,0 +1,601 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
+)
+
+const (
+	envoyTree = "packages/envoy"
+	wireRoot  = envoyTree + "/dispatchwire"
+)
+
+// rule is one depguard rule that write makes.
+type rule struct {
+	Name     string
+	ListMode string
+	Files    []string
+	Deny     []string
+	Allow    []string
+}
+
+// exclusion is the entry of linters.exclusions.rules that write makes for depguard from one line
+// of the baseline: a regular expression over the importing package's own files, relative to
+// packages/envoy, and one over depguard's message for that one import.
+type exclusion struct {
+	Path string
+	Text string
+}
+
+// model is what write makes from the module notes, the source tree and the baseline.
+type model struct {
+	Rules      []rule
+	Exclusions []exclusion
+	// Baseline is the baseline's lines, sorted.
+	Baseline []baselineLine
+	// Patterns are the patterns of lint-packages.txt, from tables.LintPackages.
+	Patterns []string
+}
+
+// buildModel reads the repository and makes write's model. It refuses a note set that the reader
+// refuses or that has an order problem, a baseline that its parser refuses, and a set of rules
+// that depguard would not read as written.
+func buildModel(repo repository) (*model, error) {
+	fsys := os.DirFS(repo.root)
+	set, err := tables.ReadModules(fsys)
+	if err != nil {
+		return nil, fmt.Errorf("read the module notes: %w", err)
+	}
+	if problems := set.OrderProblems(); len(problems) > 0 {
+		messages := make([]string, 0, len(problems))
+		for _, p := range problems {
+			messages = append(messages, p.Message)
+		}
+		return nil, fmt.Errorf("the module notes break the module order:\n%s", strings.Join(messages, "\n"))
+	}
+	modules := map[string]bool{}
+	for _, m := range set.Modules {
+		modules[m.ID] = true
+	}
+	data, err := os.ReadFile(filepath.Join(repo.envoy, filepath.FromSlash(baselineFile)))
+	if err != nil {
+		return nil, err
+	}
+	baseline, err := parseBaseline(baselineFile, data, modules)
+	if err != nil {
+		return nil, err
+	}
+	g, err := newGenerator(set, fsys, repo.modulePath)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := g.rules()
+	if err != nil {
+		return nil, err
+	}
+	patterns, err := tables.LintPackages(repo.root)
+	if err != nil {
+		return nil, err
+	}
+	return &model{Rules: rules, Exclusions: g.exclusions(baseline), Baseline: baseline, Patterns: patterns}, nil
+}
+
+// generator makes the rules from the module notes and the source tree.
+type generator struct {
+	set        *tables.Set
+	fsys       fs.FS
+	modulePath string
+	// modules are the module ids in the order of their notes' ids.
+	modules []string
+	// claims are each module's claims: its note's in the order it lists them, then those of the
+	// notes under it, by note id.
+	claims map[string][]tables.ModuleClaim
+	// importable holds each directory under packages/envoy with a non-test .go file outside
+	// testdata, outside a nested Go module: a package that Go can import.
+	importable map[string]bool
+	// held are each module's importable packages, in the order of its claims, and of their
+	// directories under one claim.
+	held map[string][]string
+	// testSupport are the importable packages of test support, sorted by directory.
+	testSupport []string
+	// contracts are each module's packages named contract directly under a directory it claims.
+	contracts map[string][]string
+}
+
+func newGenerator(set *tables.Set, fsys fs.FS, modulePath string) (*generator, error) {
+	g := &generator{set: set, fsys: fsys, modulePath: modulePath, claims: map[string][]tables.ModuleClaim{},
+		importable: map[string]bool{}, held: map[string][]string{}, contracts: map[string][]string{}}
+	pkgs, err := set.TreePackages()
+	if err != nil {
+		return nil, fmt.Errorf("walk %s: %w", envoyTree, err)
+	}
+	var dirs []string
+	holder := map[string]string{}
+	for _, pkg := range pkgs {
+		if !slices.ContainsFunc(pkg.Files, isNonTestGo) {
+			continue
+		}
+		g.importable[pkg.Dir] = true
+		dirs = append(dirs, pkg.Dir)
+		holder[pkg.Dir] = set.PackageModule(pkg.Dir)
+		if tables.IsTestSupport(pkg.Dir) {
+			g.testSupport = append(g.testSupport, pkg.Dir)
+		}
+	}
+
+	all := set.ModuleClaims()
+	for _, m := range set.Modules {
+		g.modules = append(g.modules, m.ID)
+		own := slices.DeleteFunc(slices.Clone(all), func(c tables.ModuleClaim) bool { return c.Module != m.ID || c.Note != "dispatch-"+m.ID })
+		rest := slices.DeleteFunc(slices.Clone(all), func(c tables.ModuleClaim) bool { return c.Module != m.ID || c.Note == "dispatch-"+m.ID })
+		g.claims[m.ID] = append(own, rest...)
+	}
+	assigned := map[string]bool{}
+	for _, m := range g.modules {
+		for _, c := range g.claims[m] {
+			if c.Kind != tables.DirectoryClaim {
+				continue
+			}
+			for _, dir := range dirs {
+				if !assigned[dir] && holder[dir] == m && under(dir, c.Path) {
+					assigned[dir] = true
+					g.held[m] = append(g.held[m], dir)
+				}
+			}
+			if dir := c.Path + "/contract"; g.importable[dir] && holder[dir] == m && !slices.Contains(g.contracts[m], dir) {
+				g.contracts[m] = append(g.contracts[m], dir)
+			}
+		}
+	}
+	return g, nil
+}
+
+// rules makes every rule, in the order of the notes: for each module, its order rule (with
+// dispatch-lib-envoy-packages after lib's), its contract rule and, for usecases, its use cases'
+// rules; then the wire-family rule, the Cipher rule and the test-support rule. It fails where a
+// rule would have no positive files entry and where an entry of a list sorts under a prefix entry
+// of the same list.
+func (g *generator) rules() ([]rule, error) {
+	var rules []rule
+	var problems []error
+	for _, m := range g.modules {
+		if order, ok := g.orderRule(m); ok {
+			rules = append(rules, order)
+			if m == "lib" {
+				rules = append(rules, g.libEnvoyRule(order))
+			}
+		}
+		if contract, ok := g.contractRule(m); ok {
+			rules = append(rules, contract)
+		}
+		if m == "usecases" {
+			usecases, err := g.usecaseRules()
+			problems = append(problems, err)
+			rules = append(rules, usecases...)
+		}
+	}
+	for _, fixed := range []func() (rule, bool){g.wireRule, g.cipherRule, g.testSupportRule} {
+		if r, ok := fixed(); ok {
+			rules = append(rules, r)
+		}
+	}
+	for _, r := range rules {
+		problems = append(problems, listProblems(r)...)
+	}
+	if err := errors.Join(problems...); err != nil {
+		return nil, err
+	}
+	return rules, nil
+}
+
+// orderRule is dispatch-module-order-<m>, for a module that holds an importable package or claims
+// an existing non-test Go file: it denies, one exact entry each, the importable packages of every
+// module outside m's closure.
+func (g *generator) orderRule(m string) (rule, bool) {
+	if len(g.held[m]) == 0 && !g.claimsSourceFile(m) {
+		return rule{}, false
+	}
+	closure := g.set.Closure(m)
+	var deny []string
+	for _, n := range g.modules {
+		if n == m || slices.Contains(closure, n) {
+			continue
+		}
+		for _, dir := range g.held[n] {
+			deny = append(deny, g.importPath(dir)+"$")
+		}
+	}
+	if m == "lib" {
+		deny = append(deny, "github.com/jackc/pgx/", "net/http$", "net/http/")
+	}
+	return rule{Name: orderPrefix + m, ListMode: "lax", Files: g.orderFiles(m), Deny: deny}, true
+}
+
+// orderFiles are the files entries of m's order rule: each claim of m, then a ! entry for each
+// claim of another module that one of them holds and for each of m's contract packages, then
+// !$test.
+func (g *generator) orderFiles(m string) []string {
+	files := g.positiveFiles(m)
+	for _, n := range g.modules {
+		if n == m {
+			continue
+		}
+		for _, inner := range g.claims[n] {
+			entry, ok := filesEntry(inner)
+			if !ok || slices.Contains(files, "!"+entry) {
+				continue
+			}
+			if slices.ContainsFunc(g.claims[m], func(outer tables.ModuleClaim) bool { return holds(outer, inner) }) {
+				files = append(files, "!"+entry)
+			}
+		}
+	}
+	for _, dir := range g.contracts[m] {
+		files = append(files, "!"+packageFiles(dir))
+	}
+	return append(files, "!$test")
+}
+
+// positiveFiles are the files entries of m's claims, in their order.
+func (g *generator) positiveFiles(m string) []string {
+	var files []string
+	for _, c := range g.claims[m] {
+		if entry, ok := filesEntry(c); ok {
+			files = append(files, entry)
+		}
+	}
+	return files
+}
+
+// claimsSourceFile says whether m's file or glob claims name an existing non-test Go file under
+// packages/envoy.
+func (g *generator) claimsSourceFile(m string) bool {
+	for _, c := range g.claims[m] {
+		if _, ok := envoyRel(c.Path); !ok {
+			continue
+		}
+		switch c.Kind {
+		case tables.FileClaim:
+			if isNonTestGo(path.Base(c.Path)) {
+				return true
+			}
+		case tables.GlobClaim:
+			matches, _ := fs.Glob(g.fsys, c.Path) // A glob claim holds no [ or \, so it is well formed.
+			for _, name := range matches {
+				if info, err := fs.Stat(g.fsys, name); err == nil && !info.IsDir() && isNonTestGo(path.Base(name)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// libEnvoyRule is dispatch-lib-envoy-packages, with the files of lib's order rule: it denies every
+// package of this Go module but those its allow list names, one exact entry each: each importable
+// package that a module holds, internal/contracts, and each path that a note of dispatch-lib's
+// depends_on claims.
+func (g *generator) libEnvoyRule(order rule) rule {
+	var allow []string
+	add := func(dir string) {
+		if entry := g.importPath(dir) + "$"; !slices.Contains(allow, entry) {
+			allow = append(allow, entry)
+		}
+	}
+	for _, m := range g.modules {
+		for _, dir := range g.held[m] {
+			add(dir)
+		}
+	}
+	if contracts := envoyTree + "/internal/contracts"; g.importable[contracts] {
+		add(contracts)
+	}
+	for _, m := range g.set.Modules {
+		if m.ID != "lib" {
+			continue
+		}
+		for _, note := range m.DependsOn {
+			if id, ok := strings.CutPrefix(note, "dispatch-"); ok && slices.Contains(g.modules, id) {
+				continue // lib's order rule decides a module, and OrderProblems refuses the edge.
+			}
+			for _, claim := range g.set.NotePaths(note) {
+				if dir := path.Clean(claim); g.importable[dir] {
+					add(dir)
+				}
+			}
+		}
+	}
+	return rule{Name: libEnvoyRule, ListMode: "lax", Files: slices.Clone(order.Files), Deny: []string{g.modulePath + "/"}, Allow: allow}
+}
+
+// contractRule is dispatch-contract-<m>, over m's packages named contract directly under a
+// directory it claims: it allows only the standard library, the routing contract types, lib's
+// packages, the packages of the wire families of m and of its closure, and model.
+func (g *generator) contractRule(m string) (rule, bool) {
+	if len(g.contracts[m]) == 0 {
+		return rule{}, false
+	}
+	var files []string
+	for _, dir := range g.contracts[m] {
+		files = append(files, packageFiles(dir))
+	}
+	allow := []string{gostd, g.modulePath + "/internal/dispatch/platform/routing$"}
+	add := func(dir string) {
+		if entry := g.importPath(dir) + "$"; !slices.Contains(allow, entry) {
+			allow = append(allow, entry)
+		}
+	}
+	for _, dir := range g.held["lib"] {
+		add(dir)
+	}
+	closure := g.set.Closure(m)
+	for _, n := range g.modules {
+		if n != m && !slices.Contains(closure, n) {
+			continue
+		}
+		for _, dir := range g.held[n] {
+			if under(dir, wireRoot+"/"+n) {
+				add(dir)
+			}
+		}
+	}
+	allow = append(allow, g.modulePath+"/internal/dispatch/model$")
+	return rule{Name: contractPrefix + m, ListMode: "strict", Files: append(files, "!$test"), Allow: allow,
+		Deny: []string{"net/http$", "net/http/", "github.com/jackc/pgx/"}}, true
+}
+
+// usecaseRules are dispatch-usecase-<op>, one for each importable package below a path of
+// usecases, <op> being its path below that path with each / written as -: each denies pgx and each
+// other use case. It fails where two packages give one name.
+func (g *generator) usecaseRules() ([]rule, error) {
+	type usecase struct{ name, dir string }
+	var usecases []usecase
+	var problems []error
+	for _, dir := range g.held["usecases"] {
+		for _, c := range g.claims["usecases"] {
+			below, ok := strings.CutPrefix(dir, c.Path+"/")
+			if c.Kind != tables.DirectoryClaim || !ok {
+				continue
+			}
+			name := usecasePrefix + strings.ReplaceAll(below, "/", "-")
+			if i := slices.IndexFunc(usecases, func(u usecase) bool { return u.name == name }); i >= 0 {
+				problems = append(problems, fmt.Errorf("the use cases %s and %s both give the rule name %s", usecases[i].dir, dir, name))
+			} else {
+				usecases = append(usecases, usecase{name, dir})
+			}
+			break
+		}
+	}
+	var rules []rule
+	for _, u := range usecases {
+		deny := []string{"github.com/jackc/pgx/"}
+		for _, other := range usecases {
+			if other.dir != u.dir {
+				deny = append(deny, g.importPath(other.dir)+"$")
+			}
+		}
+		rules = append(rules, rule{Name: u.name, ListMode: "lax", Files: []string{packageFiles(u.dir), "!$test"}, Deny: deny})
+	}
+	return rules, errors.Join(problems...)
+}
+
+// wireRule is dispatch-wire-families, over each module's family and events file: a family imports
+// only the standard library, the root kit and the families.
+func (g *generator) wireRule() (rule, bool) {
+	var files []string
+	for _, m := range g.modules {
+		for _, c := range g.claims[m] {
+			family := c.Kind == tables.DirectoryClaim && c.Path == wireRoot+"/"+m
+			if events := wireRoot + "/events/" + m + ".go"; !family && c.Path != events {
+				continue
+			}
+			if entry, ok := filesEntry(c); ok {
+				files = append(files, entry)
+			}
+		}
+	}
+	if len(files) == 0 {
+		return rule{}, false
+	}
+	root := g.importPath(wireRoot)
+	return rule{Name: wireRule, ListMode: "strict", Files: append(files, "!$test"),
+		Allow: []string{gostd, root + "$", root + "/"}, Deny: []string{"net/http$", "net/http/"}}, true
+}
+
+// cipherRule is dispatch-cipher-published-only, over every claim of every module: it denies
+// Cipher's packages.
+func (g *generator) cipherRule() (rule, bool) {
+	var files []string
+	for _, m := range g.modules {
+		files = append(files, g.positiveFiles(m)...)
+	}
+	if len(files) == 0 {
+		return rule{}, false
+	}
+	cipher, token := g.importPath(envoyTree+"/internal/cipher"), g.importPath(envoyTree+"/internal/ciphertoken")
+	return rule{Name: cipherRule, ListMode: "lax", Files: append(files, "!$test"),
+		Deny: []string{cipher + "$", cipher + "/", token + "$", token + "/"}}, true
+}
+
+// testSupportRule is dispatch-test-support-from-tests-only, over every claim of every module but
+// the directories of test support: it denies each importable package of test support of this Go
+// module, one exact entry each, those that a module holds first.
+func (g *generator) testSupportRule() (rule, bool) {
+	var files []string
+	for _, m := range g.modules {
+		files = append(files, g.positiveFiles(m)...)
+	}
+	if len(files) == 0 {
+		return rule{}, false
+	}
+	for _, m := range g.modules {
+		for _, c := range g.claims[m] {
+			if _, ok := envoyRel(c.Path); !ok || c.Kind != tables.DirectoryClaim {
+				continue
+			}
+			for _, dir := range g.testSupport {
+				if entry := "!" + treeFiles(testSupportTop(dir)); under(dir, c.Path) && !slices.Contains(files, entry) {
+					files = append(files, entry)
+				}
+			}
+		}
+	}
+	var deny []string
+	for _, m := range g.modules {
+		for _, dir := range g.held[m] {
+			if tables.IsTestSupport(dir) {
+				deny = append(deny, g.importPath(dir)+"$")
+			}
+		}
+	}
+	for _, dir := range g.testSupport {
+		if entry := g.importPath(dir) + "$"; !slices.Contains(deny, entry) {
+			deny = append(deny, entry)
+		}
+	}
+	return rule{Name: testSupportRule, ListMode: "lax", Files: append(files, "!$test"), Deny: deny}, true
+}
+
+// exclusions makes one exclusion from each baseline line, in the lines' order.
+func (g *generator) exclusions(baseline []baselineLine) []exclusion {
+	exclusions := make([]exclusion, 0, len(baseline))
+	for _, line := range baseline {
+		exclusions = append(exclusions, exclusion{
+			Path: "^" + regexp.QuoteMeta(line.Importer) + `/[^/]+\.go$`,
+			Text: "^" + regexp.QuoteMeta(depguardMessage(g.baselineImportPath(line.Imported), line.Rule)),
+		})
+	}
+	return exclusions
+}
+
+// baselineImportPath gives the import path of a baseline line's imported package: a path under
+// packages/envoy, whose first element is a directory there and holds no dot, is a package of this
+// Go module; any other is an import path as written.
+func (g *generator) baselineImportPath(imported string) string {
+	first, _, _ := strings.Cut(imported, "/")
+	if !strings.Contains(first, ".") {
+		if info, err := fs.Stat(g.fsys, envoyTree+"/"+first); err == nil && info.IsDir() {
+			return g.importPath(envoyTree + "/" + imported)
+		}
+	}
+	return imported
+}
+
+// importPath gives the import path of a directory under packages/envoy.
+func (g *generator) importPath(dir string) string {
+	if rel, _ := envoyRel(dir); rel != "" {
+		return g.modulePath + "/" + rel
+	}
+	return g.modulePath
+}
+
+// listProblems names a rule with no positive files entry, which depguard would match to every
+// file, and each entry of a list that sorts under a prefix entry of the same list: depguard tests
+// only the greatest sorted entry at or below an import, so the entry under the prefix would stop
+// the prefix from matching each import that sorts after it.
+func listProblems(r rule) []error {
+	var problems []error
+	if !slices.ContainsFunc(r.Files, func(entry string) bool { return !strings.HasPrefix(entry, "!") }) {
+		problems = append(problems, fmt.Errorf("the rule %s would have no positive files entry, and depguard would match it to every file", r.Name))
+	}
+	for _, list := range []struct {
+		name    string
+		entries []string
+	}{{"deny", r.Deny}, {"allow", r.Allow}} {
+		var prefixes []string
+		for _, entry := range list.entries {
+			switch {
+			case entry == gostd:
+				tops, err := stdTops()
+				if err != nil {
+					problems = append(problems, err)
+				}
+				prefixes = append(prefixes, tops...)
+			case !strings.HasSuffix(entry, "$"):
+				prefixes = append(prefixes, entry)
+			}
+		}
+		for _, entry := range list.entries {
+			for _, prefix := range prefixes {
+				if entry != prefix && entry != gostd && strings.HasPrefix(strings.TrimSuffix(entry, "$"), prefix) {
+					problems = append(problems, fmt.Errorf("the rule %s: the entry %s of its %s list sorts under its prefix entry %s, so depguard would stop testing the prefix for each import that sorts after the entry", r.Name, entry, list.name, prefix))
+				}
+			}
+		}
+	}
+	return problems
+}
+
+// filesEntry is a claim's files entry: **/<dir>/{**/,}*.go for a directory, **/<dir>/*.go for the
+// wire root, and **/<file> for a file claim, escaped where the claim is read literally and as
+// written where it is a glob. A claim outside packages/envoy, of a file that is not Go or of test
+// files alone has none: no rule decides its files.
+func filesEntry(c tables.ModuleClaim) (string, bool) {
+	if _, ok := envoyRel(c.Path); !ok {
+		return "", false
+	}
+	switch c.Kind {
+	case tables.DirectoryClaim:
+		if c.Path == wireRoot {
+			return packageFiles(c.Path), true
+		}
+		return treeFiles(c.Path), true
+	case tables.GlobClaim:
+		if !isNonTestGo(c.Path) {
+			return "", false
+		}
+		return "**/" + c.Path, true
+	default:
+		if !isNonTestGo(c.Path) {
+			return "", false
+		}
+		return "**/" + escapeGlob(c.Path), true
+	}
+}
+
+// treeFiles are the files of a directory and every directory below it.
+func treeFiles(dir string) string { return "**/" + escapeGlob(dir) + "/{**/,}*.go" }
+
+// packageFiles are the files of one directory.
+func packageFiles(dir string) string { return "**/" + escapeGlob(dir) + "/*.go" }
+
+// holds says whether outer's files entry matches the files of inner, a claim of another module.
+func holds(outer, inner tables.ModuleClaim) bool {
+	if outer.Kind != tables.DirectoryClaim || inner.Path == outer.Path {
+		return false
+	}
+	if outer.Path == wireRoot {
+		return inner.Kind != tables.DirectoryClaim && path.Dir(inner.Path) == wireRoot
+	}
+	return strings.HasPrefix(inner.Path, outer.Path+"/")
+}
+
+// testSupportTop gives the outermost directory of test support that holds dir.
+func testSupportTop(dir string) string {
+	for parent := path.Dir(dir); parent != "." && tables.IsTestSupport(parent); parent = path.Dir(parent) {
+		dir = parent
+	}
+	return dir
+}
+
+func under(dir, root string) bool { return dir == root || strings.HasPrefix(dir, root+"/") }
+
+func envoyRel(dir string) (string, bool) {
+	if dir == envoyTree {
+		return "", true
+	}
+	return strings.CutPrefix(dir, envoyTree+"/")
+}
+
+func isNonTestGo(name string) bool {
+	return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
+}

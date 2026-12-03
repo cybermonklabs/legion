@@ -78,8 +78,10 @@ func (s *Set) setModules(repo fs.FS, model notes.Model) error {
 	var problems []error
 	parents := make(map[string]string, len(model.Components))
 	modules := make(map[string]int)
+	s.notePaths = make(map[string][]string, len(model.Components))
 	for _, note := range model.Components {
 		parents[note.ID] = note.Parent
+		s.notePaths[note.ID] = note.Paths
 		if note.Parent == "dispatch-server" {
 			id, ok := strings.CutPrefix(note.ID, "dispatch-")
 			if !ok || id == "" {
