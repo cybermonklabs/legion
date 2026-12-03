@@ -33,7 +33,7 @@ func (m *Machine) takeClaim() bool {
 }
 
 // keepsTakeBookkeeping reports whether the take model keeps this claim's turn count and
-// connection view: the claim holds a numbered row or its plugin meets the non-zero take switch.
+// connection view.
 func (m *Machine) keepsTakeBookkeeping() bool {
 	return pendingNumber(m.claim.Pending) != 0 || m.takeClaim()
 }

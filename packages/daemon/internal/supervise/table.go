@@ -3040,7 +3040,7 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func turnEndedBeforeReady(m *Machine, _ context.Context, _ Event) error {
-	if pendingNumber(m.claim.Pending) != 0 {
+	if m.keepsTakeBookkeeping() {
 		m.counted().lose()
 	}
 	return nil

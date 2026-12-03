@@ -2574,9 +2574,7 @@ func (m *Machine) build(c Claim) {
 	if c.Locator != nil && m.keepsTakeBookkeeping() {
 		// A future take in this process cannot count the turns an earlier daemon saw.
 		m.turns = turnCount{generation: c.Generation}
-		if c.Pending == nil {
-			m.setView(viewNoHello)
-		}
+		m.setView(viewNoHello)
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -2617,9 +2615,6 @@ func (m *Machine) restoreTake() {
 	m.awaitsAct = true
 	m.seenFromStore = c.TaskSeenRevision != (TaskRevision{})
 	m.turns = turnCount{generation: c.Generation}
-	if c.Locator != nil {
-		m.setView(viewNoHello)
-	}
 	if owed, ok := c.owedReport(); ok {
 		if p.awaitsStart() {
 			p.TurnStarted = true
