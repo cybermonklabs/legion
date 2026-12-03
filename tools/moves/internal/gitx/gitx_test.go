@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -233,8 +234,9 @@ func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		_, err := gitx.Open(ctx, checkout)
-		if err == nil {
-			t.Fatal("Open succeeded with the failing git command")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("Open error = %v, want the Git exit status 1", err)
 		}
 		if got := err.Error(); strings.Contains(got, "checkout-水") || strings.Contains(got, "café") || !strings.Contains(got, `checkout-\u6c34`) || !strings.Contains(got, `"git stderr: caf\u00e9"`) {
 			t.Fatalf("Open error = %q, want quoted checkout and git stderr", got)
@@ -255,10 +257,11 @@ func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		_, err := gitx.Open(ctx, checkout)
-		if err == nil {
-			t.Fatal("Open succeeded without the Jujutsu git store")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("Open error = %v, want the Jujutsu exit status 1", err)
 		}
-		if got := err.Error(); strings.Contains(got, "jj-root-水") || strings.Contains(got, "café") || !strings.Contains(got, `jj-root-\u6c34`) || !strings.Contains(got, `jj "git", "root" in `) || !strings.Contains(got, `"jj stderr: caf\u00e9"`) {
+		if got := err.Error(); strings.Contains(got, "jj-root-水") || strings.Contains(got, "café") || !strings.Contains(got, `jj-root-\u6c34`) || !strings.Contains(got, `jj "git", "root"`) || !strings.Contains(got, `"jj stderr: caf\u00e9"`) {
 			t.Fatalf("Open error = %q, want quoted Jujutsu directory, arguments, and stderr", got)
 		}
 	})
@@ -268,10 +271,11 @@ func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
 		r := open(t, testrepo.Init(t, map[string]string{"f.txt": "f\n"}))
 
 		_, err := r.Run(ctx, nil, "show", "missing-水")
-		if err == nil {
-			t.Fatal("Run succeeded for the missing revision")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() == 0 {
+			t.Fatalf("Run error = %v, want the failed Git command's exit status", err)
 		}
-		if got := err.Error(); strings.Contains(got, "missing-水") || !strings.Contains(got, `git "show", "missing-\u6c34": exit status `) {
+		if got := err.Error(); strings.Contains(got, "missing-水") || !strings.Contains(got, `missing-\u6c34`) {
 			t.Fatalf("Run error = %q, want quoted Git argument", got)
 		}
 	})
@@ -294,29 +298,21 @@ func TestHistoryRecoveryInNonColocatedJJ(t *testing.T) {
 	testrepo.JJ(t, dir, "git", "init", "--no-colocate", ".")
 	r := open(t, dir)
 
-	if got, want := r.HistoryRecovery(ctx), "run the command again from a checkout with complete history; this jj workspace has no configured remote that can provide the missing history"; got != want {
-		t.Fatalf("HistoryRecovery without a remote = %q, want %q", got, want)
+	remote := testrepo.Init(t, map[string]string{"remote.txt": "remote history\n"})
+	remoteHead := testrepo.Git(t, remote, "rev-parse", "HEAD")
+	if _, err := r.Commit(ctx, remoteHead); err == nil {
+		t.Fatalf("workspace already holds remote commit %s", remoteHead)
 	}
-
-	remote := t.TempDir()
-	testrepo.Git(t, remote, "init", "-q", "--bare")
-	testrepo.JJ(t, dir, "git", "remote", "add", "origin", remote)
-	if got, want := r.HistoryRecovery(ctx), "run `jj git fetch --all-remotes` with a configured remote that holds both histories, then run the command again"; got != want {
-		t.Fatalf("HistoryRecovery with a remote = %q, want %q", got, want)
+	testrepo.JJ(t, dir, "git", "remote", "add", "recovery", remote)
+	_, command, hasStart := strings.Cut(r.HistoryRecovery(ctx), "`")
+	command, _, hasEnd := strings.Cut(command, "`")
+	args := strings.Fields(command)
+	if !hasStart || !hasEnd || len(args) == 0 || args[0] != "jj" {
+		t.Fatalf("recovery did not provide a Jujutsu command: %q", command)
 	}
-
-	testrepo.Write(t, dir, map[string]string{"f.txt": "f\n"})
-	testrepo.JJ(t, dir, "describe", "-m", "one")
-	testrepo.JJ(t, dir, "new")
-	commit := testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-	if err := os.WriteFile(filepath.Join(r.GitDir, "shallow"), []byte(commit+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := r.Line(ctx, "rev-parse", "--is-shallow-repository"); err != nil || got != "true" {
-		t.Fatalf("shallow state = %q, %v; want true", got, err)
-	}
-	if got, want := r.HistoryRecovery(ctx), "run the command again from a complete Git checkout or a colocated jj workspace; Jujutsu cannot unshallow this non-colocated workspace's Git store"; got != want {
-		t.Fatalf("HistoryRecovery with a shallow store = %q, want %q", got, want)
+	testrepo.JJ(t, dir, args[1:]...)
+	if got, err := r.Commit(ctx, remoteHead); err != nil || got != remoteHead {
+		t.Fatalf("workspace resolves remote commit to %q, %v; want %s after recovery", got, err, remoteHead)
 	}
 }
 

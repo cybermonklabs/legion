@@ -70,7 +70,7 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 		return &Repo{Dir: root, GitDir: store, JJ: true}, nil
 	}
 	if gitErr != nil {
-		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", refuse.Path(abs), quotedCause{gitErr}, refuse.Path(strings.TrimSpace(stderr.String())))
+		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w", refuse.Path(abs), commandError("git", cmd.Args[1:], gitErr, stderr.String()))
 	}
 	return &Repo{Dir: lines[0], GitDir: lines[1]}, nil
 }
@@ -93,7 +93,7 @@ func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("jj %s in %s: %w: %s", refuse.Paths(args), refuse.Path(dir), quotedCause{err}, refuse.Path(strings.TrimSpace(stderr.String())))
+		return "", commandError("jj", args, err, stderr.String())
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -123,15 +123,26 @@ func environment(extra []string) []string {
 	return append(env, extra...)
 }
 
-// exitError is a git command that ran and exited non-zero.
+// exitError describes a subprocess that ran but exited unsuccessfully.
 type exitError struct {
-	args   []string
-	code   int
-	stderr string
+	program string
+	args    []string
+	exit    *exec.ExitError
+	stderr  string
 }
 
 func (e *exitError) Error() string {
-	return fmt.Sprintf("git %s: exit status %d: %s", refuse.Paths(e.args), e.code, refuse.Path(e.stderr))
+	return fmt.Sprintf("%s %s: exit status %d: %s", e.program, refuse.Paths(e.args), e.exit.ExitCode(), refuse.Path(e.stderr))
+}
+
+func (e *exitError) Unwrap() error { return e.exit }
+
+func commandError(program string, args []string, err error, stderr string) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return &exitError{program: program, args: args, exit: exit, stderr: strings.TrimSpace(stderr)}
+	}
+	return fmt.Errorf("%s %s: %w", program, refuse.Paths(args), quotedCause{err})
 }
 
 // exec runs git with args, stdin as its standard input, and extra appended to the environment.
@@ -147,11 +158,7 @@ func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...s
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return stdout.Bytes(), &exitError{args: args, code: exit.ExitCode(), stderr: strings.TrimSpace(stderr.String())}
-		}
-		return nil, fmt.Errorf("git %s: %w", refuse.Paths(args), quotedCause{err})
+		return stdout.Bytes(), commandError("git", args, err, stderr.String())
 	}
 	return stdout.Bytes(), nil
 }
@@ -169,11 +176,11 @@ func (r *Repo) Line(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// exitCode is the exit status of a git command that ran and failed, or -1.
+// exitCode is the exit status of a subprocess that ran and failed, or -1.
 func exitCode(err error) int {
-	var exit *exitError
+	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return exit.code
+		return exit.ExitCode()
 	}
 	return -1
 }
@@ -263,29 +270,27 @@ func (r *Repo) shallowState(ctx context.Context) string {
 	return shallow
 }
 
-// HistoryRecovery names a way to make the checkout's history complete. A non-colocated jj
-// workspace can fetch its configured remotes only while its store is not shallow.
+// HistoryRecovery names a way to recover missing history. A jj fetch cannot deepen
+// a shallow non-colocated store, so that workspace needs a complete checkout.
 func (r *Repo) HistoryRecovery(ctx context.Context) string {
-	if r.JJ && !r.Colocated {
-		if r.shallowState(ctx) == "true" {
-			return "run the command again from a complete Git checkout or a colocated jj workspace; Jujutsu cannot unshallow this non-colocated workspace's Git store"
-		}
-		remotes, err := jjLine(ctx, r.Dir, "--ignore-working-copy", "git", "remote", "list")
-		if err != nil {
-			return "run the command again from a checkout with complete history; this jj workspace's remote configuration could not be read"
-		}
-		if remotes == "" {
-			return "run the command again from a checkout with complete history; this jj workspace has no configured remote that can provide the missing history"
-		}
-		return "run `jj git fetch --all-remotes` with a configured remote that holds both histories, then run the command again"
+	jjStore := r.JJ && !r.Colocated
+	if jjStore && r.shallowState(ctx) == "true" {
+		return "run the command again from a complete Git checkout or a colocated jj workspace; Jujutsu cannot unshallow this non-colocated workspace's Git store"
 	}
 
 	remotes, err := r.Line(ctx, "remote")
+	checkout := "this checkout"
+	if jjStore {
+		checkout = "this jj workspace"
+	}
 	if err != nil {
-		return "run the command again from a checkout with complete history; this checkout's remote configuration could not be read"
+		return "run the command again from a checkout with complete history; " + checkout + "'s remote configuration could not be read"
 	}
 	if remotes == "" {
-		return "run the command again from a checkout with complete history; this checkout has no configured remote that can provide the missing history"
+		return "run the command again from a checkout with complete history; " + checkout + " has no configured remote that can provide the missing history"
+	}
+	if jjStore {
+		return "run `jj git fetch --all-remotes` with a configured remote that holds both histories, then run the command again"
 	}
 	if r.shallowState(ctx) == "true" {
 		return "run `git fetch --unshallow <remote>` with a configured remote that holds both histories, then run the command again"

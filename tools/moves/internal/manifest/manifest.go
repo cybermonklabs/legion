@@ -241,7 +241,7 @@ func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded
 		if !slices.Contains(order, id) {
 			return nil, &refuse.Refusal{Kind: "unordered-move-map", Subject: refuse.Path(RegistryDir + "/" + id),
 				Reason: fmt.Sprintf("%s holds this map and %s does not, but no first-parent commit of %s after %s adds it, so its order among the moves is unknown", target, base, target, base),
-				Next:   "carry onto a target whose first-parent history holds the move's merge, such as origin/main after `git fetch origin`"}
+				Next:   "choose a target that adds this map on its first-parent history outside the base's history, then run the command again"}
 		}
 	}
 	return loaded, nil
