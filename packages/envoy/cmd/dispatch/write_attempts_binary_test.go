@@ -1,14 +1,21 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,6 +43,13 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 
 	const editBody = `{"ops":[{"op":"insert","after":"end","markdown":"Made by the API."}]}`
 	const edited = "Before the edit.\n\nMade by the API.\n"
+	const roomRecoveryHold = 2 * time.Second
+	setRecoveryHold := func(t *testing.T, artifact string, delay time.Duration) {
+		t.Helper()
+		process.call(t, http.MethodPost, "/_test/room-recovery-holds",
+			encodedBody(t, map[string]any{"artifact_id": artifact, "delay_ms": delay.Milliseconds()}), http.StatusNoContent)
+	}
+
 	t.Run("a_edit_before_first_write", func(t *testing.T) {
 		_, artifact := issue(t, "Edit refused before the first write")
 		path := "/api/v1/artifacts/" + artifact + "/edits"
@@ -59,22 +73,17 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		path := "/api/v1/artifacts/" + artifact + "/edits"
 		before := readAttemptDocument(t, database, artifact)
 		browser := process.openEditor(t, artifact, "Before the edit.\n")
-		const hold = 2 * time.Second
-		setRecoveryHold := func(delay time.Duration) {
-			process.call(t, http.MethodPost, "/_test/room-recovery-holds",
-				encodedBody(t, map[string]any{"artifact_id": artifact, "delay_ms": delay.Milliseconds()}), http.StatusNoContent)
-		}
-		setRecoveryHold(hold)
-		defer setRecoveryHold(0)
+		setRecoveryHold(t, artifact, roomRecoveryHold)
+		defer setRecoveryHold(t, artifact, 0)
 		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
 		answer := process.send(t, http.MethodPost, path, editBody, asKeyed(dispatchTestLogin, "commit-edit"))
 		requireBinaryAnswer(t, answer, http.StatusOK)
 		attempts := requireRetriedBinaryWrite(t, process, http.MethodPost, path, "40001", "commit", fault, http.StatusOK)
 		rooms := attempts[0].Rooms
 		if len(rooms) != 1 || rooms[0].ArtifactID != artifact || rooms[0].Generation == 0 || rooms[0].FailedAt.IsZero() ||
-			rooms[0].RecoveredAt.Sub(rooms[0].FailedAt) < hold || attempts[1].StartedAt.Before(rooms[0].RecoveredAt) {
+			rooms[0].RecoveredAt.Sub(rooms[0].FailedAt) < roomRecoveryHold || attempts[1].StartedAt.Before(rooms[0].RecoveredAt) {
 			t.Fatalf("attempt 2 started at %s; want it to start after %s's failed room was held for %s and recovered: %+v",
-				attempts[1].StartedAt, artifact, hold, rooms)
+				attempts[1].StartedAt, artifact, roomRecoveryHold, rooms)
 		}
 		requireAttemptDocument(t, readAttemptDocument(t, database, artifact), before.versions+1, edited)
 
@@ -269,13 +278,86 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		}
 	})
 
-	t.Run("h_metrics_deltas", func(t *testing.T) {
+	t.Run("h_client_half_closed", func(t *testing.T) {
+		for _, edit := range []struct {
+			name, requestKey string
+		}{
+			{"unkeyed_edit", ""},
+			{"keyed_edit", "half-closed-edit"},
+		} {
+			t.Run(edit.name, func(t *testing.T) {
+				_, artifact := issue(t, "Edit from a client that half-closes")
+				path := "/api/v1/artifacts/" + artifact + "/edits"
+				before := readAttemptDocument(t, database, artifact)
+				browser := process.openEditor(t, artifact, "Before the edit.\n")
+				setRecoveryHold(t, artifact, roomRecoveryHold)
+				defer setRecoveryHold(t, artifact, 0)
+				fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
+				headers := asUser(dispatchTestLogin)
+				if edit.requestKey != "" {
+					headers = asKeyed(dispatchTestLogin, edit.requestKey)
+				}
+				userAgent := "write-attempts-half-close-" + edit.name
+				conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, editBody, userAgent, headers)
+
+				// Wait for the first conflict before closing the sending half, so the close
+				// interrupts the room recovery wait rather than the unkeyed handler.
+				testwait.Until(t, "the first edit attempt to conflict", func() ([]binaryWriteAttempt, bool) {
+					attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
+					if len(attempts) == 0 {
+						return attempts, false
+					}
+					requireBinaryAttemptRequest(t, attempts, "", 1)
+					attempts[0].requireConflict(t, "40001", "commit", fault)
+					return attempts, true
+				})
+				answer := closeWriteAndReadBinaryAnswer(t, conn)
+				requireBinaryWriteConflict(t, answer, edit.requestKey)
+				attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
+				requireBinaryAttemptRequest(t, attempts, "", 1)
+				requireBinaryClosedRequestLog(t, process, userAgent)
+				requireAttemptDocument(t, readAttemptDocument(t, database, artifact), before.versions, before.markdown)
+				if edit.requestKey != "" {
+					if row := readBinaryKey(t, database, edit.requestKey); row.rows != 0 {
+						t.Fatalf("the half-closed edit left %+v under the key, want no row", row)
+					}
+				}
+				testwait.Receive(t, "the failed room's browser connection to end", browser.Ended)
+			})
+		}
+
+		t.Run("status_change", func(t *testing.T) {
+			parent, _ := issue(t, "Start a parent from a client that half-closes")
+			process.call(t, http.MethodPost, "/api/v1/issues", encodedBody(t, map[string]any{
+				"project": project, "title": "Start the child after its parent", "parent": parent, "force": true,
+			}), http.StatusCreated)
+			path := "/api/v1/issues/" + parent + "/status-change"
+			const requestKey = "half-closed-status-change"
+			const body = `{"status":"in_progress","include_children":true}`
+			fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 2, "before_first_write")
+			conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, body, "write-attempts-half-close-status-change",
+				asKeyed(dispatchTestLogin, requestKey))
+			// The keyed handler runs on a detached context, so it can commit the parent
+			// even when the client closes its sending half as soon as it sends the body.
+			answer := closeWriteAndReadBinaryAnswer(t, conn)
+			requireBinaryAnswer(t, answer, http.StatusInternalServerError)
+			requireBinaryStatusChanges(t, answer, parent)
+			attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
+			requireBinaryAttemptRequest(t, attempts, "", 1)
+			attempts[0].requireConflict(t, "40001", "statement", fault)
+			if point := readBinaryKey(t, database, requestKey); point.rows != 1 || point.recovery == "" || !slices.Equal(point.steps, []string{parent}) {
+				t.Fatalf("the half-closed status change kept %+v, want a recovery point for %s alone", point, parent)
+			}
+		})
+	})
+
+	t.Run("i_metrics_deltas", func(t *testing.T) {
 		after := process.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
 		for _, route := range []struct {
 			name               string
 			retries, conflicts int64
 		}{
-			{"POST /api/v1/artifacts/{id}/edits", 2, 0},
+			{"POST /api/v1/artifacts/{id}/edits", 2, 2},
 			{daemonStatusRoute, 1, 0},
 			{"DELETE /api/v1/issues/{key}/claim", 1, 0},
 			{"PATCH /api/v2/issues/{key}", 1, 0},
@@ -285,6 +367,70 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			requireWriteCounterDeltas(t, beforeMetrics, after, route.name, route.retries, route.conflicts)
 		}
 	})
+}
+
+// sendBinaryHalfCloseRequest writes a full HTTP/1.1 request and leaves both halves of its
+// connection open so the test can choose when to close the sending half.
+func sendBinaryHalfCloseRequest(t *testing.T, process *dispatchProcess, method, path, body, userAgent string, headers http.Header) *net.TCPConn {
+	t.Helper()
+	host := strings.TrimPrefix(process.url(""), "http://")
+	conn, err := net.Dial("tcp", host)
+	if err != nil {
+		t.Fatalf("dial Dispatch at %s: %v", host, err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if deadline, ok := testwait.GiveUpAt(t); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			t.Fatalf("set deadline for %s %s: %v", method, path, err)
+		}
+	}
+	request := bufio.NewWriter(conn)
+	fmt.Fprintf(request, "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nUser-Agent: %s\r\n",
+		method, path, host, len(body), userAgent)
+	if err := headers.Write(request); err != nil {
+		t.Fatalf("write headers for %s %s: %v", method, path, err)
+	}
+	fmt.Fprint(request, "\r\n", body)
+	if err := request.Flush(); err != nil {
+		t.Fatalf("send %s %s: %v", method, path, err)
+	}
+	return conn.(*net.TCPConn)
+}
+
+// closeWriteAndReadBinaryAnswer signals EOF to Dispatch while leaving the client able to read the answer.
+func closeWriteAndReadBinaryAnswer(t *testing.T, conn *net.TCPConn) httpAnswer {
+	t.Helper()
+	if err := conn.CloseWrite(); err != nil {
+		t.Fatalf("close the sending half of the request: %v", err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read the half-closed request's response: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read the half-closed request's response body: %v", err)
+	}
+	return httpAnswer{status: response.StatusCode, header: response.Header, body: body}
+}
+
+func requireBinaryClosedRequestLog(t *testing.T, process *dispatchProcess, userAgent string) {
+	t.Helper()
+	line := testwait.Until(t, "the access log line for "+userAgent, func() (string, bool) {
+		for line := range strings.Lines(process.Output.String()) {
+			if message, _ := horizontest.Field(line, "msg"); message != accesslog.Message {
+				continue
+			}
+			if agent, _ := horizontest.Field(line, "user_agent"); agent == userAgent {
+				return line, true
+			}
+		}
+		return "", false
+	})
+	if status, _ := horizontest.Field(line, "status"); status != "499" {
+		t.Fatalf("the half-closed request logged status %q, want 499: %s", status, line)
+	}
 }
 
 func armBinaryConflict(t *testing.T, process *dispatchProcess, method, path, state string, attempts any, tx int, place string) string {
