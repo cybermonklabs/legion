@@ -59,6 +59,8 @@ Before you start an older image without the answer loop, stop the listener from 
    The delete removes queued messages to released agents, including their wakes.
    The transaction restores the 41-kind list from `20261202072600_task_copies` and keeps queued `task_branch` and `project_controller_publish` rows.
    Removing the version row makes roll-forward restore `agent_message` after the older kind lists.
+   If the older image predates pull requests by task and the database recorded `20261202072700`, run the way back in the last paragraph of the header of `20261202072700_pull_requests_by_task.up.sql` before the task copies' way back.
+   It reads `plan_tasks.branch`, which the task copies' way back drops.
    If the older image also predates task copies and the database recorded `20261202072600`, run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql` next.
    If the older image also predates [merged new work](../kubernetes.md#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) or [done by checks](../kubernetes.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), run their ways back next for the versions the database recorded, in descending version order.
 
@@ -78,4 +80,4 @@ Before you start an older image without the answer loop, stop the listener from 
 
 Leave the answer tables and the other answer migration records in place.
 Migrations `20261202073000` through `20261202073007` create the answer records and add their fields, including `claims.cyber_policy_sessions`.
-They run after `20261202072600_task_copies` and before `20261202074000`, the only answer migration that changes the outbox kind list.
+They run after `20261202072700_pull_requests_by_task` and before `20261202074000`, the only answer migration that changes the outbox kind list.

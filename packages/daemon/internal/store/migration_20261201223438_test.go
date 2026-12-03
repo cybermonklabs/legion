@@ -37,11 +37,10 @@ const (
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
 // the merge-unread notices, and keeps every other notice. The store starts with every embedded
-// migration but the later agent-message migration, the answer records' eight among them, which
-// stand above the task copies and carry no way back. The task copies' way back runs before it,
-// over the seeded merge read, which its list keeps. The store is then exactly the store the
-// release before migrated: every embedded migration except this one, the task copies' and the
-// later agent-message migration.
+// migration except pull requests by task and the later agent-message kind. The answer-record
+// migrations are already applied and carry no way back. The task copies' way back runs before
+// the merged-new-work way back, over the seeded merge read, which its list keeps. The reference
+// schema also omits task copies and merged new work.
 //
 // The negative controls are the migration absent, where each of the three is refused after
 // migrateThrough as before and the test fails at the first, and the way back without its restore
@@ -85,7 +84,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateAllBut(t, released, mergedNewWorkVersion, migrations.TaskCopies, agentMessageKindVersion)
+	migrateAllBut(t, released, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, agentMessageKindVersion)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
 		name  string
@@ -109,7 +108,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	} {
 		t.Run("its way back of "+tc.name, func(t *testing.T) {
 			store := emptyStore(t)
-			migrateAllBut(t, store, agentMessageKindVersion)
+			migrateAllBut(t, store, pullRequestsByTaskVersion, agentMessageKindVersion)
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
@@ -146,17 +145,17 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store starts
-// with every embedded migration but the later agent-message migration, the answer records' eight
-// among them, which carry no way back. The task copies' way back runs first, in the guide's order,
-// so the release before done-by-checks is the database migrated with every embedded migration
-// except these three and the later agent-message migration.
+// with every embedded migration except pull requests by task and the later agent-message kind.
+// The answer-record migrations are already applied and carry no way back. The task copies' way
+// back runs first, in the guide's order. The reference schema also omits task copies, merged
+// new work and done by checks.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
 func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateAllBut(t, store, agentMessageKindVersion)
+	migrateAllBut(t, store, pullRequestsByTaskVersion, agentMessageKindVersion)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
@@ -173,7 +172,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateAllBut(t, released, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, agentMessageKindVersion)
+	migrateAllBut(t, released, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, agentMessageKindVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

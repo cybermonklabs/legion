@@ -13,10 +13,10 @@ import (
 // the release before the one that adds versions, with each migration that sorts above them and
 // landed beside it. A caller names each version it leaves out, and with each every version that
 // depends on it: the merged-new-work migration alters the done-by-checks one's table of defects, so
-// leaving out 20261201223437 leaves out 20261201223438 too, and the task copies' migration
-// (migrations.TaskCopies) writes outbox_kind_check above both, so leaving out either leaves it
-// out too, along with the answer loop's agentMessageKindVersion. Otherwise an older rewrite
-// would become the last writer when the omitted migrations run on upgrade.
+// leaving out 20261201223437 leaves out 20261201223438 too. Task copies (migrations.TaskCopies)
+// writes outbox_kind_check above both, and pull requests by task depends on its plan_tasks.branch
+// column. Leaving out either older check leaves out those two and agentMessageKindVersion too.
+// Otherwise an older rewrite would become the last writer when the omitted migrations run.
 func migrateAllBut(t *testing.T, store *Store, versions ...int) {
 	t.Helper()
 	ctx := context.Background()
@@ -40,13 +40,14 @@ func migrateAllBut(t *testing.T, store *Store, versions ...int) {
 // reads its kinds from the lanes, leaves them out.
 var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish", "merge_read"}
 
-// At the task copies' release, the outbox check admits every lane kind, project_controller_publish
-// and task_branch among them, except agent_message, which a later migration adds. It also admits
-// the three close-wait kinds and refuses merge_holds_changed. Exercise the same migration orders
-// as TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan and one more: a database
-// with every migration through the task copies except done-by-checks, merged-new-work and task
-// copies. The upgrade applies those three lists after controller publication's, as it does on a
-// fresh database.
+// The task-copies outbox check admits every lane kind, project_controller_publish and task_branch
+// among them, except agent_message, which a later migration adds. It admits the three kinds of
+// verifyingOutboxKinds and refuses merge_holds_changed. Exercise the migration orders of
+// TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan through task copies, plus a
+// database with every migration through task copies except done-by-checks, merged-new-work and
+// task copies. The upgrade applies those three lists after controller publication's, in version
+// order, as a fresh database does. Pull requests by task and the answer migrations are above
+// the fixture's version limit; pull requests by task does not write outbox_kind_check.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

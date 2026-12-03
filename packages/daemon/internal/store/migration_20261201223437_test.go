@@ -337,19 +337,18 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // the rows the release before cannot decode and keeps every other. Block B leaves the store exactly
 // as the release before migrated it, which is the store that release boots on: each column,
 // constraint, function, index and version recorded. The store starts with every embedded
-// migration but the later agent-message migration, the answer records' eight among them, which
-// stand above the task copies and carry no way back. The task copies' way back runs first,
-// followed by the merged-new-work way back. The release
-// before applies every embedded migration except these three and the later agent-message
-// migration. Its kind check is the controller publication's of 20261201022639,
-// project_controller_publish among its kinds, which block B puts back whole.
+// migration except pull requests by task and the later agent-message kind. The answer-record
+// migrations are already applied and carry no way back. The task copies' way back runs first,
+// followed by the merged-new-work way back. The reference schema also omits task copies,
+// merged new work and done by checks. Block B restores the controller publication's
+// 20261201022639 kind check, including project_controller_publish.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column besides the release before's.
 func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateAllBut(t, store, agentMessageKindVersion)
+	migrateAllBut(t, store, pullRequestsByTaskVersion, agentMessageKindVersion)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
@@ -384,7 +383,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 
 	before := emptyStore(t)
-	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, agentMessageKindVersion)
+	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, agentMessageKindVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
@@ -481,16 +480,16 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	})
 }
 
-// A database that predates the close wait, task copies and agent_message, upgraded with this
-// release, ends at the schema of a fresh database: each column, constraint, function, index
-// and version recorded. The upgrade applies the four later versions in order, as a fresh
-// database does. A rewrite that ran in a different order on a fresh database could leave the
-// two schemas different, and this test prints the difference.
+// Upgrading a database with every migration except done-by-checks, merged-new-work, task
+// copies, pull requests by task and the agent-message kind leaves the schema of a fresh
+// database: each column, constraint, function, index and recorded version. The upgrade
+// applies those five in that order. The answer-record migrations are already applied;
+// they do not rewrite the outbox check or depend on the five left out.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
 	upgraded := emptyStore(t)
-	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, agentMessageKindVersion)
+	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, agentMessageKindVersion)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database main migrated: %v", err)
 	}
@@ -536,7 +535,7 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := emptyStore(t)
-			migrateAllBut(t, store, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, agentMessageKindVersion)
+			migrateAllBut(t, store, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, agentMessageKindVersion)
 			if tc.waiting {
 				if err := queueRowOfKind(store, "retro_bound"); err != nil {
 					t.Fatalf("queue the waiting retro_bound row: %v", err)

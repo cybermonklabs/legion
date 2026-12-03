@@ -28,7 +28,8 @@
 -- UnfinishedLanes leaves out a kind no lane holds). The way back deletes each queued
 -- agent_message row, restores the forty-one-kind check from 20261202072600 (keeping queued
 -- task_branch and project_controller_publish rows), and deletes this version's row.
--- To roll back past 20261202072600_task_copies, run its way back next, from its header.
+-- To roll back past 20261202072700_pull_requests_by_task, run its way back next, from its header,
+-- and to roll back past 20261202072600_task_copies too, run that one's way back after it.
 -- To roll back past 20261201223438_merged_new_work or 20261201223437_done_by_checks, run their
 -- own ways back in descending version order, as their headers and docs/kubernetes.md say.
 -- To roll back past 20261129041016_drop_merge_holds or 20261126164240_run_retros, then follow
