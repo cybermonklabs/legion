@@ -16,7 +16,7 @@ An ask read carries an optional `rewrite` (`TextRewriteSchema` in `src/dispatch-
 `DispatchEvent` holds the quiet `ask.rewriting` and `ask.rewrite_failed`, a run's start and its failure.
 The OpenAPI-generated types hold `AskRewriteAnswer`, `DefineInput`, `Definition`, `PageOfDefinitionRead` and `PageOfReaderWord`, the bodies of the rewrite, definition and reader's-words routes.
 
-`src/dispatch-api-constants.ts` holds each event type of the `EventType` union, which `src/dispatch-api-events.ts` declares, once, in a record over the union (`EVENT_TYPE_MEMBERS`), so the compiler refuses a type left out of it and a key that is no type.
+`src/dispatch-api-event-types.ts` holds each event type of the `EventType` union, which `src/dispatch-api-events.ts` declares, once, in a record over the union (`EVENT_TYPE_MEMBERS`), so the compiler refuses a type left out of it and a key that is no type; `src/dispatch-api-constants.ts` re-exports what comes from it.
 From it come `DISPATCH_EVENT_TYPES`, the types sorted, and `isEventType`, whether a string names one of them, which Dispatch's web client reads to narrow a frame's `type` (`packages/dispatch/web/src/api/event-feed.ts`), through the subpath `@legion/contracts/dispatch-api-constants`: beside the union's payload schemas, the read would bring those schemas, and zod, with it.
 `bun run gen:go` writes the list into the Go package as `contracts.DispatchEventTypes`, which the keyword fill's rules are held to: each type has a rule or a reason it changes no searchable text (`textversions`, `TestEveryEventTypeIsSortedForTheKeywordFill`).
 
