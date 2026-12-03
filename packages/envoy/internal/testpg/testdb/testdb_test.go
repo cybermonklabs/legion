@@ -221,3 +221,5 @@ func jitOn(t *testing.T, conn *pgx.Conn) (setting, source string) {
 	}
 	return setting, source
 }
+
+func compileControlUnusedInTestdbTest() {}

@@ -559,3 +559,6 @@ func insertApprovedCopy(t testing.TB, st *store.Store, recordID string, body rec
 	}
 	return copyID
 }
+
+// CompileControl is exported and unused: it changes this package's export data only.
+func CompileControl() {}

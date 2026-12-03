@@ -248,3 +248,6 @@ func adminExec(t testing.TB, adminURL, host, statement string) {
 		t.Fatalf("%s on %s: %v", statement, host, err)
 	}
 }
+
+// CompileControl is exported and unused: it changes this package's export data only.
+func CompileControl() {}

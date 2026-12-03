@@ -668,3 +668,6 @@ func randomSuffix() (string, error) {
 	}
 	return hex.EncodeToString(suffix[:]), nil
 }
+
+// CompileControl is exported and unused: it changes this package's export data only.
+func CompileControl() {}

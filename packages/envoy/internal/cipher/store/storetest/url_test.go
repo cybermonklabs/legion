@@ -169,3 +169,5 @@ func TestEachURLIsAMigratedDatabaseOfItsOwn(t *testing.T) {
 		t.Fatalf("database %s is still on the server after its test ended", first)
 	}
 }
+
+func compileControlUnusedInURLTest() {}

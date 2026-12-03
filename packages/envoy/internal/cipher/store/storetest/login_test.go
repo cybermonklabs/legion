@@ -48,3 +48,5 @@ func TestASecondLoginGetsADatabaseWhereAnotherLoginMadeTheTemplate(t *testing.T)
 		t.Fatalf("the second login's copy records %d migrations, want the %d the store embeds", recorded, want)
 	}
 }
+
+func compileControlUnusedInLoginTest() {}
