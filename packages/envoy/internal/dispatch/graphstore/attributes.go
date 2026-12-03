@@ -145,7 +145,8 @@ type attributeEmbedding struct {
 }
 
 // The type-node structs promote schema fields into the same object; a
-// shallower field takes precedence over a promoted one.
+// shallower field takes precedence over a promoted one. As in json v2, an
+// embedded field of an unexported type still promotes its exported fields.
 func attributeField(shape reflect.Type, name string, enclosing *attributeEmbedding) (reflect.Type, int) {
 	for parent := enclosing; parent != nil; parent = parent.parent {
 		if shape == parent.shape {
@@ -156,7 +157,7 @@ func attributeField(shape reflect.Type, name string, enclosing *attributeEmbeddi
 	var found reflect.Type
 	var depth int
 	for field := range shape.Fields() {
-		if !field.IsExported() {
+		if !field.IsExported() && !field.Anonymous {
 			continue
 		}
 		jsonName, options, _ := strings.Cut(field.Tag.Get("json"), ",")
