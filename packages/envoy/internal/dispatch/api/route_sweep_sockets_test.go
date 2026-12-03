@@ -274,14 +274,31 @@ func (j *sweepJudge) requireFrameIsLogged(t *testing.T, name string, who sweepCr
 		t.Fatalf("decode the logged payload of event %d: %v", event.ID, err)
 	}
 	if !reflect.DeepEqual(live, logged) {
-		t.Errorf("%s's live frame of event %d (%s) differs from the same event in %s's GET /api/v2/events:\nlive:   %s\nlogged: %s",
-			name, event.ID, event.Type, name, event.Payload, page.Items[0].Payload)
+		t.Errorf("%s's live frame of event %d (%s) differs from the same event in %s's GET /api/v2/events in %s:\nlive:   %s\nlogged: %s",
+			name, event.ID, event.Type, name, strings.Join(sweepDifferingFields(live, logged), ", "), event.Payload, page.Items[0].Payload)
 	}
 	count, ok := logged["referenced_by_count"].(float64)
 	if !ok {
 		t.Fatalf("event %d (%s) in %s's GET /api/v2/events carries no referenced_by_count: %s", event.ID, event.Type, name, page.Items[0].Payload)
 	}
 	return int(count)
+}
+
+// sweepDifferingFields is the fields of the two payloads whose values differ, or that only one of
+// them carries, sorted.
+func sweepDifferingFields(live, logged map[string]any) []string {
+	carried := map[string]any{}
+	maps.Copy(carried, live)
+	maps.Copy(carried, logged)
+	fields := []string{}
+	for _, field := range slices.Sorted(maps.Keys(carried)) {
+		liveValue, inLive := live[field]
+		loggedValue, inLogged := logged[field]
+		if inLive != inLogged || !reflect.DeepEqual(liveValue, loggedValue) {
+			fields = append(fields, field)
+		}
+	}
+	return fields
 }
 
 // agentSocket is the agent view's row: rlsMember's subscription to sweepTargetSession's
@@ -451,12 +468,20 @@ func (j *sweepJudge) legionSocket(t *testing.T, sockets *socketWorld, kind strin
 	}
 	hiddenName, missingName := name(call.hidden), name(call.missing)
 	sent := []string{hiddenName}
+	// The witness of the board row is LIST's board, which a project with no Legion daemon refuses
+	// (LEGION_NOT_CONFIGURED) to every reader alike: LIST is given one, as the world gives TGT one
+	// (seedSweepHidden), at an address that holds nothing of TGT's.
+	if kind == legionBoardView {
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+sweepListed+"/legion/daemon",
+			map[string]any{"state_url": "http://legion-listed.internal:13370"}, http.StatusOK)
+	}
 	ownBody := func(t *testing.T, login string, client *socketClient, sub string, target sweepSocketTarget) {
 		t.Helper()
 		client.send(t, deliverySubscribe(sub, target.view.DeliveryLiveView))
-		snapshot, ok := deliveryAnswer(t, client, sub).(DeliveryLiveSnapshot)
+		answer := deliveryAnswer(t, client, sub)
+		snapshot, ok := answer.(DeliveryLiveSnapshot)
 		if !ok {
-			t.Fatalf("%s's subscription of the %s view of %s was refused, want its snapshot", login, kind, name(target))
+			t.Fatalf("%s's subscription of the %s view of %s was answered %+v, want its snapshot", login, kind, name(target), answer)
 		}
 		got := sweepViewBody(t, w, login, kind, snapshot.Body)
 		if !reflect.DeepEqual(withoutComputedAt(t, snapshot.Body), withoutComputedAt(t, got)) {
