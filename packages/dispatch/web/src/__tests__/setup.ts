@@ -58,11 +58,14 @@ expect.extend(reportableJestDomMatchers());
 //
 // The per-test deadline is the `--timeout` of the command line that runs the file: 60000 on the
 // `test:web` script, which runs `web/src` and which `test:web:cold` and `test:web:late-reads` run
-// with one more preload, read under load and written in `package.json`'s `"//"` note; and 60000
-// on `test:harness`, which runs `e2e/__tests__`. Bun's own default is 5000 ms, which a lane test
-// failed on a 2-core pod, where it read 4.45 s idle and 6.55 s loaded: "the Playwright config
-// refuses a --workers that is not the lane count", of `e2e/__tests__/harness-lanes.test.ts`, a
-// file pull request #3435 later deleted. The flag carries it rather than a `jest.setTimeout` here,
+// with one more preload, read under load and written in `package.json`'s `"//"` note, but for
+// `web/src/app-sign-out.test.tsx`, which `test`'s third command runs alone through `test:web`
+// with `--timeout 410000` after the script's own (Bun takes the last `--timeout` of a command
+// line); and 60000 on `test:harness`, which runs `e2e/__tests__`. Bun's own default is 5000 ms,
+// which a lane test failed on a 2-core pod, where it read 4.45 s idle and 6.55 s loaded: "the
+// Playwright config refuses a --workers that is not the lane count", of
+// `e2e/__tests__/harness-lanes.test.ts`, a file pull request #3435 later deleted. The flag
+// carries it rather than a `jest.setTimeout` here,
 // for two measured reasons: a preload's deadline is not dependable, since a 6 s probe in a
 // directory run started by hand ended "this test timed out after 5000ms" three times of three
 // with two scratch files beside it and passed with one, and what file of a run kept it and what

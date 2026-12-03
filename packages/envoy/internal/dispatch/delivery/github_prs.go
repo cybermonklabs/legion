@@ -73,7 +73,9 @@ type pullRequestPayload struct {
 	MergeCommitSHA *string       `json:"merge_commit_sha"`
 	Additions      int           `json:"additions"`
 	Deletions      int           `json:"deletions"`
-	Head           struct {
+	// Locked reports whether GitHub locked the pull request conversation.
+	Locked bool `json:"locked"`
+	Head   struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 		// Repo is the repository the head branch lives in, which the attribution holds a pull
@@ -84,7 +86,11 @@ type pullRequestPayload struct {
 		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
-		Ref string `json:"ref"`
+		Ref  string `json:"ref"`
+		Repo struct {
+			// Archived reports whether GitHub made the base repository read-only.
+			Archived bool `json:"archived"`
+		} `json:"repo"`
 	} `json:"base"`
 }
 

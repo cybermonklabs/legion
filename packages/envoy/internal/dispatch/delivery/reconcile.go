@@ -41,6 +41,11 @@ const BackfillWindow = 28 * 24 * time.Hour
 // duplicate.
 const reconcileOverlap = time.Hour
 
+// PullRequestCloses is the close of stale pull requests (package prclose), which a pass runs after its head refresh.
+type PullRequestCloses interface {
+	ClosePass(ctx context.Context, now time.Time) error
+}
+
 // Reconcile wires the reconcile ticker (five minutes unless TickEvery shortens it) to the
 // database, the GitHub App client and the event broker the issue.deployed events go through
 // (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
@@ -50,6 +55,7 @@ type Reconcile struct {
 	github     *githubapp.Client
 	events     *events.Broker
 	attributor *Attributor
+	prCloses   PullRequestCloses
 	atStart    bool
 	interval   time.Duration
 	// gitHubReads is what RecordGitHubReads set: each leased pass's attempt at reading GitHub
@@ -61,6 +67,12 @@ type Reconcile struct {
 // attributor, the Attributor of the rename pairs the process read at boot.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
 	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor}
+}
+
+// ClosePullRequests sets the close step. A nil closer leaves the step off.
+func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
+	r.prCloses = c
+	return r
 }
 
 // FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
@@ -146,9 +158,10 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
-// runOnce performs one reconcile pass: the pull-request head refresh, then — where delivery is
-// configured — for each source repository a permission check (so a missing Actions or
-// Pull-requests grant is named, never confused with a transient failure), the population
+// runOnce performs one reconcile pass: the pull-request head refresh and the close step where it
+// is enabled, then — where delivery is configured — for each source repository a permission
+// check (so a missing Actions or Pull-requests grant is named, never confused with a transient
+// failure), the population
 // pull-request search, each source repository's deploy and PR-checks workflows' runs and jobs under
 // its own rule and its merged reverts (reconcileReverts), and any partial row left over from a
 // completing fetch that failed earlier. Each windowed step keeps its own progress
@@ -161,7 +174,7 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // The outcome is recorded on each source repository's own source (dispatch://INFRA-978, D1): its
 // last_reconcile_at advances ONLY when every step that ran for it succeeded -- its own steps and
 // the steps every repository's numbers read (the merged pull-request search, the partial rows,
-// the head pass, the attribution); any failure (a missing permission, a rate limit, any other
+// the head pass, the close step, the attribution); any failure (a missing permission, a rate limit, any other
 // GitHub or store error) is recorded by name in its last_error instead, and its previous
 // last_reconcile_at is left untouched -- so the freshness can never report a healthy timestamp
 // for a pass that silently did nothing. A repository whose name does not split or whose
@@ -175,6 +188,11 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // outside the source repositories' permission checks for the same reason: those checks ask about
 // a source repository's Actions and Pull-requests grants, while the head pass reads each row's
 // own repository with that row's own token.
+//
+// The close step reads those same rows, so it runs after the refresh whatever the settings say.
+// The close logs a missing pull_requests: write grant each pass without failing the pass.
+// A person must grant that permission. Waiting for the grant is not a failed read and does not
+// leave last_reconcile_at or the Delivery page's freshness row stale.
 //
 // Every other step stays gated on the settings and on those checks, in that order, and runs only
 // while at least one source repository passed its check: the merged pull-request search, the
@@ -205,25 +223,38 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := time.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
-	// Where the pass returns before record() below exists, the head pass's failure can only be
-	// logged: with no settings there is no source to write it in, and where every source repository
+	var closeErr error
+	if r.prCloses != nil {
+		closeErr = r.prCloses.ClosePass(ctx, now)
+	}
+	// Before record exists, the head refresh and close cannot add their failures to last_error:
+	// with no settings there is no source to write them in, and where every source repository
 	// failed its check, r.fail writes that check's failure, which ended the repository's pass, and
-	// the step list that would carry a second one (failures, record) does not exist yet. It is a
-	// step that reads GitHub all the same, so the pass's attempt notes it, as recordRead does.
-	logHeadFailure := func() {
-		if headErr != nil {
-			slog.Error("dispatch delivery: reconcile pull request heads", "error", headErr)
-			githubreads.NoteFailuref(ctx, "reconcile pull request heads: %w", headErr)
+	// the step list that would carry a second one (failures, record) does not exist yet. Each is a
+	// step that reads GitHub all the same, so log both steps' failures and note them on the
+	// GitHub-read attempt, as recordRead does.
+	logEarlyFailures := func() {
+		for _, step := range [...]struct {
+			name string
+			err  error
+		}{
+			{"reconcile pull request heads", headErr},
+			{"close pull requests", closeErr},
+		} {
+			if step.err != nil {
+				slog.Error("dispatch delivery: "+step.name, "error", step.err)
+				githubreads.NoteFailuref(ctx, "%s: %w", step.name, step.err)
+			}
 		}
 	}
 	rules, err := ReadSourceRules(ctx, r.pool)
 	if err != nil {
-		logHeadFailure()
+		logEarlyFailures()
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
 		return
 	}
 	if len(rules.All()) == 0 {
-		logHeadFailure()
+		logEarlyFailures()
 		slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run")
 		return
 	}
@@ -257,7 +288,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		walks = append(walks, walk{rule: rule, owner: owner, name: name})
 	}
 	if len(walks) == 0 {
-		logHeadFailure()
+		logEarlyFailures()
 		return
 	}
 
@@ -290,9 +321,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 
 	recordRead("", "reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, rules, now))
 	recordRead("", "reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
-	// The head pass ran at the top of the pass, before the settings were read; its failure is
-	// recorded here, so last_error names the steps in this list's order.
+	// The refresh and any close step ran at the top of the pass, before the settings were read.
+	// Record their failures here so last_error names the steps in this list's order.
 	recordRead("", "reconcile pull request heads", headErr)
+	recordRead("", "close pull requests", closeErr)
 	for _, w := range walks {
 		rule, production := w.rule, w.rule.Production()
 		recordRead(rule.DeployRepo, "reconcile deploy workflow runs", r.reconcileWorkflow(ctx, w.owner, w.name, rule.DeployRepo, rule.DeployWorkflowPath, DeliveryRunKindDeploy, production, now))
