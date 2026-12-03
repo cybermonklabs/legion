@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,8 +40,15 @@ func TestTheSessionConsumerDrainSaysWhenTheShutdownLeftItNoTime(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, uri := testnats.Start(t)
+			conn := testnats.Connect(t, uri)
+			t.Cleanup(conn.Close)
+			sessions, err := session.OpenSessionRegistry(testwait.Context(t), conn, session.WithSessionReplicas(1))
+			if err != nil {
+				t.Fatalf("open the session registry: %v", err)
+			}
+			t.Cleanup(sessions.StopWatch)
 			logs := &logtest.Buffer{}
-			delivery, err := connectSessionDelivery([]string{uri}, time.Hour, nil, allPublicView(), logging.NewWithWriter("session-drain", logs))
+			delivery, err := connectSessionDelivery([]string{uri}, time.Hour, nil, allPublicView(), sessions, logging.NewWithWriter("session-drain", logs))
 			if err != nil {
 				t.Fatalf("connect the session-consumer connection: %v", err)
 			}

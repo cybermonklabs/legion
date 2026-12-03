@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -159,11 +160,11 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 	for _, row := range []struct {
 		name string
 		// connect is the later connect under test, as main makes it, answering what closes it.
-		connect func(cfg config.Service, client *bus.Client, start *natsStart) (func(), error)
+		connect func(cfg config.Service, client *bus.Client, sessions *session.SessionRegistry, start *natsStart) (func(), error)
 	}{
 		{
 			name: "the role lane",
-			connect: func(cfg config.Service, _ *bus.Client, start *natsStart) (func(), error) {
+			connect: func(cfg config.Service, _ *bus.Client, _ *session.SessionRegistry, start *natsStart) (func(), error) {
 				lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
 				if err != nil {
 					return nil, err
@@ -173,8 +174,8 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 		},
 		{
 			name: "the session-consumer connection",
-			connect: func(cfg config.Service, client *bus.Client, start *natsStart) (func(), error) {
-				delivery, err := startSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, allPublicView(), logger, nil, start)
+			connect: func(cfg config.Service, client *bus.Client, sessions *session.SessionRegistry, start *natsStart) (func(), error) {
+				delivery, err := startSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, allPublicView(), sessions, logger, nil, start)
 				if err != nil {
 					return nil, err
 				}
@@ -224,6 +225,11 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			}
 			client := opened.client
 			t.Cleanup(client.Close)
+			sessions, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1))
+			if err != nil {
+				t.Fatalf("open the listener's session registry: %v", err)
+			}
+			t.Cleanup(sessions.StopWatch)
 
 			if err := server.Reload(t, nkeyAuthorization(fallback)); err != nil {
 				t.Fatalf("reload the server without the listener's nkey: %v", err)
@@ -235,7 +241,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			began := clock.since()
 			returned := make(chan outcome, 1)
 			clock.goStart(func() {
-				closer, err := row.connect(cfg, client, start)
+				closer, err := row.connect(cfg, client, sessions, start)
 				returned <- outcome{closer, err}
 			})
 			what := row.name + "'s connect"

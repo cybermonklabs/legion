@@ -115,6 +115,13 @@ func allPublicDelivery() *listenerDeliveryHandlerConfig {
 	return &listenerDeliveryHandlerConfig{privateProjects: allPublicView()}
 }
 
+// allPublicSessionDelivery is a session delivery that holds allPublicView() and nothing else: the
+// one a test gives a relay it builds by hand (sessionRelays) whose rules it drives, since the relay
+// reads every frame's admission, limitation and project answer through its delivery.
+func allPublicSessionDelivery() *sessionDelivery {
+	return &sessionDelivery{privateProjects: allPublicView()}
+}
+
 // privateRigOptions is what a test chooses of its rig.
 type privateRigOptions struct {
 	// grant is the listener user's grant.
@@ -156,6 +163,8 @@ type privateRig struct {
 	v1Gate      *startingGate
 	webhookGate *startingGate
 	viewStarted bool
+	// roleLane is the listener's role lane connection on a rig built with roleLane, else nil.
+	roleLane *bus.Client
 	// cluster is the issuer of the platform identity tokens /v1 takes on a rig built with bearers.
 	cluster clusterIssuer
 	// firstPuts is the time of the first put of each project key the rig's test has put and not
@@ -226,6 +235,7 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 			t.Fatalf("open the role lane as the listener's user: %v", err)
 		}
 		t.Cleanup(lane.Close)
+		rig.roleLane = lane
 	}
 
 	// The listener's /v1 and Slack routes as main mounts them: each behind the starting gate main
@@ -343,6 +353,22 @@ func (r *privateRig) restartHub(t *testing.T, grant privateRigGrant) {
 		t.Fatalf("open JetStream as the hub's own user after the restart: %v", err)
 	}
 	r.adminJS = js
+}
+
+// awaitRoleLaneSubscribed waits, after a restart of the hub (restartHub), until the role lane's
+// connection, which had made reconnects before it, has connected again, and then flushes it. The
+// client sends its subscriptions again before it reads as connected once more (nats.Conn's
+// reconnect), and the hub answers the flush only once it has applied what the connection sent
+// before it, so a core publish on the role lane from then on reaches the lane: until then the hub
+// holds no subscriber of the subject, and drops the message.
+func (r *privateRig) awaitRoleLaneSubscribed(t *testing.T, reconnects uint64) {
+	t.Helper()
+	testwait.Eventually(t, "the role lane's connection to connect again after the hub's restart", func() bool {
+		return r.roleLane.Conn.Stats().Reconnects > reconnects && r.roleLane.Conn.IsConnected()
+	})
+	if err := r.roleLane.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the role lane's connection after the hub's restart: %v", err)
+	}
 }
 
 // awaitApplied waits until the view's copy has applied revision, a write's revision in the bucket.

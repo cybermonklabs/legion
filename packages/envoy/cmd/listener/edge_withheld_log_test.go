@@ -91,7 +91,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 		for _, tc := range withheldFrameCases(t) {
 			t.Run(tc.name, func(t *testing.T) {
 				logs, met := &cmdtest.LockedBuffer{}, metrics.New()
-				m := &sessionRelays{delivery: &sessionDelivery{}, logger: logging.NewWithWriter("test", logs),
+				m := &sessionRelays{delivery: allPublicSessionDelivery(), logger: logging.NewWithWriter("test", logs),
 					repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
 						newEdgeWithheldCounter(met), logging.NewWithWriter("test", logs))}
 				m.delivery.admissions.admit(payloadSession, []string{"PRIV"}, "")

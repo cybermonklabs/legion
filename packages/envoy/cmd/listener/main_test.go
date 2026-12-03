@@ -359,10 +359,10 @@ func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Cli
 // what it is told and relays nothing, since no test here reads a frame. client is the rig's
 // listener client, whose read of the deployed stream's subjects both the registration's stored
 // topics and its consumer filter are judged on (sessionDelivery.stream), as main's listener
-// judges them.
-func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
+// judges them, and sessions the rig's session registry, which main gives the connection too.
+func setupSessionConsumers(t *testing.T, client *bus.Client, sessions *session.SessionRegistry) *sessionDelivery {
 	t.Helper()
-	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, allPublicView(), logging.NewWithWriter("test", io.Discard))
+	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, allPublicView(), sessions, logging.NewWithWriter("test", io.Discard))
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
@@ -1952,7 +1952,7 @@ func TestSubscribeHandler_StoresSelfSubscribedSessionWithoutPort(t *testing.T) {
 	t.Parallel()
 	// Given
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil), delivery: allPublicDelivery()}, clocktest.New(time.Now()))
+	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil, sessions), delivery: allPublicDelivery()}, clocktest.New(time.Now()))
 	handler := subscribeHandler(state, "test-machine", logging.New("test"))
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(

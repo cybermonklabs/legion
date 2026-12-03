@@ -64,7 +64,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	waitForSessions(t, sessions)
 	logger := logging.NewWithWriter("test", io.Discard)
 	delivery, err := connectSessionDelivery([]string{url},
-		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, allPublicView(), logger)
+		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, allPublicView(), sessions, logger)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}

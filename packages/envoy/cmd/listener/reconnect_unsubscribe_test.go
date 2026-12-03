@@ -112,7 +112,7 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: func() time.Time { return now }, privateProjects: view}
 	delivery, err := connectSessionDelivery([]string{consumerURL},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, view, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
+		client, view, sessions, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
 	if err != nil {
 		t.Fatalf("connect the listener's session consumers: %v", err)
 	}

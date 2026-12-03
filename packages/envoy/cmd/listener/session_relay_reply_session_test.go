@@ -644,7 +644,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 // acknowledges and counts). This row fails if a not-admitted frame is acknowledged instead of held.
 func TestTheRelayHoldsANotAdmittedFrameRatherThanAcknowledgingIt(t *testing.T) {
 	t.Parallel()
-	m := &sessionRelays{repositories: &edgeRepositories{}, delivery: &sessionDelivery{}}
+	m := &sessionRelays{repositories: &edgeRepositories{}, delivery: allPublicSessionDelivery()}
 	msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject("ses_unadmitted"), Data: []byte(`{"topic":"notifications.agent.ses_unadmitted"}`)}
 	if verdict := m.edgeWithholds("ses_unadmitted", sessionAdmission{}, false, limitation{}, msg); verdict.action != frameHold {
 		t.Fatalf("edgeWithholds for a session this replica admitted no registration of = action %d, reason %q; want it held (frameHold, unacknowledged), not acknowledged away",

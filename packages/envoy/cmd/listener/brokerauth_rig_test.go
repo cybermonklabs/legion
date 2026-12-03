@@ -86,7 +86,7 @@ func newBrokerRig(t *testing.T) *brokerRig {
 		client:       client,
 		registry:     registry,
 		sessions:     sessions,
-		consumers:    setupSessionConsumers(t, client),
+		consumers:    setupSessionConsumers(t, client, sessions),
 		legionAgents: newLegionAgentRegistry(agents),
 	})
 

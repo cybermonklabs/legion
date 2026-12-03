@@ -90,7 +90,7 @@ func recordSizeRegistration(t *testing.T, maxValue int32) (*listenerDeps, *clock
 	registry, sessions := openRouteTestRegistries(t, client, store.WithClock(fake.Now))
 	// Match the claim renewal rig's consumer and kept-role drain setup, on the
 	// server with the lower payload limit.
-	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, allPublicView(), logging.NewWithWriter("test", io.Discard))
+	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, allPublicView(), sessions, logging.NewWithWriter("test", io.Discard))
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}

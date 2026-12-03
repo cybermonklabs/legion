@@ -285,28 +285,6 @@ func LastInEitherForm(ctx context.Context, reader LastStoredReader, subject stri
 	})
 }
 
-// LastSequenceReader reads the newest sequence the notification stream holds on subject, 0 where
-// it holds none (Client.LastStoredSequence).
-type LastSequenceReader interface {
-	LastStoredSequence(ctx context.Context, subject string) (uint64, error)
-}
-
-// LastSequenceInEitherForm is the newest sequence the stream holds on subject in either of its
-// forms (InEitherForm), read as LastInEitherForm reads the newest message: one read of each form,
-// the higher sequence the answer, 0 only where neither form holds one, and the first error a read
-// answers as it is. It is the bound of a walk of both forms that reads no message for it.
-func LastSequenceInEitherForm(ctx context.Context, reader LastSequenceReader, subject string) (uint64, error) {
-	var last uint64
-	for _, form := range InEitherForm(subject) {
-		seq, err := reader.LastStoredSequence(ctx, form)
-		if err != nil {
-			return 0, err
-		}
-		last = max(last, seq)
-	}
-	return last, nil
-}
-
 // FirstInEitherFormSince is the first message the stream stored on subject in either of its forms
 // (InEitherForm) at or after since, read as NextInEitherForm reads the first at a sequence: one
 // read of each form, the lower sequence the answer, nats.ErrMsgNotFound only where neither form

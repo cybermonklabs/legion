@@ -167,10 +167,9 @@ func (a projectAnswer) seeing(resolved roles.Resolution) roles.Resolution {
 }
 
 // privateRoleRefusal answers a claim of role, as the claim route names it, under r's verified
-// caller, and reports whether it did. A claim the view of envoy_private_projects (d.view) cannot
-// decide yet is 503 private_projects_unconfirmed (writeUnconfirmed): one of a role whose project
-// (contracts.CanonicalRole) answers unknown, whatever the copy last held, and any claim by a token
-// that names a person while the view cannot tell that person's limitation. A claim of a role of a
+// caller, and reports whether it did. A claim of a role whose project (contracts.CanonicalRole)
+// answers unknown, whatever the copy last held, is one the view of envoy_private_projects (d.view)
+// cannot decide yet: 503 private_projects_unconfirmed (writeUnconfirmed). A claim of a role of a
 // closing or private project by a session whose token does not see it (projectAnswer.seenBy: the
 // token lists the project and the project's value names its person) is refused 403
 // role_not_in_project, as the edge refuses a claim of another project's role (edgeRoleRefusal),
@@ -182,7 +181,7 @@ func privateRoleRefusal(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	if project != contracts.NoProject {
 		answer = d.view().project(project)
 	}
-	if answer.unknown() || caller.Person != "" && d.view().limitation(caller.Person, caller.Projects).state == limitUnknown {
+	if answer.unknown() {
 		writeUnconfirmed(w, nil)
 		return true
 	}

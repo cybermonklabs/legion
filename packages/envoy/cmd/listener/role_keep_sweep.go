@@ -322,8 +322,9 @@ func walkKeptForm(ctx context.Context, client *bus.Client, form string, next *ui
 	return read, nil
 }
 
-// nextStoredThrough reads the next message on subject with read, one form's read
-// (bus.Client.NextStoredMessage) or both forms' (bus.NextInEitherForm), or returns
+// nextStoredThrough reads the next message on subject, one form of what its caller reads (a form
+// of the kept lanes, walkKeptForm; a form of a bounded takeover pass's agent subject,
+// boundedForms.NextStoredMessage), with read (bus.Client.NextStoredMessage), or returns
 // nats.ErrMsgNotFound if the message is past last. A last of zero leaves the read unbounded.
 func nextStoredThrough(ctx context.Context, read func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error), subject string, next, last uint64) (bus.StoredMessage, error) {
 	stored, err := read(ctx, subject, next)

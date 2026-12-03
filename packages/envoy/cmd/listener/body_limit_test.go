@@ -67,7 +67,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	logs := &cmdtest.LockedBuffer{}
 	v1 := http.NewServeMux()
 	fake := clocktest.New(time.Unix(1_700_000_000, 0))
-	consumers := setupSessionConsumers(t, client)
+	consumers := setupSessionConsumers(t, client, sessions)
 	consumers.clock = fake
 	registerV1Routes(v1, withPublishRoute(t, &listenerDeps{
 		client:       client,

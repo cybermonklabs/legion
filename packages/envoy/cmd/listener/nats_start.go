@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // listenerCredentialWait is how long the listener's start waits out a refusal of its NATS
@@ -136,13 +137,13 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, start *natsStart, line
 }
 
 // startSessionDelivery opens the listener's session-consumer connection (connectSessionDelivery)
-// as a connect of the start: on cfg's servers, with inactiveThreshold and the listener's main
-// client, stream, and, on an edge listener, its inbox prefix (edgeGrant.connectOptions), waiting out
-// a refusal of the credential under the start's bound (natsStart.options), which /healthz reports
-// while it lasts, and forgotten once its connect gets in, before the check of the server's version
-// that follows it.
-func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, view, logger, append(edge.connectOptions(), start.options()...)...)
+// as a connect of the start: on cfg's servers, with inactiveThreshold, the listener's main client,
+// stream, its view and its session registry, and, on an edge listener, its inbox prefix
+// (edgeGrant.connectOptions), waiting out a refusal of the credential under the start's bound
+// (natsStart.options), which /healthz reports while it lasts, and forgotten once its connect gets
+// in, before the check of the server's version that follows it.
+func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
+	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, view, sessions, logger, append(edge.connectOptions(), start.options()...)...)
 }
 
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal

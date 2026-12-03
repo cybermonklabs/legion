@@ -1922,10 +1922,7 @@ func main() {
 	// consumer the listener's own delete had not reached, and with it the only record of where
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, privateProjects, logger, edge, start, os.LookupEnv, os.Exit)
-	// The rewind rule reads a session's stored record for a write that gives its consumer every
-	// project's private form (sessionDelivery.gainedKeys).
-	delivery.sessions = sessions
+	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, privateProjects, sessions, logger, edge, start, os.LookupEnv, os.Exit)
 	// The answer to whether a takeover pass may run here is the session delivery's, which
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
@@ -2304,8 +2301,8 @@ func main() {
 // openSessionDelivery opens the session-consumer connection. If it fails, it logs the error,
 // closes the main connection, and calls exit(1). An error returns only if exit returns,
 // so a test can drive the start clock and check the whole failure path without exiting.
-func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, client *bus.Client, view *privateProjects, logger *logging.Logger, edge *edgeGrant, start *natsStart, lookup func(string) (string, bool), exit func(int)) (*sessionDelivery, error) {
-	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, view, logger, edge, start)
+func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, client *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, edge *edgeGrant, start *natsStart, lookup func(string) (string, bool), exit func(int)) (*sessionDelivery, error) {
+	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, view, sessions, logger, edge, start)
 	if err != nil {
 		start.stepFailed(logger, "session consumer connection failed: every session is delivered through a consumer of its own", err, lookup)
 		client.Conn.Close()

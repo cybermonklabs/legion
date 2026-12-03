@@ -618,9 +618,11 @@ const (
 	// the key holds a value that is no record and the view has seen no valid value of it, or the
 	// key is in the held set alone. It is the zero value.
 	limitUnknown limitState = iota
-	// limitNone is a person the view knows is no limited member: no limited-members key, a valid
-	// value that does not name the person, a token that names no person, or a view that never held
-	// a key and met a refused or missing bucket.
+	// limitNone is a person the view knows is no limited member: a view, neither starting nor lost,
+	// that holds no limited-members key, in its copy, its carry or its held set (one that never held
+	// a key and met a refused or missing bucket among them), or a valid value that does not name the
+	// person. A token that names no person answers limitNone in those states alone; in every other
+	// it answers limitUnknown, as every person does.
 	limitNone
 	// limitLimited is a person the last valid limited-members value names, held to projects.
 	limitLimited

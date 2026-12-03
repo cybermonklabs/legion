@@ -60,7 +60,7 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 	// deployment with these windows would give it.
 	delivery, err := connectSessionDelivery([]string{deliveryURL},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.privateProjects, harness.config.logger, deliveryOptions...)
+		client, harness.config.privateProjects, harness.sessions, harness.config.logger, deliveryOptions...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -71,7 +71,6 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 	}
 	t.Cleanup(observer.Close)
 	delivery.relay = &recordingRelay{}
-	delivery.sessions = harness.sessions
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
 	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}

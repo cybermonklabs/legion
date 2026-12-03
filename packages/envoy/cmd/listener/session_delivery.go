@@ -207,8 +207,8 @@ type sessionDelivery struct {
 	privateProjects *privateProjects
 	// sessions is the session registry whose stored record of a session (session.SessionEntry)
 	// the rewind rule reads for a write that gives the session's consumer every project's private
-	// form, "*" (gainedKeys): main gives it the listener's own before /v1 opens. Without one, such
-	// a write restarts nothing.
+	// form, "*" (gainedKeys), and privateFilterProjects reads for a session this replica has not
+	// admitted: connectSessionDelivery takes it, and refuses a delivery without one.
 	sessions *session.SessionRegistry
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
@@ -398,12 +398,10 @@ func (m *sessionDelivery) privateFilterProjects(sessionID string) (projects []st
 		if anyPrivate, anyUnknown := m.privateProjects.answers(); !anyPrivate && !anyUnknown {
 			return nil, false
 		}
-		if m.sessions != nil {
-			if entry, err := m.sessions.Get(sessionID); err == nil {
-				for _, project := range entry.Projects {
-					if m.privateProjects.privateFilter(project, entry.Projects, entry.Person).waits {
-						return nil, true
-					}
+		if entry, err := m.sessions.Get(sessionID); err == nil {
+			for _, project := range entry.Projects {
+				if m.privateProjects.privateFilter(project, entry.Projects, entry.Person).waits {
+					return nil, true
 				}
 			}
 		}
@@ -570,13 +568,8 @@ func (m *sessionDelivery) gainedKeys(sessionID string, current, next []string) [
 	if _, every := had["*"]; every {
 		return nil
 	}
-	var record session.SessionEntry
-	recorded := false
-	if m.sessions != nil {
-		var err error
-		record, err = m.sessions.Get(sessionID)
-		recorded = err == nil
-	}
+	record, err := m.sessions.Get(sessionID)
+	recorded := err == nil
 	var gained []gainedKey
 	gain := func(project string, projects []string, person string) {
 		if _, ok := had[project]; ok || slices.ContainsFunc(gained, func(key gainedKey) bool { return key.project == project }) {
@@ -659,19 +652,24 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // (edgeGrant.connectOptions), and, from main's start, the start's credential wait
 // (startSessionDelivery, natsStart.options). view is the listener's view of
 // envoy_private_projects, which decides the private filters of each session (privateFilterProjects)
-// and the relay's rule for each frame (sessionRelays.privateVerdict): a delivery without one is
-// refused before anything connects.
+// and the relay's rule for each frame (sessionRelays.privateVerdict), and sessions the listener's
+// session registry, whose stored records the private filters of a session this replica has not
+// admitted and the rewind rule read (gainedKeys): a delivery without either is refused before
+// anything connects.
 //
 // Every session takes its messages from the consumer this connection manages, so a failure is
 // the whole start's: main ends the process with it, as it does for the live topics lane. main
 // opens it through startSessionDelivery, as a connect of the start, so a refusal of the
 // credential, as a hub that has yet to reload a new nkey on every server makes, is waited out
 // under the start's bound before it fails; any other failure ends the start as before.
-func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
+func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
 	if view == nil {
 		return nil, errors.New("a session delivery needs the view of envoy_private_projects")
 	}
-	delivery := &sessionDelivery{stream: stream, privateProjects: view, logger: logger, now: time.Now, grantHeld: make(chan struct{})}
+	if sessions == nil {
+		return nil, errors.New("a session delivery needs the listener's session registry")
+	}
+	delivery := &sessionDelivery{stream: stream, privateProjects: view, sessions: sessions, logger: logger, now: time.Now, grantHeld: make(chan struct{})}
 	// A caller's start check takes precedence. If it adds one, it must also register the hook.
 	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
 		append([]bus.ConnectOption{bus.WithStartCheck(delivery.reconnect.register)}, options...)...)

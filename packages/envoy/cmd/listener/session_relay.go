@@ -1648,10 +1648,10 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 // session (limit), by the limited-member rule over the projects that member is held to
 // (limitedFrameVerdict); there a session this replica has not admitted withholds nothing, since
 // privateVerdict, before this, holds each of its frames while limited-members may limit anyone,
-// and each frame of a limited member's session while the view is not current. A frame of a
-// session whose token names a person whose limitation the view cannot tell is held,
-// unacknowledged. A withheld message is acknowledged (acknowledgeWithheld) or given back
-// (giveBackWithheld) by the relay loop, which decides which.
+// each frame of a limited member's session while the view is not current, and each frame of a
+// session whose token names a person while the view cannot tell who is limited. A withheld message
+// is acknowledged (acknowledgeWithheld) or given back (giveBackWithheld) by the relay loop, which
+// decides which.
 func (m *sessionRelays) edgeWithholds(sessionID string, admission sessionAdmission, admitted bool, limit limitation, msg bus.SessionMessage) frameVerdict {
 	if m.repositories != nil {
 		if !admitted {
@@ -1659,46 +1659,36 @@ func (m *sessionRelays) edgeWithholds(sessionID string, admission sessionAdmissi
 		}
 		return edgeFrameVerdict(m.repositories, sessionID, admission.projects, msg.Subject, msg.Data)
 	}
-	if m.delivery == nil || !admitted {
+	if !admitted {
 		return framePasses()
 	}
-	switch {
-	case limit.state == limitLimited:
+	if limit.state == limitLimited {
 		return limitedFrameVerdict(m.delivery.privateProjects, sessionID, limit.projects, msg.Subject, msg.Data)
-	case limit.state == limitUnknown && admission.person != "":
-		return frameHolds()
 	}
 	return framePasses()
 }
 
 // admission is this replica's admission of sessionID (sessionAdmissions.admission), and whether it
 // holds one: the one read of it the relay makes for each frame, which both of its rules take
-// (privateVerdict, edgeWithholds). A relay with no delivery holds none.
+// (privateVerdict, edgeWithholds).
 func (m *sessionRelays) admission(sessionID string) (sessionAdmission, bool) {
-	if m.delivery == nil {
-		return sessionAdmission{}, false
-	}
 	return m.delivery.admissions.admission(sessionID)
 }
 
 // limitation is the view's answer for the person of admission, on the projects its token lists
 // (privateProjects.limitation): the one read of it the relay makes for each frame, which both of
-// its rules take (privateVerdict, edgeWithholds). A relay with no delivery reads none, and neither
-// rule asks it there.
+// its rules take (privateVerdict, edgeWithholds).
 func (m *sessionRelays) limitation(admission sessionAdmission) limitation {
-	if m.delivery == nil {
-		return limitation{}
-	}
 	return m.delivery.privateProjects.limitation(admission.person, admission.projects)
 }
 
 // privateForm is the view's answer for the project in whose private form subject is stored
 // (privateProjectOf): the one read of it the relay makes for a frame, which its rule of closing and
 // private projects takes (privateVerdict), and the zero answer, of no project, for a subject in no
-// private form. A relay with no delivery reads none.
+// private form.
 func (m *sessionRelays) privateForm(subject string) projectAnswer {
 	project := privateProjectOf(subject)
-	if project == "" || m.delivery == nil {
+	if project == "" {
 		return projectAnswer{}
 	}
 	return m.delivery.privateProjects.project(project)
@@ -1833,9 +1823,6 @@ const (
 // A held frame is weighed again when the consumer delivers it again, so it is relayed once the
 // view can answer, or the session registers here.
 func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool, limit limitation, form projectAnswer) privateFrameVerdict {
-	if m.delivery == nil {
-		return privateFramePass
-	}
 	switch {
 	case limit.state == limitUnknown && (!admitted || admission.person != ""):
 		return privateFrameHold
@@ -1872,11 +1859,8 @@ func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool
 // the member is held to (limitation), as the limited-member rule passes only their frames
 // (limitedFrameVerdict). Nothing is given back to a server here: the caller relays a held value
 // again at the claim's next change or once the view can tell the project, and a withheld one at the
-// claim's next change. A relay with no delivery passes every value and reads no answer.
+// claim's next change.
 func (m *sessionRelays) taskVerdict(sessionID, project string) (privateFrameVerdict, projectAnswer) {
-	if m.delivery == nil {
-		return privateFramePass, projectAnswer{}
-	}
 	admission, admitted := m.admission(sessionID)
 	limit := m.limitation(admission)
 	answer := answerOf(m.delivery.privateProjects, project)

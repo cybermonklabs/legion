@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -17,21 +21,27 @@ import (
 
 // The projects, people, sessions and roles of the view's table. PRIV is the project whose key a
 // row puts; PUB is one no key names. Every session's token lists both, for viewMember, whom PRIV's
-// value names.
+// value names; viewLimited is the person a row's limited-members value names, and viewOutsider a
+// person no value names.
 const (
-	viewPriv    = "PRIV"
-	viewPub     = "PUB"
-	viewMember  = "member@example.com"
-	viewLimited = "limited@example.com"
+	viewPriv     = "PRIV"
+	viewPub      = "PUB"
+	viewMember   = "member@example.com"
+	viewLimited  = "limited@example.com"
+	viewOutsider = "outsider@example.com"
 
 	viewPrivChannel = "C0VIEWPRIV"
 	viewPubChannel  = "C0VIEWPUB"
 
-	viewSender     = "ses_view_sender"
-	viewNamed      = "ses_view_named"
-	viewTarget     = "ses_view_target"
-	viewHolder     = "ses_view_holder"
-	viewLateHolder = "ses_view_late_holder"
+	viewSender          = "ses_view_sender"
+	viewNamed           = "ses_view_named"
+	viewTarget          = "ses_view_target"
+	viewHolder          = "ses_view_holder"
+	viewLateHolder      = "ses_view_late_holder"
+	viewLimitedSession  = "ses_view_limited"
+	viewOutsiderSession = "ses_view_outsider"
+	viewWakeNamed       = "ses_view_wake_named"
+	viewWakeOutsider    = "ses_view_wake_outsider"
 
 	viewPrivRole = "legion-priv-priv-61-reviewer"
 	viewPubRole  = "legion-pub-pub-61-reviewer"
@@ -39,6 +49,10 @@ const (
 	viewPubKept  = "legion-pub-pub-62-architect"
 	viewPrivLane = "legion-priv-priv-63-architect"
 	viewLateRole = "legion-pub-pub-64-reviewer"
+
+	// viewWakeIssue is the issue of PRIV whose comment the followers of limited_member_and_outsider
+	// follow.
+	viewWakeIssue = "PRIV-65"
 )
 
 // viewPrivValue is PRIV's value in every row that puts it on rig: a private project that names
@@ -104,9 +118,53 @@ type viewRow struct {
 //   - silent_watch: no confirmation for longer than privatebucket.FailClosedAfter: PRIV and PUB
 //     unknown, and every caller of a project refused 503; with no limited-members key, no person
 //     is limited;
-//   - reconnect_keeps_the_key: the hub restarted under the same grant: PRIV private again.
+//   - reconnect_keeps_the_key: the hub restarted under the same grant: PRIV private again;
+//   - silent_watch_before_any_key: the same silence on a view that never held a key: PRIV and PUB
+//     unknown, Slack's route 503 too, and no person limited;
+//   - carry_ended_before_its_drop: the view's copy driven by hand, with no loop, as its watch
+//     drives it: a read of PRIV's key and of limited-members, then a read of a bucket created again
+//     empty, which carries both, and the view's clock past the carry's end, confirmed again before
+//     the loop's next tick would drop the carried keys (endCarry): both keys in the held set alone,
+//     so PRIV unknown and every person's limitation unknown, PUB public;
+//   - limited_member_and_outsider: limited-members holds viewLimited to PRIV and PUB, and PRIV's
+//     value does not name it: the view holds it to PUB alone, current and once it has failed
+//     closed, so its claim of a PRIV role is 403 role_not_in_project; the same claim by a token of
+//     viewOutsider, which no value names, is 403 too; and once the view has failed closed, of two
+//     stopped followers of a message stored in PRIV's private form whose records list PRIV, the one
+//     whose person PRIV's last valid value names is owed its followed-topic wake, the other none;
+//   - kept_lane_handed_over: key_put, then a claim of PRIV's kept role, whose handover writes the
+//     kept lane's cursor in PRIV's private form.
 //
-// The rule-removal runs of each fail-closed rule of the view fail at least one row each.
+// Each fail-closed rule of the view, by the function that holds it, and a row that fails with the
+// rule removed:
+//   - currentLocked, a watched or missing view current only for privatebucket.FailClosedAfter
+//     after its last confirmation: silent_watch;
+//   - currentLocked, a lost view not current: refused_after_a_key_settles_lost;
+//   - settle, a refusal or a missing bucket met while the view holds a key settling it lost:
+//     refused_after_a_key_settles_lost;
+//   - projectLocked, a view that is not current answering unknown: silent_watch;
+//   - projectLocked, a key with no valid value answering unknown: forged_with_no_valid_value;
+//   - projectLocked, a key of the held set the copy does not hold answering unknown:
+//     recreated_empty_carries_the_key;
+//   - privateProjectsCopy.BeginRead, a recreated read carrying each key the view holds:
+//     recreated_empty_carries_the_key;
+//   - removed, a carried key kept in the held set: recreated_empty_carries_the_key;
+//   - answersLocked, the answer of no key (note("")), unknown where every project is:
+//     silent_watch_before_any_key;
+//   - answersLocked, the answer of each key of the held set: forged_with_no_valid_value;
+//   - limitationLocked, a view that has had no answer: start_no_answer_yet;
+//   - limitationLocked, a lost view: refused_after_a_key_settles_lost;
+//   - limitationLocked, limited-members in the held set alone: carry_ended_before_its_drop;
+//   - limitationLocked, a value of limited-members that is no record: forged_with_no_valid_value;
+//   - limitationLocked, a current view holding a member only to a project that answers public or
+//     that its session sees: limited_member_and_outsider;
+//   - lastSeenLocked, in limitationLocked and in owesFollowedWake, each use on its own:
+//     limited_member_and_outsider;
+//   - projectAnswer.seenBy, a private project seen only by a person its value names, and an
+//     unknown project seen by no session, each on its own: limited_member_and_outsider;
+//   - projectAnswer.form, an unknown project's private form: silent_watch;
+//   - roleForm and the inForm it reads (delivery.go), the form of the kept lane's cursor and of a
+//     role's takeover and handover records: kept_lane_handed_over.
 func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 	t.Parallel()
 	withKey := privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true}
@@ -238,7 +296,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 			name: "reconnect_keeps_the_key", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
 				viewStart(t, rig, viewPrivValue(rig))
-				reconnects := rig.harness.client.Conn.Stats().Reconnects
+				reconnects, laneReconnects := rig.harness.client.Conn.Stats().Reconnects, rig.roleLane.Conn.Stats().Reconnects
 				rig.restartHub(t, listenerPrivateGrant)
 				testwait.Eventually(t, "the view to read the bucket again after the reconnect", func() bool {
 					rig.view.mu.Lock()
@@ -247,8 +305,38 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 					return rig.harness.client.Conn.Stats().Reconnects > reconnects && watcher != nil && watcher.Following() &&
 						rig.viewCurrent() && rig.view.project(viewPriv).state == projectPrivate
 				})
+				// viewCopies sends a role lane message by core publish, which the hub drops while
+				// the role lane's own connection has not subscribed again.
+				rig.awaitRoleLaneSubscribed(t, laneReconnects)
 			},
 			priv: projectPrivate, pub: projectPublic, limit: limitNone,
+		},
+		{
+			name: "silent_watch_before_any_key", options: withKey, copies: true,
+			reach: func(t *testing.T, rig *privateRig) {
+				viewStart(t, rig)
+				rig.failClosed(t)
+			},
+			priv: projectUnknown, pub: projectUnknown, limit: limitNone,
+		},
+		{
+			name: "carry_ended_before_its_drop", options: withKey, copies: true,
+			reach: viewCarryEnded,
+			priv:  projectUnknown, pub: projectPublic, limit: limitUnknown,
+		},
+		{
+			name: "limited_member_and_outsider", options: withKey,
+			reach: func(t *testing.T, rig *privateRig) {
+				viewStart(t, rig, viewPrivValue(rig), privatebucket.NewLimitedMembers(map[string][]string{viewLimited: {viewPriv, viewPub}}))
+			},
+			priv: projectPrivate, pub: projectPublic, limit: limitNone,
+			after: viewSeenBy,
+		},
+		{
+			name: "kept_lane_handed_over", options: withKey,
+			reach: func(t *testing.T, rig *privateRig) { viewStart(t, rig, viewPrivValue(rig)) },
+			priv:  projectPrivate, pub: projectPublic, limit: limitNone,
+			after: viewKeptHandover,
 		},
 	}
 	for _, row := range rows {
@@ -335,6 +423,155 @@ func viewRecreate(t *testing.T, rig *privateRig) {
 		t.Fatalf("delete the bucket: %v", err)
 	}
 	rig.createBucket(t)
+}
+
+// viewCarryEnded is carry_ended_before_its_drop's reach. The view's loop is never started, so
+// nothing but this drives its copy (privateProjectsCopy), with the reads its watch makes: the view
+// is set watching, as its open of the bucket sets it (watch), and the first read, of PRIV's key and
+// of a limited-members value that does not name viewMember, is its first answer, after which the
+// target and the holder register. A read of the bucket created again, empty, then carries both
+// keys for privatebucket.ReconcileEvery on the view's clock, which then moves past it, and one more
+// read confirms the view again. A running loop would drop the carried keys at its next tick
+// (endCarry), within privatebucket.ProbeEvery; with none, both stay in the held set alone.
+func viewCarryEnded(t *testing.T, rig *privateRig) {
+	t.Helper()
+	put := func(revision uint64, value privatebucket.Value) kvwatch.Entry {
+		t.Helper()
+		data, err := privatebucket.Encode(value, rig.admin.MaxPayload())
+		if err != nil {
+			t.Fatalf("encode the value of %s: %v", value.Key(), err)
+		}
+		return kvwatch.Entry{Key: value.Key(), Value: data, Revision: revision, Created: rig.clock.now(), Op: kvwatch.OpPut}
+	}
+	rig.view.mu.Lock()
+	rig.view.state = privateProjectsWatched
+	rig.view.mu.Unlock()
+	watch := privateProjectsCopy{v: rig.view}
+	first := kvwatch.Read{Epoch: 1}
+	watch.BeginRead(first)
+	watch.Apply(put(1, viewPrivValue(rig)), first)
+	watch.Apply(put(2, privatebucket.NewLimitedMembers(map[string][]string{viewLimited: {viewPub}})), first)
+	first.LastSeq = 2
+	watch.CompleteRead(first)
+	testwait.Receive(t, "the view's first answer of the bucket", rig.view.answeredCh())
+	_, target, holder, _ := viewTokens(rig)
+	rig.register(t, target, viewTarget)
+	rig.register(t, holder, viewHolder)
+
+	recreated := kvwatch.Read{Epoch: 2, Recreated: true}
+	watch.BeginRead(recreated)
+	watch.CompleteRead(recreated)
+	rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
+	again := kvwatch.Read{Epoch: 2}
+	watch.BeginRead(again)
+	watch.CompleteRead(again)
+	if !rig.viewCurrent() {
+		t.Fatal("the view is not current once a read past the carry's end has confirmed it")
+	}
+}
+
+// viewSeenBy is limited_member_and_outsider's sequence once its callers have run. limited-members
+// holds viewLimited to PRIV and PUB, and PRIV's value names viewMember alone: the view holds the
+// member to PUB alone, while it is current and once it has failed closed, so the member's claim of
+// a PRIV role is refused 403 role_not_in_project (edgeRoleRefusal), where a hold to PRIV would have
+// it answered by PRIV (privateRoleRefusal: 403 while PRIV is private, 503 once it is unknown); a
+// token of viewOutsider, whom no value names, is refused that claim 403 too (privateRoleRefusal,
+// projectAnswer.seenBy). Two stopped sessions follow an issue of PRIV, their records listing PRIV
+// for viewMember and for viewOutsider; once the view has failed closed, a message of that issue
+// stored in PRIV's private form raises the followed-topic wake of the first alone, on PRIV's private
+// wake lane (owesFollowedWake), as TestAFollowerOfAProjectTheViewCannotTellIsWokenByItsLastValidValue
+// drives it. The holder's claim of a PRIV role, made while the view was current (viewCallers),
+// stands, but no session sees PRIV while it answers unknown (projectAnswer.seeing, seenBy), so a
+// message of that role on the role lane is kept on the role's kept lane, in PRIV's private form,
+// and not forwarded to the holder.
+func viewSeenBy(t *testing.T, rig *privateRig) {
+	t.Helper()
+	limited := rig.token(viewLimitedSession, viewLimited, viewPriv, viewPub)
+	outsider := rig.token(viewOutsiderSession, viewOutsider, viewPriv, viewPub)
+	refusedClaim := func(token, session, what string) {
+		t.Helper()
+		requireEdgeRefusal(t, rig.post(t, token, "/v1/roles/set", map[string]any{"session_id": session, "role": viewPrivRole}),
+			http.StatusForbidden, edgeRoleNotInProject, what)
+	}
+	heldToPub := func(when string) {
+		t.Helper()
+		if limit := rig.view.limitation(viewLimited, []string{viewPriv, viewPub}); limit.state != limitLimited || !slices.Equal(limit.projects, []string{viewPub}) {
+			t.Fatalf("the view holds %s to %v (limitation %d) %s, want PUB alone", viewLimited, limit.projects, limit.state, when)
+		}
+		refusedClaim(limited, viewLimitedSession, "a claim of a PRIV role by "+viewLimited+" "+when)
+	}
+	refusedClaim(outsider, viewOutsiderSession, "a claim of a PRIV role by "+viewOutsider+", whom PRIV's value does not name")
+	heldToPub("while the view is current")
+
+	issue := contracts.DispatchIssueTopicPrefix + viewWakeIssue
+	storeFollowerRecord(t, rig.adminJS, rig.harness, viewWakeNamed, viewMember, viewPriv)
+	storeFollowerRecord(t, rig.adminJS, rig.harness, viewWakeOutsider, viewOutsider, viewPriv)
+	for _, follower := range []string{viewWakeNamed, viewWakeOutsider} {
+		putWakeFollower(t, rig.harness, follower, issue+".>", true)
+	}
+	rig.failClosed(t)
+	requireAnswer(t, rig, viewPriv, projectUnknown, "once the view has failed closed")
+	heldToPub("once the view has failed closed")
+
+	topic := issue + ".comment"
+	subject := contracts.PrivateSubject(viewPriv, topic)
+	item := newEnvelope("agent", topic, "a comment of PRIV two stopped sessions follow while the view cannot tell PRIV")
+	ack, err := rig.adminJS.Publish(subject, marshalListenerEnvelope(t, item))
+	if err != nil {
+		t.Fatalf("store the message on %s: %v", subject, err)
+	}
+	stored, err := rig.adminJS.GetMsg(bus.Stream, ack.Sequence)
+	if err != nil {
+		t.Fatalf("read the stored message %d: %v", ack.Sequence, err)
+	}
+	// The handler returns once every report it raised is stored, so the stream holds them now.
+	rig.harness.handler(&natsgo.Msg{Subject: stored.Subject, Data: stored.Data})
+	var reports []string
+	for _, message := range rig.storedSince(t, ack.Sequence) {
+		var wake followedWakeOnWire
+		if json.Unmarshal([]byte(message.item.Payload), &wake) != nil || wake.Kind != followedKindOnWire {
+			continue
+		}
+		reports = append(reports, message.subject+" names "+wake.Session+" on "+wake.Topic)
+	}
+	want := []string{contracts.PrivateSubject(viewPriv, bus.LegionWakeTopic) + " names " + viewWakeNamed + " on " + topic}
+	if !slices.Equal(reports, want) {
+		t.Fatalf("followed_topic reports stored while the view cannot tell PRIV = %q, want only %q", reports, want)
+	}
+
+	before := rig.lastSeq(t)
+	lane := newEnvelope("agent", contracts.RoleTopicPrefix+viewPrivRole, "a role lane message of a PRIV role while the view cannot tell PRIV")
+	if err := rig.admin.Publish(lane.Topic, marshalListenerEnvelope(t, lane)); err != nil {
+		t.Fatalf("send %s on the role lane: %v", lane.EventID, err)
+	}
+	if err := rig.admin.Flush(); err != nil {
+		t.Fatalf("flush the role lane's message: %v", err)
+	}
+	requireForm(t, rig, before, "the role lane's kept copy of a message of "+viewPrivRole, func(message privateRigStored) bool {
+		return message.item.EventID == lane.EventID && strings.HasPrefix(contracts.PublicForm(message.subject), bus.KeptTopicPrefix+"role.")
+	}, viewPriv, true)
+	for _, message := range rig.storedSince(t, before) {
+		if message.item.EventID == lane.EventID && strings.HasPrefix(contracts.PublicForm(message.subject), contracts.AgentTopicPrefix) {
+			t.Fatalf("the role lane forwarded %s on %s while the view cannot tell PRIV", lane.EventID, message.subject)
+		}
+	}
+}
+
+// viewKeptHandover is kept_lane_handed_over's sequence once its callers have run, one of which
+// kept a role message of PRIV nobody held on viewPrivKept's kept lane: the holder claims that role,
+// and the claim's handover of the kept lane (keepForNextHolder) writes the lane's cursor in the
+// form of the role's project (roleForm), PRIV's private form, and nothing of PRIV in the public
+// form.
+func viewKeptHandover(t *testing.T, rig *privateRig) {
+	t.Helper()
+	_, _, holder, _ := viewTokens(rig)
+	before := rig.lastSeq(t)
+	rig.claim(t, holder, viewHolder, viewPrivKept, "")
+	cursor := bus.KeptRoleCursorSubject(viewPrivKept)
+	requireForm(t, rig, before, "the cursor of "+viewPrivKept+"'s kept lane", func(message privateRigStored) bool {
+		return contracts.PublicForm(message.subject) == cursor
+	}, viewPriv, true)
+	requireNothingOfPrivPublic(t, rig, before, nil)
 }
 
 // viewWant is the status a call on one of viewTokens answers, each of which names a person, for
@@ -580,12 +817,23 @@ func viewCopies(t *testing.T, rig *privateRig, priv projectState, privEvents map
 	}
 }
 
-// requireForm waits for the stream to hold, past before, a message match takes, and fails the test
-// unless each such message is stored in project's private form when private, else in the public
-// form.
+// requireForm waits, for at most Eventually's minute, for the stream to hold, past before, a
+// message match takes, and fails the test unless each such message is stored in project's private
+// form when private, else in the public form. A message that never comes fails the row there, with
+// what it waited for, and not at the test binary's deadline.
 func requireForm(t *testing.T, rig *privateRig, before uint64, what string, match func(privateRigStored) bool, project string, private bool) {
 	t.Helper()
-	for _, message := range storedMatches(t, rig, before, what, match) {
+	var found []privateRigStored
+	testwait.Eventually(t, what+" stored", func() bool {
+		found = found[:0]
+		for _, message := range rig.storedSince(t, before) {
+			if match(message) {
+				found = append(found, message)
+			}
+		}
+		return len(found) > 0
+	})
+	for _, message := range found {
 		stored, _, isPrivate := contracts.SplitPrivate(message.subject)
 		if private && (!isPrivate || stored != project) {
 			t.Fatalf("%s is stored on %s, want %s's private form", what, message.subject, project)
