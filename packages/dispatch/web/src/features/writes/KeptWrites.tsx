@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
 
 import { focusableIn } from "../../components/focus-place";
-import { dangerText, secondaryButtonCompact, textSecondaryOnSurface } from "../../theme/classes";
+import {
+  dangerText,
+  secondaryButtonCompact,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 
 /** The writes a signed-out page still keeps for their person: every one they can see that

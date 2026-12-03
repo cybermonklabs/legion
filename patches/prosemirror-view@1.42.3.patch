@@ -1,20 +1,27 @@
+prosemirror-view 1.42.3 with two changes, in both files the package loads.
+
+The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
+changed at focus time, not right after"
+(https://code.haverbeke.berlin/prosemirror/prosemirror-view/commit/2978d100a6). After a focus,
+ProseMirror's 20 ms timer writes the old selection back only while the page's selection still
+stands where it stood at the focus, so a caret move made right after the focus is kept when a long
+task holds the timer back. 1.42.9 itself needs prosemirror-model ^1.25.12, whose attribute check
+refuses Milkdown 7.22.1's image with no title, so the repository stays on 1.42.3 and takes this
+one change. Take it out of this patch once the repository resolves prosemirror-view 1.42.9 or
+later.
+
+The keydown handler reads a caret the page moved just before the key, whose move the browser has
+not reported yet (its selectionchange waits behind the key), so the key acts where the caret is
+and not on the selection the editor last read. A key of a composition is the input method's, and
+reads nothing. No release of prosemirror-view holds this change.
+
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..f83943ac9a2a661141271af19778edea36e44830 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..849dea4b9a3503bfca9617c8fd029139ca1fc961 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -2958,6 +2958,7 @@ var InputState = _createClass(function InputState() {
-   this.badSafariComposition = false;
-   this.compositionPendingChanges = 0;
-   this.domChangeCount = 0;
-+  this.keyDowns = 0;
-   this.eventHandlers = Object.create(null);
-   this.hideSelectionGuard = null;
- });
-@@ -3017,8 +3018,12 @@ editHandlers.keydown = function (view, _event) {
-   if (inOrNearComposition(view)) return;
+@@ -3018,7 +3018,10 @@ editHandlers.keydown = function (view, _event) {
    view.input.lastKeyCode = event.keyCode;
    view.input.lastKeyCodeTime = Date.now();
-+  view.input.keyDowns++;
    if (android && chrome && event.keyCode == 13) return;
 -  if (event.keyCode != 229) view.domObserver.forceFlush();
 +  if (event.keyCode != 229) {
@@ -24,40 +31,30 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..f83943ac9a2a661141271af19778edea
    if (ios && event.keyCode == 13 && !event.ctrlKey && !event.altKey && !event.metaKey) {
      var now = Date.now();
      view.input.lastIOSEnter = now;
-@@ -3667,8 +3672,11 @@ handlers.focus = function (view) {
+@@ -3667,9 +3670,15 @@ handlers.focus = function (view) {
      view.dom.classList.add("ProseMirror-focused");
      view.domObserver.start();
      view.focused = true;
-+    var keyDowns = view.input.keyDowns;
-     setTimeout(function () {
+-    setTimeout(function () {
 -      if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange())) selectionToDOM(view);
-+      if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange())) {
-+        if (view.input.keyDowns != keyDowns) view.domObserver.flush();else selectionToDOM(view);
-+      }
-     }, 20);
+-    }, 20);
++    var startSel = view.domSelectionRange();
++    if (!view.domObserver.currentSelection.eq(startSel)) {
++      var focusNode = startSel.focusNode,
++        focusOffset = startSel.focusOffset;
++      setTimeout(function () {
++        var newSel = view.domSelectionRange();
++        if (newSel.focusNode == focusNode && newSel.focusOffset == focusOffset && view.docView && view.hasFocus()) selectionToDOM(view);
++      }, 20);
++    }
    }
  };
+ handlers.blur = function (view, _event) {
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..ff17a58bea5016911e63f866fcbddd6ec54eee46 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..76aa1d6b6d1915b1172ef5d1f13069ed3a0dbf65 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -3124,6 +3124,9 @@ class InputState {
-         // Set to a composition ID when there are pending changes at compositionend
-         this.compositionPendingChanges = 0;
-         this.domChangeCount = 0;
-+        // Counts the keydowns the view handled, so a check made after a focus can tell whether a
-+        // key came in between.
-+        this.keyDowns = 0;
-         this.eventHandlers = Object.create(null);
-         this.hideSelectionGuard = null;
-     }
-@@ -3193,13 +3196,21 @@ editHandlers.keydown = (view, _event) => {
-         return;
-     view.input.lastKeyCode = event.keyCode;
-     view.input.lastKeyCodeTime = Date.now();
-+    view.input.keyDowns++;
-     // Suppress enter key events on Chrome Android, because those tend
-     // to be part of a confused sequence of composition events fired,
+@@ -3198,8 +3198,15 @@ editHandlers.keydown = (view, _event) => {
      // and handling them eagerly tends to corrupt the input.
      if (android && chrome && event.keyCode == 13)
          return;
@@ -74,22 +71,23 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..ff17a58bea5016911e63f866fcbddd6e
      // On iOS, if we preventDefault enter key presses, the virtual
      // keyboard gets confused. So the hack here is to set a flag that
      // makes the DOM change code recognize that what just happens should
-@@ -3908,9 +3919,16 @@ handlers.focus = view => {
+@@ -3908,10 +3915,15 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
-+        let keyDowns = view.input.keyDowns;
-         setTimeout(() => {
+-        setTimeout(() => {
 -            if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange()))
 -                selectionToDOM(view);
-+            if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange())) {
-+                // A key pressed since the focus can have moved the DOM selection before the
-+                // browser reported the move, so the selection is read, not written over.
-+                if (view.input.keyDowns != keyDowns)
-+                    view.domObserver.flush();
-+                else
+-        }, 20);
++        let startSel = view.domSelectionRange();
++        if (!view.domObserver.currentSelection.eq(startSel)) {
++            let { focusNode, focusOffset } = startSel;
++            setTimeout(() => {
++                let newSel = view.domSelectionRange();
++                if (newSel.focusNode == focusNode && newSel.focusOffset == focusOffset && view.docView && view.hasFocus())
 +                    selectionToDOM(view);
-+            }
-         }, 20);
++            }, 20);
++        }
      }
  };
+ handlers.blur = (view, _event) => {

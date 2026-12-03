@@ -8,7 +8,14 @@ import { useKeymap } from "./keymap";
 /** Binds `$mod+k` in the commit that draws it, as the shell binds its search bar (`app.tsx`). */
 function SearchBound({ onSearch }: { onSearch: () => void }): ReactNode {
   useKeymap("global", [
-    { id: "search", inEditable: true, keys: "$mod+k", label: "Search and actions", run: onSearch },
+    {
+      effect: "moves the reader",
+      id: "search",
+      inEditable: true,
+      keys: "$mod+k",
+      label: "Search and actions",
+      run: onSearch,
+    },
   ]);
   return null;
 }

@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2154 # root is the caller's (see the header)
 # The run a whole-daemon live proof makes around its driver: every entry script that sources
 # this file differs from the others only in what its driver proves, so each is this run;
 # merged-root-waits.sh and no-required-checks.sh have gone with the daemon's merge and its read of
@@ -10,6 +10,9 @@
 # from (its checkout, or a scratch tree of a base commit), and reads the subshell's status and the
 # driver's proof.log afterwards, to count the proof's checks and judge its negative control. In a
 # run of both parts it hands each part's run the driver its plan check built (DRIVER).
+# merger-queued-conflict.sh calls it in a subshell of its own too, over its checkout, hands that
+# run the driver its plan check built (DRIVER), and reads the subshell's status and the driver's
+# proof.log afterwards, to count each scenario's runs and judge each one's control.
 # busy-relaunch-delivery.sh's negative control also calls it in a subshell of its own, whose root
 # is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
 # goes on to read the run's proof.log.
@@ -19,26 +22,28 @@
 # `FAIL <check>: <why>` and ends the run non-zero. Exit 2 is an input of the caller's the run
 # refuses. Exit 1 is every other failure.
 # prerequisites wants LEGION_TEST_PG_DSN, the PostgreSQL the daemon migrates and runs on, which
-# nothing here starts or prints, go, awk and python3, the libpq lib/loopback-dsn.py loads, and a
-# nats-server: LEGION_E2E_NATS_BIN's, or the pinned one installed with `go install`. It refuses
-# two inputs with exit 2, before the driver is built and before the broker starts: a
-# LEGION_TEST_PG_DSN that is unset, and one whose host is not loopback, which
-# lib/loopback-dsn.sh's require_loopback_dsn reads. Exit 2 covers one fault of the host as well:
-# lib/loopback-dsn.py refuses every DSN where this machine has no libpq, the parser it asks which
-# host a DSN names, and this file answers that refusal as it answers the other two. The refusal
-# line tells that case apart, and names libpq and the package to install. The status does not:
-# the helper answers every refusal with one status, so a status of its own here would need this
-# file to read the helper's wording, or to ask for libpq a second time. broker starts that
-# nats-server with JetStream on a port the kernel picks. driver builds the daemon package's
+# nothing here starts or prints, go, awk and python3, the libpq lib/loopback-dsn.py loads
+# (require_test_pg_dsn, given the tools), and a nats-server: LEGION_E2E_NATS_BIN's, or the pinned
+# one installed with `go install` (require_nats_server); lib/live-rig.sh's run makes those two
+# checks through the same two helpers. It refuses two inputs with exit 2, before the driver is built and
+# before the broker starts: a LEGION_TEST_PG_DSN that is unset, and one whose host is not
+# loopback, which lib/loopback-dsn.sh's require_loopback_dsn reads. Exit 2 covers one fault of the
+# host as well: lib/loopback-dsn.py refuses every DSN where this machine has no libpq, the parser
+# it asks which host a DSN names, and this file answers that refusal as it answers the other two.
+# The refusal line tells that case apart, and names libpq and the package to install. The status
+# does not: the helper answers every refusal with one status, so a status of its own here would
+# need this file to read the helper's wording, or to ask for libpq a second time. broker starts
+# that nats-server with JetStream on a port the kernel picks. driver builds the daemon package's
 # `-tags e2e` test binary (build_daemon_driver), unless the caller hands it DRIVER, a binary it
 # built that way before the run: the check then notes DRIVER and builds nothing. proof runs the
 # one test TEST against them and holds that it passed: the driver exits 0 and prints its own
 # `--- PASS: TEST (` line, which go_tests_passed (lib/go-tests-passed.sh) reads, since a driver
 # that skipped, or whose -test.run matched no test, exits 0 too. It runs under the test binary's
 # own deadline TIMEOUT (a Go duration; 20m when the caller gives none, or gives it empty):
-# approved-version-news.sh's part two runs real model sessions for longer than that. The driver
-# check builds with STAMP when the caller gives one (build_daemon_driver's second argument), and
-# owner-steps-client.sh alone gives one; a handed DRIVER was stamped, or not, by its caller.
+# approved-version-news.sh's part two and merger-queued-conflict.sh run real model sessions for
+# longer than that. The driver check builds with STAMP when the caller gives one
+# (build_daemon_driver's second argument), and owner-steps-client.sh alone gives one; a handed
+# DRIVER was stamped, or not, by its caller.
 #
 # SLUG names the run's own files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp
 # when it is unset), which holds the broker's store and the driver binary SLUG.test, where the
@@ -90,9 +95,48 @@ require_dispatch_cli() {
   export LEGION_E2E_REPO_ROOT="$root"
 }
 
-# The nats-server the run installs when the caller names none: the hub's v2.15.1, the version
-# packages/envoy/go.mod pins. The daemon refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0
-# (packages/envoy/natsversion).
+# check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
+# set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
+# on PATH otherwise. approved-version-news.sh and merger-queued-conflict.sh call it in their
+# arguments checks: each of their runs boots the whole daemon over the tmux runtime with a project,
+# and its boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver the run has
+# built by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening
+# the first line of `jj --version`, a build's suffix after it ignored.
+check_jj() {
+  local jj=${LEGION_JJ_PATH:-jj} said
+  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
+  [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
+    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
+  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
+    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
+}
+
+# key_leaks KEY_FILE EVIDENCE prints how many times the key in the file KEY_FILE, or a part of it,
+# occurs in the evidence directory EVIDENCE, and prints nothing of the key: grep reads what it
+# looks for from a pipe, and only the count of matches leaves it. approved-version-news.sh and
+# merger-queued-conflict.sh call it in their key-leak checks, once their runs ended. It looks for
+# the key's first 8 characters, or, where the key is a JWT (three base64url parts joined by dots),
+# for its header, the part before its first dot: a JWT's first 8 characters are those of every JWT
+# whose header names its algorithm first, so they would count any token the evidence holds. The
+# key stands in a variable of this function alone, which turns the shell's xtrace off for itself
+# (`local -`) before it reads the file, so a run under `bash -x` writes no part of the key into
+# its transcript. It fails, and prints no count, where the key file cannot be read or holds
+# nothing: its caller runs it in a command substitution, where bash clears -e, so a read that
+# failed would otherwise count the empty key's no characters and pass the check.
+key_leaks() {
+  local -
+  set +x
+  local key needle
+  key=$(<"$1") || return 1
+  [ -n "$key" ] || return 1
+  needle=${key:0:8}
+  [[ ! "$key" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || needle=${key%%.*}
+  { grep -rFoa -f <(printf '%s\n' "$needle") "$2" || true; } | wc -l
+}
+
+# The nats-server the run installs when the caller names none: v2.15.1, the version
+# packages/envoy/go.mod pins and the VM hub runs. The daemon refuses a nats-server below v2.11.12,
+# v2.12.4 or v2.14.0 (packages/envoy/natsversion).
 nats_version=v2.15.1
 
 # The run's state, global rather than live_daemon_proof's own because cleanup reads it from the
@@ -128,6 +172,49 @@ build_daemon_driver() {
   go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
+# require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,
+# live_daemon_proof's and lib/live-rig.sh's live_rig_proof, in the order both made it: it refuses,
+# through refuse (exit 2), a LEGION_TEST_PG_DSN that is unset; fails (exit 1) for each TOOL, the
+# caller's own list, that is not on PATH; and then refuses a LEGION_TEST_PG_DSN whose host is not
+# loopback (lib/loopback-dsn.sh's require_loopback_env). The loopback guard runs
+# lib/loopback-dsn.py, so each caller's TOOLs name python3.
+require_test_pg_dsn() {
+  local db_host tool
+  [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
+    refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+  done
+  # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
+  # these three, and why the call comes after the tool check above. The call names the variable
+  # and not its value (require_loopback_env), so a run under `bash -x` traces no DSN.
+  unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+  require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
+    refuse "$db_host"
+}
+
+# require_nats_server is the nats-server's part of the prerequisites both runs make: it sets the
+# caller's nats_bin to LEGION_E2E_NATS_BIN, or to nats_version installed with `go install` into
+# the run's own GOBIN ($work/bin) when that names none, fails (exit 1) when it can install none or
+# nats_bin names no executable, and notes the server's version.
+require_nats_server() {
+  nats_bin=${LEGION_E2E_NATS_BIN:-}
+  if [ -z "$nats_bin" ]; then
+    note "LEGION_E2E_NATS_BIN names none; installing nats-server $nats_version into this run's own GOBIN"
+    # The toolchain's own go, under its own GOROOT. mise's go shim replaces a caller's GOBIN when
+    # go.set_gobin is true, and, on mise before 2026.9.0, in any shell `mise activate` set up.
+    # Separately, an activated shell exports mise's Go's GOROOT, whose compiler a newer toolchain's
+    # go refuses.
+    local goroot
+    goroot=$(go env GOROOT) || fail "go env GOROOT failed"
+    GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
+      fail "could not install nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
+    nats_bin=$work/bin/nats-server
+  fi
+  [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"
+  note "nats-server $("$nats_bin" --version)"
+}
+
 cleanup() {
   local status=$?
   if [ -n "$nats_pid" ] && kill -0 "$nats_pid" 2>/dev/null; then
@@ -141,7 +228,7 @@ cleanup() {
 }
 
 live_daemon_proof() {
-  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} tool nats_bin db_host missing
+  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
@@ -154,33 +241,9 @@ live_daemon_proof() {
   trap cleanup EXIT
 
   begin prerequisites
-  [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
-    refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
-  for tool in go awk python3; do
-    command -v "$tool" >/dev/null || fail "$tool is not on PATH"
-  done
-  # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
-  # these three, and why the call comes after the tool check above. The call names the variable
-  # and not its value (require_loopback_env), so a run under `bash -x` traces no DSN.
-  unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-  require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
-    refuse "$db_host"
+  require_test_pg_dsn go awk python3
   note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
-  nats_bin=${LEGION_E2E_NATS_BIN:-}
-  if [ -z "$nats_bin" ]; then
-    note "LEGION_E2E_NATS_BIN names none; installing nats-server $nats_version into this run's own GOBIN"
-    # The toolchain's own go, under its own GOROOT. mise's go shim replaces a caller's GOBIN when
-    # go.set_gobin is true, and, on mise before 2026.9.0, in any shell `mise activate` set up.
-    # Separately, an activated shell exports mise's Go's GOROOT, whose compiler a newer toolchain's
-    # go refuses.
-    local goroot
-    goroot=$(go env GOROOT) &&
-      GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
-      fail "could not install nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
-    nats_bin=$work/bin/nats-server
-  fi
-  [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"
-  note "nats-server $("$nats_bin" --version)"
+  require_nats_server
   pass
 
   begin broker

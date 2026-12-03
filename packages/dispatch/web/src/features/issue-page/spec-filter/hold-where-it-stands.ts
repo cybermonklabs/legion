@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 
 import { abortOnReaderAct } from "../../../lib/reader-acts";
+import { moveTheScroll } from "../../doc/readers-place";
 
 /** A decision cell's words (`SpecFilterBody`'s `DecisionCell`), which stay at the top of the
  *  screen while the cell, as tall as its whole run of statements, runs past it. */
@@ -9,8 +10,9 @@ const CELL_WORDS = "[data-spec-cell-words]";
 /**
  * Holds `item`, the statement or the decision cell of the Spec view's tree that a key or a press
  * left the focus in, where it stands on screen while the page grows: each time the page's size
- * changes - a read drawing rows above it, a document mounting beside the tree - the page is
- * scrolled by as far as what the reader sees of the item has moved, so it stands where it stood.
+ * changes - a read drawing rows above it, a document mounting beside the tree - what carries the
+ * item, the page on the issue page, is scrolled by as far as what the reader sees of the item has
+ * moved, so it stands where it stood.
  * What the reader sees of a decision cell is its words (`CELL_WORDS`), and of a statement the
  * statement itself.
  *
@@ -53,7 +55,7 @@ export function holdWhereItStands(
     }
     const moved = seen.getBoundingClientRect().top - stood;
     if (moved === 0) return;
-    window.scrollBy({ top: moved });
+    moveTheScroll(item, moved);
   });
   grown.observe(document.body);
   hold.signal.addEventListener("abort", () => {

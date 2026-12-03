@@ -48,8 +48,14 @@ test("every scope has a section: `?` draws only the scopes `SCOPE_ORDER` lists",
 function ListOverAPage({ onOne }: { onOne: () => void }): ReactNode {
   const [shown, setShown] = useState<readonly KeyBindingDescription[] | null>(null);
   useKeymap("global", [
-    { id: "help", keys: "?", label: "Keyboard shortcuts", run: () => setShown(snapshot) },
-    { id: "priority-1", keys: "1", label: "Priority 1", run: onOne },
+    {
+      effect: "moves the reader",
+      id: "help",
+      keys: "?",
+      label: "Keyboard shortcuts",
+      run: () => setShown(snapshot),
+    },
+    { effect: "moves nothing", id: "priority-1", keys: "1", label: "Priority 1", run: onOne },
   ]);
   return <ShortcutHelp onClose={() => setShown(null)} snapshot={shown} />;
 }

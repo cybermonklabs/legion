@@ -73,6 +73,7 @@ function renderField(
   held?: HeldWrites
 ) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     // The issue has a person on it, whom the picker's People rows are read from.
     issueCollaborators({
@@ -105,6 +106,7 @@ function renderField(
       getArchitecture.mockRestore();
       getIssueCollaborators.mockRestore();
       listAgents.mockRestore();
+      listUsers.mockRestore();
       view.unmount();
     },
   };
@@ -192,7 +194,7 @@ test("Enter takes the highlighted row into the draft at the caret", async () => 
     await user.click(field);
     await user.paste("ask @");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
     await waitFor(() =>
       expect(field.value).toBe("ask [@Planner](dispatch://agent/planner-session)")
     );
@@ -213,7 +215,7 @@ test("a pick replaces the trigger and leaves the text after the caret", async ()
     field.setSelectionRange(0, 0);
     await user.paste("@");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
     await waitFor(() =>
       expect(field.value).toBe("[@Planner](dispatch://agent/planner-session)tail")
     );
@@ -259,7 +261,7 @@ test("a door opens in a link's address, and a party picked there is its bare add
     await user.click(field);
     await user.paste("[the plan](@");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
   } finally {
     restore();
@@ -280,7 +282,7 @@ test("a key typed straight after a pick in the middle of a draft lands right aft
     field.setSelectionRange(0, 0);
     await user.paste("Hello @");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter} my");
+    await user.keyboard("{Enter} my");
     expect(field.value).toBe(`${typed} world`);
     expect(field.selectionStart).toBe(typed.length);
     expect(field.selectionEnd).toBe(typed.length);
@@ -305,7 +307,7 @@ test("a press elsewhere before the host draws the pick's text keeps the focus an
     await user.paste("Hello @");
     await screen.findByRole("option", PLANNER_ROW);
     held.holding = true;
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{Enter}");
     expect(field.value).toBe("Hello @ world");
     await user.pointer({ keys: "[MouseLeft]", offset: 2, target: elsewhere });
     act(() => held.draw?.());
@@ -332,7 +334,7 @@ test("with no reader act, a pick places the caret right after the mention", asyn
     field.setSelectionRange(0, 0);
     await user.paste("Hello @");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{Enter}");
     expect(field.value).toBe("Hello [@Planner](dispatch://agent/planner-session) world");
     expect(field).toHaveFocus();
     expect(field.selectionStart).toBe(afterMention);

@@ -291,7 +291,7 @@ test("the Legion daemon's close names the daemon whole on the withdrawn decision
   const seeded = await seedIssue("DAEMON");
   const opened = await openIssueAndInbox(browser, seeded);
   try {
-    // The request the daemon's `SetStatus` sends: its bearer and its own session identity.
+    // A status write as the daemon makes one: its bearer and its own session identity.
     await patchIssue(
       seeded.key,
       { status: "done" },

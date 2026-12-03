@@ -98,7 +98,13 @@ function ApproveOrRequestChanges({ onApprove }: { onApprove: () => void }): Reac
   const [open, setOpen] = useState(false);
   const reason = useRef<HTMLTextAreaElement>(null);
   useKeymap("global", [
-    { id: "request-changes", keys: "Shift+R", label: "Request changes", run: () => setOpen(true) },
+    {
+      effect: "moves the reader",
+      id: "request-changes",
+      keys: "Shift+R",
+      label: "Request changes",
+      run: () => setOpen(true),
+    },
   ]);
   const dialog = useDialog<HTMLDivElement>({
     initialFocusRef: reason,

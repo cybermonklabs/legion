@@ -18,12 +18,8 @@ import type {
   IssueDecisions,
 } from "../../../api/types";
 import { abortOnReaderAct } from "../../../lib/reader-acts";
-import {
-  pageFocusedRow,
-  pageInkText,
-  pageOwnWordsRule,
-  pageStateText,
-} from "../../../theme/classes";
+import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
+import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";

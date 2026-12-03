@@ -16,7 +16,7 @@ import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { projectIssuesQuery, userStateQuery } from "../../api/queries";
+import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
@@ -32,27 +32,32 @@ import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import {
+  cardHoverBorder,
+  selectedCardBorder,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   borderDefault,
   borderStrong,
   card,
-  cardHoverBorder,
   focusVisibleRing,
   linkHoverText,
   linkText,
-  selectedCardBorder,
   surfaceMutedBg,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
+import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
-import { closeRefPreview, referenceTriggerProps } from "../refs/RefPreview";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { closeRefPreview } from "../refs/RefPreview";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
@@ -82,7 +87,7 @@ import {
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
-import { projectIssuesQueryKey, useIssueFilters } from "./issue-filters";
+import { useIssueFilters } from "./issue-filters";
 import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
@@ -415,14 +420,15 @@ export function IssueBoard({
   );
   const noIdentityFiltersExpanded = labels.length > 0;
   // The saved preference is the only owner of the panel's open state: the Board reads it when it
-  // mounts and when the signed-in identity resolves, never because the filter count moved.
-  // Arriving from another page, tab or project mounts a new board, so that read covers the
-  // filters the route brings. On a board that is up the count moves when the reader filters in
-  // it, and when Back or Forward crosses entries of the Issues tab. A re-read would close the
-  // panel the moment the last filter goes (clearing the search box), taking the control being
-  // typed in with it, or open or close it against the reader's choice on the others, while its
-  // trigger and chips already show every filter. So it stays as they left it until they close it
-  // or leave the project or its Issues tab.
+  // mounts, when the signed-in identity resolves and when another browser tab stores it, never
+  // because the filter count moved. Arriving from another page, another of the project's tabs or
+  // another project mounts a new board, so the read as it mounts covers the filters the route
+  // brings. On a board that is up the count moves when the reader filters in it, and when Back or
+  // Forward crosses entries of the Issues tab. A re-read as the count moves would close the panel
+  // the moment the last filter goes (clearing the search box), taking the control being typed in
+  // with it, or open or close it against the reader's choice on the others, while its trigger and
+  // chips already show every filter. So it stays as they left it until they close it, another
+  // browser tab of theirs opens or closes it, or they leave the project or its Issues tab.
   const [filtersExpanded, setFiltersExpanded] = useUserPreference(
     "project.issue-filters",
     (stored) => activeFilterCount > 0 && stored !== "collapsed",
@@ -676,11 +682,13 @@ export function IssueBoard({
     if (target === undefined) {
       return;
     }
-    // Where the window and the card's own sideways box (the board's, or its swimlane's) stand,
-    // the only boxes a focus on the card can scroll: read as the press is handled, and again as
-    // the move places the card (`focusAfterMove`).
+    // Where the box that scrolls the board up and down (`whatScrolls`, the page itself on the
+    // board's page), the window across and the card's own sideways box (the board's, or its
+    // swimlane's) stand, the only boxes a focus on the card can scroll: read as the press is
+    // handled, and again as the move places the card (`focusAfterMove`).
     const scrollBox = pressed.closest('[data-layout-scroll="board"]');
-    const pressedAt = [window.scrollX, window.scrollY, scrollBox?.scrollLeft ?? 0];
+    const page = whatScrolls(pressed);
+    const pressedAt = [window.scrollX, whereTheReaderIs(page), scrollBox?.scrollLeft ?? 0];
     // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
     // in the call itself, before its request goes out, or, for a move the rule's question checks
     // first, after the dry run or a choice of the question. So the announcement reads the
@@ -710,7 +718,7 @@ export function IssueBoard({
       const active = document.activeElement;
       const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
       if (pressed.contains(stood)) {
-        const placedAt = [window.scrollX, window.scrollY, scrollBox?.scrollLeft ?? 0];
+        const placedAt = [window.scrollX, whereTheReaderIs(page), scrollBox?.scrollLeft ?? 0];
         const scrolled = placedAt.some((at, index) => Math.abs(at - (pressedAt[index] ?? at)) > 1);
         focusAfterMove.current = { from: stood, key, laneId, scrolled, status: target.status };
       }
@@ -738,10 +746,32 @@ export function IssueBoard({
   useKeymapScope("board");
   useKeymap("board", [
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
-    { id: "next", keys: "j", label: "Next card", palette: false, run: () => rove("j") },
-    { id: "previous", keys: "k", label: "Previous card", palette: false, run: () => rove("k") },
-    { id: "column", keys: "l", label: "Next column", palette: false, run: () => rove("l") },
     {
+      effect: "moves the reader",
+      id: "next",
+      keys: "j",
+      label: "Next card",
+      palette: false,
+      run: () => rove("j"),
+    },
+    {
+      effect: "moves the reader",
+      id: "previous",
+      keys: "k",
+      label: "Previous card",
+      palette: false,
+      run: () => rove("k"),
+    },
+    {
+      effect: "moves the reader",
+      id: "column",
+      keys: "l",
+      label: "Next column",
+      palette: false,
+      run: () => rove("l"),
+    },
+    {
+      effect: "moves the reader",
       id: "previous-column",
       keys: "h",
       label: "Previous column",
@@ -749,6 +779,7 @@ export function IssueBoard({
       run: () => rove("h"),
     },
     {
+      effect: "moves the reader",
       id: "arrows-vertical",
       keys: ["ArrowDown", "ArrowUp"],
       label: "Next / previous card while one is focused",
@@ -756,6 +787,7 @@ export function IssueBoard({
       when: focusedBoardNode,
     },
     {
+      effect: "moves the reader",
       id: "arrows-horizontal",
       keys: ["ArrowRight", "ArrowLeft"],
       label: "Next / previous column while one is focused",
@@ -763,6 +795,8 @@ export function IssueBoard({
       when: focusedBoardNode,
     },
     {
+      // The card goes to its new place, and the focus on it with it.
+      effect: "moves the reader",
       id: "move-down",
       keys: "Shift+J",
       label: "Move card down",
@@ -770,6 +804,7 @@ export function IssueBoard({
       when: focusedCard,
     },
     {
+      effect: "moves the reader",
       id: "move-up",
       keys: "Shift+K",
       label: "Move card up",
@@ -777,6 +812,7 @@ export function IssueBoard({
       when: focusedCard,
     },
     {
+      effect: "moves the reader",
       id: "move-next",
       keys: "Shift+L",
       label: "Move card to the next status",
@@ -784,6 +820,7 @@ export function IssueBoard({
       when: focusedCard,
     },
     {
+      effect: "moves the reader",
       id: "move-previous",
       keys: "Shift+H",
       label: "Move card to the previous status",
@@ -791,6 +828,7 @@ export function IssueBoard({
       when: focusedCard,
     },
     {
+      effect: "moves the reader",
       id: "open",
       keys: "o",
       label: "Open issue",
@@ -801,6 +839,7 @@ export function IssueBoard({
     {
       // Only from the card itself: Enter on the title link is the browser's own navigation. Out of
       // the palette, where `open` above is already the row for the same action.
+      effect: "moves the reader",
       id: "open-enter",
       keys: "Enter",
       label: "Open the focused card's issue",
@@ -810,6 +849,7 @@ export function IssueBoard({
       when: () => document.activeElement?.matches(CARD_SELECTOR) === true,
     },
     {
+      effect: "moves the reader",
       id: "priority",
       keys: "p",
       label: "Focus the card's priority",
@@ -817,6 +857,8 @@ export function IssueBoard({
       when: focusedCard,
     },
     {
+      // Copies the reference and moves nobody, as `copy-key` copies the key.
+      effect: "moves nothing",
       id: "copy-ref",
       keys: "y",
       label: "Copy the card's issue reference",
@@ -824,6 +866,7 @@ export function IssueBoard({
       when: focusedCard,
     },
     {
+      effect: "moves nothing",
       id: "copy-key",
       keys: "Shift+Y",
       label: "Copy the card's issue key",
@@ -831,6 +874,7 @@ export function IssueBoard({
       when: focusedCard,
     },
     {
+      effect: "moves the reader",
       id: "back",
       inEditable: true,
       keys: "Escape",

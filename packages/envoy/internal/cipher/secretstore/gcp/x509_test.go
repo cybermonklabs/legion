@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/secretstore/gcp/x509_test.go
-//
-// The secret forms' Google sign-in reads an external_account credentials file of an X.509
-// certificate (workload identity federation with a client certificate), as the machine source
-// does (internal/cipherclient): the file's own exchange and impersonation mint the account's access
-// token, and the "using" line names that account. Each test runs the real loader against local
-// stand-ins of the security token service and IAM Credentials' generateAccessToken.
-
 package gcp_test
 
 import (
@@ -104,8 +96,6 @@ const (
 	iamTokenField  = "access" + "Token"
 )
 
-// storeExchange is a security token service that answers every exchange with the federated
-// token storeFederated, and the subject token it was last sent.
 func storeExchange(t *testing.T) (string, func() string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -128,8 +118,6 @@ func storeExchange(t *testing.T) (string, func() string) {
 	}
 }
 
-// storeImpersonation is IAM Credentials' generateAccessToken, which answers the account's access
-// token storeAccess to the federated token alone.
 func storeImpersonation(t *testing.T) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -303,11 +291,6 @@ func TestAStoreCredentialsFileThatRepeatsAKeyIsRefused(t *testing.T) {
 	}
 }
 
-// TestAStoreCredentialsFileGooglesLibraryCannotReadIsRefused: an external_account credentials file
-// with a field Google's library reads, holding another JSON type than the library reads there, is
-// refused in the machine source's words, which name no field and no value of it. Control: Google's
-// library alone refuses each of the same files, so the words are true. Control: the same file with
-// that field of the right type loads.
 func TestAStoreCredentialsFileGooglesLibraryCannotReadIsRefused(t *testing.T) {
 	const want = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: it is not an external_account credential that Google's library reads"
 	top := `"type":"external_account","audience":"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/oidc",` +
@@ -390,7 +373,6 @@ func TestNoStoreCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 	t.Logf("%d inputs; Google's library alone started the signer for %d of them", len(inputs), reached)
 }
 
-// captureStderr is what fn writes to the process's stderr, os.Stderr itself, while it runs.
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()

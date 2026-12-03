@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import {
   type MutationKey,
   onlineManager,
@@ -24,10 +24,11 @@ import {
   SendStoppedError,
 } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { carriedIdsOf } from "./block-spans";
 import { type HeldSend, type HeldSends, heldSends, stoppable } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, signedIn, verdict } from "./held-sends-fixture";
 import { PendingSendTurn } from "./PendingSendTurn";
-import { carriedIdsOf, type SentRequest, saveCommentEdit } from "./send-request";
+import { type SentRequest, saveCommentEdit } from "./send-request";
 import { type SessionSends, useSessionSends } from "./useSessionSends";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
