@@ -96,7 +96,10 @@ It is deterministic, and the skeleton split again gives the skeleton alone.
 `tools/moves/internal/splittest/testdata/split.go` is one: it splits a file at the lines a regular expression matches, each with the `#` comment lines right above it.
 
 The carry runs the splitter on the merge base's copy and on the branch's copy of the shared file.
-It refuses, before it writes anything, a splitter that fails (`splitter-failed`, with every line the splitter wrote on standard error), output that is not the protocol's (`malformed-split`), an entry outside `writes` (`split-outside-writes`), and an entry where the branch already holds other bytes, or a file of its own under the destinations (`occupied-destination`).
+It refuses a splitter that fails (`splitter-failed`, with every line from standard error) or gives invalid output (`malformed-split`).
+It also refuses a non-regular shared file (`malformed-split`) or an entry outside `writes` (`split-outside-writes`).
+When the splitter writes entries, the carry refuses an occupied destination (`occupied-destination`).
+Each destination must be free or contain the exact entry the splitter writes.
 Each refusal lists every offending line or path at once.
 A map that is not a file split the carry can run (more than one shared file, no splitter, an unknown settle rule) is refused as `bad-move-map`, and a splitter that cannot start at all stops the carry with a `FAILED` line naming its command.
 
@@ -112,6 +115,10 @@ After the merge, each rule a split declares settles one overlap on an entry file
   The other side's copy is kept, with the added lines after its own comment lines.
 
 Empty lines at the end of an entry are not compared: an entry in the middle of the shared file ends with the blank line before the next one.
+An executable-mode change is not a comment-only change.
+The rules leave the conflict if they would discard that mode change.
+The rules also leave a conflict if the splitter did not emit the file as an entry on a transformed side that has it.
+If a later map changes the entry at that path, the earlier split's rules no longer apply there.
 
 A comment line is a line whose first byte is `#`.
 Declare no rule for entries whose `#` lines are not comments, such as Markdown headings.

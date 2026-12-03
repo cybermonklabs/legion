@@ -40,6 +40,48 @@ type splitRecord struct {
 // blob: a splitter is deterministic, so the carry runs it once on a shared file B and H hold alike.
 var splitRuns sync.Map
 
+// SplitEntries holds paths emitted as entries by each map that declares settle rules.
+type SplitEntries map[string]map[string]bool
+
+type splitEntriesKey struct{}
+
+// WithSplitEntries records split entries during transformation for use after the merge.
+func WithSplitEntries(ctx context.Context, entries SplitEntries) context.Context {
+	return context.WithValue(ctx, splitEntriesKey{}, entries)
+}
+
+func (entries SplitEntries) tracksWriteOf(m manifest.Manifest) bool {
+	for owner, paths := range entries {
+		if owner == m.ID {
+			continue
+		}
+		for p := range paths {
+			if manifest.MatchAny(m.Writes, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (entries SplitEntries) invalidateChangedPaths(ctx context.Context, r *gitx.Repo, before, after string, m manifest.Manifest) error {
+	if before == after || !entries.tracksWriteOf(m) {
+		return nil
+	}
+	changed, err := r.DiffPaths(ctx, before, after)
+	if err != nil {
+		return err
+	}
+	for owner, paths := range entries {
+		if owner != m.ID {
+			for _, p := range changed {
+				delete(paths, p)
+			}
+		}
+	}
+	return nil
+}
+
 // splitTree runs the map's splitter on the tree's copy of the shared file, Sources[0], from the
 // map's registry directory as the revision the map was read from holds it, and puts each entry it
 // writes at its own path and the skeleton it writes last at the shared file's. The splitter reads
@@ -128,18 +170,18 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 		}
 		edits = append(edits, gitx.Edit{Path: rec.path, Mode: mode, OID: oid})
 	}
-	// The destinations hold the split's entries alone, so the settle rules, which act on the
-	// conflicted files under them, only ever meet an entry. A tree the splitter writes entries
-	// for holds nothing else there; a skeleton split again writes none, and is left alone.
-	if len(records) > 1 {
-		written := make(map[string]bool, len(records))
-		for _, rec := range records {
+	if entryRecords := records[:len(records)-1]; len(entryRecords) > 0 {
+		written := make(map[string]bool, len(entryRecords))
+		for _, rec := range entryRecords {
 			written[rec.path] = true
 		}
 		for _, e := range entries {
 			if !written[e.Path] && e.Path != shared && manifest.MatchAny(m.Destinations, e.Path) {
 				clash(e.Path, "the tree holds a file there that is no entry of the split, and the map's destinations hold its entries alone")
 			}
+		}
+		if tracked, _ := ctx.Value(splitEntriesKey{}).(SplitEntries); tracked != nil && len(m.Settle) > 0 {
+			tracked[m.ID] = written
 		}
 	}
 	if len(clashes) > 0 {

@@ -31,7 +31,7 @@ func init() { afterMerge = append(afterMerge, settle) }
 //     after its own comment lines. The branch's addition is tried first.
 //
 // Stage 1 is T(B), stage 2 U (main) and stage 3 T(H) (the branch), as merge-tree numbers them.
-func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error) {
+func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, entries splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error) {
 	if merged.Clean {
 		return merged, nil
 	}
@@ -51,15 +51,30 @@ func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged g
 			candidates = append(candidates, c)
 		}
 	}
-	var oids []string
 	for i, s := range merged.Stages {
 		if c := byPath[s.Path]; c != nil {
 			c.sides[s.Number] = &merged.Stages[i]
-			oids = append(oids, s.OID)
 		}
 	}
+	emittedBySplit := func(c *candidate) bool {
+		return (c.sides[1] == nil || entries.base[c.owner.ID][c.path]) &&
+			(c.sides[3] == nil || entries.branch[c.owner.ID][c.path]) &&
+			(c.sides[1] != nil || c.sides[3] != nil)
+	}
+	nonRegular := func(s *gitx.Stage) bool { return s != nil && s.Mode != "100644" && s.Mode != "100755" }
+	candidates = slices.DeleteFunc(candidates, func(c *candidate) bool {
+		return !emittedBySplit(c) || slices.ContainsFunc(c.sides[1:], nonRegular)
+	})
 	if len(candidates) == 0 {
 		return merged, nil
+	}
+	var oids []string
+	for _, c := range candidates {
+		for _, s := range c.sides[1:] {
+			if s != nil {
+				oids = append(oids, s.OID)
+			}
+		}
 	}
 	blobs, err := r.Blobs(ctx, oids)
 	if err != nil {
@@ -69,15 +84,6 @@ func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged g
 	var edits []gitx.Edit
 	settled := map[string]bool{}
 	for _, c := range candidates {
-		regular := true
-		for _, s := range c.sides[1:] {
-			if s != nil && s.Mode != "100644" && s.Mode != "100755" {
-				regular = false
-			}
-		}
-		if !regular {
-			continue
-		}
 		copyOf := func(n int) *settleCopy {
 			if c.sides[n] == nil {
 				return nil
@@ -170,6 +176,10 @@ func (c *settleCopy) body() []string {
 	return body
 }
 
+func (c *settleCopy) sameBodyAndMode(other *settleCopy) bool {
+	return c.mode == other.mode && slices.Equal(c.body(), other.body())
+}
+
 func (c *settleCopy) commented() bool { return slices.ContainsFunc(c.lines, settleComment) }
 
 // leading reports whether every comment line of c comes before its first other line.
@@ -215,15 +225,15 @@ func settleRule(declared []string, base, main, branch *settleCopy) (string, *set
 		for _, s := range sides {
 			switch rule {
 			case transform.SettleRemoved:
-				if base != nil && s.this == nil && s.other != nil && slices.Equal(s.other.body(), base.body()) {
+				if base != nil && s.this == nil && s.other != nil && s.other.sameBodyAndMode(base) {
 					return rule, nil, s.name + " removed this entry and the other side changed only its comment lines: it is removed, with them"
 				}
 			case transform.SettleReason:
-				if base == nil && s.this != nil && s.other != nil && slices.Equal(s.this.body(), s.other.body()) && s.this.commented() && !s.other.commented() {
+				if base == nil && s.this != nil && s.other != nil && s.this.sameBodyAndMode(s.other) && s.this.commented() && !s.other.commented() {
 					return rule, s.this, "both sides added this entry, and only " + s.name + " wrote comment lines for it: that copy is kept"
 				}
 			case transform.SettleAppended:
-				if base == nil || s.this == nil || s.other == nil || !slices.Equal(s.this.body(), base.body()) ||
+				if base == nil || s.this == nil || s.other == nil || !s.this.sameBodyAndMode(base) ||
 					!base.leading() || !s.this.leading() || !s.other.leading() {
 					continue
 				}

@@ -2,6 +2,7 @@ package carry_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/tools/moves/internal/carry"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
@@ -226,4 +229,100 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestCarryLeavesModeChangesInConflict(t *testing.T) {
+	testrepo.Isolate(t)
+	alpha, delta := entryPath("alpha"), entryPath("delta")
+	for _, tc := range []struct {
+		rule, path   string
+		main, branch map[string]string
+	}{
+		{
+			rule: "removed", path: alpha,
+			main:   map[string]string{alpha: strings.Replace(alphaEntry, "# Alpha's reason.", "# Alpha's better reason.", 1)},
+			branch: map[string]string{splitShared: splitGuideWithoutAlpha(t)},
+		},
+		{
+			rule: "reason", path: delta,
+			main:   map[string]string{delta: "entry delta\n  value 4\n", splitShared: splitSkeleton + "@entry docs/guide/entry-delta\n"},
+			branch: map[string]string{splitShared: splitGuide + "\n# Delta's reason.\nentry delta\n  value 4\n"},
+		},
+		{
+			rule: "appended", path: alpha,
+			main:   map[string]string{alpha: strings.Replace(alphaEntry, "# Alpha's reason.\n", "# Alpha's reason.\n# Main's note.\n", 1)},
+			branch: map[string]string{splitShared: strings.Replace(strings.Replace(splitGuide, "# Alpha's reason.", "# Alpha's reason, revised.", 1), "  value 1\n", "  value 1 by the branch\n", 1)},
+		},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			s := newSplit(t, splitGuideMap(tc.rule), tc.main, nil, tc.branch)
+			testrepo.Git(t, s.dir, "checkout", "-q", "main")
+			if err := os.Chmod(filepath.Join(s.dir, tc.path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testrepo.Git(t, s.dir, "add", "--chmod=+x", "--", tc.path)
+			testrepo.Git(t, s.dir, "commit", "-qm", "make the entry executable")
+			testrepo.Git(t, s.dir, "checkout", "-q", "branch")
+
+			o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+			if o.err != nil || o.code != 2 || !slices.Equal(o.result.Conflicted, []string{tc.path}) {
+				t.Fatalf("want %s left in conflict after its mode changed:\n%s\nConflicted: %v", tc.path, o, o.result.Conflicted)
+			}
+			if stages := testrepo.Git(t, s.dir, "ls-files", "--unmerged", "--", tc.path); !strings.Contains(stages, "100755 ") {
+				t.Fatalf("main's executable mode did not survive in the conflict:\n%s", stages)
+			}
+		})
+	}
+}
+
+func TestCarryLeavesUnsplitDestinationInConflict(t *testing.T) {
+	testrepo.Isolate(t)
+	delta := entryPath("delta")
+	s := newSplit(t, splitGuideMap("reason"),
+		map[string]string{
+			splitShared: splitSkeleton + "@entry docs/guide/entry-delta\n",
+			delta:       "entry delta\n  value 4\n",
+		}, nil,
+		map[string]string{
+			splitShared: "# The guide.\nRead each entry.\n",
+			delta:       "# An independent draft.\nentry delta\n  value 4\n",
+		})
+
+	o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+	if o.err != nil || o.code != 2 || !slices.Contains(o.result.Conflicted, delta) {
+		t.Fatalf("want the file not produced by the splitter left in conflict:\n%s\nConflicted: %v", o, o.result.Conflicted)
+	}
+}
+
+func TestCarryLeavesReusedSplitDestinationInConflict(t *testing.T) {
+	testrepo.Isolate(t)
+	alpha, draft := entryPath("alpha"), "draft.txt"
+	archived := "archive/entry-alpha"
+	dir := testrepo.Init(t, map[string]string{
+		splitShared: splitGuide,
+		draft:       "# Draft.\nSeparate draft content.\n",
+	})
+	r := openRepo(t, dir)
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	split := splittest.MoveCommit(t, r, base, splitGuideMap("removed"))
+	rename := func(parent, id, from, to string) string {
+		return testrepo.MoveCommit(t, r, parent, manifest.Manifest{
+			ID: id, Kind: manifest.FileRename, Sources: []string{from}, Destinations: []string{to},
+			Reads: []string{from}, Writes: []string{from, to},
+		})
+	}
+	archivedEntry := rename(split, "20261201150001-archive", alpha, archived)
+	reusedPath := rename(archivedEntry, "20261201150002-draft", draft, alpha)
+	testrepo.Git(t, dir, "checkout", "-q", "-B", "main", reusedPath)
+	testrepo.Commit(t, dir, nil, []string{alpha}, "main removes the independent draft")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, dir, map[string]string{draft: "# Better draft comment.\nSeparate draft content.\n"}, nil, "branch edits the independent draft")
+
+	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+	if o.err != nil || o.code != 2 || !slices.Equal(o.result.Conflicted, []string{alpha}) {
+		t.Fatalf("want the replacement left in conflict:\n%s\nConflicted: %v", o, o.result.Conflicted)
+	}
+	if got := testrepo.Show(t, dir, ":0", archived); got != strings.TrimSpace(alphaEntry) {
+		t.Fatalf("archived entry changed:\n%s", got)
+	}
 }
