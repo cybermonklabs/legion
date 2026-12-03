@@ -14,7 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
-// measured largest kept size at ten times: <N> bytes in run <id>; margin <k>x
+// keptDayReadsCap bounds the bytes the kept day reads hold between pages; above it a page drops
+// them ("cap"). The largest kept size measured at ten times the run rate is 23,366,025 bytes, in
+// the tab bench's run infra2918-tab-ten-c57b-w2qkp at 86ee0a87 (c57a 21,615,113, c57c 19,778,501):
+// a margin of 2.87x.
 var keptDayReadsCap int64 = 64 << 20
 
 var errRepeatNaming = errors.New("name delivery days again without kept reads")
