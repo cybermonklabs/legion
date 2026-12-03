@@ -146,9 +146,9 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 	})
 
-	// In merging the wait has no row to take, since merging keeps none (record.KeepsSlot), so the
-	// repair of a worker with no task reaches the issue as it reaches any issue in accepting,
-	// retro or merging (resumeSlottedWorkers' second half, record.InSlotlessPhase): the merger is
+	// The issue in merging has no live binding, so the wait has no row to take. The repair of
+	// a worker with no task reaches it as it reaches any unbound issue in accepting, retro or
+	// merging (resumeSlottedWorkers' second half, record.SlotRule.InSlotlessPhase): the merger is
 	// started at once on a start held for no slot, though the link still holds the issue, and the
 	// issue never stands in the line as a release for a wait, since it needs no slot to wait for.
 	t.Run("a merger with no task in merging is started again whatever holds its issue", func(t *testing.T) {
@@ -168,7 +168,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Fatalf("%s holds a row in merging, want none: merging keeps no row", waiter)
 		}
 		if marked := issue(t, pool, waiter).ReleasedForWaitAt; marked != nil {
-			t.Fatalf("%s carries a release for a wait at %v, want none: in merging it holds no slot to give back", waiter, marked)
+			t.Fatalf("%s carries a release for a wait at %v, want none: the unbound issue has no slot for the wait to take", waiter, marked)
 		}
 		got := startsOf(t, pool, waiter)
 		if len(got) != 1 || got[0].role != claim.RoleMerger || got[0].needsSlot || !got[0].claimable {

@@ -72,6 +72,17 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
 	}
+	if recorded == nil || recorded.Number != pr.Number {
+		issue, err := e.store.Issue(ctx, tx, pr.Issue)
+		if err != nil {
+			return err
+		}
+		if issue != nil && issue.SlotBinding != nil && (pr.Task == "" || pr.Task == issue.SlotBinding.Task) && issue.SlotBinding.PullRequest != pr.Number {
+			if err := e.endSlotBinding(ctx, tx, issue); err != nil {
+				return err
+			}
+		}
+	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
@@ -878,6 +889,10 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	if !ok {
 		return nil, nil
 	}
+	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
+		return nil, err
+	}
+	issue = s.issue
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, issue, status, ""); err != nil {
 		return nil, err
