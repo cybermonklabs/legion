@@ -1681,11 +1681,11 @@ describe("envoy OMP extension", () => {
     });
   }
 
-  // dispatch://LINUX-2461/comment/02b9c28d-9552-4f28-9ba1-d08d159b3d6a: Dispatch accepted a person's Send
-  // while an earlier card held the host handoff, and the host left before it took the Send. The
-  // closed relay returns the frame, and the listener sends it to the session's next relay, which
-  // shows it once the host is back. The person must not also be told that the message was not
-  // sent: a Send they repeat on that word would reach the session twice.
+  // Dispatch accepted a person's Send while an earlier card held the host handoff, and the host
+  // left before it took the Send. The closed relay returns the frame, and the listener sends it to
+  // the session's next relay, which shows it once the host is back. The person must not also be
+  // told that the message was not sent: a Send they repeat on that word would reach the session
+  // twice.
   test("a Send accepted before the host leaves is shown on its return and never answered as unsent", async () => {
     const readingAsks = Promise.withResolvers<void>();
     const releaseAsks = Promise.withResolvers<void>();
