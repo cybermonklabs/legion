@@ -530,7 +530,11 @@ var asOfShadowsEdge = ownerEdge{
 }
 
 // ownerEdgeProblems is each owner operation mount reaches whose rule its declaration does not
-// name, or whose rule the walk cannot read, and each rule it names that nothing it reaches runs.
+// name, or whose rule the walk cannot read, and each rule it names that nothing it reaches runs. A
+// lookup of the as-of shadows (store.OwnerLookup.Shadow) runs under its own rule or under
+// store.OwnerAsOfShadows, as the request pool's check takes it (store's checkOwnerLookups); each is
+// a function of a cut that only asof's builders of a cut call, so on a mount that answers no as_of
+// no cut reaches the handler (asof.CutFrom) and the statement that calls it never runs.
 func ownerEdgeProblems(mount routeCallerMount, reached []ownerEdge) []string {
 	declared := map[store.OwnerRule]bool{}
 	for _, rule := range mount.ownerRules {
@@ -539,14 +543,19 @@ func ownerEdgeProblems(mount routeCallerMount, reached []ownerEdge) []string {
 	ran := map[store.OwnerRule]bool{}
 	var problems []string
 	for _, edge := range reached {
+		shadow := shadowLookups[edge.rule.value]
 		switch {
 		case edge.rule.why != "":
 			problems = append(problems, "reaches "+edge.site()+", and reads no rule there: "+edge.rule.why)
-		case !declared[edge.rule.value]:
+		case declared[edge.rule.value]:
+			ran[edge.rule.value] = true
+		case shadow && declared[store.OwnerAsOfShadows]:
+			ran[store.OwnerAsOfShadows] = true
+		case shadow && !mount.answersAsOf:
+			// No cut reaches the handler, so the statement that calls it never runs.
+		default:
 			problems = append(problems, "reaches "+edge.site()+" under the rule "+strconv.Quote(string(edge.rule.value))+
 				", which its declaration does not name")
-		default:
-			ran[edge.rule.value] = true
 		}
 	}
 	for _, rule := range mount.ownerRules {
@@ -556,6 +565,17 @@ func ownerEdgeProblems(mount routeCallerMount, reached []ownerEdge) []string {
 	}
 	return problems
 }
+
+// shadowLookups is the rule of each lookup of the as-of shadows (store.OwnerLookup.Shadow).
+var shadowLookups = func() map[store.OwnerRule]bool {
+	shadows := map[store.OwnerRule]bool{}
+	for _, lookup := range store.OwnerLookups {
+		if lookup.Shadow {
+			shadows[lookup.Rule] = true
+		}
+	}
+	return shadows
+}()
 
 // ownerLookupCall is a statement's call of a SQL function whose name starts dispatch_, which names
 // an owner operation where the name is one of store.OwnerLookups.
@@ -976,6 +996,9 @@ func (w *ownerEdgeWalk) initializerLookups(variable *types.Var) []string {
 			lookups = append(lookups, w.lookupsIn(text)...)
 			return false
 		})
+		for _, handed := range w.handedLookups(value.expression, value.pkg) {
+			lookups = append(lookups, handed.name)
+		}
 	}
 	w.held[variable] = lookups
 	return lookups
@@ -991,6 +1014,45 @@ func (w *ownerEdgeWalk) lookupsIn(text string) []string {
 		}
 	}
 	return lookups
+}
+
+// handedLookup is a lookup of store.OwnerLookups a call is handed by its name, and the argument
+// that names it.
+type handedLookup struct {
+	name string
+	at   ast.Expr
+}
+
+// handedLookups is each argument of a call under root, outside a function literal, that is a
+// lookup's name and nothing else and no store.OwnerRule. A builder makes the call of the name it is
+// handed (search's matchedOnce writes function + "(q.tsq, ...)", asof's postRewritesAt the same),
+// so the argument is where the statement calls the lookup, which no text spells whole: a text
+// that splices the builder's call holds its literals apart (literalText). A rule constant only
+// names the rule a lookup runs under (store.OwnerLookups, which the request pool's check reads).
+func (w *ownerEdgeWalk) handedLookups(root ast.Node, pkg string) []handedLookup {
+	var handed []handedLookup
+	ast.Inspect(root, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			for _, argument := range node.Args {
+				text, ok := literalText(argument, pkg, w.graph.constants)
+				if name := strings.ToLower(text); ok && w.lookups[name] && !w.isOwnerRule(argument) {
+					handed = append(handed, handedLookup{name: name, at: argument})
+				}
+			}
+		}
+		return true
+	})
+	return handed
+}
+
+// isOwnerRule is whether expression is of type store.OwnerRule.
+func (w *ownerEdgeWalk) isOwnerRule(expression ast.Expr) bool {
+	named, ok := w.graph.info.TypeOf(expression).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "github.com/sjawhar/envoy/internal/dispatch/store" &&
+		named.Obj().Name() == "OwnerRule"
 }
 
 // reach is every owner operation running handlers reaches, each with its rule bound, by site and
@@ -1176,6 +1238,12 @@ func (w *ownerEdgeWalk) body(fn *lockFunction) *ownerBody {
 		}
 		return false
 	})
+	for _, handed := range w.handedLookups(fn.body, fn.pkg) {
+		read.operations = append(read.operations, ownerEdge{
+			what: "the lookup " + handed.name, at: w.graph.line(fn.source, handed.at), in: fn.name,
+			rule: ownerRuleSource{value: store.OwnerRule(handed.name)},
+		})
+	}
 	return read
 }
 
