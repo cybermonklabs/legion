@@ -124,10 +124,13 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 
 // Task B's append stays held through the flush. Its flush wait expires immediately, and task A's
 // timer cannot fire because the fake clock never moves. Without the unstored notice, task A does not
-// return and testwait gives up before the test binary's deadline.
+// return and testwait gives up before the test binary's deadline. Task A's WARN naming task B as a
+// member that answered its updates were not stored shows the return came from the notice, not from
+// a query task A could not send or answers it could not hear, which return the same values.
 func TestAFlushEndsOnTheOtherProcessesUnstoredNotice(t *testing.T) {
 	t.Parallel()
-	pair := newSeededProcessPairOnClock(t, lostEditDocument, nil, clocktest.New(time.Now()))
+	logs, logger := testLogger(slog.LevelWarn)
+	pair := newSeededProcessPairOnClock(t, lostEditDocument, logger, clocktest.New(time.Now()))
 	pair.taskB.roomQueries.waitEach = func() time.Duration { return 0 }
 	startQueryProcesses(t, pair)
 	defer pair.gateB.release()
@@ -135,6 +138,7 @@ func TestAFlushEndsOnTheOtherProcessesUnstoredNotice(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	mark := logs.Len()
 	var (
 		answers    []roomAnswer
 		unanswered []string
@@ -145,6 +149,9 @@ func TestAFlushEndsOnTheOtherProcessesUnstoredNotice(t *testing.T) {
 	})
 	if want := []string{pair.taskB.ProcessID()}; err != nil || len(answers) != 0 || !slices.Equal(unanswered, want) {
 		t.Fatalf("task A's flush = answers %+v, unanswered %v, error %v; want no answer and %v unanswered", answers, unanswered, err, want)
+	}
+	if warned := linesHolding(logs.String()[mark:], "answered that their document room updates were not stored"); !strings.Contains(warned, pair.taskB.ProcessID()) {
+		t.Fatalf("task A logged no WARN naming task B's unstored notice; logged:\n%s", logs.String()[mark:])
 	}
 }
 

@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
-  An issue close or other write that flushes document rooms on other processes can now stop
-  waiting as soon as a process reports it could not store its updates in time, instead of
-  waiting out its own 500 ms timeout. A process that gives up waiting for its room's updates
-  now sends that answer immediately.
+  A process whose document room could not store its updates in time to answer another process's
+  flush (an issue's close, or another write that flushes the other processes' rooms) now answers
+  so, on a channel of its own, as soon as its own wait runs out. The asker stops waiting for that
+  process when the answer arrives, and counts it as not answered, as before; it still waits out
+  its own 500 ms for a process that sends nothing, such as one on an older build. Before, a
+  process that gave up sent no answer, so the asker always waited out its whole bound for it.
 time: 2026-12-03T01:00:00Z
 custom:
     Issue: INFRA-7443
