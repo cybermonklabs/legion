@@ -11,9 +11,9 @@ import (
 // beside a running fix, and the read that found the work counts the fix's working copy too
 // (workspace.ReadWork). So no text that asks for a push names legion/<KEY> as the one branch: each
 // says that a step beside a running fix pushes to its own branch beside that fix and never to
-// legion/<KEY>, and that the fix's working copy is the fix's own to push. The red is the text
-// before this rule, "Push the work that you keep to legion/<KEY>", which the role beside a fix
-// would follow onto the task's branch.
+// legion/<KEY>, and that the fix's working copy is the fix's own to push. The red is the
+// unqualified text "Push the work that you keep to legion/<KEY>", which a role beside a fix would
+// follow onto the task's branch.
 func TestEveryKeptWorkTextNamesTheBranchEachWorkGoesTo(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
