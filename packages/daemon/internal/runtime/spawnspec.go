@@ -120,7 +120,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 }
 
 // validateClaimShape is a workflow claim's launch: on an issue of a tree, with a role, under the
-// token those derive.
+// token of one agent of that issue.
 func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error {
 	for _, field := range []struct{ name, value string }{
 		{"project", spec.Project}, {"tree", spec.Tree}, {"issue", spec.Issue},

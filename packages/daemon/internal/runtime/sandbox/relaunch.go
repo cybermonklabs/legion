@@ -263,6 +263,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	r.issueSlots(ctx, &l)
+	slot, _ := spec.Claim.Slot()
 	r.forget(spec.Claim)
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
@@ -613,10 +614,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// dispatchCredential's transition token), recorded with the generation's addresses so a
 	// restarted daemon counts it too (Runtime.DispatchTokens).
 	carried := l.secrets[dispatchTokenKey] != ""
-	// A claim's process runs in the slot of its agent (claim.Token.Slot), which can be no role, so
-	// its state home and address record are the slot's, not the role's: two agents of one role each
-	// keep their own.
-	slot, _ := spec.Claim.Slot()
 	if err := r.recordAddresses(starting, s, launcherOf(slot), spec.Generation, l.enrolls(r), carried); err != nil {
 		return fail("record the addresses its generation is handed", err)
 	}

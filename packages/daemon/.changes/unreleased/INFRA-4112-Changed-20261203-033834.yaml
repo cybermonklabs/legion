@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A launch may use the token of another agent on the same issue.
+  Each agent keeps its own state home, environment, Claude Code directory and address record by its slot, even when its role changes.
+  A launch that uses its role's own token works as before.
+time: 2026-12-03T03:38:34Z
+custom:
+    Issue: INFRA-4112
