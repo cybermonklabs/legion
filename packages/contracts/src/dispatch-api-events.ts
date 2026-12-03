@@ -44,6 +44,7 @@ import type {
   IssueDeployedEventPayload,
   IssueEventPayload,
   IssuePullRequestAttributionEventPayload,
+  IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
   IssueRoleHoldersChangedEventPayload,
 } from "./dispatch-api-issues";
@@ -294,6 +295,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";
       readonly payload: IssuePullRequestAttributionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.pull_request_closed";
+      readonly payload: IssuePullRequestClosedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.created";
