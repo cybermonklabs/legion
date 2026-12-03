@@ -3441,6 +3441,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {
 	case "start":
+		// The start is named by the claim its row names (record.SuperviseRequest.Claim): a phase
+		// worker's start of a role at a step whose agent has a name no role has, such as a second
+		// implementer `…-implementer-2`, runs in that agent's own slot and its own claim, beside the
+		// role's own. A row that names none keeps the claim of the role, the one every start of the
+		// release before reaches.
+		if payload.Claim != "" {
+			token = payload.Claim
+			machine, found = r.supervisor.Machine(token)
+		}
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
 		// moved phase took over while the row waited — the pause holds a wake's row for as long as
 		// it stands — is that path's to start again, not the wake's: the row finishes here, above
@@ -3541,10 +3550,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil || finished {
 			return err
 		}
-		// A role the issue's live pod was built before waits on this row, before it creates,
-		// retrees or hands anything to a claim: a launch into that pod would replace it with the
-		// issue's disk, and only the pod's update round or its release may.
-		if err := r.roleWaitsForItsPod(ctx, row, issue, payload.Role); err != nil {
+		// A start whose claim's slot or step's role the issue's live pod was built before waits on
+		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
+		// would replace it with the issue's disk, and only the pod's update round or its release may.
+		// The claim runs in the slot of its agent (claim.Token.Slot), which need not be its step's
+		// role: the slot of a second agent of one role (`implementer-2`) is a name no role has.
+		slot, _ := token.Slot()
+		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, payload.Role); err != nil {
 			return err
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
@@ -5776,17 +5788,22 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 	return wait.Errorf("%s waits for Dispatch to show the approval of each gated document standing: %s", what, strings.Join(held, "; "))
 }
 
-// roleWaitsForItsPod is the fence a start of role carries where the issue's live pod was built
-// before the deployment defined role (runtime.IssuePodRoles): the pod has no launcher, Secret or
-// volume of the role, and a launch into it would replace it, ending every role in it and taking
-// the issue's disk with everything they did not push. It answers a wait, which is
-// runtime.ErrAwaitsPodUpdate too. The row's retry records the wait in the row itself (retryAt,
-// record.Store.RetryOutbox's awaitsPodAt), which is what every reader of the wait tests, never the
-// text. The row tries again on its own backoff; once the pod is gone — released, or replaced by its
-// update round — the start creates the claim, whose launch builds the new pod with every role. A
-// runtime with no pods answers nothing, and the start goes on as before. The pod's other roles keep
-// working in it: the role the deployment added is drift of the kind
-// runtime.DriftRoles, which drains.
+// roleWaitsForItsPod is the fence a start carries where the issue's live pod was built without
+// slot, the slot the start's claim runs in (claim.Token.Slot): its agent's name, a role's own, or a
+// name no role has that the issue's plan gave a second agent of one role (`implementer-2`); or
+// before the deployment defined role, the role of the start's step (runtime.PodLacks, which asks
+// runtime.IssuePodRoles's PodLacksRole of both, since the pod's launcher of a name serves the slot
+// of that name). A launch needs the slot's launcher, Secret and volumes and the role's own pod
+// resources, and a launch into a pod that lacks either would replace it, ending every agent in it
+// and taking the issue's disk with everything they did not push. A slot is named by its agent, not
+// by its step's role, so the two can differ, and the plan, not the deployment, names a keyed agent's
+// slot. It answers a wait, which is runtime.ErrAwaitsPodUpdate too. The row's retry records the wait
+// in the row itself (retryAt, record.Store.RetryOutbox's awaitsPodAt), which is what every reader of
+// the wait tests, never the text. The row tries again on its own backoff; once the pod is gone —
+// released, or replaced by its update round, which a pod without a slot of its plan opens by its
+// drift — the start creates the claim, whose launch builds the new pod with every slot. A runtime
+// with no pods answers nothing, and the start goes on as before. The pod's other roles keep
+// working in it: the slot or role added is drift of the kind runtime.DriftRoles, which drains.
 //
 // Whether the walk owns the issue's pod is one answer, walkOwnsPod. Where the walk owns the pod,
 // the walk decides what becomes of the wait, so the fence tells nothing: no notice of the fence
@@ -5809,13 +5826,13 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // its next try asks again. Where the release is on and no decline holds the pod, the idle release
 // of a pod no claim holds ends the wait, and its pass tells a suspension that holds the pod
 // (releaseUnownedPod).
-func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, role claim.Role) error {
+func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
 		return nil
 	}
-	pod, lacks := podRoles.PodLacksRole(issue.Key, role)
-	if !lacks {
+	pod, lacking := livePodLacking(podRoles, issue.Key, slot, role)
+	if lacking == "" {
 		return nil
 	}
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
@@ -5834,7 +5851,38 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if told {
 		prefix = startWaitToldPrefix
 	}
-	return wait.Errorf("%s%s of %s, in the pod %s: %w", prefix, role, issue.Key, pod, runtime.ErrAwaitsPodUpdate)
+	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, podMade(slot, role, lacking), runtime.ErrAwaitsPodUpdate)
+}
+
+// livePodLacking is what the issue's live pod lacks of a launch whose claim runs in slot on a step
+// of role (runtime.PodLacks over podRoles.PodLacksRole), and that pod's uid; "" and "" where it
+// lacks neither. It is the one read of PodLacks over the runtime the outbox's start makes
+// (roleWaitsForItsPod).
+func livePodLacking(podRoles runtime.IssuePodRoles, issue string, slot claim.Agent, role claim.Role) (pod, lacking string) {
+	lacking = runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := podRoles.PodLacksRole(issue, name)
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	return pod, lacking
+}
+
+// podMade is how a wait on an issue's pod says the pod was made, where runtime.PodLacks found that
+// it lacks lacking of a launch whose claim runs in slot on a step of role: "before the deployment
+// defined" the role where it lacks the role alone (a claim named for its role, whose slot is that
+// role, among them), and "without" what it lacks where that names a slot that is not the role: a
+// key's agent's, or a second agent's of one role (`implementer-2`, claim.NumberedAgentName), which
+// the plan names and no deployment defines. "" is read as the role alone. The role alone is
+// PodLacks's own answer for a pod that lacks that role and nothing else, so these words keep to
+// PodLacks's.
+func podMade(slot claim.Agent, role claim.Role, lacking string) string {
+	roleAlone := runtime.PodLacks(func(name claim.Role) bool { return name == role }, slot, role)
+	if lacking == "" || lacking == roleAlone {
+		return "before the deployment defined " + roleAlone
+	}
+	return "without " + lacking
 }
 
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's

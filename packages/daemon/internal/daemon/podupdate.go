@@ -4382,6 +4382,27 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		}
 		reasons = reasons.Union(drift...)
 	}
+	// The slots the issue's plan names are one question of the pod, which the sweep asks once for
+	// the issue rather than once for each claim (runtime.PlanSlotsDrift): a pod built before an
+	// agent the plan names under a name no role has, such as `implementer-2`, drifts on that slot,
+	// of the kind a start waits on (runtime.DriftRoles). A read that fails costs this one reason
+	// alone; the pod's other reasons, read above, still decide the round.
+	if slots, ok := s.runtime.(runtime.PlanSlotsDrift); ok {
+		for _, c := range group {
+			loc := podLocator(c)
+			if loc == nil {
+				continue
+			}
+			switch drift, err := slots.PodSlotsDrift(ctx, runtime.Known{Claim: c.Token, Locator: loc}); {
+			case err == nil:
+				reasons = reasons.Union(drift...)
+			case ctx.Err() == nil:
+				s.log.Warn("supervise: read whether this issue's pod lacks a slot of its plan; this sweep decides on the pod's other reasons, and the next reads the plan again",
+					"issue", issue, "claim", c.Token, "error", err)
+			}
+			break
+		}
+	}
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
 	repository, err := podRepository(ctx, s.runtime, slices.Values(group))
 	if err != nil {

@@ -21,6 +21,7 @@ import (
 var (
 	_ runtime.IssuePodReplacer = (*Runtime)(nil)
 	_ runtime.ActReader        = (*Runtime)(nil)
+	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
 )
 
 // A running issue pod whose configuration has drifted is not replaced where it is found: every
@@ -860,6 +861,82 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 		return nil
 	}
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(built) + ", without " + runtime.JoinRoles(lacking)}}
+}
+
+// PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the pod k's process runs in drifts from the
+// slots its issue's plan in force names (slotsDrift), from one read of that plan's agents
+// (Store.PlanAgents). The daemon's sweep asks it once for each issue's pod, beside PodDrift of each
+// claim in it, so a sweep reads each issue's plan once rather than once for each claim. A read
+// that fails is returned, and the caller decides on the pod's other reasons alone. It answers
+// nothing for a claim with no process, for a pod no round covers, and for a Sandbox the informers
+// no longer hold, which PodDrift answers as gone. Nor does it for a Sandbox suspended, and it reads
+// no plan for one: its pod is on its way out, as PodDrift answers it — the round's own replacement
+// in flight, whose next launch builds the pod again from the plan in force, or a pod gone — and a
+// slot the ending pod lacks would open a round over a pod being deleted.
+func (r *Runtime) PodSlotsDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+	if err := k.Validate(); err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod slots drift: %w", err)
+	}
+	if k.Locator == nil {
+		return nil, nil
+	}
+	if err := r.checkLocator(*k.Locator); err != nil {
+		return nil, err
+	}
+	if slot, _ := k.Locator.Claim.Slot(); !roundCovers(podKindFor(launcherOf(slot))) {
+		return nil, nil
+	}
+	issue, ok := k.Locator.Claim.IssueKey()
+	if !ok {
+		return nil, nil
+	}
+	u, err := r.storedObject(k.Locator.Sandbox.Name)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod slots drift %s: %w", k.Claim, err)
+	}
+	if u == nil {
+		return nil, nil
+	}
+	if mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode"); mode == modeSuspended {
+		return nil, nil
+	}
+	agents, err := r.store.PlanAgents(ctx, r.project, issue)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod slots drift %s: read the agents of its issue's plan: %w", k.Claim, err)
+	}
+	return r.slotsDrift(agents, u)
+}
+
+// slotsDrift is the one reason a pod built before an agent of its issue's plan drifts by: where the
+// plan in force names agents (Store.PlanAgents) one of whose names no role of the runtime has
+// (agentSlots), and the stored Sandbox u was built without a slot of that name (templateRoles over
+// lackedRoles), `slots <the template's>, now <the slots a launch of the issue binds now>`, of the
+// kind of a pod built before a role of the deployment (runtime.DriftRoles), which drains and opens
+// a round at once (runtime.DriftKind.StartWaits): the template's roles are its launchers, one for
+// each slot. So the update round opens over the pod, whose read keeps a pod that holds work, and a
+// start of that agent, which waits while its pod lacks its slot (runtime.PodLacks, in the launch
+// and in the outbox's wait for its pod), waits for that round alone. A slot the template holds and
+// the plan no longer names is no reason, since the pod still runs every agent there is, and neither
+// is a template no launcher of this layout wrote, which binds none. Where the plan names no agent
+// beside the runtime's roles, as a plan of roles alone does, it decodes nothing. Its slots are the
+// ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose first step's role
+// names no App, which no build gives a slot, is no reason either: a round over it would build the
+// same pod again, and the next sweep would open another.
+func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, u *unstructured.Unstructured) (runtime.DriftReasons, error) {
+	slots := r.agentSlots(r.issueRoles, agents)
+	if len(slots) == 0 {
+		return nil, nil
+	}
+	s, err := decodeSandbox(u)
+	if err != nil {
+		return nil, err
+	}
+	built := templateRoles(s)
+	if len(lackedRoles(built, slots)) == 0 {
+		return nil, nil
+	}
+	now := append(slices.Clone(r.issueRoles), slots...)
+	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}, nil
 }
 
 // PodLacksRole satisfies runtime.IssuePodRoles: the uid of the issue's live pod (Runtime.livePod)

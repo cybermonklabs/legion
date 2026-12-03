@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  An issue pod built before an agent its plan in force names under a name no role has, such as a
+  second agent `implementer-2` of one role, drifts on that slot, so its update round opens and
+  builds the pod again with the slot.
+  A start is named by the claim its row names, so a start of such an agent runs in that agent's own
+  slot and its own claim, beside the role's own.
+  A start whose claim's slot or step's role the issue's live pod was built without waits for the
+  pod's update round or its release, and its wait names what the pod lacks: the slot of the claim's
+  agent, the role of its step, or both.
+time: 2026-12-03T07:55:50Z
+custom:
+    Issue: INFRA-4377

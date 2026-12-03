@@ -1378,7 +1378,15 @@ type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
-	Task string      `json:"task,omitempty"`
+	// Claim is the claim a start's row names, the claim the start acts on and runs: a start of an
+	// agent whose name no role has, such as a second agent of one role `…-implementer-2`, names that
+	// agent's own token, so it runs in that agent's slot and its own claim, beside the role's own. A
+	// row that names none keeps the claim of its role (claim.NewToken), the one every start reached
+	// before. The release before decodes strictly (DisallowUnknownFields), so a row this release
+	// writes with a claim it refuses; no start of this release writes one, so a rollback waits for
+	// none.
+	Claim claim.Token `json:"claim,omitempty"`
+	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them

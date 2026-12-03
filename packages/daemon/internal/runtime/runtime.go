@@ -485,10 +485,52 @@ func AwaitsPodUpdate(pod Locator, issue string, role claim.Role) error {
 	})
 }
 
+// PodLacks is what an issue pod lacks of a launch whose claim runs in slot (claim.Token.Slot, its
+// agent's name, which the pod's launcher of that name serves, a role's or a plan agent's such as
+// `implementer-2`) on a step of role, where lacks says whether the pod was built without a name:
+// the role's name alone for a claim named for its role, whose slot and role are one name; "<role>,
+// the role of its step" or "<slot>, the slot of the claim's agent" where the pod lacks one of two
+// names; both where it lacks the two; and "" where it holds both. An empty slot, a token that names
+// no agent, asks the role alone. It is the one decision of what a pod lacks: the outbox's start
+// waits on it before it creates a claim, and the Sandbox runtime refuses a launch into a kept pod
+// on it, each naming what it answers.
+func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) string {
+	lacksRole := lacks(role)
+	if claim.Role(slot) == role {
+		if lacksRole {
+			return string(role)
+		}
+		return ""
+	}
+	lacksSlot := slot != "" && lacks(claim.Role(slot))
+	switch {
+	case lacksSlot && lacksRole:
+		return string(slot) + ", the slot of the claim's agent, and " + string(role) + ", the role of its step"
+	case lacksRole:
+		return string(role) + ", the role of its step"
+	case lacksSlot:
+		return string(slot) + ", the slot of the claim's agent"
+	}
+	return ""
+}
+
 // IssuePodRoles answers whether the issue's Sandbox holds a live pod whose launcher was built
 // without role, and that pod's uid. A runtime with no pods (tmux) does not implement it.
 type IssuePodRoles interface {
 	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
+}
+
+// PlanSlotsDrift answers the one reason an issue's pod drifts by that the issue's plan in force
+// decides rather than the configuration: a plan that names an agent whose name no role has, such
+// as `implementer-2`, whose slot the pod k's process runs in was built without (PodSlotsDrift), a
+// reason of the kind DriftRoles, which drains and opens a round at once (DriftKind.StartWaits):
+// the agent cannot start in that pod, and the round's read keeps a pod that holds work. It reads
+// the plan from the store, so the daemon's sweep asks it once for each issue's pod, beside PodDrift
+// of each claim in it, and a read that fails costs that sweep this one reason alone: the pod's
+// other reasons, and whether it is there, are still read. A runtime with no pods (tmux) does not
+// implement it.
+type PlanSlotsDrift interface {
+	PodSlotsDrift(ctx context.Context, k Known) (DriftReasons, error)
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,

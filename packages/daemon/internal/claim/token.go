@@ -32,11 +32,13 @@ var (
 	// roleName is the role grammar (IsRoleName), and an agent's name (AgentToken).
 	roleName = regexp.MustCompile(`^` + roleGrammar + `$`)
 	// agentToken is the token of a claim of an issue, the shape AgentToken builds and the split of
-	// Envoy's legionclaim (CutClaimToken): the issue's part, `legion-<project>-<issue project,
-	// lowercased>-<number>`, then "-" and the agent's name. Neither a project token nor an issue
-	// key's two parts hold a "-", so the issue's part is the token's first four fields, and the
-	// agent's name is the rest, which can hold dashes of its own (`code-checker`, `implementer-2`).
-	agentToken = regexp.MustCompile(`^(legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+)-(` + roleGrammar + `)$`)
+	// Envoy's legionclaim (CutClaimToken): the issue's part (group 1), `legion-<project>-<issue
+	// project, lowercased>-<number>`, of which the issue project (group 2) and the number (group 3)
+	// are the issue's key as the token spells it, then "-" and the agent's name (group 4). Neither a
+	// project token nor an issue key's two parts hold a "-", so the issue's part is the token's first
+	// four fields, and the agent's name is the rest, which can hold dashes of its own (`code-checker`,
+	// `implementer-2`).
+	agentToken = regexp.MustCompile(`^(legion-[a-z0-9]+-([a-z][a-z0-9]*)-([0-9]+))-(` + roleGrammar + `)$`)
 	// notAlphanumeric is everything ProjectToken drops.
 	notAlphanumeric = regexp.MustCompile(`[^a-z0-9]`)
 )
@@ -203,11 +205,34 @@ func AgentToken(project, issue string, agent Agent) (Token, error) {
 // other shape, such as the controller's, and for one ending in a reserved name: the controller,
 // the sub-owner or a name the pod uses for itself (PodNames).
 func (t Token) Cut() (issue string, agent Agent, ok bool) {
-	match := agentToken.FindStringSubmatch(string(t))
-	if match == nil || !isAgentName(Agent(match[2])) {
+	match := t.agentMatch()
+	if match == nil {
 		return string(t), "", false
 	}
-	return match[1], Agent(match[2]), true
+	return match[1], Agent(match[4]), true
+}
+
+// IssueKey is the Dispatch key of the issue t's claim is on, read back from the issue project and
+// the number agentToken matched in t: the project upper-cased, since a key's project is upper-case
+// letters and digits, which AgentToken lowercases one to one, then the number. ok is false where
+// Cut's is.
+func (t Token) IssueKey() (string, bool) {
+	match := t.agentMatch()
+	if match == nil {
+		return "", false
+	}
+	return strings.ToUpper(match[2]) + "-" + match[3], true
+}
+
+// agentMatch is t's match of agentToken, its groups by their numbers there, and nil for a token
+// that does not match or that ends in a reserved name (isAgentName), the tokens Cut and IssueKey
+// refuse.
+func (t Token) agentMatch() []string {
+	match := agentToken.FindStringSubmatch(string(t))
+	if match == nil || !isAgentName(Agent(match[4])) {
+		return nil
+	}
+	return match
 }
 
 // isAgentName reports whether name can name an agent of an issue. It uses the role grammar
