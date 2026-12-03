@@ -91,7 +91,7 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/graphstore/lock_order_test.go", "TestEveryStoreWriteTakesOneLockOrder", "lockorderdoc"},
 
 	// Section 2b: the t.Parallel rule of package testparallel, one test in each package of the
-	// module that called testparallel.Require.
+	// module that called that package's Require.
 	{"cmd/cipherd/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"cmd/listener/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"internal/bus/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},

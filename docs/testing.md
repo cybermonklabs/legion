@@ -765,7 +765,8 @@ Every top-level test of these packages, in every build (a file behind `e2e`, `mu
 another tag included, since it runs in some lane), calls `t.Parallel()` as its first statement, or
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
-- in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
+- in `packages/envoy`, the packages of the census `paralleltests.Packages`:
+  `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
   `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
   `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, the agent-secrets helper's
   `internal/cipher/helper`, and the 20 smaller packages of "A test in Dispatch's smaller packages
@@ -785,12 +786,11 @@ is serial in both runs: the run that starts the other only waits, so one marker 
 go test starts no parallel test until every serial one has run, so a test with neither the call
 nor the comment runs alone for no reason, as 46 of `internal/daemon`'s did by 2026-11-25.
 
-Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`,
-or the file that declares `TestMain` in seven daemon packages: `main_test.go`, and `workspace_test.go`
-in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every
-`_test.go` file of the package and fails naming each test that breaks the rule, and how. The
-daemon module's packages call the same check, since that module requires this one. A package that
-comes to run its tests beside each other adds itself to the list above and that test.
+In `packages/envoy` the analyzer `paralleltests` (`packages/envoy/internal/lint/paralleltests`) holds the rule in CI's vet step, which runs `cmd/code-rules` over the module once for each build tag set.
+It judges each package its census `paralleltests.Packages` names, reads every `_test.go` file of the package, both test packages' and those the build leaves out, and reports each test that breaks the rule at its line, and how.
+Each daemon package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go` in `internal/intake`, or the file that declares `TestMain` in seven daemon packages: `main_test.go`, and `workspace_test.go` in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every `_test.go` file of the package and fails naming each test that breaks the rule, and how.
+The daemon module's packages call that check, since that module requires this one, and the analyzer runs the same check of each test file, `testparallel.Breaks`.
+A package that comes to run its tests beside each other adds itself to the list above and, in `packages/envoy`, its import path to `paralleltests.Packages`; in `packages/daemon` it adds that test.
 
 ## A test in `internal/dispatch/api`, `internal/dispatch/docs` or the daemon's `internal/intake` runs beside the others
 

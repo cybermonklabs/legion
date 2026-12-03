@@ -5,8 +5,10 @@
 // call or the bound that makes the test serial, never a line of a file, which the next edit above
 // that line makes false. A test that does neither runs alone, before every parallel test, for a
 // reason nobody wrote down, and a lane that looks for the cause of a failure of its own then
-// spends a round ruling it out. Require is the rule's check, which each such package runs from a
-// test of its own.
+// spends a round ruling it out. Breaks is the rule's check of one test file. Require runs it over
+// each test file of a package's directory, and each package of the daemon module that holds the
+// rule runs Require from a test of its own; in this module the analyzer paralleltests
+// (internal/lint/paralleltests) runs Breaks in CI's vet step over the packages its census names.
 //
 // The package is not internal, so the daemon module's packages, which require this module, call
 // the same check.
@@ -16,6 +18,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,6 +45,25 @@ const (
 	contradicted = "calls t.Parallel() under a `// Not parallel:` comment"
 	citesALine   = "names a line in its `// Not parallel:` comment, which the next edit above that line makes false: name the call or the bound, and write an address with its host"
 )
+
+// Remedy is what a test that breaks the rule does in its place, in the words Require fails with
+// and the analyzer paralleltests reports.
+const Remedy = "call t.Parallel() first, or write on the test's first line `// Not parallel:` and the call or bound that keeps it from running beside the others, never a line (docs/testing.md)"
+
+// Break is a top-level test of a file that breaks the rule, or that keeps it by running alone.
+type Break struct {
+	// Name is the test function's name.
+	Name string
+	// Position is where the test's declaration starts.
+	Position token.Position
+	// Note is how the test breaks the rule: it neither calls t.Parallel() first nor gives a
+	// reason, it calls t.Parallel() under a `// Not parallel:` comment, or its reason names a line,
+	// with the text that names it. Where Alone is true, Note is the reason the test's first line
+	// gives.
+	Note string
+	// Alone is whether the test keeps the rule by running alone, for the reason Note gives.
+	Alone bool
+}
 
 // citedLine is a line a comment names: a file's, by colon or by GitHub's anchor (logtest.go:36,
 // logtest.go#L36), a bare one (:85, after a space, a line's start or a parenthesis, so that an
@@ -76,9 +98,8 @@ func Require(t testing.TB, dir string) {
 			joined(marked, func(f foundTest) string { return f.at() + " (" + f.note + ")" }))
 	}
 	if len(broken) > 0 {
-		t.Errorf("%d of the %d tests in %s break the rule of a package whose tests run beside each other:\n\t%s\n"+
-			"call t.Parallel() first, or write on the test's first line `// Not parallel:` and the call or bound that keeps it from running beside the others, never a line (docs/testing.md)",
-			len(broken), read, dir, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }))
+		t.Errorf("%d of the %d tests in %s break the rule of a package whose tests run beside each other:\n\t%s\n%s",
+			len(broken), read, dir, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }), Remedy)
 	}
 }
 
@@ -111,38 +132,64 @@ func serialTests(dir string) (read int, broken, marked []foundTest, err error) {
 		if err != nil {
 			return 0, nil, nil, err
 		}
+		for range tests(file) {
+			read++
+		}
 		name := filepath.Base(path)
+		for _, b := range Breaks(fset, file) {
+			at := foundTest{file: name, line: b.Position.Line, name: b.Name, note: b.Note}
+			if b.Alone {
+				marked = append(marked, at)
+			} else {
+				broken = append(broken, at)
+			}
+		}
+	}
+	return read, broken, marked, nil
+}
+
+// Breaks answers, in file order, each top-level test of file that breaks the rule, and each that
+// keeps it by running alone for the reason its first line gives; a test that calls t.Parallel()
+// as its first statement is neither. file is parsed into fset with its comments
+// (parser.ParseComments), since a test's reason is a comment of its body. It reads the file
+// alone, whatever its build constraint and its package.
+func Breaks(fset *token.FileSet, file *ast.File) []Break {
+	var found []Break
+	for fn, param := range tests(file) {
+		at := Break{Name: fn.Name.Name, Position: fset.Position(fn.Pos())}
+		reason, says, text := notParallelReason(file, fn.Body)
+		cited := citedLine.FindString(text)
+		switch {
+		case says && callsParallel(param, fn.Body):
+			at.Note = contradicted
+		case callsParallelFirst(param, fn.Body):
+			continue
+		case reason == "":
+			at.Note = forgetsBoth
+		case cited != "":
+			at.Note = citesALine + " (" + strings.TrimSpace(cited) + ")"
+		default:
+			at.Note, at.Alone = reason, true
+		}
+		found = append(found, at)
+	}
+	return found
+}
+
+// tests yields each function file declares with a body that go test runs as a test (testParam),
+// with its parameter's name, nil where the parameter has none.
+func tests(file *ast.File) iter.Seq2[*ast.FuncDecl, *ast.Ident] {
+	return func(yield func(*ast.FuncDecl, *ast.Ident) bool) {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
 				continue
 			}
-			param, ok := testParam(fn)
-			if !ok {
-				continue
-			}
-			read++
-			at := foundTest{file: name, line: fset.Position(fn.Pos()).Line, name: fn.Name.Name}
-			reason, says, text := notParallelReason(file, fn.Body)
-			cited := citedLine.FindString(text)
-			switch {
-			case says && callsParallel(param, fn.Body):
-				at.note = contradicted
-				broken = append(broken, at)
-			case callsParallelFirst(param, fn.Body):
-			case reason == "":
-				at.note = forgetsBoth
-				broken = append(broken, at)
-			case cited != "":
-				at.note = citesALine + " (" + strings.TrimSpace(cited) + ")"
-				broken = append(broken, at)
-			default:
-				at.note = reason
-				marked = append(marked, at)
+			if param, ok := testParam(fn); ok && !yield(fn, param) {
+				return
 			}
 		}
 	}
-	return read, broken, marked, nil
 }
 
 // testParam answers whether fn is a function go test runs as a test, by go test's own rule

@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/lockorderdoc"
 	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
+	"github.com/sjawhar/envoy/internal/lint/paralleltests"
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/punctdoc"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
@@ -90,6 +91,7 @@ var Analyzers = []*analysis.Analyzer{
 	lockorderdoc.Analyzer,
 	newestreview.Analyzer,
 	ownerlocks.Analyzer,
+	paralleltests.Analyzer,
 	projectionwrites.Analyzer,
 	punctdoc.Analyzer,
 	querykeys.Analyzer,
