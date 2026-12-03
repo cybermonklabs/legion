@@ -676,9 +676,10 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     accepting starts the first step of the issue's walk after the implementer's, which stands
 //     at or before the held start (record.ReturnStep): testing on today's line, and reviewing on
 //     a walk of an implementer, a reviewer and the owner's acceptance, since no round before the
-//     wait ran on a base that carries the children's merges. That step's worker, read on the walk
-//     its task moved there (Walk.endingRole), gets a task of its own that carries the Handoff line
-//     of the implementer's last handoff and names the held start and its reason (returnTask).
+//     wait ran on a base that carries the children's merges. That step's worker, read on its
+//     task's walk at the place the return moved it to (Walk.endingRole), gets a task of its own that
+//     carries the Handoff line of the implementer's last handoff and names the held start and its
+//     reason (returnTask).
 //   - Each task it starts names every child of the wait (record.ChildrenWait.Children) that
 //     merged during it, with its pull request (mergedChildren). The task is composed here, and
 //     its start decorates it once, as every start into a phase does (start, enter): a testing
