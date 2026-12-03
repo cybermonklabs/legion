@@ -34,6 +34,9 @@ const landingCacheSize = 8192
 // maintenance passes.
 const beforeCacheSize = 8192
 
+// maxHaveCommits bounds how many known-present commit SHAs a repository caches in memory.
+const maxHaveCommits = 100_000
+
 // maintainTimeout bounds one maintenance pass, which no request's deadline governs.
 const maintainTimeout = 10 * time.Minute
 
@@ -53,18 +56,19 @@ var keepFetchedRefs = 1024
 // under scratch, so simultaneous questions cannot move each other's change, priority and landed
 // names, which also label conflict markers.
 type repository struct {
-	fetch      sync.Mutex
-	objects    sync.RWMutex
-	work       atomic.Int64
-	dir        string
-	scratch    string
-	home       string
-	url        string
-	fileOrigin bool
-	compMu     sync.Mutex
-	compPool   []string
-	landings   *memoCache[landingKey, landing]
-	befores    *memoCache[beforeKey, beforeEntry]
+	fetch       sync.Mutex
+	objects     sync.RWMutex
+	work        atomic.Int64
+	dir         string
+	scratch     string
+	home        string
+	url         string
+	fileOrigin  bool
+	haveCommits map[string]bool
+	compMu      sync.Mutex
+	compPool    []string
+	landings    *memoCache[landingKey, landing]
+	befores     *memoCache[beforeKey, beforeEntry]
 }
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
@@ -214,13 +218,14 @@ func (h *handler) repository(repo string) (*repository, error) {
 		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
 	r := &repository{
-		dir:        dir,
-		scratch:    filepath.Join(h.gitDir, ".comparisons"),
-		home:       filepath.Join(h.gitDir, ".home"),
-		url:        h.origin + "/" + repo + ".git",
-		fileOrigin: strings.HasPrefix(h.origin, "file://"),
-		landings:   newMemoCache[landingKey, landing](landingCacheSize),
-		befores:    newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
+		dir:         dir,
+		scratch:     filepath.Join(h.gitDir, ".comparisons"),
+		home:        filepath.Join(h.gitDir, ".home"),
+		url:         h.origin + "/" + repo + ".git",
+		fileOrigin:  strings.HasPrefix(h.origin, "file://"),
+		haveCommits: make(map[string]bool),
+		landings:    newMemoCache[landingKey, landing](landingCacheSize),
+		befores:     newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
 	}
 	h.repos[repo] = r
 	return r, nil
@@ -255,32 +260,95 @@ func (r *repository) prepare(ctx context.Context, token string, shas []string) e
 	return err
 }
 
+// recordHaveCommit remembers that sha exists in the clone. Callers must hold r.fetch.
+func (r *repository) recordHaveCommit(sha string) {
+	if r.haveCommits[sha] {
+		return
+	}
+	if len(r.haveCommits) >= maxHaveCommits {
+		clear(r.haveCommits)
+	}
+	r.haveCommits[sha] = true
+}
+
 func (r *repository) fetchMissing(ctx context.Context, token string, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	if err := r.create(ctx); err != nil {
 		return false, err
 	}
-	g := gitRunner{repo: r, dir: r.dir, token: token}
-	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
-	var refspecs []string
-	seen := map[string]bool{}
+	var unknown []string
+	var seen map[string]bool
 	for _, sha := range shas {
-		if sha == "" || seen[sha] {
+		if sha == "" || r.haveCommits[sha] || seen[sha] {
 			continue
 		}
+		if seen == nil {
+			seen = make(map[string]bool, len(shas))
+		}
 		seen[sha] = true
-		if _, err := g.local(ctx, "cat-file", "-e", "--", sha+"^{commit}"); err != nil {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
+		unknown = append(unknown, sha)
+	}
+	if len(unknown) == 0 {
+		return false, nil
+	}
+
+	g := gitRunner{repo: r, dir: r.dir, token: token}
+	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
+	var stdin bytes.Buffer
+	stdin.Grow(len(unknown) * 50)
+	for _, sha := range unknown {
+		stdin.WriteString(sha)
+		stdin.WriteString("^{commit}\n")
+	}
+
+	var refspecs []string
+	var toFetch []string
+	out, err := g.execute(ctx, stdin.Bytes(), false, "cat-file", "--batch-check=%(objecttype)")
+	if err == nil {
+		trimmed := strings.TrimSuffix(string(out), "\n")
+		var lines []string
+		if trimmed != "" {
+			lines = strings.Split(trimmed, "\n")
+		}
+		if len(lines) == len(unknown) {
+			for i, sha := range unknown {
+				if strings.TrimSpace(lines[i]) == "commit" {
+					r.recordHaveCommit(sha)
+				} else {
+					refspecs = append(refspecs, sha+":"+stamp+sha)
+					toFetch = append(toFetch, sha)
+				}
 			}
-			refspecs = append(refspecs, sha+":"+stamp+sha)
+		} else {
+			err = fmt.Errorf("unexpected cat-file --batch-check line count: got %d, want %d", len(lines), len(unknown))
+		}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		for _, sha := range unknown {
+			if _, checkErr := g.local(ctx, "cat-file", "-e", "--", sha+"^{commit}"); checkErr != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				refspecs = append(refspecs, sha+":"+stamp+sha)
+				toFetch = append(toFetch, sha)
+			} else {
+				r.recordHaveCommit(sha)
+			}
 		}
 	}
 	if len(refspecs) == 0 {
 		return false, nil
 	}
-	_, err := g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	if err == nil {
+		for _, sha := range toFetch {
+			r.recordHaveCommit(sha)
+		}
+	}
 	return true, err
 }
 
@@ -299,6 +367,9 @@ func (r *repository) create(ctx context.Context) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	clear(r.haveCommits)
+	r.landings.clear()
+	r.befores.clear()
 	if err := os.RemoveAll(r.dir); err != nil {
 		return err
 	}

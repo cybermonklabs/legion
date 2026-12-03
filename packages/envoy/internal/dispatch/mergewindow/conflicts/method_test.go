@@ -3,6 +3,8 @@ package conflicts_test
 import (
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -373,5 +375,132 @@ func TestMaintenanceClearsKeptLandings(t *testing.T) {
 	}
 	if beforeAfter2 <= beforeAfter1 {
 		t.Fatalf("BeforeMisses = %d -> %d, want increase after maintenance cleared kept step-2 merges", beforeAfter1, beforeAfter2)
+	}
+}
+
+// TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch verifies that known commits
+// are not re-fetched once present, and that deleting the clone on disk clears in-memory commit and
+// landing caches so missing commits fail cleanly while origin is unavailable and re-fetch cleanly
+// once origin is back.
+func TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	gitDir := t.TempDir()
+	clone := filepath.Join(gitDir, "o", "r")
+	handler := conflicts.NewHandler(gitDir, o.URL(), 2)
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+
+	base := o.SHA("main")
+	mConflict := o.SHA("m_conflict")
+	mNew := o.SHA("m_new")
+	p11 := o.SHA("p11")
+	p12 := o.SHA("p12")
+
+	// 1. Populate the clone and in-memory haveCommits/landings caches.
+	r, err := client.Conflicts(t.Context(), conflicts.Request{
+		Repo: "o/r",
+		Base: base,
+		Questions: []conflicts.Question{
+			{Head: mConflict, Protected: p11},
+			{Head: mNew, Protected: p12},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Answers[0].Verdict != conflicts.VerdictConflict || r.Answers[1].Verdict != conflicts.VerdictClean {
+		t.Fatalf("initial answers: %+v, want [conflict clean]", r.Answers)
+	}
+	packsBefore := count(t, clone, "objects/pack/*.pack")
+
+	// 2. With origin unavailable, known commits require no fetch (ForwardMerges is not answer-cached).
+	o.MoveAway(t)
+	fm, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+		Repo: "o/r",
+		Base: base,
+		Pairs: []conflicts.ForwardMergePair{
+			{From: base, To: mConflict},
+			{From: base, To: p11},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range fm.Answers {
+		if a.Error != "" {
+			t.Fatalf("known commits failed without origin: %+v", a)
+		}
+	}
+	if packsAfter := count(t, clone, "objects/pack/*.pack"); packsAfter != packsBefore {
+		t.Fatalf("known commits created new packs: %d -> %d", packsBefore, packsAfter)
+	}
+
+	// 3. Delete the clone on disk while origin is still unavailable: create() must clear
+	// haveCommits/landings/befores so missing commits fail cleanly rather than trusting stale cache.
+	if err := os.RemoveAll(clone); err != nil {
+		t.Fatal(err)
+	}
+	fm, err = client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+		Repo:  "o/r",
+		Base:  base,
+		Pairs: []conflicts.ForwardMergePair{{From: base, To: mConflict}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fm.Answers[0].Error == "" {
+		t.Fatalf("expected fetch error after deleting clone with origin unavailable, got %+v", fm.Answers[0])
+	}
+	// Also verify an uncached Conflicts pairing of previously-known commits fails cleanly.
+	r, err = client.Conflicts(t.Context(), conflicts.Request{
+		Repo:      "o/r",
+		Base:      base,
+		Questions: []conflicts.Question{{Head: mConflict, Protected: p12}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Answers[0].Verdict != conflicts.VerdictError || r.Answers[0].Error == "" {
+		t.Fatalf("expected conflict error after deleting clone with origin unavailable, got %+v", r.Answers[0])
+	}
+
+	// 4. Restore origin: previously-known commits re-fetch cleanly and landings are recomputed.
+	o.MoveBack(t)
+	landingsBefore := conflicts.LandingMisses(handler)
+	r, err = client.Conflicts(t.Context(), conflicts.Request{
+		Repo:      "o/r",
+		Base:      base,
+		Questions: []conflicts.Question{{Head: mConflict, Protected: p12}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Answers[0].Verdict != conflicts.VerdictClean {
+		t.Fatalf("re-fetched question after clone recreation: %+v, want clean", r.Answers[0])
+	}
+	if conflicts.LandingMisses(handler) <= landingsBefore {
+		t.Fatalf("LandingMisses did not increase after clone recreation (%d -> %d)", landingsBefore, conflicts.LandingMisses(handler))
+	}
+
+	// 5. Delete clone again with origin available: recreates, clears caches, and re-fetches in one go.
+	if err := os.RemoveAll(clone); err != nil {
+		t.Fatal(err)
+	}
+	landingsBefore = conflicts.LandingMisses(handler)
+	r, err = client.Conflicts(t.Context(), conflicts.Request{
+		Repo:      "o/r",
+		Base:      base,
+		Questions: []conflicts.Question{{Head: mNew, Protected: p11}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Answers[0].Verdict != conflicts.VerdictClean {
+		t.Fatalf("re-fetched question after second clone deletion: %+v, want clean", r.Answers[0])
+	}
+	if conflicts.LandingMisses(handler) <= landingsBefore {
+		t.Fatalf("LandingMisses did not increase after second clone deletion (%d -> %d)", landingsBefore, conflicts.LandingMisses(handler))
 	}
 }
