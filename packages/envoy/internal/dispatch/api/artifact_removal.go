@@ -38,6 +38,12 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // (artifacts.deleted_at and deleted_by), so a restore brings the document back whole
 // (restoreArtifact).
 //
+// The mark's statement adds one to the row's count of deletes (artifacts.delete_count) as well,
+// which the restore leaves as it is. A room that was open when this commits recorded the count it
+// loaded at, so it is behind the row's from here on, and the append gate refuses what it holds
+// whether the document's restore has committed by the time its append arrives or not
+// (docs.gateAppend).
+//
 // The caller is the correction's (correctionActor): the session the credential proves or the body
 // names, or the person whose own credential names nothing. Any writer of the document's project
 // deletes it: the route holds a token to its project (scopeProject, PROJECT_SCOPE) and refuses a
@@ -118,7 +124,7 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := queueExec(ledger, `update artifacts set deleted_at = now(), deleted_by = $2 where id = $1`,
+	if err := queueExec(ledger, `update artifacts set deleted_at = now(), deleted_by = $2, delete_count = delete_count + 1 where id = $1`,
 		artifact.ID, deletedBy); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
 		return
@@ -168,14 +174,18 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // (restoreDocumentAsks); no other ask moves. The document's blocks are written as those asks now
 // stand in the read phase (docs.Service.WriteDocumentAskStates), before the route takes the
 // room's lock, since that live write asks the other processes to flush any room they hold before
-// it takes the writer slot and the document's advisory lock (docs/livewrite.go). The room's lock
-// follows, re-entered where that write took it. Then the document is marked owing a settlement,
-// which is armed once the restore commits (docs.Service.SettleRestoredDocument): the settlement
-// its pending row names runs, so an edit typed before the delete that no settlement saved is in
-// the document again, and its blocks and the copies it holds of other documents' asks show those
-// asks as they now stand. The answer is read on the transaction between its write phase and its
-// commit (Ledger.CommitReading), so the approval it carries reads an approval request the restore
-// opened.
+// it takes the writer slot and the document's advisory lock (docs/livewrite.go). A room that a
+// browser held open across the delete, which this process has not closed yet, is behind the
+// document's count of deletes, which the restore leaves as it is: the write reads the document
+// from the store and stores nothing of that room, which the gate would refuse while the row, with
+// its clear still queued, reads deleted (docs.Service.readFork), and the restore answers as it
+// does for any other room. The room's lock follows, re-entered where that write took it. Then the
+// document is marked owing a settlement, which is armed once the restore commits
+// (docs.Service.SettleRestoredDocument): the settlement its pending row names runs, so an edit
+// typed before the delete that no settlement saved is in the document again, and its blocks and
+// the copies it holds of other documents' asks show those asks as they now stand. The answer is
+// read on the transaction between its write phase and its commit (Ledger.CommitReading), so the
+// approval it carries reads an approval request the restore opened.
 func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
 	if !ok {

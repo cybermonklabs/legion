@@ -530,12 +530,18 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 // (roomCursor.refusalDropped), for the document's delete or its closed issue: the room holds that
 // update and the store never will, and it closes over the refusal. A warm fork would render the
 // write from that update, and the gate refuses every append of that instance
-// (errRoomDroppedRefusal), so the write would fail where the store can serve it; the restore's
-// own write of the document's ask blocks meets such a room on the process that held it open
-// across the delete (WriteDocumentAskStates). The write reads the store, stores nothing of the
-// room, and its update reaches the room at its publish as the comment's anchor does. This read
-// chooses what the write is rendered from; what is stored is the gate's to judge, whatever this
-// reads.
+// (errRoomDroppedRefusal), so the write would fail where the store can serve it. So is the write
+// to a room whose instance was loaded before a delete the document has had since
+// (roomCursor.outlivedDelete), which this read finds by the count of deletes it reads with the
+// head, under the same lock (headUnderDocumentLock), and marks as one that dropped an update
+// (Service.dropOutlivedInstance): the room may hold what its browsers typed while the document
+// was deleted, which the gate refuses (ErrDocumentDeleted) whether the restore has cleared the
+// mark or not. The restore's own write of the document's ask blocks meets such a room on the
+// process that held it open across the delete (WriteDocumentAskStates), while the row it reads
+// still reads deleted: a warm fork would flush the room's queue ahead of the write, and the
+// gate would refuse that flush. The write reads the store, stores nothing of the room, and its
+// update reaches the room at its publish as the comment's anchor does. This read chooses what the
+// write is rendered from; what is stored is the gate's to judge, whatever this reads.
 func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	tx, _ := txFromContext(ctx)
 	// What the room's Apply checks before it serves an injection: the document is not shutting
@@ -543,11 +549,15 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err := s.allowInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}); err != nil {
 		return nil, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
 	}
-	head, err := headUnderDocumentLock(ctx, tx, write.artifactID)
+	head, deletes, err := headUnderDocumentLock(ctx, tx, write.artifactID)
 	if err != nil {
 		return nil, err
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.cursorOf(live).droppedRefusal() && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+	live := s.srv.GetDoc(write.artifactID)
+	if live != nil {
+		s.dropOutlivedInstance(write.artifactID, s.instanceOf(live), deletes)
+	}
+	if live != nil && !closedIssueCommentMark(ctx, write) && !s.cursorOf(live).droppedRefusal() && !s.roomBehindHead(ctx, write.artifactID, live, head) {
 		return s.warmFork(write, live)
 	}
 	return s.coldFork(ctx, write, head)
@@ -773,6 +783,13 @@ func (w *liveWrite) heldThrough() int64 {
 // instance and is not gated.
 func (w *liveWrite) droppedRefusal() bool {
 	return w.point.cursor.droppedRefusal()
+}
+
+// outlivedDelete is whether the document has been deleted since the room instance this write's
+// fork was read from loaded (roomCursor.outlivedDelete). A cold write has no instance and is not
+// gated.
+func (w *liveWrite) outlivedDelete(deletes int64) bool {
+	return w.point.cursor.outlivedDelete(deletes)
 }
 
 // withOwnAppends folds into base, the version the document a write is made on stands at, the

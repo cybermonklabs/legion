@@ -262,6 +262,12 @@ func (f *RoomFlush) droppedRefusal() bool {
 	return f.cursor.droppedRefusal()
 }
 
+// outlivedDelete is whether the document has been deleted since the room instance the flush
+// stored from loaded (roomCursor.outlivedDelete).
+func (f *RoomFlush) outlivedDelete(deletes int64) bool {
+	return f.cursor.outlivedDelete(deletes)
+}
+
 // storedContentChange reports whether f stored an update as a change to the document's content,
 // for which a settlement is owed, whether or not the room's shadow measured it again. A nil flush
 // stored nothing.

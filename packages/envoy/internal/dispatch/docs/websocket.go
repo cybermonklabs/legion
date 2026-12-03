@@ -672,6 +672,17 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
+	// The document's count of deletes, read from a live row, is the instance's own from here: the
+	// gate refuses every run of an instance that recorded a count below the row's, so a room that
+	// is open when the document is deleted stores nothing after it, whether or not the room's
+	// close has run by the time a restore commits. A document deleted since the issue was read
+	// above, or since the admission read it, fails this load as the issue's read fails the load of
+	// a deleted document (issueOpen). No browser types into the room before this hook returns, so
+	// none types before the instance holds the count.
+	deletes, err := readLiveDeletes(ctx, rooms, room)
+	if err != nil {
+		return err
+	}
 	// The room is still loading: ygo hands its document to no peer or caller until this hook
 	// returns (sjawhar/ygo v1.55.1-sami.2, provider/websocket/server.go:1903-1994: loadRoom closes
 	// the room's ready barrier after it), so nothing writes the tree while this walks it. Its
@@ -784,7 +795,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// on from the first update (renderedReplica.verdict).
 	replica := s.keepReplica(doc, doc.OpenUpdateLog(), rendered.rendering)
 	replica.recordVerdict(renderErr)
-	instance := s.keepInstance(room, doc, counted, retired)
+	instance := s.keepInstance(room, doc, counted, retired, deletes)
 	replica.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks func() map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}

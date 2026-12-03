@@ -2541,6 +2541,22 @@ func currentUpdateCursor(ctx context.Context, q Queryer, artifactID string) (int
 	return cursor, nil
 }
 
+// currentHeadAndDeletes is currentUpdateCursor with the document's count of deletes
+// (artifacts.delete_count) read in the same statement, 0 for a row that has gone: what a writer
+// that renders from a room reads under the document's advisory lock to tell a room instance that
+// was loaded before a delete the document has had since from one that was not
+// (roomCursor.outlivedDelete, Service.dropOutlivedInstance). The delete takes that lock before it
+// writes its mark, so the count stands where it is read until the lock is given back.
+func currentHeadAndDeletes(ctx context.Context, q Queryer, artifactID string) (head, deletes int64, err error) {
+	if err := q.QueryRow(ctx, `
+		select coalesce(max(version), 0), (select coalesce(max(delete_count), 0) from artifacts where id = $1)
+		from doc_updates where artifact_id = $1
+	`, artifactID).Scan(&head, &deletes); err != nil {
+		return 0, 0, fmt.Errorf("read document update cursor: %w", err)
+	}
+	return head, deletes, nil
+}
+
 // transactionHead is the version artifactID's stored history stands at for tx (currentUpdateCursor),
 // counting the writes tx's ledger has queued to it and not yet run: a transaction that queued one
 // holds the document's lock and knows the head they leave (pendingRoom), and reads nothing.
@@ -2651,11 +2667,16 @@ type BlockIDBackfill struct {
 	Err        error
 }
 
-// BackfillBlockIDs runs the identity closure against every document. A document
-// failure is reported with that document so later documents can still be stamped.
+// BackfillBlockIDs runs the identity closure against every live document: a deleted one is left
+// out of the list (deleted_at), since no room of it loads (issueOpen) and the closure runs in a
+// room. A document failure is reported with that document so later documents can still be
+// stamped. A document whose delete lands after the list is made is reported as skipped, not as a
+// failure: either its room does not load, or the room that stood is behind the delete's count and
+// the gate refuses its stamp (gateAppend, ErrDocumentDeleted), and the document is as the delete
+// left it, which is what the delete asked for.
 func (s *Service) BackfillBlockIDs(ctx context.Context) ([]BlockIDBackfill, error) {
 	ctx = store.WithTransactionTracking(ctx)
-	rows, err := s.store.Pool.Query(ctx, `select id::text from artifacts where kind = 'doc' order by id`)
+	rows, err := s.store.Pool.Query(ctx, `select id::text from artifacts where kind = 'doc' and deleted_at is null order by id`)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}
@@ -2717,6 +2738,13 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	})
 	if slot == nil {
 		if err != nil {
+			// A document deleted after the list was made does not load a room, which is the failure
+			// here: it is skipped, not failed. The read holds no transaction, so it takes the pool.
+			var removed bool
+			if s.store.Pool.QueryRow(ctx, documentRemovedStatement, artifactID).Scan(&removed) == nil && removed {
+				report.Skipped = "document deleted"
+				return report
+			}
 			report.Err = fmt.Errorf("stamp document: %w", err)
 		}
 		return report
@@ -2727,9 +2755,15 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	s.unlockState(artifactID, state)
 	// abandon gives up a stamp that is in the room but will not reach the store through the
 	// backfill: its slot is discarded and the room fails, which reloads the document from the store.
+	// A stamp the gate refused because the document was deleted after the room loaded
+	// (ErrDocumentDeleted) is a skip, as a load the delete refused is.
 	abandon := func(err error) BlockIDBackfill {
 		s.discardSuppressedPersistence(artifactID, slot)
 		s.failRoom(artifactID, err)
+		if errors.Is(err, ErrDocumentDeleted) {
+			report.Stamped, report.Skipped = 0, "document deleted"
+			return report
+		}
 		report.Err = err
 		return report
 	}
@@ -3188,6 +3222,30 @@ func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstanc
 		}
 		s.closeDeletedRefusalRoom(room, instance)
 	}()
+}
+
+// dropOutlivedInstance is what a writer that renders from a room does once it holds the
+// document's lock and has read the document's count of deletes under it (headUnderDocumentLock,
+// settlement.readLocked): where instance was loaded before a delete the document has had since
+// (roomCursor.outlivedDelete), it marks the instance as one that dropped an update the gate
+// refused (roomCursor.dropRefused) and starts the instance's close
+// (refuseDeletedDocumentAppend), and answers true. The gate refuses every run of such an instance
+// by its count whatever the mark reads (gateAppend), but it judges what is stored and not what a
+// writer renders from, so the writer would otherwise fork the room's document, which can hold
+// what a browser typed while the document was deleted and its append has not reached the store.
+// With the mark set every reader of the mark - the writers that choose their source by it
+// (readFork, captureLiveTextAndAuthors) and the settlement's reads (settlement.roomRefusedUpdate)
+// - treats the instance as one that dropped an update, and the close the mark owes it is the one
+// a refused append's is: it takes that instance whatever the document's mark reads by then, and
+// no other room. A nil instance, which is a document no room of this process holds, is not
+// outlived.
+func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, deletes int64) bool {
+	if instance == nil || !instance.cursor.outlivedDelete(deletes) {
+		return false
+	}
+	instance.cursor.dropRefused()
+	s.refuseDeletedDocumentAppend(room, instance)
+	return true
 }
 
 // closeDeletedRefusalRoom closes instance, the room instance whose append the gate refused because
@@ -3912,6 +3970,27 @@ func (s *Service) issueOpen(ctx context.Context, q Queryer, artifactID string) (
 		return false, fmt.Errorf("check document issue: %w", err)
 	}
 	return open, nil
+}
+
+// readLiveDeletes reads from q how many times the document artifactID has been deleted
+// (artifacts.delete_count), in the statement that finds it live: a room's load records it on the
+// instance it leaves (roomLoad.start), and the gate holds every run of that instance to it
+// (roomCursor.outlivedDelete). The row is read live, as issueOpen reads it, an error where the
+// document is deleted or has gone, so the count it answers is one a live document had at the
+// read: a delete that commits after the read raises the row's count above it, and the instance
+// that recorded it is behind that count from then on. Read apart from the check that the document
+// is live, the count could include a delete that committed between the two: the instance would
+// record it, be published after the delete, and take keystrokes while the document was deleted
+// that nothing would refuse once a restore had cleared the mark. q is the pool that owns loads
+// (Pool.Rooms), as the load's other reads are.
+func readLiveDeletes(ctx context.Context, q Queryer, artifactID string) (int64, error) {
+	var deletes int64
+	if err := q.QueryRow(ctx, `
+		select delete_count from artifacts where id = $1 and kind = 'doc' and deleted_at is null
+	`, artifactID).Scan(&deletes); err != nil {
+		return 0, fmt.Errorf("read the live document's count of deletes: %w", err)
+	}
+	return deletes, nil
 }
 
 // waitForPendingUpdates waits until the room has handed persistence every update its update

@@ -29,7 +29,7 @@ import (
 // through that one and not marked stored, in the queue's order, which need not be the order of
 // the calls.
 //
-// The gate. Under the same lock, for an append a room cursor gates (appendingThrough),
+// The gate. Under the same lock, for an append a room cursor gates (appendingCursor),
 // appendRoomTx calls gateAppend, which decides which updates of a document whose issue has closed
 // are stored: the prefix of the run that observedBeforeClose admits. gateAppend refuses the run
 // (ErrIssueClosed) when that prefix is empty. Otherwise appendRoomTx writes the prefix, and once
@@ -145,9 +145,12 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // instance that has dropped an update the gate refused - a flush's, or the bytes a commit parked
 // (storeParked), which are given with the instance's cursor - is refused by the gate
 // (errRoomDroppedRefusal) and dropped here: nothing is stored and no error is returned, since
-// the call of the update the instance dropped is dropping it already and the refusal that took
-// the mark started the room's close. The reads of the mark that come before this append
-// (StoreUpdateContext, storeParked) only spare it the connection and the lock; this one decides.
+// the call of the update the instance dropped is dropping it already and starts the room's close
+// when it returns (StoreUpdateContext, appendFailed). The close does not begin before that call
+// returns, so a run of the marked instance can reach the gate, and a writer can take the lock,
+// before the close has begun. The reads of the mark that come
+// before this append (StoreUpdateContext, storeParked) only spare it the connection and the
+// lock; this one decides.
 // A call with no cursor takes no mark and is not gated: an update no class was recorded for
 // names no instance.
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {

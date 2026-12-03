@@ -6,7 +6,12 @@ body: |-
   would hold an update whose predecessor it lacks. The room closes as before, and its browsers
   reload the document from the store. A page that learns its document was deleted also drops the
   edits its browser kept of that document, every tab's, so a restore stores nothing typed after the
-  delete.
+  delete. A room that was open when its document was deleted stores nothing more after the delete
+  either, whether or not the room had been closed by the time the document was restored: each delete
+  adds one to the document's count of deletes (migration `20261203020029_artifacts_delete_count`),
+  the room records the count when it loads, and a room that recorded a lower one than the document
+  holds is refused every update and closes. A restore that finds such a room writes the document's
+  ask states from the stored document and answers `200`.
 time: 2026-12-01T18:58:02.000000000Z
 custom:
     Issue: pr6573
