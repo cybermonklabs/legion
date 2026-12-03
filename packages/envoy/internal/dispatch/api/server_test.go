@@ -341,6 +341,14 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
+	// testSigningKey.Derive(QuestionMapETagKeyInfo).
+	questionMapETagKeys [][]byte
+	// questionBlocksCache overrides the server's parsed-blocks cache for tests that isolate
+	// per-server cache counters. Nil uses refs.DefaultQuestionBlocksCache().
+	questionBlocksCache *refs.QuestionBlocksCache
+	// questionMapHooks installs synchronization hooks inside readQuestionMap for snapshot tests.
+	questionMapHooks *questionMapReadHooks
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -484,6 +492,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if options.agentSecretsURL != "" {
 		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
 	}
+	questionMapKeys := options.questionMapETagKeys
+	if questionMapKeys == nil {
+		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
+	}
 	deps, err := NewDeps(DepsInput{
 		Store:            database,
 		Identity:         people,
@@ -525,6 +537,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
 		BuildCommit:            options.buildCommit,
+		QuestionMapETagKeys:    questionMapKeys,
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
@@ -551,6 +564,8 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.questionBlocksCache = options.questionBlocksCache
+	served.questionMapHooks = options.questionMapHooks
 	served.withRelatedBound(options.relatedBound)
 	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a
 	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'

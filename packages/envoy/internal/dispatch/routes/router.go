@@ -115,13 +115,16 @@ type AppContextOptions struct {
 	// BuildCommit is the commit this process was built from, which main holds in its own
 	// `buildCommit`; "" for a build nothing stamped. See api.DepsInput.
 	BuildCommit string
-	Sessions    auth.SessionStore
-	People      auth.PeopleStore
-	Identity    identity.Identity
-	SignIn      *oidc.CodeFlow
-	SignInRule  identity.SignInRule
-	Store       *store.Store
-	AgentTokens *auth.SharedAgentTokens
+	// QuestionMapETagKeys are the derived AES-256 keys for GET /api/v1/references/questions ETags
+	// (api.QuestionMapETagKeyInfo); when nil, BuildAppContext derives them from SigningKey.
+	QuestionMapETagKeys [][]byte
+	Sessions            auth.SessionStore
+	People              auth.PeopleStore
+	Identity            identity.Identity
+	SignIn              *oidc.CodeFlow
+	SignInRule          identity.SignInRule
+	Store               *store.Store
+	AgentTokens         *auth.SharedAgentTokens
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -271,6 +274,10 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
 	}
+	questionMapETagKeys := opts.QuestionMapETagKeys
+	if len(questionMapETagKeys) == 0 {
+		questionMapETagKeys = opts.SigningKey.Derive(api.QuestionMapETagKeyInfo)
+	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                  opts.Store,
 		Identity:               opts.Identity,
@@ -314,6 +321,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AnswersLatency:         opts.AnswersLatency,
 		DashboardEntry:         opts.DashboardEntry,
 		BuildCommit:            opts.BuildCommit,
+		QuestionMapETagKeys:    questionMapETagKeys,
 		ParentStatusRule:       opts.ParentStatusRule,
 	})
 	if err != nil {

@@ -122,7 +122,10 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	}{
 		{"a document with no question block", "artifact", plain, 1, plain, nil, nil},
 		{"a document with three settled question blocks", "artifact", issue.PrimaryArtifactID, 1, issue.PrimaryArtifactID, everyAsk, withoutQ2},
-		{"a document with a copied block", "artifact", copied, 2, copied, []questionMapEntry{ask("q2")}, nil},
+		// A document source sends its map statement alone first; only when it sees a copy does it
+		// open a RepeatableRead transaction and re-read map + copy in one snapshot (K2, Part C1).
+		{"a document with a copied block", "artifact", copied, 3, copied, []questionMapEntry{ask("q2")}, nil},
+		// Non-artifact sources run scope + map inside a RepeatableRead read-only transaction (K2).
 		{"a comment that names its document", "comment", comment, 2, issue.PrimaryArtifactID, everyAsk, withoutQ2},
 	} {
 		t.Run(read.name, func(t *testing.T) {
@@ -131,13 +134,20 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 				want  []questionMapEntry
 			}{{"alice", read.alice}, {"bob", read.bob}} {
 				response := countedQuestionMapRead(handler, reader.login, read.kind, read.id)
-				statements := counter.take()
+				rawStatements := counter.take()
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s reads the question map of %s %s: status=%d body=%s", reader.login, read.kind, read.id, response.Code, response.Body.String())
 				}
+				var statements []string
+				for _, sql := range rawStatements {
+					if read.statements > 1 && transactionControl(sql) {
+						continue
+					}
+					statements = append(statements, sql)
+				}
 				if len(statements) != read.statements {
 					t.Errorf("%s's read of the question map of %s %s sent %d statements, want %d: %q",
-						reader.login, read.kind, read.id, len(statements), read.statements, statements)
+						reader.login, read.kind, read.id, len(statements), read.statements, rawStatements)
 				}
 				answer := decodeBody[questionMapAnswer](t, response)
 				want := reader.want

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -562,9 +563,39 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "id is required"))
 		return
 	}
-	answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
+	trees := wantsDisplayTrees(r)
+	var canonicalID string
+	if !text.IsIDPrefix(id) {
+		if parsed, parseErr := uuid.Parse(id); parseErr == nil {
+			canonicalID = parsed.String()
+		}
+	}
+	if canonicalID != "" && s.questionMapSeal.ready() {
+		aad := s.questionMapAAD(trees, kind, canonicalID, who)
+		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
+		if checkErr != nil {
+			s.writeHandlerError(w, r, checkErr)
+			return
+		}
+		if notModified {
+			w.Header().Set("ETag", matchedETag)
+			if kind != "artifact" {
+				w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
+				w.Header().Add("Vary", sourceQuestionsVary)
+			}
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	answer, tagState, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
 	if !ok {
 		return
+	}
+	if tagState != nil && canonicalID != "" && s.questionMapSeal.ready() {
+		aad := s.questionMapAAD(trees, kind, canonicalID, who)
+		if etag, sealErr := s.questionMapSeal.seal(aad, *tagState); sealErr == nil {
+			w.Header().Set("ETag", etag)
+		}
 	}
 	if kind != "artifact" {
 		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
@@ -579,35 +610,175 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // source filter of GET /api/v2/asks (listAsksV2) both read it, once each has read kind and id off
 // its own query. It writes a refusal itself and answers false.
 func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
-	if text.IsIDPrefix(id) {
+	answer, _, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
+	return answer, ok
+}
+
+var errQuestionMapNeedsCopySnapshot = errors.New("question map requires a repeatable-read snapshot for copy sources")
+
+// singleStatementQueryer runs the map's single QueryRow statement on the pool and stops before any
+// copy-source Query statement so a document source with copies can open a RepeatableRead
+// transaction and re-read both statements in one snapshot without sending an extra copy query on
+// the pool (Part C1).
+type singleStatementQueryer struct {
+	q refs.Queryer
+}
+
+func (s singleStatementQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return s.q.QueryRow(ctx, sql, args...)
+}
+
+func (s singleStatementQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errQuestionMapNeedsCopySnapshot
+}
+
+// copyHookQueryer invokes beforeCopy right before QuestionMapWithMeta sends its copy-source Query.
+type copyHookQueryer struct {
+	q          refs.Queryer
+	beforeCopy func()
+}
+
+func (c copyHookQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return c.q.QueryRow(ctx, sql, args...)
+}
+
+func (c copyHookQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if c.beforeCopy != nil {
+		c.beforeCopy()
+	}
+	return c.q.Query(ctx, sql, args...)
+}
+
+func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
+	ctx := r.Context()
+	isPrefix := text.IsIDPrefix(id)
+	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
-		whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
 		if err != nil {
 			s.writeIDPrefixError(w, r, err)
-			return referenceQuestions{}, false
+			return referenceQuestions{}, nil, false
 		}
 		if whole != "" {
 			id = whole
 		}
 	}
-	document, err := refs.ScopeOf(r.Context(), s.deps.Store.Pool, who, kind, id)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, false
+
+	hooks := s.questionMapHooks
+	cache := s.questionBlocksCache
+	var (
+		document  string
+		mapMeta   refs.QuestionMapMeta
+		scopeMeta refs.ScopeMeta
+		tagState  *questionMapTagState
+		txOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	)
+
+	if kind == "artifact" {
+		parsed, parseErr := uuid.Parse(id)
+		if parseErr != nil {
+			s.writeHandlerError(w, r, errorf(apicode.NotFound,
+				"the text of %s %s belongs to no document", kind, id))
+			return referenceQuestions{}, nil, false
+		}
+		document = parsed.String()
+		var err error
+		mapMeta, err = refs.QuestionMapWithMeta(ctx, singleStatementQueryer{q: s.deps.Store.Pool}, who, document, cache)
+		if errors.Is(err, errQuestionMapNeedsCopySnapshot) {
+			if hooks != nil && hooks.beforeCopySnapshot != nil {
+				hooks.beforeCopySnapshot()
+			}
+			tx, txErr := s.deps.Store.Pool.BeginTx(ctx, txOptions)
+			if txErr != nil {
+				s.writeHandlerError(w, r, txErr)
+				return referenceQuestions{}, nil, false
+			}
+			defer tx.Rollback(ctx)
+			var q refs.Queryer = tx
+			if hooks != nil && hooks.beforeCopy != nil {
+				q = copyHookQueryer{q: tx, beforeCopy: hooks.beforeCopy}
+			}
+			mapMeta, err = refs.QuestionMapWithMeta(ctx, q, who, document, cache)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return referenceQuestions{}, nil, false
+			}
+			if commitErr := tx.Commit(ctx); commitErr != nil {
+				s.writeHandlerError(w, r, commitErr)
+				return referenceQuestions{}, nil, false
+			}
+		} else if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		if !isPrefix && !mapMeta.NoTagOpeningLineOnly && !mapMeta.NoTagUnbackedCopy {
+			tagState = &questionMapTagState{
+				DocID:      document,
+				DocRev:     mapMeta.DocumentRev,
+				OwnerKey:   questionMapOwnerKey(mapMeta.OwnerIssueKey, mapMeta.OwnerArtifactID),
+				OwnerRev:   mapMeta.OwnerRev,
+				ProjectKey: mapMeta.ProjectKey,
+				ProjectRev: mapMeta.ProjectRev,
+				CopyDocs:   copySourceDocsToTag(mapMeta.CopySourceDocs),
+			}
+		}
+	} else {
+		tx, txErr := s.deps.Store.Pool.BeginTx(ctx, txOptions)
+		if txErr != nil {
+			s.writeHandlerError(w, r, txErr)
+			return referenceQuestions{}, nil, false
+		}
+		defer tx.Rollback(ctx)
+		var err error
+		scopeMeta, err = refs.ScopeOfWithMeta(ctx, tx, who, kind, id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		if scopeMeta.Document == "" {
+			s.writeHandlerError(w, r, errorf(apicode.NotFound,
+				"the text of %s %s belongs to no document", kind, id))
+			return referenceQuestions{}, nil, false
+		}
+		document = scopeMeta.Document
+		if hooks != nil && hooks.afterScope != nil {
+			hooks.afterScope()
+		}
+		var q refs.Queryer = tx
+		if hooks != nil && hooks.beforeCopy != nil {
+			q = copyHookQueryer{q: tx, beforeCopy: hooks.beforeCopy}
+		}
+		mapMeta, err = refs.QuestionMapWithMeta(ctx, q, who, document, cache)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		if commitErr := tx.Commit(ctx); commitErr != nil {
+			s.writeHandlerError(w, r, commitErr)
+			return referenceQuestions{}, nil, false
+		}
+		if !isPrefix && !scopeMeta.CrossedOwner && !mapMeta.NoTagOpeningLineOnly && !mapMeta.NoTagUnbackedCopy {
+			projectKey := mapMeta.ProjectKey
+			projectRev := mapMeta.ProjectRev
+			if projectKey == "" && scopeMeta.ProjectKey != "" {
+				projectKey = scopeMeta.ProjectKey
+				projectRev = scopeMeta.ProjectRev
+			}
+			tagState = &questionMapTagState{
+				DocID:      document,
+				DocRev:     mapMeta.DocumentRev,
+				OwnerKey:   questionMapOwnerKey(scopeMeta.OwnerIssueKey, scopeMeta.OwnerArtifactID),
+				OwnerRev:   scopeMeta.OwnerRev,
+				ProjectKey: projectKey,
+				ProjectRev: projectRev,
+				CopyDocs:   copySourceDocsToTag(mapMeta.CopySourceDocs),
+			}
+		}
 	}
-	if document == "" {
-		s.writeHandlerError(w, r, errorf(apicode.NotFound,
-			"the text of %s %s belongs to no document", kind, id))
-		return referenceQuestions{}, false
-	}
-	questions, err := refs.QuestionMap(r.Context(), s.deps.Store.Pool, who, document)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, false
-	}
-	answer := referenceQuestions{Document: document, Questions: make([]referenceQuestion, 0, len(questions))}
-	for blockID, ask := range questions {
+
+	answer := referenceQuestions{Document: document, Questions: make([]referenceQuestion, 0, len(mapMeta.Questions))}
+	for blockID, ask := range mapMeta.Questions {
 		answer.Questions = append(answer.Questions, referenceQuestion{
 			BlockID: blockID, Ask: ask.ID, Reference: refs.AskRef(ask),
 		})
@@ -615,7 +786,7 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 	slices.SortFunc(answer.Questions, func(left, right referenceQuestion) int {
 		return strings.Compare(left.BlockID, right.BlockID)
 	})
-	return answer, true
+	return answer, tagState, true
 }
 
 // sinceHorizon is the horizon a since read caps at: H once an observation taken after the call is
