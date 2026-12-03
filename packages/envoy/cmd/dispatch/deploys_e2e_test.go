@@ -3,10 +3,10 @@
 package main
 
 // The live proof of INFRA-7389's check c-generation-surface: the real envoy-dispatch process, on
-// a Postgres database of its own, records the deploys of one program by generation through
-// POST /api/v2/deploys, proving each commit through a GitHub stand-in (DISPATCH_GITHUB_API_BASE),
-// and the dispatch command (packages/envoy-client/bin/dispatch.ts, run with bun) reads the
-// program's current deploy after each post.
+// a Postgres database of its own and with a local NATS server, records the deploys of one program
+// by generation through POST /api/v2/deploys, proving each commit through a GitHub stand-in
+// (DISPATCH_GITHUB_API_BASE), and the dispatch command (packages/envoy-client/bin/dispatch.ts,
+// run with bun) reads the program's current deploy after each post.
 
 import (
 	"bytes"
@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // The two builds the posts deploy: generationBuild first, then generationRollback, an older build
@@ -90,9 +91,10 @@ func startGenerationGitHub(t *testing.T) (url string, proofs *atomic.Int64) {
 // generation 4 again (200, the same deploy).
 func TestDeploysByGeneration(t *testing.T) {
 	database := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
 	_, pemText := githubapptest.Key(t)
 	github, proofs := startGenerationGitHub(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
 		"DISPATCH_APP_CLIENT_ID":   "Iv1.deployse2e",
 		"DISPATCH_APP_PEM_B64":     pemText,
 		"DISPATCH_GITHUB_API_BASE": github,

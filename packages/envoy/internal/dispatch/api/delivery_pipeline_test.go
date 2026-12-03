@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -272,6 +273,8 @@ func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 			t.Fatalf("seed PR %d: %v", pr.number, err)
 		}
 	}
+	// Each pull request's deploy, as the attribution step stores it over this linear main.
+	deliverytest.ShipAsALinearHistory(t, pool)
 
 	raw, body := getDeliveryPipeline(t, handler, "at="+pipelineAt)
 	if want := []string{"2026-09-26", "2026-09-27", "2026-09-28", "2026-09-29", "2026-09-30", "2026-10-01", "2026-10-02"}; strings.Join(body.Days, ",") != strings.Join(want, ",") {
