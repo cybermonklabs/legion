@@ -241,7 +241,12 @@ test("a press moves the world to its state, and a route with `when` answers only
     };
   };
   const read = () => JSON.parse(readFileSync(fixtures, "utf8")).state;
-  expect(call("run", "view", "44")).toEqual({ code: 0, out: "failed\n", state: "" });
+  expect(call("run", "view", "44")).toEqual({
+    code: 0,
+    out: "failed\n",
+    state: "",
+    moved: undefined,
+  });
   expect(read()).toBeUndefined();
   expect(call("run", "rerun", "44", "--failed")).toEqual({
     code: 0,
@@ -250,7 +255,12 @@ test("a press moves the world to its state, and a route with `when` answers only
     moved: "running",
   });
   expect(read()).toBe("running");
-  expect(call("run", "view", "44")).toEqual({ code: 0, out: "running\n", state: "running" });
+  expect(call("run", "view", "44")).toEqual({
+    code: 0,
+    out: "running\n",
+    state: "running",
+    moved: undefined,
+  });
   expect(call("run", "rerun", "44", "--failed")).toStrictEqual({
     code: 1,
     out: "run 44 cannot be rerun; This workflow is already running\n",
@@ -263,7 +273,12 @@ test("a press moves the world to its state, and a route with `when` answers only
     fixtures,
     JSON.stringify({ ...JSON.parse(readFileSync(fixtures, "utf8")), state: "settled" })
   );
-  expect(call("run", "view", "44")).toEqual({ code: 0, out: "settled\n", state: "settled" });
+  expect(call("run", "view", "44")).toEqual({
+    code: 0,
+    out: "settled\n",
+    state: "settled",
+    moved: undefined,
+  });
   // No route of the state names the press: the stand-in's loud failure, not an answer of another.
   expect(call("run", "rerun", "44").code).toBe(97);
 });
