@@ -49,8 +49,9 @@ const budgetTakeOverWithin = 15 * time.Second
 // a backend is. Its client_port is the port the server sees, which behind a service container
 // (CI's Postgres, reached through docker's proxy) is not the port the relay dialed from.
 // Its application_name is not the process's either: Dispatch names some of its pools' connections
-// itself, whatever the connection string sets - dispatch-rooms, dispatch-room-appends and
-// dispatch-compaction, the same in every process (store.Pool.openSeparateLocked) - and its shared
+// itself, whatever the connection string sets - dispatch-rooms, dispatch-room-appends,
+// dispatch-compaction and dispatch-health, the same in every process
+// (store.Pool.openSeparateLocked) - and its shared
 // listener and room-sync sender by a process id it mints at boot (store.Pool.Dedicated,
 // docs.ListenerApplicationPrefix). So pg_stat_activity gives the row only the database's count of
 // client backends, its sampler's own left out, which it logs. The processes together stay inside

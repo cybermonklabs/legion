@@ -99,7 +99,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			}
 			// A copy reaches a session's stand-in only from the stream's agent subject of that
 			// session, the one subject register has its consumer follow, and a copy for the role's
-			// next holder only from the role's kept lane. The listener refused the one request at
+			// next holder only from the role's kept lane. The listener refused each try at
 			// apiAuth, before any route ran, and the send has returned: none of the three holds a copy.
 			for _, subject := range []string{contracts.LegacyAgentSubject(a.id), contracts.LegacyAgentSubject(b.id), bus.KeptRoleSubject(role)} {
 				if stored := rig.storedWith(t, subject, text); stored != 0 {

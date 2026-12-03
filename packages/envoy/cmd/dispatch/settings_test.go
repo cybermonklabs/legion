@@ -2403,11 +2403,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// Its reader: the server opens its database with every pool scaled to the budget, and,
 			// without one, at the sizes store.Open gives, which storetest opened this database at.
 			database := storetest.Open(t)
-			scaled, err := store.ScaledPoolSizes(19)
+			scaled, err := store.ScaledPoolSizes(least)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for value, want := range map[string]store.PoolSizes{"19": scaled, "": database.Pool.Sizes()} {
+			for value, want := range map[string]store.PoolSizes{strconv.Itoa(least): scaled, "": database.Pool.Sizes()} {
 				opened, err := openDatabase(context.Background(), resolveWith(t, map[string]string{
 					"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_BUDGET": value, "DATABASE_URL": databaseURLOf(t, database),
 				}))
