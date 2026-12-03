@@ -286,7 +286,7 @@ with `reason: "session_not_in_project"`, and a claim of such a project's role by
 does not see the project is refused `403` with `reason: "role_not_in_project"`.
 When the listener has not confirmed its copy of the bucket for 30 seconds, a publish to a topic
 that names a project, a send that names a project or comes from a credential held to one project,
-and a claim of a closing or private project's role are answered `503` with
+and a claim of a project's role are answered `503` with
 `code: "private_projects_unconfirmed"` and `Retry-After: 2`; send it again later.
 The listener answers the same while the hub has lost the bucket after the listener read a closing
 or private project or a limited member in it: Dispatch creates the bucket again within 15 seconds,

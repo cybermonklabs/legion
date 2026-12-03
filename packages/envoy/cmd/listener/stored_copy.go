@@ -83,8 +83,8 @@ func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 
 // ofProject is s as the sender of a message of the project answer is the view's one answer for,
 // the answer the route stores the message in the form of: a closing, private or unknown project's
-// copies are whole only to a token that sees the project (mayRead), and a public one's, or a
-// message of no project's, as before.
+// copies are whole only to a token that sees the project, and a public one's, or a message of no
+// project's, to the sender each copy names (mayRead).
 func (s requestSender) ofProject(answer projectAnswer) requestSender {
 	if !answer.public() {
 		s.private = &answer

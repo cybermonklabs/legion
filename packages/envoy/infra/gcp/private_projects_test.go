@@ -304,8 +304,7 @@ func TestPrivateProjectsRefuseAnOpenTokenListener(t *testing.T) {
 // registers only after the hub pods' NetworkPolicy, whose rules admit the monitoring port, 8222,
 // from no namespace, so no server restarts on the chart's ConfigMap before the policy that closes
 // 8222 is applied (newClusteredHubKubernetes). Without privateProjects the chart waits on no
-// policy, as before: the same hub without it, that hub with 8222 open to a namespace, and the
-// default hub.
+// policy: the same hub without it, that hub with 8222 open to a namespace, and the default hub.
 //
 // Controls, each run on its own: delete the DependsOn; the private row fails with "the private
 // hub's chart registers before the NetworkPolicy that closes 8222". Make the DependsOn

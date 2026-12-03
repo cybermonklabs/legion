@@ -154,7 +154,8 @@ const CodeMalformedRecord = "malformed_record"
 
 // CodePrivateProjectsUnconfirmed is the code of the listener's 503, with Retry-After, for a request
 // or a Slack event whose project its view of envoy_private_projects cannot yet tell public or
-// private: the caller tries again once the view can tell.
+// private, and for a request on a broker token whose person the view cannot yet tell limited or
+// not: the caller tries again once the view can tell.
 const CodePrivateProjectsUnconfirmed = "private_projects_unconfirmed"
 
 // ReadsHeader is the request header in which a client of the send and the publish routes names
@@ -178,7 +179,11 @@ const (
 // session_not_in_project, legion_registry_not_written or sender_not_session (a send or a publish
 // whose source is not agent or whose source_session is not the token's session). Every listener
 // also answers this body with session_token_required to a request with no broker token that acts
-// as a session whose registration lists a closing, private or unknown project. Refused is set
+// as a session whose registration lists a closing or private project, unless the request proves
+// Dispatch's own principal (ENVOY_DISPATCH_PRINCIPAL) or, on DELETE /v1/sessions/<session>, the
+// principal of a Legion daemon that serves the project (ENVOY_LEGION_DAEMON_PRINCIPALS). Where
+// the registration lists no such project and one the listener's view cannot yet tell, that
+// request gets the 503 of CodePrivateProjectsUnconfirmed instead. Refused is set
 // on a registration's 403 alone: every topic of the request the edge refused, each once, as the
 // request carried it and in its order, which a client drops before it registers the rest again;
 // nothing of such a registration is stored. Reason is repository_not_in_project when every

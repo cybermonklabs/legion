@@ -9,7 +9,11 @@ body: |-
   anyone, or the listener cannot tell who is limited, the relay holds the messages of a session
   that has not registered or claimed a role through its replica since that replica started, until
   it does, which a session's plugin does at every heartbeat; while the listener cannot tell who is
-  limited it holds the messages of a session whose token names a person too.
+  limited it holds the messages of a session whose token names a person too. While the listener
+  has no confirmation of its copy of the bucket, for 30 seconds or after the hub lost it, a limited
+  member is whoever the last valid `limited-members` value names: its requests are held to the
+  projects that value names for the person which its session last saw, its Slack follows stay, and
+  the relay holds its messages until the copy is confirmed again.
 time: 2026-11-29T14:49:18Z
 custom:
     Issue: pr6268

@@ -333,8 +333,8 @@ func readInEitherForm(subject string, latest bool, floor uint64, read func(form 
 // readers of such a list on a session's consumer filter (RoleLane, OverlapsPrivateStreamSubject
 // and, through it, ReachesPrivateStreamSubject), which weigh every topic of the filter and every
 // filter its reduction makes, cut the list, so a topic in the public form, as nearly every one of
-// them is, is weighed against as many subjects as before the lists carried both forms, and its
-// comparisons split no more subjects.
+// them is, is weighed against the public subjects alone, half the list, and its comparisons split
+// no subject of the private form.
 func formsInReach(both []string, topic string) []string {
 	if strings.HasPrefix(topic, NotificationTopicPrefix) {
 		return both[:len(both)/2]

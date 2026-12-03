@@ -7,7 +7,8 @@ body: |-
     each stop; publishes and every other listener call still present `envoy_token_file`'s bearer.
     With the same identity named in the listener's `ENVOY_LEGION_DAEMON_PRINCIPALS` for the
     daemon's projects, the stop removes the registration of a session of a closing or private
-    project of them; without it the stop is refused as before and logged at WARN. No launch
+    project of them; without either setting the listener refuses that stop `403` with reason
+    `session_token_required`, and the daemon logs the refusal at WARN. No launch
     carries the file or its token, and the loader refuses the key when it names a file a launch
     carries: `envoy_token_file`, `nats_nkey_seed_file`, the private-name rule file,
     `dispatch_token_file`, `dispatch_token_transition_file`, or a provider key's file.

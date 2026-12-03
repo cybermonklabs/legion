@@ -16,7 +16,7 @@ import (
 // beside the public one, in the same queue group, so a role message a private project's
 // writer sends over core NATS reaches the lane's handler. A hub whose static grant names no
 // private subject refuses that second subscription: the lane logs the refusal once, its public
-// lane serves as before (CoreSubOK) and delivers, and the refused subscription is asked again as
+// lane still serves (CoreSubOK) and delivers, and the refused subscription is asked again as
 // a refused public lane is (ResendRefusedCore), so a reload that grants it makes it deliver. The
 // lane presents no credential, as on an open test server, and the server admits it as the user
 // the grant holds (no_auth_user): a lane that connects by a seed asks for no private role lane

@@ -130,8 +130,8 @@ const (
 	// its own project.
 	sendProjectNotHeld = "send_project_not_held"
 	// sessionTokenRequired is a request with no broker token that acts as a session whose
-	// registration lists a closing, private or unknown project (sessionNotBound): every listener
-	// refuses it, since only that session's own broker token acts as it.
+	// registration lists a closing or private project (sessionNotBound): every listener refuses
+	// it, since only that session's own broker token, or Dispatch's own principal, acts as it.
 	sessionTokenRequired = "session_token_required"
 )
 

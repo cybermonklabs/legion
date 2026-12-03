@@ -842,7 +842,7 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (stateURL string
 // read began. Two reads are never past c, whatever their sequence. A read made for a boot that does
 // not follow (ReadReasonBoot, among the reasons it joined) is made because the daemon's counter may
 // have gone back - a database restore, a boot at or below c's sequence under another run
-// (stateMessage.unfollowed) - and afterRead takes c back to it as it always did. A read of another
+// (stateMessage.unfollowed) - and afterRead takes c back to it. A read of another
 // run at or below c's sequence is such a daemon too. And a read that names no store, no run or no
 // sequence holds nothing to compare.
 func (c cursor) holdsPast(owed owedRead, read *wholeRead) bool {

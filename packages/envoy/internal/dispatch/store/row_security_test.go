@@ -493,7 +493,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issue_facts_changed":         invoker,
 	"issue_filings_changed":       invoker,
 
-	// The search_items queue triggers (#6680, migration 20261201082432), each run as its invoker:
+	// The search_items queue triggers (migration 20261201082432), each run as its invoker:
 	// each inserts at most one (kind, item_id) pair into search_items_queue (class N, no policy)
 	// from the OLD or NEW row the statement wrote, reading no other table, so it passes under any
 	// role including a request write as dispatch_app.

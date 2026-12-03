@@ -17,7 +17,7 @@ import (
 // `envoy_daemon_token_file` names (StopsAs), read again at each stop, so a second stop after the
 // file changes presents the new token, as a projected token rotates; a publish on the same client
 // still presents `envoy_token_file`'s bearer. With no file named, the stop presents that bearer
-// as before. A file that is missing or blank sends no stop at all: the failure names the key, and
+// too. A file that is missing or blank sends no stop at all: the failure names the key, and
 // the stop never falls back to the bearer the listener refuses for a session of a closing or
 // private project.
 //

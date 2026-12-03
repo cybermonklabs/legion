@@ -18,10 +18,10 @@ body: |-
   key whose value is no record before any valid one, and for a key it held and has not seen go. A
   message of an unknown project is never stored in its public form: a publish of a topic that names
   the project and a send of it are answered `503` with `Retry-After: 2` and code
-  `private_projects_unconfirmed`, and so are a claim of its role, a claim by a token that names a
-  person while the listener cannot tell who is limited, and every Slack event while any project is
-  unknown; a copy no route refuses takes the project's private form, and the relay holds the
-  project's messages unacknowledged until it can tell. A listener whose copy held a key of the
+  `private_projects_unconfirmed`, and so are a claim of its role, every request on a token that
+  names a person while the listener cannot tell who is limited, and every Slack event while any
+  project is unknown; a copy no route refuses takes the project's private form, and the relay holds
+  the project's messages unacknowledged until it can tell. A listener whose copy held a key of the
   bucket when the hub lost the bucket, or refused it under a new grant, fails closed the same way,
   logged at WARN, until it has read the bucket again. Dispatch creates it empty and then puts each
   key, so for 15 seconds after the listener finds the new bucket — or after its watch reads a
@@ -36,9 +36,11 @@ body: |-
   project's message in the public form. A send from a token held to one project is a message of
   that project, and one that names another project is refused `403` with reason
   `send_project_not_held`. A request with no broker token that acts as a session whose
-  registration lists a closing, private or unknown project is refused `403`
-  with reason `session_token_required`, and a repeated publish or send answers a closing or private
-  project's stored copy whole only to a broker token that sees the project.
+  registration lists a closing or private project is refused `403` with reason
+  `session_token_required`, and one whose registration lists an unknown project and none closing or
+  private is answered `503` with code `private_projects_unconfirmed`; Dispatch's own principal
+  (`ENVOY_DISPATCH_PRINCIPAL`) acts as any session. A repeated publish or send answers a closing or
+  private project's stored copy whole only to a broker token that sees the project.
   A Legion daemon's own principal, named in `ENVOY_LEGION_DAEMON_PRINCIPALS` as
   `<principal>=<PROJECT>[,<PROJECT>…]` entries separated by spaces, removes with
   `DELETE /v1/sessions/<session>` the registration of a session whose every project is public or
@@ -49,6 +51,13 @@ body: |-
   key's first put, from which the project's messages are stored in the private form; Dispatch keeps
   it in the new column `projects.private_since`, filled by migration `20261202191856` for each
   project closing or private when it runs, and writes it unchanged at each later put of the key.
+  A session whose consumer filter gains a project's private form is restarted at the time it was
+  first owed the project's messages, less 5 seconds: the project's `private_since`, or, for a
+  person a later value of the key began to name, the time of that put where the listener's copy
+  followed the bucket without a gap since. The restart is logged at INFO,
+  `session consumer restarted at or before a project's key time: …`, and can deliver again, once,
+  what the session acknowledged since that time; a session whose token newly lists the project is
+  not restarted.
 time: 2026-11-29T14:49:17Z
 custom:
     Issue: pr6268

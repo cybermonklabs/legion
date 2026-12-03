@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    The worker image's `legion-testpg` starts the pod's test Postgres with `max_connections=1015` rather than 991, because a Dispatch process may now open 124 connections rather than 121 (three more lease-pool connections, for the Legion state intake's private durable): eight processes at 124 and the suite's own 20 clients (`testlimits.ServerConnections`, 1012), plus the three slots Postgres reserves for superusers, so 8 × 124 + 20 + 3 = 1015.
+    The worker image's `legion-testpg` starts the pod's test Postgres with `max_connections=1031` rather than 1007, because a Dispatch process may open 126 connections rather than 123 (three more lease-pool connections, for the Legion state intake's private durable): eight processes at 126 and the suite's own 20 clients (`testlimits.ServerConnections`, 1028), plus the three slots Postgres reserves for superusers, so 8 × 126 + 20 + 3 = 1031.
 time: 2026-11-29T01:54:11Z
 custom:
     Issue: pr6268

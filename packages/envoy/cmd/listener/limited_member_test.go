@@ -252,9 +252,11 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 	t.Run("private_project_outside_limited_members", func(t *testing.T) {
 		// A limited member whose token lists PRIV and whom PRIV's value names, while limited-members
 		// gives the member PUB alone: its admission gives its consumer PRIV's form of its own agent
-		// subject, so a message of PRIV sent to the session reaches the relay. The limited-member
-		// rule's private branch alone withholds it (limitedFrameVerdict): its subject wraps the
-		// session's own agent subject, which every other rule passes.
+		// subject, so a message of PRIV sent to the session reaches the relay, and privateVerdict
+		// passes it, since the admission sees PRIV. The row proves that the relay weighs a limited
+		// member's frame by the projects limited-members gives the member and not by its token's
+		// (edgeWithholds, limitedFrameVerdict): PRIV is none of them, so the frame is withheld,
+		// though it is on the session's own agent subject.
 		pubOnly := rig.startSession(t, rig.token(pubOnlySession, limitedPubOnly, limitedPriv, limitedPub), pubOnlySession, pubTopic)
 		subject := contracts.PrivateSubject(limitedPriv, contracts.LegacyAgentSubject(pubOnlySession))
 		if filters := rig.filters(t, pubOnlySession); !slices.Contains(filters, subject) {

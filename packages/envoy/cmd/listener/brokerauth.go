@@ -582,10 +582,10 @@ func (d legionDaemonPrincipals) stops(r *http.Request) []string {
 // the session bucket holds (sessions). A session the copy holds no record of may be one registered
 // a moment ago on another listener, which the copy has not read yet, so a miss is read through to
 // the bucket (session.SessionRegistry.Refresh): only the bucket's own word that it holds none
-// makes a session with no registration, which lists no project and is answered as before, and a
+// makes a session with no registration, which lists no project, so any request acts as it, and a
 // read that does not answer within sendSessionReadTimeout is the bus-unavailable 503, so a session
 // whose record cannot be read is not acted as. A registration made with no broker token lists no
-// project, so its session is acted as by any request, as before.
+// project, so its session is acted as by any request.
 //
 // It is called by each of the seven routes that act as a session, after that route has read the
 // session it names, rather than being a wrapper around them: the routes name the session in five

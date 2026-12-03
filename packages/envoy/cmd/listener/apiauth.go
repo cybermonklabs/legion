@@ -88,8 +88,8 @@ type listenerAPIAuth struct {
 	// the view answers a verified broker token's person limited (limitation), apiAuth marks the
 	// request held to the projects the person is held to (withLimitedHold), and while it cannot
 	// tell the limitation of the person a token names (limitUnknown) it answers the request 503
-	// private_projects_unconfirmed (writeUnconfirmed), as the claim route answers a claim
-	// (privateRoleRefusal). v1API, which main builds /v1 with, refuses an auth without one.
+	// private_projects_unconfirmed (writeUnconfirmed) before any route runs. v1API, which main
+	// builds /v1 with, refuses an auth without one.
 	privateProjects *privateProjects
 	// allowedHosts is ENVOY_ALLOWED_HOSTS, the names an open /v1 serves beside loopback.
 	allowedHosts []string

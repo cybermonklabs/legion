@@ -19,8 +19,8 @@ import (
 // private form of the wake lane and on no public one, as the same follower of a public project's
 // topic gets it on notifications.legion.wake
 // (TestAFollowedTopicWakeOfAPrivateProjectsMessageIsStoredInItsPrivateForm/public_project). A
-// released session has no record by design, and main's followed-topic wake (#6686) is for exactly
-// that session, whose released pod it brings back; only PRIV's readers read the private lane, and
+// released session has no record by design, and the followed-topic wake is for exactly that
+// session, whose released pod it brings back; only PRIV's readers read the private lane, and
 // PRIV's daemon wakes only a session whose claim it holds. Two rows reach a follower with no record:
 // a stopped interest row whose session left no record (stopped_interest), and a session that
 // registered with a broker token listing PRIV, followed the topic and deleted its own registration,
