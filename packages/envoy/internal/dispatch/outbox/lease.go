@@ -142,6 +142,12 @@ type Outbox struct {
 	// wait it armed, and when - rather than measuring the wall clock the publish landed on. Set
 	// it only before Run starts, so nothing races it.
 	afterRetryArmed func(wait time.Duration)
+	// afterIntentPassArmed is given the wait the intent pass armed its back-off timer for, each
+	// time it arms one (intentPasses, intentPassDue.relay); the adoption's timer beside it is no
+	// part of it. Nil in production; a test uses it to read what the pass decided to wait for, a
+	// pass that arms no wait at all being one that runs again at once, over and over. Set it
+	// only before Run starts, so nothing races it.
+	afterIntentPassArmed func(wait time.Duration)
 	// afterIntentSend and afterIntentSettle are the relay's two kill points
 	// (dispatch://INFRA-7343, plan v9 Decision 2), each given the delivery intent the relay is
 	// relaying (Deps.Intents): afterIntentSend once the listener has answered its send and before
@@ -252,7 +258,7 @@ func (o *Outbox) Publishing() bool {
 // process's own commits (the events broker, which still reaches the outbox while the LISTEN
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
-// (nextRetry), which the intent pass beside it is no part of (nextIntentRetry). Nothing scans on
+// (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
 // a period: the one read on a period is the expiry notices'
 // (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and no insert wakes.
 //
@@ -962,7 +968,7 @@ func (l *lanes) statement(fn func() error) error {
 // database's clock, and false when neither waits on one. Both are read, because the one timer
 // arms the one wake the holder's scan and its fallback pass run on. A scan that failed, or a read
 // of it that does, is retried retry.BaseDelay later. A pending delivery intent's back-off is no
-// part of it: the intent pass beside this loop arms a timer of its own for it (nextIntentRetry).
+// part of it: the intent pass beside this loop arms a timer of its own for it (nextIntentPass).
 func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
 	if failed {
 		return retry.BaseDelay, true
