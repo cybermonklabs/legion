@@ -397,7 +397,7 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 
 // specWriterArchitectRole is the role of parent's issue_role_holders row whose session files a new
 // issue with no priority of its own under a P0 parent without the p0 scope
-// (refuseNewChildP0WithoutScope): the architect, the first role of legionagents.Roles.
+// (refuseNewChildP0WithoutScope): the architect, the first role of legionclaim.Roles.
 const specWriterArchitectRole = "architect"
 
 // refuseNewChildP0WithoutScope is the one rule of a new issue with no priority of its own under
