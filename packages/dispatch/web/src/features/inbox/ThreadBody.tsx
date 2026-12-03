@@ -348,16 +348,11 @@ function CommentThreadBody({
   const comments = useQuery({
     queryKey: commentsKey,
     queryFn: () =>
-      timing.read((press) => {
-        if (owner.kind === "issue") {
-          return press === undefined
-            ? api.listComments(owner.issueKey)
-            : api.listComments(owner.issueKey, undefined, press);
-        }
-        return press === undefined
-          ? api.listArtifactComments(owner.artifactId)
-          : api.listArtifactComments(owner.artifactId, press);
-      }),
+      timing.read((press) =>
+        owner.kind === "issue"
+          ? api.listComments(owner.issueKey, undefined, press)
+          : api.listArtifactComments(owner.artifactId, press)
+      ),
   });
   useInboxOpenResult(
     timing.open,
@@ -480,12 +475,7 @@ function MessageThreadBody({
   const timing = useInboxOpenRead(messagesKey);
   const messages = useQuery({
     queryKey: messagesKey,
-    queryFn: () =>
-      timing.read((press) =>
-        press === undefined
-          ? api.listIssueMessages(issueKey)
-          : api.listIssueMessages(issueKey, press)
-      ),
+    queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
   });
   const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
   useInboxOpenResult(timing.open, read === undefined ? undefined : messages.data, thread.thread_id);
@@ -633,12 +623,7 @@ function AgentThreadBody({
   const timing = useInboxOpenRead(options.queryKey);
   const messages = useQuery({
     ...options,
-    queryFn: () =>
-      timing.read((press) =>
-        press === undefined
-          ? api.listAgentMessages(sessionId)
-          : api.listAgentMessages(sessionId, press)
-      ),
+    queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
   });
   const live = useQuery(agentsQuery());
   const agent = live.data?.find((candidate) => candidate.session_id === sessionId);

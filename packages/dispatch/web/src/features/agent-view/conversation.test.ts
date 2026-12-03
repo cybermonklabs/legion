@@ -12,8 +12,8 @@ import {
 
 import {
   type AgentStreamContextFrame,
-  applyFrame,
   applyFrames,
+  applyRenderableFrame,
   currentModel,
   dispatchTurns,
   EMPTY_CONVERSATION,
@@ -599,10 +599,9 @@ describe("the session's settings", () => {
       settingsFrame(17, { v: 2 }),
     ];
     const before = settingsFrame(1);
-    let state = applyFrame(EMPTY_CONVERSATION, before);
+    const state = applyRenderableFrame(EMPTY_CONVERSATION, before);
     for (const frame of bad) {
-      state = applyFrame(state, frame);
-      expect(state.settings).toEqual(before);
+      expect(applyFrames(state, [frame])).toBe(state);
     }
   });
 
@@ -616,7 +615,8 @@ describe("the session's settings", () => {
     ];
     let state = EMPTY_CONVERSATION;
     for (const frame of allowed) {
-      state = applyFrame(state, frame);
+      expect(isRenderableFrame(frame)).toBe(true);
+      state = applyRenderableFrame(state, frame);
       expect(state.settings).toEqual(frame);
     }
   });
@@ -687,7 +687,7 @@ describe("the session's context figures", () => {
       contextFrame(12, { v: 2 }),
     ];
     for (const frame of bad) {
-      expect(applyFrame(EMPTY_CONVERSATION, frame).context).toBeUndefined();
+      expect(applyFrames(EMPTY_CONVERSATION, [frame])).toBe(EMPTY_CONVERSATION);
     }
   });
 
@@ -724,16 +724,18 @@ describe("the session's context figures", () => {
   });
 
   test("a clearing frame no newer than the reading changes nothing", () => {
-    const read = applyFrame(EMPTY_CONVERSATION, contextFrame(5));
-    expect(applyFrame(read, clearedFrame(4))).toBe(read);
-    expect(applyFrame(read, clearedFrame(5))).toBe(read);
+    const read = applyRenderableFrame(EMPTY_CONVERSATION, contextFrame(5));
+    expect(applyRenderableFrame(read, clearedFrame(4))).toBe(read);
+    expect(applyRenderableFrame(read, clearedFrame(5))).toBe(read);
     expect(read.context).toEqual(contextFrame(5));
   });
 
   test("a reading newer than a clearing frame draws the figures again, and an older one does not", () => {
     const cleared = applyFrames(EMPTY_CONVERSATION, [contextFrame(5), clearedFrame(6)]);
-    expect(applyFrame(cleared, contextFrame(6, { tokens: 4_000 })).context).toBeUndefined();
-    expect(applyFrame(cleared, contextFrame(7, { tokens: 4_000 })).context).toEqual(
+    expect(
+      applyRenderableFrame(cleared, contextFrame(6, { tokens: 4_000 })).context
+    ).toBeUndefined();
+    expect(applyRenderableFrame(cleared, contextFrame(7, { tokens: 4_000 })).context).toEqual(
       contextFrame(7, { tokens: 4_000 })
     );
   });
@@ -750,7 +752,7 @@ describe("the session's context figures", () => {
   });
 
   test("a clearing frame with no seq, or of another version, is dropped", () => {
-    const read = applyFrame(EMPTY_CONVERSATION, contextFrame(5));
+    const read = applyRenderableFrame(EMPTY_CONVERSATION, contextFrame(5));
     const bad: unknown[] = [
       { kind: "context-cleared", v: 1 },
       { kind: "context-cleared", seq: "6", v: 1 },
@@ -758,7 +760,7 @@ describe("the session's context figures", () => {
     ];
     for (const frame of bad) {
       expect(isRenderableFrame(frame)).toBe(false);
-      expect(applyFrame(read, frame)).toBe(read);
+      expect(applyFrames(read, [frame])).toBe(read);
     }
     expect(isRenderableFrame(clearedFrame(6))).toBe(true);
   });

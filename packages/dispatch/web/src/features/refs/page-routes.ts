@@ -17,6 +17,7 @@ import { matchPath } from "react-router-dom";
 import type { Artifact } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
+import { CREDENTIALS_RUM_VIEW, INBOX_RUM_VIEW, LIVE_RUM_VIEW } from "../../lib/timing-contract";
 import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
 import type { BlockTarget } from "./block-reference";
 import type { DocumentItem, InboxGroupBy, InboxSort } from "./routes";
@@ -534,8 +535,8 @@ export function routeHasMargin(pathname: string, search = ""): boolean {
  *  own, above that splat, as this does. */
 export function routeIsInbox(pathname: string): boolean {
   return (
-    pathname === "/" ||
-    (matchPath("/credentials/*", pathname) !== null &&
+    pathname === INBOX_RUM_VIEW ||
+    (matchPath(CREDENTIALS_RUM_VIEW, pathname) !== null &&
       matchPath("/credentials/machine", pathname) === null)
   );
 }
@@ -552,7 +553,7 @@ export function buildPersonPath(login: string): string {
 }
 
 /** The live agent view's route pattern, shared by the router and `routeFillsViewport`. */
-export const AGENT_LIVE_PATH = "/agents/:sessionId/live";
+export const AGENT_LIVE_PATH = LIVE_RUM_VIEW;
 
 /**
  * Whether this route's page owns its scroller whatever the viewport, and so gets exactly the

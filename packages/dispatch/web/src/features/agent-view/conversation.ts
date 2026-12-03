@@ -208,11 +208,6 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   });
 }
 
-export function applyFrame(state: AgentConversation, frame: unknown): AgentConversation {
-  if (!isRenderableFrame(frame)) return state;
-  return applyRenderableFrame(state, frame);
-}
-
 /** Applies a frame that already passed `isRenderableFrame` at the input boundary. */
 export function applyRenderableFrame(
   state: AgentConversation,
@@ -282,13 +277,11 @@ export function applyRenderableFrame(
 
 export function applyFrames(
   state: AgentConversation,
-  frames: readonly unknown[],
-  onRenderable?: (frame: AgentStreamFrame) => void
+  frames: readonly unknown[]
 ): AgentConversation {
   let conversation = state;
   for (const frame of frames) {
     if (!isRenderableFrame(frame)) continue;
-    onRenderable?.(frame);
     conversation = applyRenderableFrame(conversation, frame);
   }
   return conversation;

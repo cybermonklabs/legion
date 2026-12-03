@@ -12,14 +12,13 @@ import {
   useState,
 } from "react";
 import {
-  createRoutesFromElements,
   Link,
   matchRoutes,
   Navigate,
-  Route,
-  Routes,
+  type NonIndexRouteObject,
   useLocation,
   useNavigate,
+  useRoutes,
 } from "react-router-dom";
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
@@ -57,7 +56,6 @@ import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import {
   AGENT_ARTIFACT_PATH,
-  AGENT_LIVE_PATH,
   ANSWERS_PATH,
   buildInboxPath,
   buildPersonPath,
@@ -112,8 +110,14 @@ import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
-import { identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
+import {
+  CREDENTIALS_RUM_VIEW,
+  INBOX_RUM_VIEW,
+  ISSUE_RUM_VIEW,
+  LIVE_RUM_VIEW,
+} from "./lib/timing-contract";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -211,6 +215,47 @@ const PersonPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./features/settings/SettingsPage").then((module) => ({ default: module.SettingsPage }))
 );
+
+interface DashboardRoute extends NonIndexRouteObject {
+  path: string;
+  handle?: { screen: BrowserScreen };
+}
+
+const DASHBOARD_ROUTES: DashboardRoute[] = [
+  { element: <InboxPage />, handle: { screen: "inbox" }, path: INBOX_RUM_VIEW },
+  { element: <AnswersPage />, path: ANSWERS_PATH },
+  // The Replies page is the Inbox's Reply rows now; an old link lands on them.
+  {
+    element: <Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />,
+    path: "/replies",
+  },
+  { element: <AgentsPage />, path: "/agents" },
+  { element: <BroadcastsPage />, path: "/agents/broadcasts" },
+  { element: <BroadcastPage />, path: "/agents/broadcasts/:id" },
+  { element: <LiveViewRoute />, handle: { screen: "live" }, path: LIVE_RUM_VIEW },
+  { element: <AgentArtifactPage />, path: AGENT_ARTIFACT_PATH },
+  { element: <MachinesPage />, path: "/machines" },
+  { element: <MachinePage />, path: "/machines/:machine" },
+  { element: <IssuePage />, handle: { screen: "issue" }, path: ISSUE_RUM_VIEW },
+  { element: <PrioritiesPage />, path: "/priorities" },
+  { element: <PriorityPage />, path: "/priorities/:id" },
+  { element: <ProjectPage />, path: "/projects/:key" },
+  { element: <ProjectPage />, path: "/projects/:key/architecture" },
+  { element: <ProjectPage />, path: "/projects/:key/issues" },
+  { element: <ProjectPage />, path: "/projects/:key/documents" },
+  { element: <DocumentPage />, path: "/projects/:key/documents/:slug" },
+  { element: <InboxPage />, handle: { screen: "inbox" }, path: CREDENTIALS_RUM_VIEW },
+  { element: <MachineLoginRoute />, path: "/credentials/machine" },
+  { element: <SettingsPage />, path: "/settings" },
+  { element: <DeliveryPage />, path: "/delivery" },
+  { element: <PipelinePage />, path: "/pipeline" },
+  { element: <PersonPage />, path: PERSON_PATH },
+  { element: <NotFoundPage />, path: "*" },
+];
+
+function DashboardRoutes(): ReactNode {
+  return useRoutes(DASHBOARD_ROUTES);
+}
 
 function IssuePageFallback(): ReactNode {
   return (
@@ -709,69 +754,23 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? "p-6"
       : "p-6 pb-32 xl:pb-6";
   // The session whose live view the address names, or `null` on every other page. The shell
-  // mounts that view and the one the person left (`MountedLiveViews`, below `<Routes>`), so it
-  // is the one thing about the live view the router still decides.
+  // mounts that view and the one the person left (`MountedLiveViews`), so the address still
+  // decides which live view is in front.
   const frontLiveView = liveViewSessionOf(location.pathname) ?? null;
   const { pathname } = location;
-  const dashboardRoutes = useMemo(
-    () => (
-      <>
-        <Route element={<InboxPage />} path="/" />
-        <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-        {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
-        <Route
-          element={<Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />}
-          path="/replies"
-        />
-        <Route element={<AgentsPage />} path="/agents" />
-        <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
-        <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
-        <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
-        <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
-        <Route element={<MachinesPage />} path="/machines" />
-        <Route element={<MachinePage />} path="/machines/:machine" />
-        <Route element={<IssuePage />} path="/issues/:key/*" />
-        <Route element={<PrioritiesPage />} path="/priorities" />
-        <Route element={<PriorityPage />} path="/priorities/:id" />
-        <Route element={<ProjectPage />} path="/projects/:key" />
-        <Route element={<ProjectPage />} path="/projects/:key/architecture" />
-        <Route element={<ProjectPage />} path="/projects/:key/issues" />
-        <Route element={<ProjectPage />} path="/projects/:key/documents" />
-        <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-        <Route element={<InboxPage />} path="/credentials/*" />
-        <Route element={<MachineLoginRoute />} path="/credentials/machine" />
-        <Route element={<SettingsPage />} path="/settings" />
-        <Route element={<DeliveryPage />} path="/delivery" />
-        <Route element={<PipelinePage />} path="/pipeline" />
-        <Route element={<PersonPage />} path={PERSON_PATH} />
-        <Route element={<NotFoundPage />} path="*" />
-      </>
-    ),
-    []
-  );
   useLayoutEffect(() => {
     if (!rumTracking()) return;
-    const routes = createRoutesFromElements(dashboardRoutes);
-    // React Router's JSX converter sets optional fields to undefined, which its matcher accepts.
-    const match = matchRoutes(routes as Parameters<typeof matchRoutes>[0], pathname)?.[0];
-    const pattern = match?.route.path;
-    if (pattern === undefined) return;
-    const screen =
-      pattern === "/issues/:key/*"
-        ? "issue"
-        : pattern === AGENT_LIVE_PATH
-          ? "live"
-          : routeIsInbox(pathname)
-            ? "inbox"
-            : undefined;
+    const route = matchRoutes(DASHBOARD_ROUTES, pathname)?.[0]?.route;
+    if (route === undefined) return;
+    const screen = route.handle?.screen;
     startBrowserVisit(
       pathname,
-      pattern,
+      route.path,
       screen,
       screen === "issue" ? parseIssuePath(pathname)?.key : undefined,
       frontLiveView
     );
-  }, [dashboardRoutes, frontLiveView, pathname]);
+  }, [frontLiveView, pathname]);
   // The person's pins, which the shell owns rather than the rail: the registry keeps a sleeping
   // pinned view and discards a sleeping unpinned one (`live-views.ts`, D8), and the rail is not
   // on the page while the sidebar is collapsed or its sheet is closed.
@@ -1297,7 +1296,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              <Routes>{dashboardRoutes}</Routes>
+              <DashboardRoutes />
             </Suspense>
           </ErrorBoundary>
           {/* The live views the person has open, inside `<main>` so each takes the layout and

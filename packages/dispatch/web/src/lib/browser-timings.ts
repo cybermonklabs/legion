@@ -1,3 +1,4 @@
+import type { AgentStreamFrame } from "@legion/contracts";
 import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
   type DISPATCH_TIMING_GET_ROUTES,
@@ -37,14 +38,14 @@ type PressRoute = InboxPressRoute | WritePressRoute;
 const PRESS_LIMIT = 32;
 const TIMING_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-type Screen = keyof typeof FIRST_SCREEN_TARGETS;
+export type BrowserScreen = keyof typeof FIRST_SCREEN_TARGETS;
 
 interface RouteVisit {
   readonly path: string;
   readonly pattern: string;
   readonly liveSession: string | null;
   readonly issueKey: string | undefined;
-  readonly screen: Screen | undefined;
+  readonly screen: BrowserScreen | undefined;
 }
 
 interface ElementPaint extends PerformanceEntry {
@@ -345,13 +346,13 @@ export function identifyBrowserUser(login: string | undefined, signingOut?: stri
   visit = undefined;
   navigationPress = undefined;
   sends.clear();
-  for (const cancel of liveDraws.values()) cancel();
+  for (const cancel of liveDraws.keys()) cancel();
 }
 
 export function startBrowserVisit(
   path: string,
   pattern: string,
-  screen: Screen | undefined,
+  screen: BrowserScreen | undefined,
   issueKey: string | undefined,
   liveSession: string | null
 ): void {
@@ -367,7 +368,7 @@ export function startBrowserVisit(
   navigationPress = undefined;
   cancelFirstScreen?.();
   clearNamedPresses("view");
-  for (const cancel of liveDraws.values()) cancel();
+  for (const cancel of liveDraws.keys()) cancel();
   const route = { issueKey, liveSession, path, pattern, screen };
   visit = route;
   startRumView(pattern);
@@ -969,28 +970,79 @@ export function timeNamedWrite(
   );
 }
 
-const liveDraws = new Map<string, () => void>();
+const liveDraws = new Map<() => void, ReadonlySet<string>>();
 
-export function recordLiveOutput(sessionId: string, id: string, output: LiveOutput): void {
-  const route = visit;
-  if (route?.liveSession !== sessionId || !stillHere(route) || liveDraws.has(id)) return;
-  const main = document.getElementById("main-content");
-  if (main === null) return;
-  // If someone is reading earlier turns, don't accumulate observers for unseen new output.
-  if (liveDraws.size === 16) liveDraws.values().next().value?.();
-  const selector = `[data-front=true] [data-agent-turn=assistant][data-message-id="${CSS.escape(id)}"] ${TURN_CONTENT}`;
-  const cancel = waitForDraw(
-    route,
-    output.receivedAt,
-    main,
-    selector,
-    (draw) => {
-      const timing = displayTiming(output, draw.at);
-      if ("reason" in timing)
-        rumMark(TIMING_MARK.displayMissing, { count: 1, reason: timing.reason });
-      else rumMark(TIMING_MARK.display, { ...timing, ...draw.context });
-    },
-    { stopped: () => liveDraws.delete(id) }
+function hasReplyOutput(frame: Extract<AgentStreamFrame, { kind: "message" }>): boolean {
+  return (
+    frame.message.role === "assistant" &&
+    frame.message.parts.some(
+      (part) => (part.type === "text" || part.type === "reasoning") && part.text.trim() !== ""
+    )
   );
-  liveDraws.set(id, cancel);
+}
+
+/** Each subscription remembers which replies it already heard, even out of view or on replay. */
+export function trackLiveDisplay(sessionId: string) {
+  if (!rumTracking()) return;
+  let seen: Set<string> | undefined;
+  const cancelDraws = () => {
+    if (seen === undefined) return;
+    for (const [cancel, owner] of liveDraws) {
+      if (owner === seen) cancel();
+    }
+  };
+  return {
+    cancelDraws,
+    beginReplay() {
+      cancelDraws();
+      const previous = seen;
+      seen = undefined;
+      if (!rumTracking()) return;
+      // Keep only replies still in the session's replay. A long-lived view does not retain old
+      // message IDs through each socket rotation.
+      return (frame: AgentStreamFrame) => {
+        if (
+          frame.kind === "message" &&
+          (previous?.has(frame.message.id) || hasReplyOutput(frame))
+        ) {
+          seen ??= new Set<string>();
+          seen.add(frame.message.id);
+        }
+      };
+    },
+    observe(frame: AgentStreamFrame, receivedAt: number, roundTripMs?: number) {
+      if (frame.kind !== "message" || !rumTracking() || !hasReplyOutput(frame)) return;
+      const { id } = frame.message;
+      if (seen?.has(id)) return;
+      seen ??= new Set<string>();
+      seen.add(id);
+      const route = visit;
+      if (route?.liveSession !== sessionId || !stillHere(route)) return;
+      const main = document.getElementById("main-content");
+      if (main === null) return;
+      // If someone is reading earlier turns, don't accumulate observers for unseen new output.
+      if (liveDraws.size === 16) liveDraws.keys().next().value?.();
+      const selector = `[data-front=true] [data-agent-turn=assistant][data-message-id="${CSS.escape(id)}"] ${TURN_CONTENT}`;
+      const output: LiveOutput = {
+        publishedAt: frame.publishedAt,
+        receivedAt,
+        relayedAt: frame.relayedAt,
+        roundTripMs,
+      };
+      const cancel = waitForDraw(
+        route,
+        receivedAt,
+        main,
+        selector,
+        (draw) => {
+          const timing = displayTiming(output, draw.at);
+          if ("reason" in timing)
+            rumMark(TIMING_MARK.displayMissing, { count: 1, reason: timing.reason });
+          else rumMark(TIMING_MARK.display, { ...timing, ...draw.context });
+        },
+        { stopped: () => liveDraws.delete(cancel) }
+      );
+      liveDraws.set(cancel, seen);
+    },
+  };
 }

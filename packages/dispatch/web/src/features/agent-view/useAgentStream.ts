@@ -1,13 +1,10 @@
-import type { AgentStreamFrame } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
-import { recordLiveOutput } from "../../lib/browser-timings";
-import { rumTracking } from "../../lib/rum";
+import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentConversation,
-  applyFrames,
   applyRenderableFrame,
   EMPTY_CONVERSATION,
   isRenderableFrame,
@@ -74,16 +71,6 @@ function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStre
   return "connecting";
 }
 
-function readableAssistantFrame(value: AgentStreamFrame | undefined) {
-  return value?.kind === "message" &&
-    value.message.role === "assistant" &&
-    value.message.parts.some(
-      (part) => (part.type === "text" || part.type === "reasoning") && part.text.trim() !== ""
-    )
-    ? value
-    : undefined;
-}
-
 /**
  * Watches one session's own conversation, as a subscription on the tab's live socket.
  *
@@ -104,18 +91,15 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     // A new session starts its own count: its first replay is a rebuild of this viewer's
     // transcript as much as a reconnect's is.
     setHeard(NOTHING_HEARD);
-    // Replay and hidden views still mark output as heard. Each accepted replay rebuilds
-    // this set with the transcript, so no earlier replay's dropped IDs accumulate.
-    let heardOutput: Set<string> | undefined;
+    const timing = trackLiveDisplay(sessionID);
     // The socket calls none of these handlers once the unsubscribe returned here has run.
-    return liveSocketFor(queryClient).subscribeAgent(sessionID, {
+    const unsubscribe = liveSocketFor(queryClient).subscribeAgent(sessionID, {
       onResponder: (responder) =>
         setHeard((previous) => ({ ...previous, answered: true, responding: responder.responding })),
       // A rebuild from the session's own replay rather than a layer over a conversation whose
       // newest frames may already be gone from the session's ring. The replay is the session's
       // own JSON, which Dispatch relays unread: one without a list of frames rebuilds nothing,
-      // though it is still the session answering, and `applyFrames` drops each frame that does
-      // not check out.
+      // though it is still the session answering. Individual frames still have to check out.
       onReplay: (replay) => {
         if (
           typeof replay !== "object" ||
@@ -128,24 +112,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           return;
         }
         const frames: readonly unknown[] = replay.frames;
-        const previousOutput = heardOutput;
-        const seen = rumTracking() ? new Set<string>() : undefined;
-        heardOutput = seen;
-        const conversation = applyFrames(
-          EMPTY_CONVERSATION,
-          frames,
-          seen === undefined
-            ? undefined
-            : (frame) => {
-                if (
-                  frame.kind === "message" &&
-                  (previousOutput?.has(frame.message.id) ||
-                    readableAssistantFrame(frame) !== undefined)
-                ) {
-                  seen.add(frame.message.id);
-                }
-              }
-        );
+        const observeReplay = timing?.beginReplay();
+        let conversation = EMPTY_CONVERSATION;
+        for (const frame of frames) {
+          if (!isRenderableFrame(frame)) continue;
+          conversation = applyRenderableFrame(conversation, frame);
+          observeReplay?.(frame);
+        }
         setHeard((previous) => ({
           ...previous,
           answered: true,
@@ -155,22 +128,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       },
       onFrame: (frame, receivedAt, roundTripMs) => {
         const renderable = isRenderableFrame(frame) ? frame : undefined;
-        if (rumTracking()) {
-          const output = readableAssistantFrame(renderable);
-          if (output !== undefined) {
-            heardOutput ??= new Set();
-            const id = output.message.id;
-            if (!heardOutput.has(id)) {
-              heardOutput.add(id);
-              recordLiveOutput(sessionID, id, {
-                publishedAt: output.publishedAt,
-                receivedAt,
-                relayedAt: output.relayedAt,
-                roundTripMs,
-              });
-            }
-          }
-        }
+        if (renderable !== undefined) timing?.observe(renderable, receivedAt, roundTripMs);
         setHeard((previous) => ({
           ...previous,
           answered: true,
@@ -184,6 +142,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       },
       onUnavailable: () => setHeard((previous) => ({ ...previous, refused: true })),
     });
+    return () => {
+      unsubscribe();
+      timing?.cancelDraws();
+    };
   }, [queryClient, sessionID]);
 
   return {

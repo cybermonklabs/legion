@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { nextFrame } from "../../__tests__/frames";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -16,6 +17,7 @@ import { liveSocketFor } from "../../api/live-socket";
 import type { DeliveryLiveBody, DeliveryLiveView } from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
+import { LIVE_RUM_VIEW } from "../../lib/timing-contract";
 import { useAgentStream } from "./useAgentStream";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -108,10 +110,47 @@ test("replays counts the first replay and the one after a rotation", () => {
   expect(result.current).toMatchObject({ replays: 2, status: "live" });
 });
 
-test("a replay suppresses its readable replies, but invalid frames do not hide new output", () => {
+test("only a new valid reply in the front live view gives a display mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(browserTimings, "recordLiveOutput").mockImplementation(() => {});
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const originalURL = location.href;
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const front = document.createElement("div");
+  front.dataset.front = "true";
+  main.append(front);
+  document.body.append(main);
+  const open = (session: string | null) => {
+    const path = session === null ? "/" : `/agents/${session}/live`;
+    history.replaceState(null, "", path);
+    browserTimings.startBrowserVisit(
+      path,
+      session === null ? "/" : LIVE_RUM_VIEW,
+      undefined,
+      undefined,
+      session
+    );
+  };
+  const draw = (id: string) => {
+    const turn = document.createElement("div");
+    turn.dataset.agentTurn = "assistant";
+    turn.dataset.messageId = id;
+    const text = document.createElement("p");
+    text.setAttribute("elementtiming", "agent-live-content");
+    text.textContent = "Output";
+    text.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+    turn.append(text);
+    front.append(turn);
+  };
+  const paint = async () => {
+    for (const _ of [0, 1, 2]) await nextFrame();
+  };
   try {
+    open(PLANNER);
     const { result } = renderStream(PLANNER);
     const socket = sockets.latest();
     act(() => socket.open());
@@ -124,6 +163,7 @@ test("a replay suppresses its readable replies, but invalid frames do not hide n
         role: "assistant",
         streaming: true,
       },
+      publishedAt: 1,
       seq,
       v: 1,
     });
@@ -136,19 +176,63 @@ test("a replay suppresses its readable replies, but invalid frames do not hide n
           data,
         })
       );
-    const invalid = { ...snapshot("new", 3), v: 2 };
+    const invalid = { ...snapshot("new", 3), publishedAt: undefined, v: 2 };
     replay(socket, PLANNER, [snapshot("replayed", 1), invalid]);
     expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["replayed"]);
+    draw("replayed");
     frame(snapshot("replayed", 2));
     frame(invalid);
+    await paint();
     expect(mark).not.toHaveBeenCalled();
 
     frame(snapshot("new", 3));
-    frame(snapshot("new", 4));
+    draw("new");
     expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["replayed", "new"]);
+    await paint();
     expect(mark).toHaveBeenCalledTimes(1);
-    expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([PLANNER, "new"]);
+    expect(mark).toHaveBeenLastCalledWith("dispatch.display-missing", {
+      count: 1,
+      reason: "missing_relay",
+    });
+
+    // A reply the new replay retains was already heard.
+    replay(socket, PLANNER, [snapshot("new", 3)]);
+    frame(snapshot("new", 4));
+    await paint();
+    expect(mark).toHaveBeenCalledTimes(1);
+
+    // A pending live draw must not complete against the rebuilt transcript.
+    const pending = snapshot("pending", 5);
+    frame(pending);
+    replay(socket, PLANNER, [pending]);
+    draw("pending");
+    await paint();
+    expect(mark).toHaveBeenCalledTimes(1);
+
+    // Valid replies received outside the active session or while the tab is hidden must not
+    // give a mark later, when their next snapshot arrives in the front view.
+    open(REVIEWER);
+    frame(snapshot("dormant", 5));
+    open(null);
+    frame(snapshot("off-page", 6));
+    open(PLANNER);
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    frame(snapshot("hidden", 7));
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    for (const id of ["dormant", "off-page", "hidden"]) {
+      draw(id);
+      frame(snapshot(id, 8));
+    }
+    await paint();
+    expect(mark).toHaveBeenCalledTimes(1);
   } finally {
+    browserTimings.identifyBrowserUser(undefined);
+    main.remove();
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
     mark.mockRestore();
     tracking.mockRestore();
   }

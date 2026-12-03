@@ -77,8 +77,7 @@ export function useInboxAskRead(threadId: string) {
   const { open, read } = useInboxOpenRead(options.queryKey);
   const thread = useQuery({
     ...options,
-    queryFn: () =>
-      read((press) => (press === undefined ? api.getAsk(threadId) : api.getAsk(threadId, press))),
+    queryFn: () => read((press) => api.getAsk(threadId, press)),
   });
   return { open, thread };
 }
