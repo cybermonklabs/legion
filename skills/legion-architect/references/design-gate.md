@@ -56,7 +56,7 @@ Each step records one document of the root issue:
 | `criteria` | the Verification document (`verification.md`) |
 | `spec` | the primary document |
 
-Refuse specs or checks with unexplained `unknown` or `not measured` per `skill://legion-worker/references/results.md#what-a-result-is`; a failed lookup, silent record or count is not a reason. Require a pass before approval requests or ungated registration. Review it yourself only if not its author and on another model family; else use a fresh `task` reader with an explicit other-family `model`. Only on service error or unavailability, use another model of the author's family. Post the verdict verbatim on the issue, naming any refusal or the substitute model and why.
+Approve, register, use or report a result, plan or spec only after its version passes `skill://legion-worker/references/results.md`; refuse unexplained gaps. Report only faults that change a decision, plan or delivery. Review only if not author and on another family; else use fresh `task` with explicit other-family `model`. Only on service failure or unavailability, use another model of the author's family. Post verdict verbatim on the issue; name any refusal or substitute model and why.
 Under `none`, `register_gate` the spec at its current version with no `step`, and request nothing.
 
 ## The armed gate
@@ -65,7 +65,10 @@ For each gated step, once every child is filed:
 
 1. Edit the document in place: `dispatch doc-edit --issue <root> --ops-json-file -`.
 2. Settle every decision block (`skill://dispatch-writing-specs`, "Approval").
-3. For a large spec or a change you cannot check alone, run `task(agent="plan-gap-analyst")` for gaps and `task(agent="plan-reviewer")` for facts. Tell the reviewer it is a spec and `wait` for both.
+3. Where the spec is large, or changed in a way you cannot check alone,
+   `task(agent="plan-gap-analyst")` can find its gaps and `task(agent="plan-reviewer")`, told the
+   document is a spec, can check its factual claims; each runs as a job of its own, so `wait` for
+   its result.
 4. Request approval only once the person has agreed to every point; a new point gets its own
    decision block first. `--include-verification` covers `spec` and `criteria` in one request:
 

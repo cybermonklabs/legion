@@ -13,8 +13,9 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - Act on each delivered wake by its row in `skill://legion-architect/references/wake-routing.md`; build no wait loop.
 
-- Check each claim against the fetched default branch or reviewed head. Tell each reader to do the same.
-- Approve, use or report a result, plan or spec only with its version's [gap review pass](references/design-gate.md#which-steps-are-gated). Reviewers report only faults that change a decision, plan or delivery.
+- Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell every reader you dispatch to do the same.
+
+- Gap review before use.
 
 - Before you end a turn that waits on a person, make sure their question is open: a decision block, a `dispatch ask` or `dispatch request-approval`.
   A root's questions go on the root: one on a child starts no wait, and the tree stands still.
@@ -34,7 +35,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
    Find the standard solution (a web search, and how two or three well-regarded projects solve it) and cite it in the spec's `Design`.
    Ask a person only what neither settles.
 
-2. In doubt, give the problem to `task(agent="design-outsider")` and `wait`: should it exist, what is the smallest design that meets the request, and what can you delete?
+2. Where you doubt that a design is the right thing to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist at all, what the smallest thing that gives the person what they asked for is, and what to delete.
 
 3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says, since a new version closes the gate, except two kinds it names.
    A child: as `skill://legion-architect/references/decomposition.md`, "Creating children", says.
