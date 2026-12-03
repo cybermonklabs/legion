@@ -204,6 +204,13 @@ func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) 
 			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
 			receiver := rig.relayed(holder, answerDone)
 			rig.claim(rig.mux, holder, role)
+			live, err := rig.harness.registry.RoleClaim(t.Context(), role)
+			if err != nil {
+				t.Fatalf("read the later committed claim: %v", err)
+			}
+			if deadline, err := currentRecoveryDeadline(t.Context(), rig.cfg(), role, previous, live, time.Now()); err != nil || deadline.IsZero() {
+				t.Fatalf("the later committed claim has deadline=%s, err=%v; want its deadline despite the losing preparation", deadline, err)
+			}
 			route.run(t, rig, receiver, role, previous)
 		})
 	}
