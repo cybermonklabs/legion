@@ -1,8 +1,8 @@
 -- 20261203074731_deploy_fan_out.up.sql
 --
 -- A recorded deploy announces itself on each open issue with a live result after its write commits
--- (delivery.FanOutDeploys), not inside it, so the write takes no issue-owner lock
--- (dispatch://INFRA-7389, R3). The deploy row is the fan-out's work item:
+-- (delivery.FanOutDeploys), not inside it, so the write takes no issue-owner lock. The deploy row
+-- is the fan-out's work item:
 --
 --   deploys.fanned_out_at
 --                      when its last deploy.recorded event committed; null while the deploy still

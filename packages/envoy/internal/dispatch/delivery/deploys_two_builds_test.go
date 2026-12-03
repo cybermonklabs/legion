@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// The deploy statements of the build before dispatch://INFRA-7389, as that build sends them
+// The deploy statements of the build before this one, as that build sends them
 // (delivery/deploys.go at main 5b588242): the text is copied, not built from this build's
 // constants, so a change of this build's schema that the old text cannot run fails here.
 const (

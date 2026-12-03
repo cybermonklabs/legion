@@ -12,9 +12,9 @@ import (
 // repository the App cannot read (its installation answers 404), each a candidate of that
 // repository's one deploy, are merged before a pull request of a readable repository. Every
 // attribution pass lists them first, oldest merge first, and none of them can be answered. The
-// readable repository's pull request is still deployed by its deploy within three passes
-// (dispatch://INFRA-7389, R1), and the unreadable repository's pull requests stay listed for a
-// later pass. This holds whatever an unanswerable pull request costs of a pass's allowance.
+// readable repository's pull request is still deployed by its deploy within three passes, and the
+// unreadable repository's pull requests stay listed for a later pass. This holds whatever an
+// unanswerable pull request costs of a pass's allowance.
 func TestARepositoryGitHubCannotReadStarvesNoOtherRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

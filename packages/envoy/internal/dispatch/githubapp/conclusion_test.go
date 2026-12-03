@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// documentedConclusions is the class each conclusion GitHub documents has, as dispatch://INFRA-7389
-// decides it. The empty string is a check that has no conclusion yet.
+// documentedConclusions is the class each conclusion GitHub documents has. The empty string is a
+// check that has no conclusion yet.
 var documentedConclusions = map[string]ConclusionClass{
 	"success":         ClassPass,
 	"failure":         ClassFail,
@@ -25,9 +25,9 @@ var documentedConclusions = map[string]ConclusionClass{
 }
 
 // TestEveryConclusionGitHubDocumentsHasOneClass reads every conclusion enum of GitHub's OpenAPI
-// description (testdata/github-conclusions.json, captured with the command of
-// dispatch://INFRA-7389/spec, "Fixtures") and holds each value, and no conclusion, to its class. A
-// value GitHub adds fails the test until it has a class.
+// description (testdata/github-conclusions.json) and holds each value, and no conclusion, to its
+// class in the class table (conclusionClasses). A value GitHub adds fails the test until it has a
+// class.
 func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 	raw, err := os.ReadFile("testdata/github-conclusions.json")
 	if err != nil {
@@ -54,12 +54,11 @@ func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 			t.Errorf("GitHub documents the conclusion %q, which has no class here", value)
 			continue
 		}
-		conclusion, known := ParseConclusion(value)
-		if !known {
-			t.Errorf("ParseConclusion(%q) does not know the conclusion", value)
+		if _, known := conclusionClasses[Conclusion(value)]; !known {
+			t.Errorf("the class table does not know the conclusion %q", value)
 			continue
 		}
-		if got := conclusion.Class(); got != want {
+		if got := Conclusion(value).Class(); got != want {
 			t.Errorf("the class of %q is %s, want %s", value, got, want)
 		}
 	}
@@ -71,7 +70,8 @@ func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 	if len(values) != 12 {
 		t.Errorf("GitHub documents %d conclusions and no conclusion (%q), want 11 and no conclusion", len(values)-1, values)
 	}
-	if conclusion, known := ParseConclusion("concluded_somehow"); known || conclusion.Class() != ClassFail {
-		t.Errorf("an undocumented conclusion is known %v with class %s, want unknown with class %s", known, conclusion.Class(), ClassFail)
+	undocumented := Conclusion("concluded_somehow")
+	if _, known := conclusionClasses[undocumented]; known || undocumented.Class() != ClassFail {
+		t.Errorf("an undocumented conclusion is known %v with class %s, want unknown with class %s", known, undocumented.Class(), ClassFail)
 	}
 }

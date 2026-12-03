@@ -494,9 +494,8 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 	}
 	// The deploy the run's production job made, as the intake records it after the run's envelope,
 	// and the attribution of the pull request planFarmDrive merged for the run, between the deploy
-	// run before it and this one, which the reconcile's attribution step makes in production
-	// (dispatch://INFRA-7389): the deployed write marks a pull request only once a deploy is
-	// attributed to it.
+	// run before it and this one, which the reconcile's attribution step makes in production: the
+	// deployed write marks a pull request only once a deploy is attributed to it.
 	if _, err := delivery.RecordProductionDeploys(ctx, writers["deployed"].pool, p.settings); err != nil {
 		writers["deployed"].failures.Add(1)
 		r.fail("the deploy of run %d: %v", runID, err)

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -24,7 +25,7 @@ import (
 // (delivery.RecordProductionDeploys), and a pull request of the deploy repository is attributed to
 // the first deploy whose commit holds its merge (pull_request_deploys): main's history here is
 // linear, so that is the first deploy, by completion, whose run GitHub created after the merge
-// (attributeHistory).
+// (deliveryseed.ShipLinearly, writeDelivery).
 
 // The deploy workflow's eight jobs, in the order they run, and the PR-checks workflow's roll-up
 // job. The settings name the production apply, the staging apply and the staging end-to-end job.
@@ -509,34 +510,22 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the delivery history: %w", err)
 	}
-	// A database a build before dispatch://INFRA-7389 migrated holds no pull_request_deploys: its
-	// server ships a pull request by the time rule, from the runs alone, and has no deploy to record.
+	// A database a build before this one migrated holds no pull_request_deploys: its server ships a
+	// pull request by the time rule, from the runs alone, and has no deploy to record.
 	if held, err := existingTables(ctx, pool, []string{"pull_request_deploys"}); err != nil || len(held) == 0 {
 		return err
 	}
+	// The deploys are the rows production records (delivery.RecordProductionDeploys), so the first
+	// deploy a measurement records after the load records none of the history's again;
+	// deliveryseed.ShipLinearly keeps them and attributes each merged pull request of the deploy
+	// repository to the deploy that ships it, as the reconcile's attribution step would over a
+	// linear main, where a deploy's commit holds every merge made before GitHub created its run. It
+	// logs one change for each pull request it attributes, as that step does, a few thousand at
+	// most, which no reader reads: Load starts each reader at the feed's head.
 	if _, err := delivery.RecordProductionDeploys(ctx, pool, Settings()); err != nil {
 		return fmt.Errorf("record the history's deploys: %w", err)
 	}
-	return attributeHistory(ctx, pool)
-}
-
-// attributeHistory attributes each merged pull request of the deploy repository to the deploy that
-// ships it, as the reconcile's attribution step would over a linear main, where a deploy's commit
-// holds every merge made before GitHub created its run: the first deploy by completion whose run
-// was created after the merge. A pull request no such deploy follows waits. The attribution of the
-// loaded history is no change any reader is owed, as writeDelivery's rows are not, so it logs no
-// delivery change.
-func attributeHistory(ctx context.Context, pool *store.Pool) error {
-	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select lower(pr.repo), pr.number, pr.merge_commit_sha, holder.id
-		from delivery_pull_requests pr
-		cross join lateral (
-			select d.id from deploys d
-			join delivery_runs r on r.repo = d.repo and r.run_id = d.run_id
-			where d.source = 'delivery_run' and d.repo = pr.repo and coalesce(r.created_at, r.started_at) > pr.merged_at
-			order by d.deployed_at, d.run_id limit 1
-		) holder
-		where pr.repo = $1 and pr.merged_at is not null and pr.merge_commit_sha is not null`, repos[0]); err != nil {
+	if _, err := deliveryseed.ShipLinearly(ctx, pool, Settings()); err != nil {
 		return fmt.Errorf("attribute the history's pull requests to their deploys: %w", err)
 	}
 	return nil

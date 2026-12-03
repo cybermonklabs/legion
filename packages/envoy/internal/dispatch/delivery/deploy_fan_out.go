@@ -13,13 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The fan-out of a recorded deploy (dispatch://INFRA-7389, R3): each open issue with a live
-// production or graph result of the deploy's repository and program gets one deploy.recorded
-// event, which tells its readers that the deploy a live check compares against moved. The deploy
-// row is the work item: fanned_out_at null says it still owes events, and fan_out_cursor is the
-// last issue key a committed batch reached, so a worker that stopped resumes after it and no
-// issue gets two events. No answer of a read waits on an event: a live check reads the deploys
-// table itself (api's withLiveDeploy).
+// The fan-out of a recorded deploy: each open issue with a live production or graph result of the
+// deploy's repository and program gets one deploy.recorded event, which tells its readers that the
+// deploy a live check compares against moved. The deploy row is the work item: fanned_out_at null
+// says it still owes events, and fan_out_cursor is the last issue key a committed batch reached,
+// so a worker that stopped resumes after it and no issue gets two events. No answer of a read
+// waits on an event: a live check reads the deploys table itself (api's withLiveDeploy).
 
 // DeployFanOutBatch is how many issues one fan-out transaction announces a deploy on, and so how
 // many owner locks it holds at once: a writer of one of those issues waits for at most one

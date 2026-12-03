@@ -12,7 +12,7 @@ import (
 // generation whose deployed_at is before the current deploy's (a sender's clock behind another's)
 // is either refused, as a deploy with no generation is (409 DEPLOY_NOT_NEWEST), or recorded as the
 // program's current deploy. A 201 that leaves the older generation current opens no observation
-// window (dispatch://INFRA-7389, R4): both GET routes and markNotCounted read the older deploy.
+// window: both GET routes and markNotCounted read the older deploy.
 func TestANewGenerationTheRouteRecordsIsTheProgramsCurrentDeploy(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {

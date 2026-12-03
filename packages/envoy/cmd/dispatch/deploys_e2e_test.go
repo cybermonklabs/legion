@@ -2,7 +2,7 @@
 
 package main
 
-// The live proof of INFRA-7389's check c-generation-surface: the real envoy-dispatch process, on
+// The live proof of a deploy's generation surface: the real envoy-dispatch process, on
 // a Postgres database of its own and with a local NATS server, records the deploys of one program
 // by generation through POST /api/v2/deploys, proving each commit through a GitHub stand-in
 // (DISPATCH_GITHUB_API_BASE), and the dispatch command (packages/envoy-client/bin/dispatch.ts,

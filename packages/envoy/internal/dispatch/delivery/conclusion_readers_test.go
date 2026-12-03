@@ -46,7 +46,7 @@ func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *te
 	for raw, class := range classes {
 		run := delivery.MapRunConclusion(raw)
 		switch {
-		case runStores[raw] && (run == nil || string(*run) != raw || run.Class() != class):
+		case runStores[raw] && (run == nil || string(*run) != raw || githubapp.Conclusion(string(*run)).Class() != class):
 			t.Errorf("the intake stores the run conclusion %q as %v, want %q of class %s", raw, run, raw, class)
 		case !runStores[raw] && run != nil:
 			t.Errorf("the intake stores the run conclusion %q as %q, which delivery_runs does not accept", raw, *run)
@@ -56,7 +56,7 @@ func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *te
 		}
 		job := delivery.MapJobConclusion(&raw)
 		switch {
-		case jobStores[raw] && (job == nil || string(*job) != raw || job.Class() != class):
+		case jobStores[raw] && (job == nil || string(*job) != raw || githubapp.Conclusion(string(*job)).Class() != class):
 			t.Errorf("the intake stores the job conclusion %q as %v, want %q of class %s", raw, job, raw, class)
 		case !jobStores[raw] && job != nil:
 			t.Errorf("the intake stores the job conclusion %q as %q, which delivery_run_jobs does not accept", raw, *job)

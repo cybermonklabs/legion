@@ -208,7 +208,7 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 }
 
 // TestTheCompareReadNeverAsksForPageOne: a deploy is attributed by whether its commit holds a
-// pull request's merge commit, read from GitHub's compare of the two (dispatch://INFRA-7389, R2).
+// pull request's merge commit, read from GitHub's compare of the two.
 // Over the four answers GitHub gave for cybermonklabs/legion (testdata/compare-*.json, each
 // captured as page 2 of one commit), behind and identical hold the merge, ahead and diverged do
 // not, and every request asks for page 2 with one commit, so no answer carries page 1's files.

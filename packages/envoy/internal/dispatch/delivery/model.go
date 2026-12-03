@@ -154,11 +154,6 @@ const (
 	DeliveryRunConclusionCancelled = DeliveryRunConclusion(githubapp.ConclusionCancelled)
 )
 
-// Class is the class of c's GitHub conclusion, the one class every reader of a conclusion decides by.
-func (c DeliveryRunConclusion) Class() githubapp.ConclusionClass {
-	return githubapp.Conclusion(c).Class()
-}
-
 // DeliveryJobConclusion is a concluded job's result as delivery_run_jobs stores it: the column's
 // check constraint accepts these five, and a job stores no other conclusion (mapJobConclusion).
 type DeliveryJobConclusion string
@@ -180,11 +175,6 @@ var (
 		DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
 	}
 )
-
-// Class is the class of c's GitHub conclusion, the one class every reader of a conclusion decides by.
-func (c DeliveryJobConclusion) Class() githubapp.ConclusionClass {
-	return githubapp.Conclusion(c).Class()
-}
 
 // CICaseNotCompleted is the case of a check whose CI run has not concluded (ProofOfCheckRun).
 const CICaseNotCompleted = "not_completed"

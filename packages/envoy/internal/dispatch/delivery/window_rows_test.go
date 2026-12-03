@@ -24,9 +24,9 @@ import (
 // and pull requests merged anywhere among them, for windows that end inside the history and one
 // that ends past it: the same pull requests and the same Deploys, earlier rows included; apply
 // runs that are the first of every apply run, the rest created after the window ends; each apply
-// run's production jobs, with failedJobs its failed jobs too, as every job it holds says; and every
-// pull request of the window and of the earlier rows shipping first with the run it ships first
-// with over every apply run, and each deploy shipping the same pull requests.
+// run's production jobs, with failedJobs its failed jobs too, as every job it holds says; and each
+// deploy shipping the same pull requests of the window and of the earlier rows as the two reads'
+// deploys ship, by the stored attribution (Deploys.ShippedBy over pull_request_deploys).
 //
 // The two reads share code with the read they are compared to, so each window is also held to the
 // seeded history read whole and judged apart from every window read (windowTruth.check): the
@@ -102,7 +102,7 @@ func TestAWindowsReadAnswersWhatItsTwoReadsAnswer(t *testing.T) {
 					}
 				}
 				if got, want := shippedIDs(deploys.ShippedBy(merged.PullRequests)), shippedIDs(wantDeploys.ShippedBy(wantMerged.PullRequests)); !reflect.DeepEqual(got, want) {
-					t.Fatalf("%s: the deploys ship %v, over every apply run %v", label, got, want)
+					t.Fatalf("%s: by the stored attribution (Deploys.ShippedBy) the deploys ship %v, and the two reads' deploys ship %v", label, got, want)
 				}
 				shippedAfterEnd += truth.check(t, label, settings, from, to, merged, deploys)
 

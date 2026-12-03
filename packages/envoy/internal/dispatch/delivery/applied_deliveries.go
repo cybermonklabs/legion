@@ -15,8 +15,8 @@ import (
 // three days again. applied_deliveries records each effect a delivery applied, keyed by GitHub's
 // delivery id (the envelope's SourceEventID) and the effect's name, in the transaction of the
 // effect: a delivery seen again writes none of the effects it applied, and a failed apply records
-// nothing, so its redelivery applies it again (dispatch://INFRA-7389, R6). The reconcile's own
-// writes carry no delivery and are not keyed.
+// nothing, so its redelivery applies it again. The reconcile's own writes carry no delivery and
+// are not keyed.
 
 // The effects a delivery applies, each one write of its own: a pull request's head row with the
 // attribution event it appends, its delivery row, a run, its jobs, each issue.deployed a delivery

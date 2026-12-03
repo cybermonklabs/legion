@@ -1,7 +1,6 @@
 -- 20261203074732_deploy_generation.up.sql
 --
--- What a deploy's sender may give of a roll beside its commit (dispatch://INFRA-7389, R4), each
--- null where it gave none:
+-- What a deploy's sender may give of a roll beside its commit, each null where it gave none:
 --
 --   deploys.generation the roll's number, 1 or more, which the deploy path orders its applies by. A
 --                      deploy that names one is keyed by (repo, program, generation): the same

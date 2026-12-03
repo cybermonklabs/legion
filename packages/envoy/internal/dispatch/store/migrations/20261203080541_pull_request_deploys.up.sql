@@ -1,8 +1,7 @@
 -- 20261203080541_pull_request_deploys.up.sql
 --
--- The deploy that shipped each merged pull request (dispatch://INFRA-7389, R1): the first deploy of
--- the pull request's repository, recorded and deployed at or after the merge, whose commit holds
--- its merge commit.
+-- The deploy that shipped each merged pull request: the first deploy of the pull request's
+-- repository, recorded and deployed at or after the merge, whose commit holds its merge commit.
 --
 --   pull_request_deploys
 --                      one row per pull request: repo, its owner/name in lower case, as deploys

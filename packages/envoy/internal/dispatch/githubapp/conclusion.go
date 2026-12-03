@@ -66,12 +66,6 @@ var conclusionClasses = map[Conclusion]ConclusionClass{
 	"":                       ClassNotCompleted,
 }
 
-// ParseConclusion is raw as a Conclusion, and false where GitHub documents no such conclusion.
-func ParseConclusion(raw string) (Conclusion, bool) {
-	_, known := conclusionClasses[Conclusion(raw)]
-	return Conclusion(raw), known
-}
-
 // Class is c's class. A conclusion GitHub does not document is a fail, so a new kind of failure
 // is never read as a pass.
 func (c Conclusion) Class() ConclusionClass {

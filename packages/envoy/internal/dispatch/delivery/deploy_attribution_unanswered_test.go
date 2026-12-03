@@ -17,8 +17,8 @@ import (
 // absence and records the deploy when its read of GitHub fails (recordDeploy). GitHub's compare
 // of that commit answers 404 on every pass, and the repository proves the commit absent (422 No
 // commit found for SHA). Neither the pull request merged before that deploy nor one merged after
-// it may wait for ever: each is deployed by the first deploy whose commit holds its merge
-// (dispatch://INFRA-7389, R1), here the later deploy.
+// it may wait for ever: each is deployed by the first deploy whose commit holds its merge, here the
+// later deploy.
 func TestADeployWhoseCommitTheRepositoryDoesNotHoldStallsNoPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

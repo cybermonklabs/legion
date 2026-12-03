@@ -12,15 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The attribution of a merged pull request to the deploy that shipped it (dispatch://INFRA-7389,
-// R1 and R2): the first deploy of the pull request's repository, in order of deployed_at then id,
-// whose commit holds the pull request's merge commit. A deploy of a repository is a row of deploys
-// under its name in lower case, a route's or a delivery run's. The answer is stored once in
-// pull_request_deploys and never changed, so a rollback, whose commit no longer holds a merge an
-// earlier deploy held, ships nothing again; and it holds for a pull request of any repository that
-// has deploys. The candidates are the deploys recorded and deployed at or after the merge: an
-// earlier deploy cannot hold the merge commit, so that bound changes no attribution. Every reader
-// of a pull request's deploy reads the stored row (pullRequestShipJoin), and none decides by time.
+// The attribution of a merged pull request to the deploy that shipped it: the first deploy of the
+// pull request's repository, in order of deployed_at then id, whose commit holds the pull
+// request's merge commit. A deploy of a repository is a row of deploys under its name in lower
+// case, a route's or a delivery run's. The answer is stored once in pull_request_deploys and never
+// changed, so a rollback, whose commit no longer holds a merge an earlier deploy held, ships
+// nothing again; and it holds for a pull request of any repository that has deploys. The
+// candidates are the deploys recorded and deployed at or after the merge: an earlier deploy cannot
+// hold the merge commit, so that bound changes no attribution. Every reader of a pull request's
+// deploy reads the stored row (pullRequestShipJoin), and none decides by time.
 
 // PullRequestDeploy is the deploy that shipped a merged pull request, as pull_request_deploys
 // attributes it.
@@ -389,8 +389,8 @@ func pullRequestShipJoin(alias string) string {
 // the pull request's repository, so the column reads the pull request through ship.ship_deploy
 // alone, and a statement whose ship is a from item of its own (earlierPullRequests) reads it as
 // well: one read of deploys by its key and one of deploys_repository_deployed, whose first entry
-// for the repository is the minimum. A statement that selects these columns from a subquery names
-// all four.
+// for the repository is the minimum. A statement that selects these columns from a subquery
+// selects each by the name it ends in here (shipColumnsOf).
 const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
 	merged_at >= (
 		select min(earliest.deployed_at) from deploys earliest

@@ -1,8 +1,8 @@
 -- 20261203075924_applied_deliveries.up.sql
 --
--- Which effects of which GitHub delivery the delivery intake applied (dispatch://INFRA-7389, R6),
--- so a delivery seen again, a NATS redelivery after a handler error or one Dispatch's redelivery
--- sweep asked GitHub for, writes no effect twice:
+-- Which effects of which GitHub delivery the delivery intake applied, so a delivery seen again, a
+-- NATS redelivery after a handler error or one Dispatch's redelivery sweep asked GitHub for, writes
+-- no effect twice:
 --
 --   applied_deliveries one row per (delivery_id, effect): delivery_id is GitHub's delivery id, the
 --                      envelope's SourceEventID, and effect names one write the delivery made, such
