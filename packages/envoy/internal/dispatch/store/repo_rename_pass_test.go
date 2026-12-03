@@ -493,6 +493,42 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 	}
 }
 
+func TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, pairs := openRenamedRepositoriesStore(t, `
+		insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice');
+		insert into repo_projects (repo, project, created_by, renamed_to) values
+			('example/old', 'ACME', '{"kind":"user","id":"alice"}', 'example/new');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('ACME-1', 'ACME', 1, 'One', '{"kind":"user","id":"alice"}', 'U1'),
+			('ACME-2', 'ACME', 2, 'Two', '{"kind":"user","id":"alice"}', 'U2');
+		insert into pull_request_closes
+			(repo, number, issue_key, rule, status, entry_event, idle_since, entered_at, comment_id, commented_at, close_sent_at, closed_at) values
+			('Example/Old', 1, 'ACME-1', 'done', 'done', null, null, now(), 10, now(), now(), now()),
+			('example/new', 1, 'ACME-1', 'done', 'done', null, null, now(), 11, now(), now(), now()),
+			('example/old', 1, 'ACME-1', 'done', 'done', 2, null, now(), 12, now(), now(), now()),
+			('example/old', 1, 'ACME-1', 'idle', 'in_progress', null, now(), now(), 13, now(), now(), now()),
+			('example/new', 1, 'ACME-1', 'idle', 'in_progress', null, now(), now(), 14, now(), now(), now()),
+			('example/old', 1, 'ACME-1', 'idle', 'todo', null, now() - interval '1 day', now() - interval '1 day', 15, now(), now(), now()),
+			('Example/Old', 1, 'ACME-2', 'idle', 'todo', null, now(), now(), 16, now(), now(), now());
+	`)
+	const movedRows = `select jsonb_agg(to_jsonb(c) - 'repo' order by id)::text from pull_request_closes c where comment_id in (12, 15, 16)`
+	before := readText(t, store, movedRows)
+
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	if pass != (RepoRenamePass{Pairs: 1, Rows: 3, Deleted: 2, Left: noneLeft}) {
+		t.Fatalf("rename pass = %+v, want three writes, two collisions, and nothing left", pass)
+	}
+	const kept = `select string_agg(repo || ':' || comment_id, ' ' order by comment_id) from pull_request_closes`
+	if got, want := readText(t, store, kept), "example/new:11 example/new:12 example/new:14 example/new:15 example/new:16"; got != want {
+		t.Errorf("close attempts after rename = %q, want %q", got, want)
+	}
+	if after := readText(t, store, movedRows); after != before {
+		t.Errorf("renamed close attempts changed more than repo:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
 // A line whose table refuses its writes fails alone: the pass logs it at ERROR with its field,
 // counts it a failure and the rows it left, and writes every other line. The pass after the
 // table takes writes again writes that line, and nothing is left.

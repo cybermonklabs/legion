@@ -424,7 +424,7 @@ func cmdGroup(group string, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case "machine login":
-		return cmdMachineLogin(args[1:], stdout, stderr)
+		return cmdMachineLogin(clock.Real(), args[1:], stdout, stderr)
 	case "machine login-status":
 		return cmdMachineLoginStatus(args[1:], stdout, stderr)
 	case "machine list":
@@ -816,11 +816,12 @@ func nextBackoff(cur time.Duration) time.Duration {
 	return min(2*cur, 10*time.Second)
 }
 
-// pollBackoff is the exec form's sleep before its next status read, after one that came back
-// undecided before the wait it asked had run out (its backoff). Nothing in this program replaces
-// it: exec_wait_test.go builds agent-secrets with one more file that does, recording each sleep
-// the loop asks for, so a row can tell a loop that sleeps after a held answer by that sleep
-// itself, whatever the machine's load.
+// pollBackoff is the sleep of the two poll loops that call it before their next read: the exec
+// form's wait, after a status read that came back undecided before the wait it asked had run out
+// (its backoff), and machine login's, between two login-status reads of its helper. Nothing in
+// this program replaces it: exec_wait_test.go builds agent-secrets with one more file that does,
+// recording each sleep a loop asks for, so a row can tell a loop that sleeps after a held answer by
+// that sleep itself, whatever the machine's load.
 var pollBackoff = time.Sleep
 
 // pollNow is the exec form's clock for its wait: the moment its deadline is set from, what is

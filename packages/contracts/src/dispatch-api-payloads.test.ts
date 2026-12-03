@@ -55,6 +55,7 @@ const PAYLOAD_TYPES = [
   "IssueEventChanges",
   "IssueEventPayload",
   "IssuePullRequestAttributionEventPayload",
+  "IssuePullRequestClosedEventPayload",
   "IssueReleasedEventPayload",
   "IssueRoleHoldersChangedEventPayload",
   "MessageAcceptedEventPayload",
@@ -120,7 +121,7 @@ const CONSTANT_LIST_TYPES = [
  * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
  * a thirteenth is added by passing that assertion rather than by being written here.
  */
-const SCHEMA_DERIVATIONS = 72;
+const SCHEMA_DERIVATIONS = 73;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a

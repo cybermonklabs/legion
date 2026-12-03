@@ -220,7 +220,7 @@ var itemRowWriters = map[string]map[string]string{
 			"its tables are refs and the item block-ref tables, no item row",
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsIn": repoRenamePassException,
+		"collisionsOn": repoRenamePassException,
 		"nameWrite":    repoRenamePassException,
 		"urlWrite":     repoRenamePassException,
 	},
@@ -479,7 +479,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsIn": itemRowNoOwnerLock,
+		"collisionsOn": itemRowNoOwnerLock,
 		"nameWrite":    itemRowNoOwnerLock,
 		"urlWrite":     itemRowNoOwnerLock,
 	},

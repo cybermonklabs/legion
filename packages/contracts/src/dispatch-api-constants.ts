@@ -24,10 +24,12 @@
  * the package index: either would bring the area modules' schemas with the value.
  */
 
-// Types only, but for `outage` of `http-status.ts`, which imports nothing: a type import is
-// erased by the compiler, so it builds no edge a bundler would follow back to the schemas.
+// `outage` and the event type registry build no schemas. Type imports are erased
+// by the compiler, so they build no edge a bundler would follow to the schemas.
 import type { CredentialPendingRow, MyReplyRow } from "./dispatch-api.generated";
 import type { DispatchScope } from "./dispatch-api-core";
+import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
+import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
@@ -900,7 +902,22 @@ export async function retryNoRoute<T>(
   throw options.exhausted();
 }
 
-// The event types' record, `DISPATCH_EVENT_TYPES` and `isEventType` grow with each event type, so
-// they are a module of their own, which builds no schema either, and this module re-exports them
-// for the readers of its subpath.
-export { DISPATCH_EVENT_TYPES, isEventType } from "./dispatch-api-event-types";
+/**
+ * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
+ * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
+ * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
+ * keyword fill's inventory test does, learns of a new one from the same list.
+ */
+export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
+  Object.keys(EVENT_TYPE_MEMBERS) as EventType[]
+).sort();
+
+/**
+ * Whether `value` names an event type of the `DispatchEvent` union, so a reader of a frame can
+ * narrow its `type` before it reads the frame as that event. `Object.hasOwn`, not `in`:
+ * `EVENT_TYPE_MEMBERS` inherits `Object.prototype`, so `in` would read `constructor` or
+ * `toString` as an event type.
+ */
+export function isEventType(value: string): value is EventType {
+  return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
+}
