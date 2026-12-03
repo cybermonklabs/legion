@@ -39,6 +39,9 @@ body: |-
   a search that named no project only to its maker and to a reader who sees every project, as
   they list a search that named more projects than its record keeps, since such a search ran over
   every project its maker saw; with no project private they list it as before.
+  `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` count the items of no project (a
+  conversation's files, a message on no issue) only for a reader who sees every project while a
+  project is private.
 time: 2026-12-03T03:17:05Z
 custom:
     Issue: INFRA-7328
