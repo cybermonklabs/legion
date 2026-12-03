@@ -232,6 +232,7 @@ import { TYPEFACE, typefaceStatuses } from "./issue-page-typeface";
 import { verificationBody } from "./issue-page-v";
 import { seedLegionState } from "./legion-state-seed";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { sql } from "./psql";
 import { settledState, settledValue } from "./settled";
 import {
   readWideBlocks,
@@ -3871,6 +3872,10 @@ async function seedLongDocument(key: string): Promise<SeededDocument> {
     (await getArtifactBlocks(artifact.id)).filter((block) => block.type === "requirement"),
     `${artifact.name} does not hold ${LONG_DOCUMENT_BLOCKS} typed blocks`
   ).toHaveLength(LONG_DOCUMENT_BLOCKS);
+  // The planner's statistics for what the seed wrote, as the scale seed takes them
+  // (`analyzeWhatTheSeedWrote`, `scale-seed.ts`): a stack's tables are never analysed, and with no
+  // statistics the issue read's count of references to asks can read every block tuple.
+  await sql("ANALYZE");
   return { id: artifact.id, name: artifact.name };
 }
 
