@@ -3759,6 +3759,14 @@ of package time at the medians of those runs, 456 s over four cores, cmd/cipher 
 the group in as `-run=^(...)$` beside the package, and database-skips.sh counts the skips of the
 tests that pattern selects, so each test of the package is counted in the one leg that runs it.
 
+Leg 6 outgrew its bound next, under the tests INFRA-5796 runs in CI. In the every-job runs
+47060105763, 47066832585 and 47071138126 (2026-12-03, at ac306f8d8674), leg 6 took 14.02, 12.72
+and 11.50 minutes as a job, its unit step 610-682 s over 2,096-2,343 s of package time, past its
+13-minute bound, where leg 3 took 4.98-5.08 minutes over 753-773 s. So internal/dispatch/pmdoc
+(304-338 s), which holds 96 s of those tests, and cmd/dispatch (174-202 s) run in leg 3 beside the
+rest of the broker: scaled by package time, leg 6's slowest of those runs comes to 11.4 minutes
+and leg 3's to 7.7.
+
 The rules the legs keep are the daemon's
 ([ci-job-daemon-go.md](ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs)): each package
 runs once, in one leg, which `.github/scripts/go_legs.py` holds against `go list ./...` in each leg;

@@ -227,10 +227,16 @@ packages/envoy:
     # cmd/cipherd's leg until its split. Each time is the package's median `Elapsed` over legs 1 and
     # 2 of the same three runs (jobs 140807599920, 140807592457 and 140807608394; 140807599964,
     # 140807592416 and 140807608387): 1,824 s in all, 456 s over four cores, where leg 2's 1,561 s
-    # of them took 8.5-8.6 minutes as a job.
+    # of them took 8.5-8.6 minutes as a job. Dispatch's command and pmdoc came here from leg 6, the
+    # two packages of leg 6 that hold most of INFRA-5796's moved tests' time, which took that leg
+    # to 14.02, 12.72 and 11.50 minutes in the every-job runs 47060105763, 47066832585 and
+    # 47071138126 (at ac306f8d8674; leg 6 jobs 144095225815, 144116838776 and 144133059670), where
+    # this leg took 5.03, 4.98 and 5.08. Their times are the longest `Elapsed` of those runs.
     3:
       - cmd/cipher                              # 426 s
+      - internal/dispatch/pmdoc                 # 338 s (runs 47060105763, 47066832585, 47071138126)
       - internal/cipher/requests                # 301 s
+      - cmd/dispatch                            # 202 s (runs 47060105763, 47066832585, 47071138126)
       - internal/cipher/api                     # 196 s
       - internal/cipher/natscallout             # 195 s
       - internal/cipher/helper                  # 132 s
@@ -320,17 +326,16 @@ packages/envoy:
       - internal/dispatch/legion: 1             # 1 test, 508 s modelled before #5888
     5:
       - internal/dispatch/legion: 2             # 119 tests, 414 s modelled
-    # Dispatch's commands and its other packages, with everything else: the NATS rig, the
-    # migrations both stores apply, the Postgres helpers, the load test and the small packages.
-    # Each time is the package's longest `Elapsed` over the legs 3-5 of the same three runs (jobs
+    # Dispatch's other commands and packages, with everything else: the NATS rig, the migrations
+    # both stores apply, the Postgres helpers, the load test and the small packages. Each time is
+    # the package's longest `Elapsed` over the legs 3-5 of the same three runs (jobs
     # 140647302877, 140647302738 and 140647302865; 140647425996, 140647426132 and 140647426423;
     # 140646999931, 140646999777 and 140646999843): 1,876 s in all, 469 s over four cores. Four
     # packages added since, internal/dispatch/specform, internal/dispatch/asof,
     # internal/dispatch/mergewindow and internal/dispatch/mergewindow/conflicts, carry the time
-    # beside each, measured elsewhere, and add 133 s.
+    # beside each, measured elsewhere, and add 133 s. cmd/dispatch and internal/dispatch/pmdoc run
+    # in leg 3 (the comment above it says why).
     6:
-      - cmd/dispatch                            # 326 s
-      - internal/dispatch/pmdoc                 # 264 s
       - internal/dispatch/cireconcile           # 183 s
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 88 s
