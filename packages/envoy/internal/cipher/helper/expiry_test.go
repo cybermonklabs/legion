@@ -183,7 +183,9 @@ func TestTheHelperWarnsADayBeforeTheExpiry(t *testing.T) {
 
 // TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces: a re-login installs a fresh
 // credential before the old one lapses; the old one's warning and expiry must then say nothing,
-// and above all must not drop the credential that replaced it.
+// and above all must not drop the credential that replaced it. The row fires the old one's
+// warning once the re-login has let go of it (its gone closed), and fails on a lapses-soon or
+// expired line that names the old credential.
 func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -197,6 +199,9 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 
 	old := expiryLogin(t, b)
 	fresh := expiryLogin(t, b)
+	// expiryLogin returns once the helper holds the fresh credential, which installCredential
+	// publishes before it closes the old one's gone: the warning fires only after that close.
+	testwait.Receive(t, "the newer login to let go of the credential it replaced", old.gone)
 	timers.fire(t, "the warning of the credential the newer login replaced")
 	// The old credential's watch has said all it will once it ends; another watch may end first.
 	for testwait.Receive(t, "the expiry watch of the credential the newer login replaced to end", watchEnded) != old {
@@ -206,7 +211,12 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 		t.Fatalf("the credential held after the old one's timers is %+v; want the newer login's %s", b.cred.Load(), fresh.id)
 	}
 	for _, rec := range logRecords(t, &out) {
-		if rec["msg"] == expiresSoonMsg || rec["msg"] == expiredMsg {
+		// The fake broker names each expiry to the second (RFC 3339), a week past its login, and
+		// both logins can land in one second: the fresh credential's warning is then due at the
+		// same moment, and the move fires it too, rightly, since the helper holds it an hour
+		// before it lapses. Only a line naming the old credential comes from the replaced
+		// credential's watch.
+		if (rec["msg"] == expiresSoonMsg || rec["msg"] == expiredMsg) && rec["credential_id"] == old.id {
 			t.Fatalf("a replaced credential's expiry was logged: %v", rec)
 		}
 	}
