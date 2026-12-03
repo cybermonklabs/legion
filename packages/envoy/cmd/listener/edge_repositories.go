@@ -118,7 +118,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 		brokerURL: strings.TrimSuffix(brokerURL, "/"),
 		account:   account,
 		projects:  projects,
-		client:    &http.Client{Timeout: edgeRepositoryReadTimeout},
+		client:    &http.Client{Timeout: sendRequestBound(edgeRepositoryReadTimeout)},
 		now:       time.Now,
 		withheld:  withheld,
 		logger:    logger,

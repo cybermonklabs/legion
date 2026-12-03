@@ -197,8 +197,9 @@ machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp
 `ompEnv`) sets each pool to four, the size CI's runners give it: one such omp held 269 threads
 on a 64-CPU machine and holds 40 with the pools set.
 
-pi-legion's `test` script also names `--timings=test-timings.json`, each test file's duration on
-CI's runner, so that its four workers start the slowest files first. Without it Bun hands the
+pi-legion's `test:main` script, the first command of its `test` script, also names
+`--timings=test-timings.json`, each test file's duration on CI's runner, so that its four workers
+start the slowest files first. Without it Bun hands the
 files out in its own order, and the step lasted as long as the worker that drew a long file last:
 in five runs of 2026-11-27 that gave Bun no durations, the 224 s
 `legion-stall-watchdog-omp.test.ts` started 142 s to 298 s into the step and ended it each time

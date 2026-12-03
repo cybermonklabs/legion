@@ -18,8 +18,9 @@
 // each check. It counts workflow checks for push, pull_request, pull_request_review,
 // pull_request_target, deployment and deployment_status.
 //
-// A token gets only the supported read permissions that the installation grants. A missing
-// permission does not prevent token minting or use of the granted reads.
+// The proxy's read token gets only the supported read permissions that the installation grants. A
+// missing permission does not prevent token minting or use of the granted reads. The proxy never
+// uses the close step's write token.
 //
 // Without Actions read permission, GitHub refuses the workflow read with 403 and the dashboard
 // omits the checks indicator. Pull and issue reads can still succeed.

@@ -125,9 +125,9 @@
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
 // notes no failure also records nothing. Examples are a sweep before NATS connects, a CI pass
-// without work, an import without enabled sources or delivery reconcile without settings or heads
-// to reread. Any noted failure records failed. A sent request with no noted failure records
-// succeeded.
+// without work, an import without enabled sources or delivery reconcile with no work in its head
+// refresh or optional close step and no settings. Any noted failure records failed. A sent request
+// with no noted failure records succeeded.
 //
 // A separate bounded context writes the result. A pass that meets its own deadline can still
 // record its result. A failed record write logs at ERROR and does not change the pass.
@@ -208,9 +208,10 @@
 // size does not count.
 //
 // Delivery reports a deploy repository permission failure or a failed read of merged, partial or
-// head pull requests, workflow runs or stored attribution inputs. It reports a head it cannot
-// reread or attribute with its commit messages. It also reports an unreadable partial pull request
-// or unreadable stored attribution inputs when those responses cannot be treated as missing data.
+// head pull requests, the close step, workflow runs or stored attribution inputs. It reports a head
+// it cannot reread or attribute with its commit messages. It also reports an unreadable partial
+// pull request or unreadable stored attribution inputs when those responses cannot be treated as
+// missing data.
 //
 // Both the client and loop can note the same failure. The first note supplies the cause.
 //
