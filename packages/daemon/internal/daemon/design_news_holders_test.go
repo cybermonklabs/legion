@@ -38,7 +38,7 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 		{phase.Merging, claim.RoleMerger},
 	} {
 		member := record.IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
-		holder, held := record.PhaseHolder("legion", member)
+		holder, held := record.PhaseHolder("legion", member, claim.Agent(tc.role))
 		if held != (tc.role != "") || held && holder.Role != tc.role {
 			t.Fatalf("the holder of a member in %s = %+v (held %t), want role %q", tc.phase, holder, held, tc.role)
 		}
@@ -62,7 +62,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Testing)
 	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
-	child := record.ToldKey{Issue: reconcileChild, Audience: record.AudienceHolder}
+	child := record.ToldKey{Issue: reconcileChild, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}
 
 	var holders map[record.ToldKey]record.OwedHolder
 	r.inTx(func(tx pgx.Tx) error {
@@ -82,7 +82,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	const unknown = "LEGION-699"
 	err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.ReadOwedHolders(ctx, tx, r.records, record.NewNewsClaims(root, nil),
-			[]record.ToldKey{{Issue: unknown, Audience: record.AudienceHolder}})
+			[]record.ToldKey{{Issue: unknown, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}})
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "the record holds no issue "+unknown) {
@@ -117,7 +117,7 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 				facts = &read
 			}
 			var err error
-			holder, held, err = record.NewNewsClaims(root, facts).HolderOf(r.ctx, tx, r.records, accepting)
+			holder, held, err = record.NewNewsClaims(root, facts).HolderOf(r.ctx, tx, r.records, accepting, claim.Agent(claim.RoleArchitect))
 			return err
 		})
 		if !held || holder.Token != own || holder.Issue.Key != reconcileChild || holder.Role != claim.RoleArchitect {

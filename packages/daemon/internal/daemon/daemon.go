@@ -4253,11 +4253,11 @@ func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue re
 
 // ClearTreeGeneration is ClearGeneration for every issue of tree, each of which is of tree's
 // project: a record takes its root's project when the workflow writes it.
-func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, forget record.KeptForget) ([]string, error) {
+func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget record.KeptForget) ([]string, error) {
 	if !s.ownsKey(record.OutboxKindDesignGatesPublish, tree) {
 		return nil, nil
 	}
-	return s.Store.ClearTreeGeneration(ctx, tx, tree, forget)
+	return s.Store.ClearTreeGeneration(ctx, tx, tree, generation, forget)
 }
 
 // PutSlot grants the slot and then wakes the issue's lifecycle lane once the transaction

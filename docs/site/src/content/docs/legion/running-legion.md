@@ -216,11 +216,14 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
 
 - **A close or a merge.** These reads apply neither. If the merge webhook never arrives, only
   the read after GitHub reports the pull request out of the merge queue can apply the merge.
-  A merge into the default branch closes an issue waiting on it in `merging` once the issues
-  beneath it have left the workflow, and tells the architect `pr-merged` if the issue is not
-  yet waiting on the merge. A merge into another branch closes nothing and tells the architect
-  above a child, or the root's own architect, `pr-merged-into-base`. A close without merging
-  tells the architect `pr-closed-unmerged`.
+  A merge into a non-default branch that the daemon records as the head of another Legion
+  issue's pull request in the same project and repository closes nothing and tells the
+  architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
+  any other branch closes an issue waiting on it in `merging` once the issues beneath it
+  have left the workflow, and tells the architect `pr-merged` if the issue is not yet waiting
+  on the merge. A close without merging tells the architect `pr-closed-unmerged`.
+  The daemon records whether the base is another issue's branch when it records the merge, so
+  a later run of the base issue does not change that decision.
 - **A head that moved.** When GitHub shows the pull request open at a head the record does not
   hold, the read applies the synchronize its webhook would have carried, under GitHub's
   `updated_at` as its clock, so the same fence decides it: a read older than the record's clock
@@ -861,7 +864,11 @@ What each part is for:
   `token_command`. With `token_command` the daemon holds no key and runs the command for each
   lease it needs. The daemon finds each App's installations itself. `installations` (owner to
   installation id) is optional, and an App with `token_command` takes none, since the command's
-  release names each installation.
+  release names each installation. The daemon refuses one App for both roles at boot, since the
+  workflow tells the reviewer's reviews by the review App's login. `one_app_for_both_roles: true`
+  lifts that refusal for a test deployment alone, such as the Claude Code test deployment in a
+  Legion pod, which reaches GitHub as the implement App in both roles. Leave it unset in every
+  other deployment.
 - **`gates.design`**: the design gate steps, a list naming `decisions` (the root issue's decisions
   document), `criteria` (its Verification document) and `spec` (its primary document), in the
   order a person approves them. No phase of the tree starts, no released child starts and no
@@ -1716,6 +1723,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
   held lifecycle rows: none
+  refused issue branches: none
   claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
@@ -1920,6 +1928,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   A shell command Oh My Pi backgrounded (a plain one still running after about a minute, or at
   once when a message is steered into the turn) is an ended call here while its process runs on:
   `none` says no agent is parked in a call, not that nothing runs on its machine.
+
+  The `refused issue branches` block names each issue whose branch row was refused for good.
+  Each line gives the row, what it wrote, the refusal's kind, when, and the row's error.
+  The block says none when none stands.
 
   The `webhook App missing` lines name each served repository Dispatch's GitHub App is not known
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say
