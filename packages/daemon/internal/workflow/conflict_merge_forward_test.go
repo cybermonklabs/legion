@@ -365,7 +365,11 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				if want := (mergeHold{worker: claim.RolePlanner, own: tc.one}); hold != want {
 					t.Errorf("the hold decision is %+v, want %+v", hold, want)
 				}
-				if clause, err := engine.owedAskClause(ctx, tx, issue, claim.RoleImplementer); err != nil || clause == "" {
+				s, err := engine.standingScope(ctx, tx, issue)
+				if err != nil {
+					return err
+				}
+				if clause, err := engine.owedAskClause(ctx, tx, s, claim.RoleImplementer); err != nil || clause == "" {
 					t.Errorf("the implementer's failure is told with %q (%v), want the merge it owes named", clause, err)
 				}
 				return nil
