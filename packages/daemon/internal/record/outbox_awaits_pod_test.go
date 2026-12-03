@@ -192,3 +192,48 @@ func TestStartSlotResolvesAStartsSlotByItsClaim(t *testing.T) {
 		t.Errorf("StartSlot of a start naming a malformed claim = %q, nil; want an error, never the role's own slot", slot)
 	}
 }
+
+// StartsWaitingForPod names each waiting start by the claim its row acts on: two starts of the
+// implementer's step, one naming the claim of a second agent (`implementer-2`) and one naming no
+// claim, are two waiting starts, the named one by its own claim and the other by the claim of the
+// worker on the role's step, the role's own where no phases row names another. The control is the
+// read that takes no row's claim, which answers the implementer once, by its own claim.
+func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	second, err := claim.AgentToken("legion", podWaitIssue, "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := claim.NewToken("legion", podWaitIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
+		unnamed, err := records.EnqueueID(ctx, tx, podWaitStart(t, claim.RoleImplementer, "Do the step.", at))
+		must(t, err)
+		row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: claim.RoleImplementer,
+			Phase: phase.Implementing, Generation: 1, Task: "Do the second agent's step.", Claim: second}, at)
+		must(t, err)
+		named, err := records.EnqueueID(ctx, tx, row)
+		must(t, err)
+		triedOnce(t, records, tx, unnamed, at, podWaitText, &at)
+		triedOnce(t, records, tx, named, at, podWaitText, &at)
+
+		waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION")
+		must(t, err)
+		want := []WaitingClaim{{Role: claim.RoleImplementer, Token: own}, {Role: claim.RoleImplementer, Token: second}}
+		got := waiting[podWaitIssue]
+		if len(got) != len(want) {
+			t.Fatalf("the starts of %s that wait for their pod are %v, want %v: one for each claim a row acts on", podWaitIssue, got, want)
+		}
+		for i, start := range want {
+			if got[i] != start {
+				t.Errorf("waiting start %d of %s is %v, want %v", i+1, podWaitIssue, got[i], start)
+			}
+		}
+	})
+}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,9 +164,9 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 		t.Fatalf("queue the checker's start: %v", err)
 	}
 	// read is what the state and the row say of the start after a run.
-	read := func(t *testing.T) (map[string][]claim.Role, *time.Time, string) {
+	read := func(t *testing.T) (map[string][]record.WaitingClaim, *time.Time, string) {
 		t.Helper()
-		var waiting map[string][]claim.Role
+		var waiting map[string][]record.WaitingClaim
 		var since *time.Time
 		var lastError string
 		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -186,8 +185,8 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 		t.Fatalf("run the checker's start: %v", err)
 	}
 	waiting, since, lastError := read(t)
-	if !slices.Equal(waiting[issue.Key], []claim.Role{"checker"}) {
-		t.Fatalf("the starts of %s that wait for their pod after the first try = %v, want [checker]", issue.Key, waiting[issue.Key])
+	if got := waiting[issue.Key]; len(got) != 1 || got[0].Role != "checker" {
+		t.Fatalf("the starts of %s that wait for their pod after the first try = %v, want the checker's start", issue.Key, waiting[issue.Key])
 	}
 	if since == nil || !since.Equal(clock) {
 		t.Fatalf("the row's wait for its pod is from %v, want the moment its try ended, %s", since, clock)

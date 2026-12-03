@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"slices"
 	"testing"
 )
 
@@ -16,11 +15,13 @@ import (
 // daemon's own body, read LEGION-220's `startWaitsForPod` on both routes that serve an issue; a
 // caller one contract below the entry reads it on neither, since a reader of an older contract
 // parses the issue with a strict schema and refuses the whole body for a key it does not name.
-// The control is the entry with no band: the caller below it is served the key.
+// The control is the entry with no band: the caller below it is served the key. The start it names
+// is served as an object of its role and token this daemon's own body, and as its role alone below
+// startWaitTokenContract (withoutStartWaitTokens), so each shape is read for the role it names.
 func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testing.T) {
 	state := populatedState(t)
-	if waiting := state.Issues["LEGION-220"].StartWaitsForPod; !slices.Equal(waiting, []string{"checker"}) {
-		t.Fatalf("the populated state's LEGION-220 names %v as waiting for its pod, want [checker]: this test proves nothing", waiting)
+	if waiting := state.Issues["LEGION-220"].StartWaitsForPod; len(waiting) != 1 || waiting[0].Role != "checker" {
+		t.Fatalf("the populated state's LEGION-220 names %v as waiting for its pod, want the checker's start: this test proves nothing", waiting)
 	}
 	handler := stateServer(t, state, podClaims(0))
 	entry := entryNumber(startWaitsForPodContract)
@@ -48,10 +49,28 @@ func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testin
 				if carried != tc.served {
 					t.Errorf("the %s at contract %d carries LEGION-220's startWaitsForPod: %v, want %v", route, tc.contract, carried, tc.served)
 				}
-				if roles, _ := waiting.([]any); carried && !slices.Equal(roles, []any{"checker"}) {
-					t.Errorf("the %s at contract %d serves LEGION-220's startWaitsForPod %v, want [checker]", route, tc.contract, waiting)
+				if !carried {
+					continue
+				}
+				list, _ := waiting.([]any)
+				if len(list) != 1 || startWaitRole(list[0]) != "checker" {
+					t.Errorf("the %s at contract %d serves LEGION-220's startWaitsForPod %v, want the checker's start", route, tc.contract, waiting)
 				}
 			}
 		})
+	}
+}
+
+// startWaitRole is the role a served `startWaitsForPod` entry names in either shape a daemon serves
+// it: an object of its role and token, or the role alone.
+func startWaitRole(entry any) string {
+	switch e := entry.(type) {
+	case string:
+		return e
+	case map[string]any:
+		role, _ := e["role"].(string)
+		return role
+	default:
+		return ""
 	}
 }

@@ -33,7 +33,7 @@ type projectionStore struct {
 	held         []record.HeldRow
 	// waitingForPod is each issue's roles whose start waits for its pod
 	// (record.Store.StartsWaitingForPod).
-	waitingForPod map[string][]claim.Role
+	waitingForPod map[string][]record.WaitingClaim
 	// mirror is what Dispatch says each issue of the project waits on, as the store lists it: by
 	// key, which is the order the state's `blocked` is judged from. DispatchIssuesOf serves the rows
 	// of the keys asked for and of what they wait on, as the real store does.
@@ -103,7 +103,7 @@ func (projectionStore) PendingStatusWrites(context.Context, pgx.Tx, string) ([]r
 func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.Time) ([]record.HeldRow, error) {
 	return s.held, nil
 }
-func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string) (map[string][]claim.Role, error) {
+func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string) (map[string][]record.WaitingClaim, error) {
 	return s.waitingForPod, nil
 }
 
@@ -1400,24 +1400,25 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	}
 }
 
-// The served issue names each role whose start waits because the issue's pod was built before the
-// deployment defined it: such a role has no claim to show, and its start row waits on its backoff,
-// which no other part of the state lists. An issue with no such start names none, and its JSON
-// holds no such key.
-func TestTheServedIssueNamesTheRoleWhoseStartWaitsForItsPod(t *testing.T) {
+// The served issue names each start whose row waits because the issue's pod was built before the
+// deployment defined its role, by the role of its step and the token of the claim it starts: such a
+// start has no claim to show among `workers`, and its row waits on its backoff, which no other part
+// of the state lists. An issue with no such start names none, and its JSON holds no such key.
+func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
+	token := claim.Token("legion-legion-legion-208-checker")
 	store := projectionStore{
 		issues: []record.Issue{
 			{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing},
 			{Key: "LEGION-209", Project: "LEGION", Tree: "LEGION-209", Status: "in_progress", Phase: phase.Implementing},
 		},
-		waitingForPod: map[string][]claim.Role{"LEGION-208": {"checker"}},
+		waitingForPod: map[string][]record.WaitingClaim{"LEGION-208": {{Role: "checker", Token: token}}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	if waiting := got.Issues["LEGION-208"].StartWaitsForPod; !slices.Equal(waiting, []string{"checker"}) {
-		t.Errorf("LEGION-208's startWaitsForPod = %v, want [checker]", waiting)
+	if waiting := got.Issues["LEGION-208"].StartWaitsForPod; !slices.Equal(waiting, []api.StartWaitView{{Role: "checker", Token: token}}) {
+		t.Errorf("LEGION-208's startWaitsForPod = %v, want the checker's start by its token", waiting)
 	}
 	if waiting := got.Issues["LEGION-209"].StartWaitsForPod; waiting != nil {
 		t.Errorf("LEGION-209's startWaitsForPod = %v, want none", waiting)
@@ -1426,8 +1427,8 @@ func TestTheServedIssueNamesTheRoleWhoseStartWaitsForItsPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(waiting), `"startWaitsForPod":["checker"]`) {
-		t.Errorf("LEGION-208's JSON = %s, want it to hold \"startWaitsForPod\":[\"checker\"]", waiting)
+	if !strings.Contains(string(waiting), `"startWaitsForPod":[{"role":"checker","token":"legion-legion-legion-208-checker"}]`) {
+		t.Errorf("LEGION-208's JSON = %s, want it to hold the checker's start by its role and token", waiting)
 	}
 	other, err := json.Marshal(got.Issues["LEGION-209"])
 	if err != nil {

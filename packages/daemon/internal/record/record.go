@@ -3987,10 +3987,14 @@ type Store interface {
 	// row, that row while it runs — by next_at then id. A start behind a branch row no one is
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
-	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because
-	// the issue's pod was built before the deployment defined them (its awaits_pod_since is set,
-	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
-	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
+	// StartsWaitingForPod is, for each issue of project, the starts whose row waits because the
+	// issue's pod was built before the deployment defined them (its awaits_pod_since is set,
+	// pods.StartWaitsForPodSQL), each by the role of its step and the claim it starts
+	// (WaitingClaim): the claim of the worker on the role's step (WorkerClaimOf, with the project
+	// token of project), which is the claim the outbox's next try of its row acts on. Each role
+	// once, in the order of its rows. A role or an issue no token spells fails the read, a fault of
+	// the record.
+	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingClaim, error)
 	// StartsWaitingForPodSince is those roles of each issue of project, in that order, each with
 	// when its wait began (WaitingStart): the oldest awaits_pod_since of its start rows that wait,
 	// the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
@@ -4145,6 +4149,16 @@ type WaitingStart struct {
 	Role  claim.Role
 	Slot  claim.Agent
 	Since time.Time
+}
+
+// WaitingClaim is a start that waits for its issue's pod, named by the role of its step and the
+// claim it starts: Role, the role of the step, and Token, the claim of the worker on that step
+// (WorkerClaimOf), the claim the outbox's next try of the start acts on, never "". It is a type of
+// its own, apart from WaitingStart, which carries a role, a slot and when its wait began, so a
+// reader of one does not take the other for it (Store.StartsWaitingForPod).
+type WaitingClaim struct {
+	Role  claim.Role
+	Token claim.Token
 }
 
 // StartSlot is the slot a start acts on, the one rule the record resolves it by: the slot of the

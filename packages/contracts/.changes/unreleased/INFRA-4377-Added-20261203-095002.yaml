@@ -1,0 +1,5 @@
+kind: Added
+body: '`legion-api.ts`: each issue''s `startWaitsForPod` is a list of starts that wait for the issue''s pod, each an object of its role and the token of the claim it starts, `{role, token}`, at the daemon API contract entry 20261203092931 (start-wait-token), where the list held the role of each start. An entry is also read as its role alone, which a daemon below the entry serves. `legionPauseStop` gains the claim''s token among the keys plugin code reads (`paused.waitsOn[].claim`), so the controller''s pause summary names a claim by its token as `legion state` does. The daemon API fixtures hold the entry (`contracts/20261203092931_start-wait-token.json`).'
+time: 2026-12-03T09:50:02Z
+custom:
+    Issue: INFRA-4377
