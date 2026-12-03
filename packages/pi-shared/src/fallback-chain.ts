@@ -39,8 +39,7 @@ export interface FallbackChainContext {
   readonly log: FallbackChainLog;
 }
 
-/** The `provider/id` selector of a model, which is how a chain entry names one and how the
- * cooldown keys a model's own doubling level (`./fallback-cooldown`). */
+/** The `provider/id` selector of a model, which is how a chain entry names one. */
 export function modelSelector(model: HostModel): string {
   return `${model.provider}/${model.id}`;
 }

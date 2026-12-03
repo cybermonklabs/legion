@@ -1339,16 +1339,6 @@ export interface LegionPane {
    *  entry's own `timestamp`): the session's own record of when it acted, on its own clock. */
   readonly transcriptRecords: (customType: string) => Promise<TranscriptRecord[]>;
   /**
-   * Replaces the `data` of the newest persisted transcript entry of `customType` with what `edit`
-   * returns for it, and throws when the transcript holds none. Only between lives, while no omp
-   * process holds the file: a case sets a recorded value the next life reads with it, for example
-   * a due time that runs on the omp process's own clock, which no test can move.
-   */
-  readonly editTranscriptEntry: (
-    customType: string,
-    edit: (data: unknown) => unknown
-  ) => Promise<void>;
-  /**
    * Runs omp again over this pane's own transcript (`--resume <session>`), in the same scratch
    * root and against the same stand-in, and settles it as the first life settled: what the
    * daemon does when it relaunches a worker whose process is gone. `replies` are appended to the
@@ -1622,20 +1612,6 @@ export async function runLegionPane(
     transcriptEntries: async (customType) =>
       customEntriesIn(await transcript(), customType).map((entry) => entry.data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
-    editTranscriptEntry: async (customType, edit) => {
-      for (const file of (await transcripts(sessions)).reverse()) {
-        const lines = (await readFile(file, "utf8")).split("\n");
-        const at = lines.findLastIndex(
-          (line) => line !== "" && customEntriesIn([JSON.parse(line)], customType).length > 0
-        );
-        if (at === -1) continue;
-        const entry: Record<string, unknown> = JSON.parse(lines[at] ?? "");
-        lines[at] = JSON.stringify({ ...entry, data: edit(entry.data) });
-        await writeFile(file, lines.join("\n"));
-        return;
-      }
-      throw new Error(`no transcript entry of ${customType} under ${sessions}`);
-    },
     resume: async (more, prompt) => {
       scripted.push(...more);
       await live(typeof prompt === "string" ? [prompt] : prompt, [

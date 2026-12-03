@@ -19,12 +19,6 @@ import {
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { nextFallbackModel } from "@legion/pi-shared/fallback-chain";
-import {
-  fallbackCooldownLimits,
-  LEGION_FALLBACK_ENTRY,
-  recordedFallbackCooldown,
-  restoreFallbackCooldown,
-} from "@legion/pi-shared/fallback-cooldown";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -87,7 +81,7 @@ import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop } from "../src/host-stop";
-import { createModelFallback, fallbackCheckRecord, fallbackClock } from "../src/model-fallback";
+import { createModelFallback } from "../src/model-fallback";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
@@ -350,42 +344,14 @@ export default function legionExtension(pi: PiApi): void {
     log: logger,
   });
 
-  // The model fallback (src/model-fallback.ts) on the cooldown machine
-  // (@legion/pi-shared/fallback-cooldown): the two waits come from this worker's own environment
-  // with the specification's defaults, as the stall limits do, and the state is kept in the
-  // transcript so a relaunched worker comes back with its due time and its doubling levels.
-  // When the return is made is `ModelFallback.maybeRestore`'s to say; its timer runs on the pane's
-  // own host timer, as the phase reminder's does, and the runner itself checks that the pane is
-  // still on the session whose state it holds when the timer fires. A test that holds the
-  // fallback's clock (LEGION_FALLBACK_CLOCK_FILE, `fallbackClock`) sets both: the return reads
-  // its reading, and a timer runs on the pane's host timer once a reading of the test's reaches
-  // it. Unset, as every deployment runs, the return reads Date.now() and arms the host timer for
-  // the delay itself; so does a pane whose clock file's directory cannot be watched, and a clock
-  // whose file cannot be read reads the wall clock from then on, each with one warning on Oh My
-  // Pi's log.
-  const heldClock = fallbackClock(process.env, logger);
+  // The model fallback (src/model-fallback.ts): the plugin's own step down the chain for a content
+  // filter the host left where it is. Oh My Pi keeps every cooldown and makes every return; the
+  // plugin keeps no clock, no record and no return.
   const modelFallback = createModelFallback({
     setModel: async (model) => (await pi.setModel?.(model)) === true,
-    setThinkingLevel: (level) => pi.setThinkingLevel?.(level),
-    saveState: (state) => pi.appendEntry(LEGION_FALLBACK_ENTRY, recordedFallbackCooldown(state)),
-    now: heldClock?.now ?? (() => Date.now()),
-    limits: fallbackCooldownLimits(process.env, logger),
+    now: () => Date.now(),
     nextModel: nextFallbackModel,
     log: logger,
-    armTimer: (callback, delayMs) => {
-      const context = paneContext;
-      if (context === undefined) return false;
-      if (heldClock === undefined) context.setTimeout(callback, delayMs);
-      else heldClock.arm(() => context.setTimeout(callback, 0), delayMs);
-      return true;
-    },
-    paneContext: async () =>
-      paneContext !== undefined && (await modelFallbackSession(paneContext))
-        ? paneContext
-        : undefined,
-    // The tests' record of each check of an arming, written only where
-    // LEGION_FALLBACK_CHECK_RECORD_FILE names a file.
-    recordRestoreCheck: fallbackCheckRecord(process.env),
   });
 
   // The host's own classifier of a `cyber_policy` refusal, read as a string-literal import when
@@ -393,21 +359,6 @@ export default function legionExtension(pi: PiApi): void {
   // loader for it. The turn-outcome reporter classes with it.
   const cyberPolicyRefusal = async (message: unknown): Promise<boolean> =>
     (await import("@oh-my-pi/pi-ai/error")).isCyberPolicyRefusal(message);
-
-  // The fallback state of whatever session the pane is on: the record this plugin saved
-  // (`restoreFallbackCooldown`), and the fallback the branch itself may already sit on. Read
-  // after every claim this process registers — at session_start, after a session change, and
-  // from each of the controller's two claim commands below, which are the only other places one
-  // is registered — and only for a session that claim is on: the restore's own save appends an
-  // entry to that session's transcript, and a person's own session, or a subagent's, that
-  // happens to sit on a host fallback is no Legion role's to arm or to write into.
-  const restoreModelFallback = (context: CommandContext | SessionContext): void => {
-    if (!legionClaimSession(context)) return;
-    modelFallback.restore(
-      restoreFallbackCooldown(context.sessionManager.getBranch?.() ?? []),
-      context
-    );
-  };
 
   /**
    * INFRA-945: what this pane is doing, which the daemon reads to decide whether its issue pod
@@ -800,9 +751,6 @@ export default function legionExtension(pi: PiApi): void {
     // the runner is handed the record alone. What the worker owes is the daemon's answer, asked
     // afresh at every reminder, so nothing of the phase is restored.
     phaseReminder.restore(restorePhaseStallEntry(branch));
-    // The model fallback's own restore waits for the claim below: its save writes an entry into
-    // the session's transcript, and a session no Legion claim is on is nobody's role to move or
-    // to write into.
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
     // Every Legion session (a root architect, a phase worker, the controller) claims through the
@@ -910,10 +858,6 @@ export default function legionExtension(pi: PiApi): void {
         void capabilitySchedule?.tick();
       }, SESSION_ACTIVITY_PERIOD_MS);
     }
-    // The claim is registered, so this session is a Legion role's: a worker the daemon
-    // relaunched into a session that fell back down the model chain comes back with the due time
-    // of its return and how often each model's wait has doubled (src/model-fallback.ts).
-    restoreModelFallback(context);
     registerLegionTool();
     await activateLegionTool();
   });
@@ -926,13 +870,8 @@ export default function legionExtension(pi: PiApi): void {
   // earlier recreation saved not counting, and the run saves it on the branch. An Envoy card,
   // sent with triggerTurn, starts its turn with neither the recovery nor before_agent_start, so
   // its branch keeps the saved copy.
-  //
-  // It is also one of the triggers of the model fallback's return, the one for the first request
-  // of a run a prompt starts; `ModelFallback.maybeRestore` (src/model-fallback.ts) states the
-  // rule.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
-    if (await modelFallbackSession(context)) await modelFallback.maybeRestore(context);
     if (recreatedNotice === undefined) return undefined;
     const branch = context.sessionManager.getBranch?.() ?? [];
     if (branchHoldsWorkspaceRecreatedNotice(branch, recreatedNotice.id)) return undefined;
@@ -975,35 +914,25 @@ export default function legionExtension(pi: PiApi): void {
     // Whatever this session had open is not this watch's business any more.
     stallWatch?.sessionChanged();
   });
-  // Every provider request of this session passes here, which makes it one of the triggers of the
-  // model fallback's return; `ModelFallback.maybeRestore` (src/model-fallback.ts) states the rule.
-  //
-  // The rest of the handler is the recreated-workspace notice: the recovery kept the saved copy
-  // in the process's live context, so once it is sent again every later request of this process
-  // would carry it twice: the first copy, where the history put it, is the one each request
-  // keeps.
-  pi.on("context", async (event, context) => {
-    if (await modelFallbackSession(context)) await modelFallback.maybeRestore(context);
+  // The recreated-workspace notice: the recovery kept the saved copy in the process's live
+  // context, so once it is sent again every later request of this process would carry it twice:
+  // the first copy, where the history put it, is the one each request keeps.
+  pi.on("context", async (event) => {
     if (resentNoticeId === undefined) return undefined;
     const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
     return messages === undefined ? undefined : { messages };
   });
 
-  // The host walked this session's own fallback chain. On the pinned host the plugin owns the
-  // return, since the host's restore never comes for a refusal it pinned (dispatch://INFRA-956);
-  // on a host that owns every return, the event only tells a settled turn that the host walked.
-  // The event's own reason says whether a content filter earned the walk, and a settled turn says
-  // so for a host build whose event carries none (src/model-fallback.ts).
+  // The host walked this session's own fallback chain, and keeps that fallback's cooldown and
+  // return. The event's own reason says whether a content filter earned the walk, and a settled
+  // turn says so for a host build whose event carries none (src/model-fallback.ts).
   pi.on("retry_fallback_applied", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
-    modelFallback.armFromEvent(event, context);
+    modelFallback.hostWalked(event, context);
   });
 
-  // A turn that has settled: a content filter the host did not walk is walked here, a clean turn
-  // puts the model's wait back to the base, and any other provider failure leaves it alone. It
-  // makes no return: a turn's end can be followed at once by a continuation that reads its model,
-  // so a return the timer found the pane too busy for is made at the timer's first firing on an
-  // idle pane (`ModelFallback.maybeRestore`).
+  // A turn that has settled: a content filter the host did not walk is walked here, and any other
+  // end leaves the model where it is.
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
     await modelFallback.turnSettled(event, context);
@@ -1024,12 +953,6 @@ export default function legionExtension(pi: PiApi): void {
     stallWatch?.sessionChanged();
     if (classifySession(process.env).kind === "controller") await titleSession(context);
     await controllerSession.reclaimAfterSessionChange(context);
-    // The model fallback follows the pane the same way: the arming, the doubling levels and the
-    // fallback this session may already be sitting on are the new branch's own, read as
-    // session_start reads them. After the re-claim, which is what says whether the session the
-    // pane was left on is a Legion role's at all: the controller's claim moves to it, and a
-    // phase worker's stays on the session it was registered for.
-    restoreModelFallback(context);
   };
   pi.on("session_switch", (_event, context) => afterSessionChange(context));
   pi.on("session_branch", (_event, context) => afterSessionChange(context));
@@ -1344,9 +1267,6 @@ export default function legionExtension(pi: PiApi): void {
       const refusal = envoyPluginRefusal();
       if (refusal !== undefined) throw new Error(refusal);
       await controllerSession.claim(context);
-      // The claim is registered, so this session is the controller's: the arming and the
-      // doubling levels its branch records are read back here, as session_start reads a worker's.
-      restoreModelFallback(context);
       registerLegionTool();
       await activateLegionTool();
     },
@@ -1358,11 +1278,6 @@ export default function legionExtension(pi: PiApi): void {
     // Why a command and not a claim from session_start: `controllerSession.startCommand`.
     handler: async (_args, context) => {
       await controllerSession.startCommand(context);
-      // The operator-launched controller registers its claim nowhere else, so this is where a
-      // controller resumed on a fallback gets its state back. The command keeps its own refusals
-      // (`controllerSession.startCommand`), and a claim that did not register leaves this
-      // session holding none, which the restore answers by doing nothing.
-      restoreModelFallback(context);
     },
   });
 }

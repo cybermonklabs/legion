@@ -35,7 +35,6 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
-import { LEGION_FALLBACK_ENTRY } from "@legion/pi-shared/fallback-cooldown";
 import { noteInjectedUserTurn, noteTypedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_KEY,
@@ -9125,13 +9124,14 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
   });
 });
 
-// The model fallback (src/model-fallback.ts) as the entry wires it: every Legion role gets it,
-// the architect included, the arming is persisted in the transcript and restored from it, and
-// the return happens in `before_agent_start`, ahead of a run's first provider request, and in the
-// `context` hook, which runs before every provider request after the host has read its model.
+// The model fallback (src/model-fallback.ts) as the entry wires it: every Legion role gets it, the
+// architect included. Oh My Pi keeps every cooldown and makes every return, so the entry writes
+// no record of its own into the transcript, reads none back, and no hook of its moves the model.
 describe("the model fallback", () => {
   const OPUS = "anthropic/claude-opus-5-5";
   const SONNET = "anthropic/claude-sonnet-5";
+  /** The custom entry type an earlier build of this plugin wrote its cooldown record under. */
+  const EARLIER_RECORD = "legion-model-fallback";
   /** The `model_change` Oh My Pi appends before it emits `retry_fallback_applied` for a walk of
    * the session's own chain (`fallback-event.ts` in sjawhar/dotfiles). */
   const walked = {
@@ -9141,15 +9141,20 @@ describe("the model fallback", () => {
     role: "fallback",
     resolvedModelIsFallback: true,
   };
-  const armings = (pane: { readonly entries: readonly AppendedEntry[] }) =>
-    pane.entries
-      .filter((saved) => saved.customType === LEGION_FALLBACK_ENTRY)
-      .map((saved) => saved.data);
+  const records = (pane: { readonly entries: readonly AppendedEntry[] }) =>
+    pane.entries.filter((saved) => saved.customType === EARLIER_RECORD);
+  /** Every hook of the entry that an earlier build made its return from, run once. */
+  const runHooks = async (
+    pane: { readonly handlers: Map<string, Handler> },
+    context: SessionContext
+  ): Promise<void> => {
+    await pane.handlers.get("before_agent_start")?.({ prompt: "task" }, context);
+    await pane.handlers.get("context")?.({ messages: [] }, context);
+  };
 
   // One rule for every fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
-  // a walk the host named no reason for waits out the same cooldown as a refusal, and the host's
-  // own suppression of the model neither holds the return nor ends its wait.
-  test("an architect's own session arms the return and makes none before its cooldown is over", async () => {
+  // the host's walk is the host's to cool and to return from.
+  test("an architect's own session takes the host's walk, writes nothing and moves no model", async () => {
     const pane = await bootPane({ role: "architect", issue: "REPO-42", branch: [walked] });
     pane.models.current = SONNET;
 
@@ -9157,42 +9162,24 @@ describe("the model fallback", () => {
       { from: OPUS, to: SONNET, role: "default" },
       pane.context
     );
-    expect(armings(pane)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "other",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
-        },
-        levels: { [OPUS]: 2 },
-        cooldowns: { [OPUS]: expect.any(Number) },
-      },
-    ]);
-    const { arming } = armings(pane)[0] as { arming: { armedAt: number; dueAt: number } };
-    expect(arming.dueAt - arming.armedAt).toBe(3_600_000);
+    await runHooks(pane, pane.context);
 
-    pane.models.suppressed.add(OPUS);
-    expect(await pane.handlers.get("context")?.({ messages: [] }, pane.context)).toBeUndefined();
-    pane.models.suppressed.delete(OPUS);
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
+    expect(records(pane)).toEqual([]);
     expect(pane.models.set).toEqual([]);
   });
 
-  /** The arming a worker's transcript holds when the daemon relaunches it, its wait long over. */
+  /** The record an earlier build of this plugin left in a worker's transcript, its wait long
+   * over. */
   const recorded = {
     type: "custom",
-    customType: LEGION_FALLBACK_ENTRY,
+    customType: EARLIER_RECORD,
     data: {
       arming: { restoreTo: OPUS, entryId: "mc-fallback", dueAt: 1, cause: "refusal" },
       levels: { [OPUS]: 3 },
     },
   };
 
-  test("a relaunched worker takes the return its transcript records", async () => {
+  test("a relaunched worker takes no return from a record an earlier build wrote", async () => {
     const pane = await bootPane({
       role: "implementer",
       issue: "REPO-43",
@@ -9200,35 +9187,13 @@ describe("the model fallback", () => {
     });
     pane.models.current = SONNET;
 
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
+    await runHooks(pane, pane.context);
 
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    // The levels the record carried survive the return: the next refusal of that model waits on
-    // the one it left off at.
-    expect(armings(pane)).toEqual([{ levels: { [OPUS]: 3 } }]);
+    expect(pane.models.set).toEqual([]);
+    expect(records(pane)).toEqual([]);
   });
 
-  test("a run that starts past the wait takes the return before its first request", async () => {
-    // The host reads a request's model before it runs the `context` hook, so a return made there
-    // is the model of the request after it: the run's first request goes out on the model
-    // `before_agent_start` leaves the session on.
-    const pane = await bootPane({
-      role: "implementer",
-      issue: "REPO-43",
-      branch: [walked, recorded],
-    });
-    pane.models.current = SONNET;
-
-    expect(
-      await pane.handlers.get("before_agent_start")?.({ prompt: "task" }, pane.context)
-    ).toBeUndefined();
-
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    expect(armings(pane)).toEqual([{ levels: { [OPUS]: 3 } }]);
-  });
-
-  /** The model the session ran on before that walk: what its return goes back to, as the branch
-   * records it. */
+  /** The model the session ran on before that walk, as the branch records it. */
   const ranOn = {
     type: "model_change",
     id: "mc-opus",
@@ -9237,14 +9202,13 @@ describe("the model fallback", () => {
     role: "default",
     resolvedModelIsFallback: false,
   };
-  /** The same walk as a branch written before this process started holds it: two hours back, so
-   * the base cooldown of one hour counted from that entry has run out. */
+  /** The same walk as a branch written before this process started holds it: two hours back. */
   const walkedTwoHoursAgo = {
     ...walked,
     timestamp: new Date(Date.now() - 2 * 3_600_000).toISOString(),
   };
 
-  test("a session already on a fallback when this build starts is armed from that entry and comes back", async () => {
+  test("a session already on a fallback when this build starts is neither armed nor moved back", async () => {
     const pane = await bootPane({
       role: "implementer",
       issue: "REPO-43",
@@ -9252,36 +9216,15 @@ describe("the model fallback", () => {
     });
     pane.models.current = SONNET;
 
-    // session_start found no record of this plugin's and a newest `model_change` that is a live
-    // fallback, so the return is armed from that entry's own time.
-    expect(armings(pane)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
-        },
-        levels: { [OPUS]: 2 },
-        cooldowns: { [OPUS]: expect.any(Number) },
-      },
-    ]);
+    await runHooks(pane, pane.context);
 
-    // Two hours have passed since that entry, so the first request of the session takes it back.
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    expect(armings(pane).at(-1)).toEqual({ levels: { [OPUS]: 2 } });
+    expect(records(pane)).toEqual([]);
+    expect(pane.models.set).toEqual([]);
   });
 
-  test("a session change reads the fallback the branch the pane lands on records", async () => {
+  test("a session change onto a branch that sits on a fallback moves no model", async () => {
     const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
-    expect(armings(pane)).toEqual([]);
     pane.models.current = SONNET;
-    // Whatever left the pane on another session — a switch, a branch, a tree navigation — that
-    // session's own branch is where the fallback state is read again.
     const landed: SessionContext = {
       ...pane.context,
       sessionManager: {
@@ -9291,24 +9234,10 @@ describe("the model fallback", () => {
     };
 
     await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
+    await runHooks(pane, landed);
 
-    expect(armings(pane)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
-        },
-        levels: { [OPUS]: 2 },
-        cooldowns: { [OPUS]: expect.any(Number) },
-      },
-    ]);
-    await pane.handlers.get("context")?.({ messages: [] }, landed);
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
+    expect(records(pane)).toEqual([]);
+    expect(pane.models.set).toEqual([]);
   });
 
   test("a session that holds no Legion claim moves no model", async () => {
@@ -9325,252 +9254,43 @@ describe("the model fallback", () => {
     expect(pane.models.set).toEqual([]);
   });
 
-  // The seed reads the branch of whatever session the pane is on, so the claim check gates it
-  // too (dispatch://INFRA-956 R4): a person's own session that sits on a host fallback is no
-  // Legion role's, and an entry of this plugin's in its transcript is one nothing there asked
-  // for.
-  test("a person's own session on a fallback takes no arming of this plugin's", async () => {
-    const fixture = await createPi({ bindEnvoy: false });
-    legionExtension(fixture.pi);
-    const sessionStart = fixture.handlers.get("session_start");
-    if (sessionStart === undefined) throw new Error("session_start handler was not registered");
-    fixture.models.current = SONNET;
-    const base = sessionContext("ses_person");
-    const person: SessionContext = {
-      ...base,
-      sessionManager: {
-        ...base.sessionManager,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...fixture.models.changes],
-      },
-      models: {
-        list: () => [],
-        current: () => hostModel(fixture.models.current),
-        resolve: (spec) => hostModel(spec),
-      },
-      modelRegistry: {
-        find: () => undefined,
-        hasProvider: () => true,
-        isSelectorSuppressed: () => false,
-      },
-    };
-
-    await sessionStart({}, person);
-    await fixture.handlers.get("context")?.({ messages: [] }, person);
-
-    expect(fixture.entries).toEqual([]);
-    expect(fixture.models.set).toEqual([]);
-  });
-
-  test("a session change onto a session no claim is on takes no arming either", async () => {
-    const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
-    pane.models.current = SONNET;
-    // Whatever left the pane on a session of its own — a `/new`, a tree navigation — the claim
-    // stays on the session it was registered for, and this branch is somebody else's.
-    const landed: SessionContext = {
-      ...pane.context,
-      sessionManager: {
-        ...pane.context.sessionManager,
-        getSessionId: () => "ses_unclaimed",
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...pane.models.changes],
-      },
-    };
-
-    await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
-    await pane.handlers.get("context")?.({ messages: [] }, landed);
-
-    expect(armings(pane)).toEqual([]);
-    expect(pane.models.set).toEqual([]);
-  });
-
-  /** The controller's session as the host hands it: a branch two hours into a host fallback,
-   * and the model reads the runner makes of it. */
-  const controllerFallbackSession = (
-    controller: LaunchedController,
-    sessionId: string
-  ): SessionContext => {
-    const base = controller.context(sessionId);
-    return {
-      ...base,
-      sessionManager: {
-        ...base.sessionManager,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...controller.models.changes],
-      },
-      models: {
-        list: () => [],
-        current: () => hostModel(controller.models.current),
-        resolve: (spec) => hostModel(spec),
-      },
-      modelRegistry: {
-        find: () => undefined,
-        hasProvider: () => true,
-        isSelectorSuppressed: () => false,
-      },
-    };
-  };
-
-  // The operator's controller claims nothing at `session_start`: it registers from
-  // `/legion-controller-start`, which Oh My Pi runs after its startup. So that claim is where
-  // its fallback is read back, or nowhere — and with `retry.fallbackRevertPolicy: never` a
-  // controller resumed on a fallback would stay on it for the rest of the run.
-  test("the operator's controller arms its branch's fallback when /legion-controller-start claims it", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_fallback" });
-    const session = controllerFallbackSession(controller, "ses_controller_fallback");
-    controller.models.current = SONNET;
-
-    // Startup claims nothing, so nothing of this plugin's is written to the transcript there.
-    await controller.handlers.get("session_start")?.({}, session);
-    expect(armings(controller)).toEqual([]);
-
-    expect(await runStartCommand(controller, session)).toEqual([]);
-
-    expect(armings(controller)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
+  // A controller resumed on a fallback registers its claim from a command, not at
+  // `session_start`; the claim reads nothing of the fallback back, and the host makes the return.
+  test("neither controller claim command reads a fallback back or moves the model", async () => {
+    for (const command of ["legion-controller-start", "legion-claim-controller"]) {
+      const sessionId = `ses_controller_${command}`;
+      const controller = await launchedController({ sessionId });
+      const base = controller.context(sessionId);
+      const session: SessionContext = {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => [ranOn, walkedTwoHoursAgo, ...controller.models.changes],
         },
-        levels: { [OPUS]: 2 },
-        cooldowns: { [OPUS]: expect.any(Number) },
-      },
-    ]);
-    // Two hours have passed since that entry, so the controller's next request takes it back.
-    await controller.handlers.get("context")?.({ messages: [] }, session);
-    expect(controller.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-  });
-
-  // The other claim a controller registers by hand: a lost claim recovered, or a takeover from a
-  // session the operator started themselves.
-  test("/legion-claim-controller arms the fallback of the session it claims", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_manual" });
-    const session = controllerFallbackSession(controller, "ses_controller_manual");
-    controller.models.current = SONNET;
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-
-    await controller.handlers.get("session_start")?.({}, session);
-    expect(armings(controller)).toEqual([]);
-
-    await claimCommand.handler("", commandContext(session));
-
-    expect(armings(controller)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
+        models: {
+          list: () => [],
+          current: () => hostModel(controller.models.current),
+          resolve: (spec) => hostModel(spec),
         },
-        levels: { [OPUS]: 2 },
-        cooldowns: { [OPUS]: expect.any(Number) },
-      },
-    ]);
-    await controller.handlers.get("context")?.({ messages: [] }, session);
-    expect(controller.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-  });
+      };
+      controller.models.current = SONNET;
+      await controller.handlers.get("session_start")?.({}, session);
 
-  // A controller's session change moves the pane onto the new session first, re-claims the
-  // controller there, and reads the new session's fallback only after that. The old session's
-  // arming still has its return's timer, and one that fires while the re-claim runs has no session
-  // to make its return into: the new session's transcript gets nothing of the old one's.
-  test("a return timer that fires during a controller's re-claim writes nothing to the new session", async () => {
-    let holdRoleClaim = false;
-    const roleClaimReached = Promise.withResolvers<void>();
-    const roleClaimHeld = Promise.withResolvers<void>();
-    const controller = await launchedController({
-      sessionId: "ses_controller_timer_before",
-      roleClaim: async () => {
-        if (!holdRoleClaim) return undefined;
-        roleClaimReached.resolve();
-        await roleClaimHeld.promise;
-        return undefined;
-      },
-    });
-    const before = controllerFallbackSession(controller, "ses_controller_timer_before");
-    controller.models.current = SONNET;
-    await controller.handlers.get("session_start")?.({}, before);
-    expect(await runStartCommand(controller, before)).toEqual([]);
-    // The claim armed the branch's fallback, its wait already over, and set its return's timer,
-    // which the host has not run yet.
-    expect(armings(controller)).toHaveLength(1);
+      if (command === "legion-controller-start") {
+        expect(await runStartCommand(controller, session)).toEqual([]);
+      } else {
+        const claimCommand = controller.commands.find((each) => each.name === command);
+        if (claimCommand === undefined) throw new Error(`${command} was not registered`);
+        await claimCommand.handler("", commandContext(session));
+      }
+      await runHooks(controller, session);
 
-    // A `/new`: a session of its own, whose branch holds no fallback.
-    const fresh = controllerFallbackSession(controller, "ses_controller_timer_after");
-    const after: SessionContext = {
-      ...fresh,
-      sessionManager: { ...fresh.sessionManager, getBranch: () => [ranOn] },
-    };
-    holdRoleClaim = true;
-    const switched = controller.handlers.get("session_switch")?.({ reason: "new" }, after);
-    await roleClaimReached.promise;
-
-    // The timer fires while the re-claim waits on the role claim.
-    await runScheduledTimeouts();
-    expect(armings(controller)).toHaveLength(1);
-    expect(controller.models.set).toEqual([]);
-
-    roleClaimHeld.resolve();
-    await switched;
-  });
-
-  // What the host actually hands a command: a `CommandContext` and nothing of a session's — no
-  // `models`, no `modelRegistry`, no `setTimeout`. Arming a branch that already sits on a
-  // fallback reads the branch alone, so a claim command's own context is enough for it, and
-  // `CommandContext.sessionManager` types the branch read it makes.
-  test("/legion-claim-controller arms the fallback from a context with a command's members alone", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_command" });
-    controller.models.current = SONNET;
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-    const context: CommandContext = {
-      cwd: paneWorkspaceDirectory(),
-      sessionManager: {
-        getSessionId: () => "ses_controller_command",
-        getSessionFile: () => "/tmp/ses_controller_command.jsonl",
-        ensureOnDisk: async () => undefined,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...controller.models.changes],
-      },
-      ui: { notify: () => undefined },
-      isIdle: () => true,
-    };
-
-    // Envoy's role bridge claims through the session it saw start, which a command context is
-    // never one of (`createControllerSession`'s `envoyContext`), and the operator's controller
-    // arms nothing at startup: the claim command below is the only read of this branch.
-    await controller.handlers.get("session_start")?.(
-      {},
-      controllerFallbackSession(controller, "ses_controller_command")
-    );
-    expect(armings(controller)).toEqual([]);
-
-    await claimCommand.handler("", context);
-
-    expect(armings(controller)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
-        },
-        levels: { [OPUS]: 2 },
-        cooldowns: { [OPUS]: expect.any(Number) },
-      },
-    ]);
+      expect({ command, records: records(controller), set: controller.models.set }).toEqual({
+        command,
+        records: [],
+        set: [],
+      });
+    }
   });
 });
 

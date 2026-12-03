@@ -1741,38 +1741,24 @@ A tree volume is a PersistentVolumeClaim, so the copy itself runs where that cla
 ### Starting fresh when a session is lost or wedged
 
 A provider's failure of a turn asks nothing of the operator.
-One rule holds for every fallback, whichever model fell back to whichever (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the session stays the same, it moves to the next model of the deployment's own `retry.fallbackChains`, the model that failed waits out a cooldown, and the plugin brings the session back to the role's own model once that model's cooldown is over.
+One rule holds for every fallback, whichever model fell back to whichever (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the session stays the same, the turn goes on on the next model of the deployment's own `retry.fallbackChains` that is not cooling, the model that failed cools for a fixed time, and the first turn after that cooldown ends goes back to the role's own model.
 That holds for any of the four providers' content filters (Anthropic's, OpenAI's `cyber_policy` among OpenAI's, Google's and Amazon Bedrock's) and for every error Oh My Pi walks its chain for, a rate limit or an overload among them.
+One router in Oh My Pi keeps every cooldown and makes every return (LINUX-2309); the plugin keeps no cooldown, no deadline and no return of its own (`packages/pi-legion/src/model-fallback.ts`).
+Oh My Pi's settings set how long each cooldown is: OpenAI's `cyber_policy` refusal cools every OpenAI route for `retry.cyberPolicyCooldownMs`, one hour by default, and no request goes to an OpenAI route while that cooldown runs.
+Nothing else ends a cooldown: no prompt of the daemon's, no message, no input.
 Where the failed turn goes on depends on what the failed reply already holds.
 A refusal or an error whose reply holds nothing a replay could repeat, only thinking or text not yet shown, is Oh My Pi's to walk: it moves the session and sends the same turn again on the next model, so that turn goes on.
-A reply that already holds shown text, a generated image, a provider's server-side tool call or a tool call of its own cannot be replayed (`#hasReplayUnsafeOutput`, `session/turn-recovery.ts:2351-2368` at the pinned tag), so Oh My Pi ends the turn there, refused, and for a refusal the plugin walks the chain itself (`packages/pi-legion/src/model-fallback.ts`): the turn that was refused stays refused, and the session's next turn, the daemon's task sent again or the next message, runs on the next model (`extensions/legion-model-fallback-omp.test.ts`, "a refusal after streamed text").
-The plugin's walk goes down the list of the model that refused and passes over every model of it still in its cooldown, going on to the next entry of that same list; where every model of the list is in one, the session stays where it is.
-The cooldown is one hour; each further failure of the same model doubles that model's next cooldown, to at most eight hours, and a clean reply from the model puts it back to one hour.
-A fallback model that fails too starts a cooldown of its own and leaves the return to the role's own model due when that model's cooldown ends.
-Nothing else ends a cooldown: no prompt of the daemon's, no message, no input.
-Oh My Pi's own suppression of a model neither holds the return nor brings it sooner.
+A reply that already holds shown text, a generated image, a provider's server-side tool call or a tool call of its own cannot be replayed (`#hasReplayUnsafeOutput`, `session/turn-recovery.ts:2351-2368` at the pinned tag), so Oh My Pi ends the turn there, refused, and for a refusal the plugin steps down the chain itself: the turn that was refused stays refused, and the session's next turn, the daemon's task sent again or the next message, runs on the next model (`extensions/legion-model-fallback-omp.test.ts`, "a refusal after streamed text").
+The plugin's step goes down the list of the model that refused and passes over every model of it that Oh My Pi says is cooling (`ctx.models.cooldownUntil`), going on to the next entry of that same list; where every model of the list is cooling, the session stays where it is.
+After its switch the plugin tells Oh My Pi which model refused (`ctx.models.recordFallback`), and Oh My Pi cools that model and makes the return.
 The return sends the session's history to the model again, the content it refused included, so the turn may be refused again; how often is not measured.
-If it is, the session falls back again and that model's cooldown doubles, at most eight hours.
-The two waits are a pane's and a pod's environment, `LEGION_REFUSAL_COOLDOWN_MS` (3600000, one hour) and `LEGION_REFUSAL_COOLDOWN_MAX_MS` (28800000, eight hours):
-the daemon passes each to the worker it launches while its own environment holds it, and to its own controller, which the same fallback serves; a role told neither runs on those two numbers (`refusalCooldownVariables`, `internal/daemon/specs.go`).
-The plugin writes each arming into the session's own transcript, so a worker the daemon relaunches on that session waits out the time that was left rather than coming back early.
-The return undoes the fallback's own move and nothing after it: a session that no longer runs the model the fallback put it on, because a person's `/model` moved it or a relaunch started it on another model meanwhile, stays on the model it runs.
-The return also sets the thinking level the session ran at before the fallback, as the session's transcript records it: Oh My Pi's switch of the model keeps the fallback model's level for a model that names no default level of its own, so a session that fell back to a model at `max` would otherwise run its own model at `max` after the return.
-A level changed after the fallback's switch, by a person's `/thinking` for example, is not the fallback's move, and the return leaves it.
-The return tells the two apart by level, as Oh My Pi's own restore does: it sets the earlier level only while the transcript's level is still the one the fallback's switch left.
-A `/thinking` to that same level writes no transcript entry, so the return replaces it.
+If it is, the session falls back again and that model cools again.
 
+That needs an Oh My Pi build with `ctx.models.recordFallback` and `ctx.models.cooldownUntil`, and `.omp-pin` does not name one yet.
+On a build without them, such as an older release that an operator's own `omp_invocation` names for a tmux daemon or for `legion controller start`, the plugin's step still sets the next model, but nothing cools the model that refused or brings the session back to it: the session stays on the fallback model until its role is launched again (a pod starts with `--model` set to the role's model) or a person moves it.
+Before its own walk, the pinned build sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
 Every deployment sets `retry.fallbackRevertPolicy: never` beside its `retry.fallbackChains`, wherever it keeps them (the operator's `overlay.yml`, or a `role_config_files` overlay of its own).
-Without it Oh My Pi returns the session to a model it suppressed itself as soon as that suppression ends, which for a rate limit is minutes, well inside the plugin's hour.
-A refusal that lands before the model has sent any text is one Oh My Pi walks the chain for itself, and it pins the fallback it walks to, which the revert leaves alone however it is set; that pin ends at the plugin's timed return, a `setModel`, which clears it and puts the session back on the role's own model.
-Before that walk, the pinned build sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
-A refusal that lands after the text Oh My Pi leaves where it is, so the revert has no fallback of its own to move: there the plugin's own `setModel` walks the chain, and the same timed return brings the session back.
-`scripts/e2e/refusal-fallback-omp.sh` measures the return on a ten-minute cooldown in four panes: two refused by a content filter and two rate-limited, whose return waits out the same cooldown rather than the host's suppression.
-An Oh My Pi build that owns every fallback's cooldown and return (`ctx.models.recordFallback` and `ctx.models.cooldownUntil`, LINUX-2309; `.omp-pin` does not name one yet) holds all of it, and the plugin keeps no clock, no deadline, no record and no return there.
-For its own walk after a refusal after text, the plugin passes over each model that build says is cooling (`cooldownUntil`) and tells it which model refused (`recordFallback`); the build cools that model and returns the session at its first turn after the cooldown.
-A relaunched worker hands that build nothing: the plugin reads no record an older build wrote and records no new failure from the transcript, so what a relaunch keeps of a cooldown is that build's to keep.
-When `.omp-pin` moves to such a build, `retry.fallbackRevertPolicy: never` must go from the deployment's overlay, from the `fallback.yml` example under "Operator configuration" and from the rate-limited panes of `scripts/e2e/refusal-fallback-omp.sh`, since that build's revert is the return.
-Until then it stays: without it the pinned build returns a rate-limited session as soon as its own suppression of the model ends, the return LINUX-2216 made 32 times in one turn.
+When `.omp-pin` moves to a build with the router, that setting must go from the deployment's overlay and from the `fallback.yml` example under "Operator configuration", since that build's revert is the return.
 
 Two commands replace what a provider keeps refusing, and the compaction is the first of them, because a new session loses what the old one held — what the worker learned of its issue, and what it had not pushed or written down yet:
 

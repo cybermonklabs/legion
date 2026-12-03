@@ -669,18 +669,20 @@ record carries that failure under the cause word `provider_error`, with the same
 
 **OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
 refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400,
-and a request Oh My Pi held after such a refusal carries none). pi-legion reads it as a content
-filter, as it reads every provider's, so the session moves to the next model of its
-`retry.fallbackChains`, in the same session, where Oh My Pi has not moved it already. It comes back
-to its own model once the fallback's cooldown is over (`LEGION_REFUSAL_COOLDOWN_MS`, doubling to
-`LEGION_REFUSAL_COOLDOWN_MAX_MS`), the same cooldown every fallback waits out, and nothing else
+and a request Oh My Pi held after such a refusal carries none). Oh My Pi moves the session to the
+next model of its `retry.fallbackChains` that is not cooling, in the same session, and pi-legion
+reads the refusal as a content filter, as it reads every provider's, so where Oh My Pi left the
+session on the refused model it steps the session down itself. Oh My Pi cools every OpenAI route
+for `retry.cyberPolicyCooldownMs` (one hour by default) and sends no request to one while that
+cooldown runs; the first turn after it ends goes back to the session's own model. Nothing else
 ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt
-of the daemon's, no message and no input. The daemon sends the task again on the ladder above, as
-for every error that clears, and the re-sent prompt and the `provider-errors` notice name
-`OpenAI's cyber_policy refusal of this session's content`. The return sends the session's history
-to OpenAI again, the refused content included, so a session OpenAI refuses again falls back again
-and waits the doubled cooldown, at most eight hours. The cyber_policy ladder that retried the
-refused request four times inside the turn is removed, with its `LEGION_CYBER_POLICY_*` settings.
+of the daemon's, no message and no input. pi-legion keeps no cooldown and makes no return of its
+own. The daemon sends the task again on the ladder above, as for every error that clears, and the
+re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal of this
+session's content`. The return sends the session's history to OpenAI again, the refused content
+included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
+ladder that retried the refused request four times inside the turn is removed, with its
+`LEGION_CYBER_POLICY_*` settings.
 
 **A claim a daemon before this release failed under `cyber_policy` stays held: its agent is
 launched again only by a decision, and always in a new session.** That daemon failed the claim on

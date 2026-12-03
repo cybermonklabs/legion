@@ -236,16 +236,6 @@ export interface ModelChangeEntry {
   readonly resolvedModelIsFallback?: boolean;
 }
 
-/** The branch entry a thinking-level change leaves (`session/session-entries.ts:143-152` at the
- * pinned tag). */
-export interface ThinkingLevelChangeEntry {
-  readonly type: "thinking_level_change";
-  readonly id: string;
-  readonly timestamp?: string;
-  readonly thinkingLevel?: string | null;
-  readonly configured?: string | null;
-}
-
 /**
  * `ctx.getAsyncJobSnapshot()`'s answer: the session's own async jobs, the running ones and the
  * ones that have just ended, with the manager's delivery queue for the results it still owes the
