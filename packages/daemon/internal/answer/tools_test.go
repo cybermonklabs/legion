@@ -127,9 +127,11 @@ func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
 
 // TestAnswerRefusesAToolAddedInTheConfigurationDirectory places, in the engine's configuration
 // directory, a custom tool module and an MCP server, each of which adds a tool that --no-tools and
-// --no-extensions do not keep out. The engine reads the added tool in get_state's list, sends no
-// prompt, posts nothing and passes the question to the controller (ToolList): the stand-in gets no
-// model call, and the session holds no question.
+// --no-extensions do not keep out. The engine reads the added tool in get_state's list and sends no
+// prompt: the stand-in gets no model call, the reply is the tool_list fault naming the tool with
+// no text to post, and the session holds no question. That the loop then posts nothing and passes
+// the question to the controller is internal/answerloop's to show
+// (TestTheReplyKindDecidesWhatIsPostedAndPassedOn, its case "the tool list refused").
 func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 	testBinary, err := os.Executable()
 	if err != nil {

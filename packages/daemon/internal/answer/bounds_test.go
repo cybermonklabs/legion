@@ -67,7 +67,9 @@ func TestAnswerCountsTheTokensOfTheCallItsBoundCut(t *testing.T) {
 // and a stand-in whose one model call asks for a gh call and ends with Anthropic's end_turn, which
 // Oh My Pi reads as stop reason stop and whose calls it runs all the same: the answer ends as
 // model_calls at that call's message_end, as for a call that ends with tool_use, so no gh call
-// runs, Oh My Pi calls the model no second time, and nothing is posted.
+// runs and nothing is posted, with that call's tokens counted. Oh My Pi hands the gh call to the
+// engine, which leaves it pending, and calls the model again only once every call of the turn has
+// its result, so the stand-in gets no second request.
 func TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls(t *testing.T) {
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
 	before := len(r.stand.requests())
@@ -75,6 +77,9 @@ func TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls(t *testing.T) {
 	reply := r.answer(r.request())
 	if reply.Fault != ModelCalls || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, "called tools and no reply") {
 		t.Fatalf("reply = %+v; want the model_calls fault at the one model call, which called tools and no reply", reply)
+	}
+	if want := anthropicCallUsage; reply.Usage != want {
+		t.Errorf("reply's usage = %+v; want %+v, the one call's", reply.Usage, want)
 	}
 	if got := len(r.stand.requests()) - before; got != 1 {
 		t.Errorf("the stand-in got %d model requests for the answer; want the one", got)
@@ -86,7 +91,9 @@ func TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls(t *testing.T) {
 
 // TestAnswerModelCallsBound gives a stand-in that asks for a gh call on every model call: the engine
 // ends the answer after the last call the model_calls bound allows, with the fault naming that
-// bound; the gh calls before it ran, and the one the last call asked for did not.
+// bound and every call's tokens counted; the gh calls before it ran, and the one the last call asked
+// for did not. The engine leaves that last gh call pending, so Oh My Pi calls the model no further
+// time, and the stand-in gets the bound's calls and no more.
 func TestAnswerModelCallsBound(t *testing.T) {
 	const calls = 3
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = calls }))
@@ -97,6 +104,13 @@ func TestAnswerModelCallsBound(t *testing.T) {
 	reply := r.answer(r.request())
 	if reply.Fault != ModelCalls || reply.Text != "" || reply.Calls != calls || !strings.Contains(reply.Detail, "model_calls") {
 		t.Fatalf("reply = %+v; want the model_calls fault after %d calls, and nothing to post", reply, calls)
+	}
+	var want Usage
+	for range calls {
+		want = want.plus(anthropicCallUsage)
+	}
+	if reply.Usage != want {
+		t.Errorf("reply's usage = %+v; want %+v, the %d calls'", reply.Usage, want, calls)
 	}
 	if got := len(r.stand.requests()) - before; got != calls {
 		t.Errorf("the stand-in got %d model requests for the answer; want %d", got, calls)
@@ -112,16 +126,18 @@ func TestAnswerModelCallsBound(t *testing.T) {
 // TestAnswerCutToolCallIsLength gives the answer a model_calls bound of 3 and a stand-in whose first
 // reply is a gh call cut at the output bound (stop reason max_tokens), and whose later replies would
 // call gh on every model call. The engine ends the answer at that call's message_end, as Length
-// naming the output_tokens bound, after the one model call it counts (Reply.Calls), and no gh call
-// ran. Oh My Pi answers a cut message's calls itself and hands none to the engine, so no host tool
-// call holds it, and a second provider request may begin before the abort lands: the test holds
-// the engine's own count of model calls, not the stand-in's count of requests.
+// naming the output_tokens bound, after the one model call it counts (Reply.Calls), with nothing to
+// post and the cut call's tokens counted, and no gh call ran. Oh My Pi answers a cut message's calls
+// itself and hands none to the engine, so no host tool call holds it, and a second provider request
+// may begin before the abort lands: the test holds the engine's own count of model calls, not the
+// stand-in's count of requests. The later replies report no tokens, so the answer's tokens are the
+// cut call's alone, whichever comes first.
 func TestAnswerCutToolCallIsLength(t *testing.T) {
 	const calls = 3
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = calls }))
 	r.stand.then(step{body: anthropicStream("max_tokens", standInUsage, anthropicToolUseCut(ghView))})
 	for i := range calls {
-		r.stand.then(step{body: anthropicMessages.calls(standInUsage, toolUse{id: fmt.Sprintf("call_gh_%d", i), name: "gh", input: ghView.input})})
+		r.stand.then(step{body: anthropicMessages.calls(usage{}, toolUse{id: fmt.Sprintf("call_gh_%d", i), name: "gh", input: ghView.input})})
 	}
 	reply := r.answer(r.request())
 	if bound := fmt.Sprintf("output_tokens bound of %d", r.answers.Bounds.OutputTokens); reply.Fault != Length || !strings.Contains(reply.Detail, bound) {
@@ -132,6 +148,9 @@ func TestAnswerCutToolCallIsLength(t *testing.T) {
 	}
 	if reply.Kind != NotAnswered || reply.Text != "" {
 		t.Errorf("reply = %+v; want nothing of the model's to post", reply)
+	}
+	if want := anthropicCallUsage; reply.Usage != want {
+		t.Errorf("reply's usage = %+v; want %+v, the cut call's", reply.Usage, want)
 	}
 	if got := r.gh.made(); len(got) != 0 {
 		t.Errorf("gh calls = %+v; want none: Oh My Pi runs no call of a cut message", got)

@@ -99,7 +99,9 @@ func TestAnswerReplyOutOfFormIsAnErrorResult(t *testing.T) {
 // stand-in whose one reply call breaks a rule a JSON schema could state: a kind the form has not,
 // and no kind. Oh My Pi checks none of the form (replySchema) and hands each call to the engine,
 // which ends the answer as Malformed on that one model call, naming the rule the reply broke, with
-// nothing to post; the call left pending, Oh My Pi starts no second model call.
+// nothing to post and that call's tokens counted; the engine leaves the call pending, and Oh My Pi
+// calls the model again only once every call of the turn has its result, so the stand-in gets no
+// second request.
 func TestAnswerReplyOutOfFormOnTheLastCallIsMalformed(t *testing.T) {
 	for _, tc := range []struct {
 		name, input, rule string
@@ -115,6 +117,9 @@ func TestAnswerReplyOutOfFormOnTheLastCallIsMalformed(t *testing.T) {
 			if reply.Fault != Malformed || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, tc.rule) {
 				t.Fatalf("reply = %+v; want the malformed fault naming %q after the one model call, and nothing to post", reply, tc.rule)
 			}
+			if want := anthropicCallUsage; reply.Usage != want {
+				t.Errorf("reply's usage = %+v; want %+v, the one call's", reply.Usage, want)
+			}
 			if got := len(r.stand.requests()) - before; got != 1 {
 				t.Errorf("the stand-in got %d model requests for the answer; want the one", got)
 			}
@@ -126,16 +131,20 @@ func TestAnswerReplyOutOfFormOnTheLastCallIsMalformed(t *testing.T) {
 // a stand-in whose one reply call's arguments are no JSON (stop reason tool_use). Oh My Pi refuses
 // that call itself, whatever the schema, and never hands it to the engine (host_tool_call); the
 // engine reads the refusal (run.refusedReply) and ends the answer as Malformed with Oh My Pi's
-// refusal, with nothing to post. Oh My Pi holds no host tool call then, so whether it starts a
-// second model call before the abort reaches it is not the engine's to hold, and the test does not
-// read it.
+// refusal, after the one model call it counts, with nothing to post. Oh My Pi holds no host tool
+// call then, so it can start a second model request before the engine's abort lands: the test reads
+// no count of the stand-in's requests. The stand-in answers such a request with no tokens, so the
+// answer's tokens are the refused call's alone, whichever comes first.
 func TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed(t *testing.T) {
 	const refusal = `Oh My Pi refused the reply call on the answer's last allowed model call: Validation failed for tool "reply": Tool call arguments are not valid JSON.`
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
-	r.stand.then(step{body: anthropicStream("tool_use", standInUsage, anthropicToolUseCut(firstReply))})
+	r.stand.then(step{body: anthropicStream("tool_use", standInUsage, anthropicToolUseCut(firstReply))}, pastTheBound(anthropicMessages))
 	reply := r.answer(r.request())
-	if reply.Fault != Malformed || reply.Kind != NotAnswered || reply.Text != "" || !strings.HasPrefix(reply.Detail, refusal) {
-		t.Fatalf("reply = %+v; want the malformed fault with Oh My Pi's refusal %q, and nothing to post", reply, refusal)
+	if reply.Fault != Malformed || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 || !strings.HasPrefix(reply.Detail, refusal) {
+		t.Fatalf("reply = %+v; want the malformed fault with Oh My Pi's refusal %q after the one model call, and nothing to post", reply, refusal)
+	}
+	if want := anthropicCallUsage; reply.Usage != want {
+		t.Errorf("reply's usage = %+v; want %+v, the refused call's", reply.Usage, want)
 	}
 }
 
@@ -145,10 +154,12 @@ func TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed(t *testing.T) {
 // reply call itself as not run, with an error result it marks as its own (omprpc.Details), which is
 // no refusal of the reply (run.refusedReply). On the last allowed model call the answer ends at the
 // failed call's message_end, with the provider's fault, ProviderError, or CyberPolicy where the
-// error is OpenAI's cyber-policy refusal, with nothing to post, and the stand-in gets no second
-// request: also for an error Oh My Pi holds transient and tries again after its retry delay, such as
-// Anthropic's overloaded_error partway through a stream, whose retry would be a model call past the
-// bound.
+// error is OpenAI's cyber-policy refusal, after the one model call it counts, with nothing to post
+// and the failed call's tokens counted. An error Oh My Pi holds transient, such as Anthropic's
+// overloaded_error partway through a stream, it tries again by itself, and that request can reach
+// the stand-in before the engine's abort lands: the test reads no count of the stand-in's
+// requests. The stand-in answers such a request with no tokens, so the answer's tokens are the
+// failed call's alone, whichever comes first.
 func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
 	const stopped = "The stand-in stopped this response partway."
 	const flagged = "This content was flagged for possible cybersecurity risk."
@@ -159,24 +170,24 @@ func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
 		body   string
 		fault  Fault
 		detail string
+		usage  Usage
 	}{
-		{name: "a provider error", api: anthropicMessages, fault: ProviderError, detail: stopped,
+		{name: "a provider error", api: anthropicMessages, fault: ProviderError, detail: stopped, usage: anthropicFailedCallUsage,
 			body: anthropicStreamFailed(`{"type":"invalid_request_error","message":`+quote(stopped)+`}`, standInUsage, anthropicToolUse(firstReply))},
-		{name: "an error Oh My Pi tries again", api: anthropicMessages, fault: ProviderError, detail: overloaded,
+		{name: "an error Oh My Pi tries again", api: anthropicMessages, fault: ProviderError, detail: overloaded, usage: anthropicFailedCallUsage,
 			body: anthropicStreamFailed(`{"type":"overloaded_error","message":`+quote(overloaded)+`}`, standInUsage, anthropicText("Looking at the pull request."))},
-		{name: "OpenAI's cyber policy", api: openaiResponses, fault: CyberPolicy, detail: flagged,
+		{name: "OpenAI's cyber policy", api: openaiResponses, fault: CyberPolicy, detail: flagged, usage: responsesFailedCallUsage,
 			body: responsesStreamFailed(openaiResponses.model, standInUsage, `{"code":"cyber_policy","message":`+quote(flagged)+`}`, responsesFunctionCall("fc_0", firstReply))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, tc.api, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
-			before := len(r.stand.requests())
-			r.stand.then(step{body: tc.body})
+			r.stand.then(step{body: tc.body}, pastTheBound(tc.api))
 			reply := r.answer(r.request())
 			if reply.Fault != tc.fault || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, tc.detail) {
 				t.Fatalf("reply = %+v; want the %s fault naming %q after the one model call, and nothing to post", reply, tc.fault, tc.detail)
 			}
-			if got := len(r.stand.requests()) - before; got != 1 {
-				t.Errorf("the stand-in got %d model requests for the answer; want the one whose stream failed, never sent again", got)
+			if reply.Usage != tc.usage {
+				t.Errorf("reply's usage = %+v; want %+v, the failed call's", reply.Usage, tc.usage)
 			}
 		})
 	}
