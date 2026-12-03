@@ -279,11 +279,11 @@ func quietStay(t *testing.T, anon uint64, before func(h *harness)) (*fakePod, *h
 	if before != nil {
 		before(h)
 	}
-	h.g.Apply(nil)
+	h.g.Apply("tester", nil, false)
 	h.run()
 	pod.setAnon(2000 * mib)
 	h.tick()
-	h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100})
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
 	if got := processesLines(t, h); len(got) != 1 || got[0].trigger != "band" || got[0].leftOut != 1 {
 		t.Fatalf("the quiet stay's first two readings wrote the processes lines %+v, want one band line with left_out=1", got)
 	}
@@ -898,10 +898,16 @@ func TestMemoryGuardWritesTheLineOfAScanThatEndsAfterTheGuardIsCancelled(t *test
 // guard's loop reads its first smaps there; the band start later in that reading finds the slot
 // busy and counts in the first scan's line, which the reading after writes with its own start
 // reading before it starts the next band scan. Two scans of two start readings, two lines.
+//
+// The stay's first agent base is the first scan's that started in the stay (INFRA-7466 R6,
+// keepAgentBases): the held scan started in the stay that the dip below the band ended, so the new
+// stay's base is the agent's size its next scan read, 2148 MiB, and not the 2048 MiB the held one
+// read, and a later band scan of the same stay does not move it.
 func TestMemoryGuardKeepsAFinishedScanUntilTakeScanWritesItsLine(t *testing.T) {
 	var endScan atomic.Bool
 	var hold *scanHold
 	pod, h, held, _ := quietStay(t, 600*mib, func(h *harness) {
+		h.g.classify = classifyAgents(map[int]Class{100: agentOf("tester")})
 		h.g.smapsRead = func(int) {
 			if endScan.CompareAndSwap(true, false) {
 				hold.let()
@@ -921,6 +927,8 @@ func TestMemoryGuardKeepsAFinishedScanUntilTakeScanWritesItsLine(t *testing.T) {
 	endScan.Store(true)
 	pod.setAnon(3300 * mib)
 	h.tick()
+	// The held scan read the agent at 2048 MiB; every later scan reads it at 2148 MiB.
+	pod.add(agent(2*gib + 100*mib))
 	if endScan.Load() {
 		t.Fatalf("the stay's first reading read no smaps, so the held scan did not end at it")
 	}
@@ -939,6 +947,21 @@ func TestMemoryGuardKeepsAFinishedScanUntilTakeScanWritesItsLine(t *testing.T) {
 	want := []string{fmt.Sprintf("band reading=%d left_out=1", 3300*mib), fmt.Sprintf("band reading=%d left_out=0", 3350*mib)}
 	if !slices.Equal(got, want) || processesLines(t, h)[before].at != firstAt {
 		t.Fatalf("the processes lines are %q, the first at %s, want %q", got, firstAt, want)
+	}
+
+	agentKey := procKey{pid: 100, start: 1000}
+	if base, based := h.g.agentBases[agentKey]; !based || !h.g.agentBased || base != 2*gib+100*mib {
+		t.Fatalf("the stay's agent base is %d (kept %t, the stay's base taken %t), want %d, the stay's first scan's",
+			base, based, h.g.agentBased, 2*gib+100*mib)
+	}
+	pod.add(agent(2*gib + 200*mib))
+	h.tickAfter(bandScanEvery)
+	h.tick()
+	if bands := withTrigger(processesLines(t, h)[before:], "band"); len(bands) != 3 {
+		t.Fatalf("the band lines are %+v, want a third scan of the stay", bands)
+	}
+	if base := h.g.agentBases[agentKey]; base != 2*gib+100*mib {
+		t.Fatalf("after the stay's third scan the agent base is %d, want the first scan's %d", base, 2*gib+100*mib)
 	}
 }
 
@@ -1265,7 +1288,8 @@ func TestMemoryGuardProcessesLineHoldsNoArgument(t *testing.T) {
 
 // A reader that counts each ended line as one stopped process, as agent-infra's
 // infraPodGuardLogFilter does by `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, counts no
-// processes line, and still counts the guard's ended line.
+// processes line, and still counts the guard's ended line, an agent's among them (INFRA-7466 R6,
+// ruleAgent).
 func TestMemoryGuardProcessesLineIsNoEndedLineAndAnAgentEndedLineIs(t *testing.T) {
 	filter := regexp.MustCompile(`^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `)
 	pod := newFakePod(t)
@@ -1284,6 +1308,29 @@ func TestMemoryGuardProcessesLineIsNoEndedLineAndAnAgentEndedLineIs(t *testing.T
 		t.Fatalf("the guard wrote no processes line; the log:\n%s", strings.Join(h.log.all(), "\n"))
 	}
 	for _, line := range lines {
+		if filter.MatchString(line) {
+			t.Fatalf("the filter counts the processes line %q", line)
+		}
+	}
+
+	agentPod := newFakePod(t)
+	tester := agentProcess(100, 1500*mib)
+	agentPod.add(tester, fakeProcess{pid: 300, ppid: 100, args: []string{"sleep", "600"}, anon: 100 * mib})
+	ah := agentHarness(t, agentPod, map[int]Class{100: agentOf("tester")}, "tester")
+	baseStay(ah)
+	agentPod.resize(&tester, 2100*mib)
+	agentPod.setAnon(3500 * mib)
+	ah.tick()
+	ah.tick()
+	agentEnded := ah.log.with("ended ")
+	if len(agentEnded) != 1 || !filter.MatchString(agentEnded[0]) || !strings.Contains(agentEnded[0], " rule=agent ") {
+		t.Fatalf("the agent's ended lines are %q, want one of rule=agent that the filter counts", agentEnded)
+	}
+	agentLines := ah.log.with("processes ")
+	if len(agentLines) == 0 {
+		t.Fatalf("the agent's guard wrote no processes line; the log:\n%s", strings.Join(ah.log.all(), "\n"))
+	}
+	for _, line := range agentLines {
 		if filter.MatchString(line) {
 			t.Fatalf("the filter counts the processes line %q", line)
 		}

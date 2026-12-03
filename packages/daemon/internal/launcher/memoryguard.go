@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -251,6 +252,19 @@ const (
 // the sign does not show" in docs/kubernetes.md). Nothing below the agent is one: an Oh My Pi
 // helper can end alone.
 //
+// It marks as the agent (memoryguard.Class.Agent, INFRA-7466 R6) one process of each role at most,
+// by the session peer's rule (sessionPeer.findAgent, roleAgent): the oldest direct child of the
+// role's shim that runs the agent executable of the role's running generation (child.agent), the
+// start's AgentExecutable with its links resolved. So a start wrapper that has not exec'd yet runs
+// another executable and is no agent, and once it has the agent is that process. A Claude Code
+// start has no agent executable, and so no agent: its shim's child is `legion claude-bridge`, a
+// Legion process, and the `claude` the bridge runs is Claude Code's, not Oh My Pi's. Nothing else
+// is an agent: not the CodeGraph warm-up, the secrets renewer, the working copy's adoption, an Oh My
+// Pi helper, its eval kernel, a process the launcher holds, the test database, a role-init, a shim,
+// a command, nor a command or an orphan that runs the agent's executable, which is never the
+// shim's direct child; a process whose executable does not read is none either. The agent stays
+// protected, as every direct child of the shim but the warm-up is.
+//
 // It keeps nothing a scan changes: each role-init is read under its manager's lock and the
 // launcher's own children under the pid guard's lock, at each scan, so the guard's loop and its
 // hourly scan may ask it at the same time.
@@ -283,10 +297,11 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *pod
 }
 
 // runningRole is one role's running generation: the role-init that is the first process of its
-// namespaces.
+// namespaces, and the generation's agent executable (child.agent), "" where it has none.
 type runningRole struct {
-	pid  int
-	role string
+	pid   int
+	role  string
+	agent string
 }
 
 // classify is the classifier itself (memoryguard.Classifier).
@@ -298,13 +313,14 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	for _, m := range c.managers {
 		m.mu.Lock()
 		if m.child != nil {
-			inits = append(inits, runningRole{pid: m.child.pid, role: m.role})
+			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent})
 		}
 		m.mu.Unlock()
 	}
 
 	protected := map[int]bool{c.launcher: true}
 	session := map[int]bool{}
+	agents := map[int]bool{}
 	// The launcher's own children and the test database, each with every process under it.
 	whole := held
 	for _, p := range t.Children(c.launcher) {
@@ -339,12 +355,16 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		}
 		protected[shim.PID] = true
 		session[shim.PID] = true
+		theAgent := roleAgent(t, shim, ri.agent)
 		for _, agent := range t.Children(shim.PID) {
 			session[agent.PID] = true
 			if codegraphWarmUp(agent) {
 				continue
 			}
 			protectAgent(t, agent, protected)
+			if agent == theAgent {
+				agents[agent.PID] = true
+			}
 		}
 	}
 
@@ -355,7 +375,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		if !found {
 			role = byNamespace[p.PIDNamespace]
 		}
-		if class := (memoryguard.Class{Role: role, Protected: protected[p.PID], Session: session[p.PID]}); class != (memoryguard.Class{}) {
+		if class := (memoryguard.Class{Role: role, Protected: protected[p.PID], Session: session[p.PID], Agent: agents[p.PID]}); class != (memoryguard.Class{}) {
 			classes[p.PID] = class
 		}
 	}
@@ -594,6 +614,42 @@ func roleShim(t *memoryguard.Table, init *memoryguard.Process, exe string) *memo
 	return nil
 }
 
+// roleAgent is the agent of the role whose shim is shim: the oldest direct child of shim whose
+// executable, as its exe link reads it, is exe, the generation's agent executable with its links
+// resolved (agentExecutable). It is the session peer's rule, which sessionPeer.findAgent and the
+// pod's classifier, for the agent it marks (podClassifier.classify), both apply through it. With no
+// exe, which a Claude Code start and a start that names no agent executable have, no process is the
+// agent, and neither is a process whose exe link did not read.
+func roleAgent(t *memoryguard.Table, shim *memoryguard.Process, exe string) *memoryguard.Process {
+	if exe == "" {
+		return nil
+	}
+	for _, p := range t.Children(shim.PID) {
+		if p.Exe == exe {
+			return p
+		}
+	}
+	return nil
+}
+
+// agentExecutable is the agent executable of the generation that command starts, whose
+// environment is env, as the pod's classifier knows the role's agent by it (child.agent,
+// INFRA-7466 R6): command's AgentExecutable with its links resolved (filepath.EvalSymlinks), as
+// newSessionPeer resolves it, so it reads as the agent's exe link reads, with or without a session
+// writer proxy. A Claude Code start, whose environment names claudelaunch.SessionVariable, has
+// none, as newSessionPeer gives it none; so does a start that names none, one that names a path
+// that is not absolute, and one whose path does not resolve.
+func agentExecutable(command shimwire.LauncherStart, env []string) string {
+	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" || !filepath.IsAbs(command.AgentExecutable) {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(command.AgentExecutable)
+	if err != nil {
+		return ""
+	}
+	return resolved
+}
+
 // isShim is whether p is a role's shim: exe, the launcher's own executable where it could be read,
 // run as `worker-shim`.
 func isShim(exe string, p *memoryguard.Process) bool {
@@ -680,10 +736,12 @@ func (m *manager) sendMemoryKillsUntil(ctx context.Context) {
 // for a gVisor pod's launcher, KernelKills for a microVM pod's. A daemon that does not know the
 // report may close a connection on a frame it does not know, or tell a role of the kernel's kill
 // in the guard's words, so where carried is false every report waiting then, and each made while
-// that connection is up, is dropped with a line rather than sent.
-func (m *manager) openMemoryReports(writer *shimwire.Writer, carried bool) {
+// that connection is up, is dropped with a line rather than sent. agentKills is whether that
+// acknowledgement carried AgentKills, which a report of the role's agent needs besides
+// (sendMemoryKills, INFRA-7466 R6).
+func (m *manager) openMemoryReports(writer *shimwire.Writer, carried, agentKills bool) {
 	m.mu.Lock()
-	m.reportWriter, m.reportsCarried = writer, carried
+	m.reportWriter, m.reportsCarried, m.reportsAgentKills = writer, carried, agentKills
 	m.mu.Unlock()
 	m.sendMemoryKills()
 }
@@ -696,12 +754,20 @@ func (m *manager) openMemoryReports(writer *shimwire.Writer, carried bool) {
 // drops the report memorySending names; a write that fails leaves it, and the rest, for the next
 // connection. memorySend holds one send at a time, so serve's send at a connection's start and the
 // sender's never write one report twice or two out of order.
+//
+// A report of the role's agent (shimwire.MemoryKillCauseGuardAgent, INFRA-7466 R6) goes only on a
+// connection whose own acknowledgement carried AgentKills: a daemon built before that cause
+// refuses it (shimwire.LauncherMemoryKill.Validate) and would tell the role nothing. On any other
+// connection it is dropped, with the line every report dropped for its connection's
+// acknowledgement has, and the reports behind it that the connection carries still go. Each report
+// is checked against the connection that sends it, so one queued across a reconnect goes by the new
+// connection's acknowledgement.
 func (m *manager) sendMemoryKills() {
 	m.memorySend.Lock()
 	defer m.memorySend.Unlock()
 	for {
 		m.mu.Lock()
-		writer, carried := m.reportWriter, m.reportsCarried
+		writer, carried, agentKills := m.reportWriter, m.reportsCarried, m.reportsAgentKills
 		if writer == nil || len(m.memoryKills) == 0 {
 			m.mu.Unlock()
 			return
@@ -715,12 +781,17 @@ func (m *manager) sendMemoryKills() {
 				member = "kernelKills"
 			}
 			for _, report := range dropped {
-				m.logf("launcher: memory guard: report dropped sequence=%d pid=%d reason=this connection's acknowledgement carries no %s, so the daemon behind it may not know the report",
-					report.Sequence, report.PID, member)
+				m.logMemoryKillDropped(report, member)
 			}
 			return
 		}
 		report := m.memoryKills[0]
+		if report.Cause == shimwire.MemoryKillCauseGuardAgent && !agentKills {
+			m.memoryKills = slices.Delete(m.memoryKills, 0, 1)
+			m.mu.Unlock()
+			m.logMemoryKillDropped(report, "agentKills")
+			continue
+		}
 		m.memorySending = report.Sequence
 		m.mu.Unlock()
 		err := writer.WriteFrame(report)
@@ -736,4 +807,11 @@ func (m *manager) sendMemoryKills() {
 			return
 		}
 	}
+}
+
+// logMemoryKillDropped writes the line of report, dropped because this role's connection's
+// acknowledgement carries no member, the member the daemon behind it would know the report by.
+func (m *manager) logMemoryKillDropped(report shimwire.LauncherMemoryKill, member string) {
+	m.logf("launcher: memory guard: report dropped sequence=%d pid=%d reason=this connection's acknowledgement carries no %s, so the daemon behind it may not know the report",
+		report.Sequence, report.PID, member)
 }

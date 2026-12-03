@@ -257,10 +257,8 @@ func (p *sessionPeer) findAgent(roleInit int) (*memoryguard.Process, error) {
 	if shim == nil {
 		return nil, fmt.Errorf("the role-init of generation %d, pid %d, has no shim", p.generation, roleInit)
 	}
-	for _, child := range t.Children(shim.PID) {
-		if child.Exe == p.agent {
-			return child, nil
-		}
+	if agent := roleAgent(t, shim, p.agent); agent != nil {
+		return agent, nil
 	}
 	return nil, fmt.Errorf("the shim of generation %d, pid %d, has no direct child that runs %s", p.generation, shim.PID, p.agent)
 }

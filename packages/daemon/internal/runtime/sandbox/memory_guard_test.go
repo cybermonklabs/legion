@@ -234,6 +234,59 @@ func TestKernelKillsTheResolverTellsEveryLauncher(t *testing.T) {
 	}
 }
 
+// INFRA-7466 R6: the daemon's answer to every issue pod launcher's hello carries agentKills, its
+// word that it reads the guard's report of a role's agent (shimwire.MemoryKillCauseGuardAgent) and
+// tells that role, with the guard's settings and with the guard turned off alike, for each role;
+// the controller's launcher is answered without it, since its guard ends no agent. Both are read
+// through the resolver's own answer (launcherHelloAck). A gVisor project's issue pod is the one
+// whose guard ends an agent; a microVM project's issue pod is answered the member all the same,
+// which its launcher, running no guard, ignores. A refused hello is told nothing.
+func TestAgentKillsTheDaemonTellsEveryGVisorIssuePodLauncherAndNoControllerPod(t *testing.T) {
+	t.Parallel()
+	issueSettings, controllerSettings := issueGuardSettings, controllerGuardSettings
+	for _, project := range []SandboxConfig{{Type: SandboxGVisor}, {Type: SandboxMicroVM, MicroVM: testMicroVM()}} {
+		for _, tc := range []struct {
+			name              string
+			issue, controller *shimwire.LauncherMemoryGuard
+		}{
+			{"the guards on", &issueSettings, &controllerSettings},
+			{"the guards off", nil, nil},
+		} {
+			t.Run(string(project.Type)+"/"+tc.name, func(t *testing.T) {
+				g := newRig(t, nil, withOptions(func(o *Options) {
+					o.Sandbox, o.MemoryGuard, o.ControllerMemoryGuard = project, tc.issue, tc.controller
+				}))
+				controller := g.spawn(controllerSpec(t))
+				issue := g.spawn(workerSpec(t))
+				accept := g.r.LauncherResolver()
+				for _, role := range claim.Roles {
+					handler, ack, reason := accept(rigLauncherHello(g, issue.Sandbox.Name, issue.Sandbox.PodUID, role))
+					if handler == nil {
+						t.Fatalf("the issue pod's %s launcher was refused: %s", role, reason)
+					}
+					if !ack.AgentKills || !sameGuard(ack.MemoryGuard, tc.issue) {
+						t.Fatalf("the issue pod's %s launcher was answered agentKills=%t and the memory guard %s, want agentKills and %s",
+							role, ack.AgentKills, guardText(ack.MemoryGuard), guardText(tc.issue))
+					}
+				}
+				handler, ack, reason := accept(rigLauncherHello(g, controller.Sandbox.Name, controller.Sandbox.PodUID, claim.RoleController))
+				if handler == nil {
+					t.Fatalf("the controller's launcher was refused: %s", reason)
+				}
+				if ack.AgentKills || !sameGuard(ack.MemoryGuard, tc.controller) {
+					t.Fatalf("the controller's launcher was answered agentKills=%t and the memory guard %s, want no agentKills and the controller pod's %s",
+						ack.AgentKills, guardText(ack.MemoryGuard), guardText(tc.controller))
+				}
+				refused := rigLauncherHello(g, issue.Sandbox.Name, issue.Sandbox.PodUID, claim.RoleTester)
+				refused.Token = "not-the-token"
+				if handler, ack, _ := accept(refused); handler != nil || ack.AgentKills {
+					t.Fatalf("a hello of the tester's launcher with a stale token was answered handler=%v ack=%+v, want refused with no agentKills", handler, ack)
+				}
+			})
+		}
+	}
+}
+
 // memoryKillCall is one call of a runtime's MemoryGuardKilled receiver, and whether the context it
 // was called with carried a deadline.
 type memoryKillCall struct {
@@ -400,8 +453,10 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 }
 
 // A report of a process the pod's kernel stopped reaches the daemon's receiver, which applies it
-// as the intake fact, with its cause as the launcher sent it; a report whose cause the frame's own
-// rule does not know is dropped with a warning naming the cause, and the connection stays open.
+// as the intake fact, with its cause as the launcher sent it, and so does the guard's report of a
+// role's agent, of cause guard-agent (INFRA-7466 R6), which the receiver filters no more than the
+// frame's own rule does; a report whose cause the frame's own rule does not know is dropped with a
+// warning naming the cause, and the connection stays open.
 func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing.T) {
 	t.Parallel()
 	var logs lockedLog
@@ -419,6 +474,13 @@ func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing
 	if call := nextMemoryKillCall(t, calls); call != (memoryKillCall{issue: testTree, token: workerToken, podUID: "pod-1", report: kernel, bounded: true}) {
 		t.Fatalf("the receiver was called with %+v, want the session's %s, %s and pod-1 and the report %+v with its cause %q",
 			call, testTree, workerToken, kernel, kernel.Cause)
+	}
+	agent := memoryKillReport(2)
+	agent.Cause = shimwire.MemoryKillCauseGuardAgent
+	sendFrame(t, w, agent)
+	if call := nextMemoryKillCall(t, calls); call != (memoryKillCall{issue: testTree, token: workerToken, podUID: "pod-1", report: agent, bounded: true}) {
+		t.Fatalf("the receiver was called with %+v, want the session's %s, %s and pod-1 and the report %+v with its cause %q",
+			call, testTree, workerToken, agent, agent.Cause)
 	}
 	select {
 	case call := <-calls:

@@ -226,7 +226,8 @@ type LauncherHello struct {
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
 // settings its memory guard and its cache trimmer run by, when this daemon has any to hand it,
-// and whether this daemon knows a kill report the pod's own kernel made.
+// whether this daemon knows a kill report the pod's own kernel made, and whether it knows the
+// guard's report of a role's own agent.
 type LauncherHelloAck struct {
 	// MemoryGuard is absent rather than zero when no settings are sent, and that absence is what
 	// turns the guard off: a daemon built before the guard and a deployment that turned it off
@@ -254,6 +255,18 @@ type LauncherHelloAck struct {
 	// ignores it and sends its guard's reports where MemoryGuard came. It is left out when false,
 	// so an acknowledgement without it is the bytes an older daemon writes.
 	KernelKills bool `json:"kernelKills,omitempty"`
+	// AgentKills says the daemon reads a launcher_memory_kill whose cause is
+	// MemoryKillCauseGuardAgent, the memory guard's end of a role's own agent, and tells that role
+	// why its agent stopped (INFRA-7466 R6). The daemon sets it on every issue pod launcher's
+	// acknowledgement and on no controller pod's, whose guard ends no agent; a microVM pod's
+	// launcher runs no guard and ignores it. A gVisor issue pod's guard ends a role's agent only
+	// where that role's own newest acknowledgement carried it, and its launcher sends such a
+	// report only on a connection whose own acknowledgement carried it, so a daemon built before
+	// it, which sends no member and whose LauncherMemoryKill.Validate refuses the cause, is sent
+	// none and its roles lose no agent. It is left out when false, so an acknowledgement without
+	// it is the bytes an older daemon writes, and a launcher built before it ignores the member,
+	// since Decode refuses no member it does not know.
+	AgentKills bool `json:"agentKills,omitempty"`
 }
 
 // LauncherMemoryGuard is what a launcher's memory guard runs by: it reads the pod's anonymous
@@ -351,11 +364,13 @@ const (
 // (/proc/meminfo's AnonPages) when it acted, CounterBytes the cgroup's memory counter then, and
 // LimitBytes the container's memory limit.
 //
-// Cause is MemoryKillCauseGuard, empty, for the guard's own kill, the only kill a launcher that
-// predates the member reports, and MemoryKillCauseKernel or MemoryKillCauseKernelProtected for a
-// process the pod's kernel stopped, which the launcher's watch of that kernel reports with an
-// identifier and a count of its own in Guard and Sequence. It is left out when empty, so the
-// guard's report is the bytes it was before the member existed; Validate refuses any other value.
+// Cause is MemoryKillCauseGuard, empty, for the guard's own kill of a process it may end, the only
+// kill a launcher that predates the member reports; MemoryKillCauseGuardAgent for a role's own
+// agent that the guard ended where it would otherwise give a rise up; and MemoryKillCauseKernel or
+// MemoryKillCauseKernelProtected for a process the pod's kernel stopped, which the launcher's watch
+// of that kernel reports with an identifier and a count of its own in Guard and Sequence. It is
+// left out when empty, so the guard's report is the bytes it was before the member existed;
+// Validate refuses any other value.
 type LauncherMemoryKill struct {
 	Guard        string          `json:"guard"`
 	Sequence     uint64          `json:"sequence"`
@@ -370,9 +385,17 @@ type LauncherMemoryKill struct {
 }
 
 // MemoryKillCause is what stopped the process a launcher_memory_kill names, which chooses the
-// note its role is told. It is one kind with three values, since a kill has exactly one of them,
+// note its role is told. It is one kind with four values, since a kill has exactly one of them,
 // and its empty value, MemoryKillCauseGuard, is the guard's own kill, which every launcher built
 // before the member reports.
+//
+// MemoryKillCauseGuardAgent is a role's own agent, the Oh My Pi process its shim started, that a
+// gVisor issue pod's memory guard ended (INFRA-7466 R6): where it would otherwise give a rise up,
+// the agent that grew the most, by the floor or more, since the first scan of the pod's stay near
+// its limit. Its end ends the role's turn, so the role is told why and the daemon starts the same
+// session again. A launcher sends it only on a connection whose acknowledgement carried
+// LauncherHelloAck.AgentKills, and its guard ends a role's agent only where that role's own newest
+// acknowledgement carried it.
 //
 // MemoryKillCauseKernel and MemoryKillCauseKernelProtected are a process the pod's own kernel
 // stopped because the pod ran out of memory: in a microVM pod, whose kernel is the pod's alone and
@@ -385,6 +408,7 @@ type MemoryKillCause string
 
 const (
 	MemoryKillCauseGuard           MemoryKillCause = ""
+	MemoryKillCauseGuardAgent      MemoryKillCause = "guard-agent"
 	MemoryKillCauseKernel          MemoryKillCause = "kernel"
 	MemoryKillCauseKernelProtected MemoryKillCause = "kernel-protected"
 )
@@ -1757,7 +1781,7 @@ func (g LauncherMemoryGuard) Validate() error {
 // Validate refuses a kill report the daemon could not apply once or tell a role of: one naming no
 // guard or a sequence below the 1 the guard counts from, which together are the report's
 // identity; one naming no process or no limit; one whose executable is longer than the bound a
-// role's note is held to; and one whose cause is none of the three MemoryKillCause values, which
+// role's note is held to; and one whose cause is none of the four MemoryKillCause values, which
 // no note says.
 func (f LauncherMemoryKill) Validate() error {
 	switch {
@@ -1771,9 +1795,10 @@ func (f LauncherMemoryKill) Validate() error {
 		return fmt.Errorf("%w: launcher_memory_kill carries no limitBytes", ErrMalformedFrame)
 	case len(f.Executable) > MemoryKillExecutableBytes:
 		return fmt.Errorf("%w: launcher_memory_kill executable is %d bytes, limit %d", ErrMalformedFrame, len(f.Executable), MemoryKillExecutableBytes)
-	case f.Cause != MemoryKillCauseGuard && f.Cause != MemoryKillCauseKernel && f.Cause != MemoryKillCauseKernelProtected:
-		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %q, %q or none",
-			ErrMalformedFrame, f.Cause, MemoryKillCauseKernel, MemoryKillCauseKernelProtected)
+	case f.Cause != MemoryKillCauseGuard && f.Cause != MemoryKillCauseGuardAgent && f.Cause != MemoryKillCauseKernel &&
+		f.Cause != MemoryKillCauseKernelProtected:
+		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %q, %q, %q or none",
+			ErrMalformedFrame, f.Cause, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected)
 	}
 	return nil
 }

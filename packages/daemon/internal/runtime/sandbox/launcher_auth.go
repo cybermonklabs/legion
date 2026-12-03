@@ -241,12 +241,20 @@ func keptVolumeSince(s *sandbox) time.Time {
 // reports where KernelKills came, as a microVM issue pod's does (the launcher's runsGuest). So a
 // gVisor controller pod re-adopted after a change of runtime.kubernetes.sandbox.type, which runs
 // on until its next launch replaces it, keeps its guard.
+//
+// Every issue pod's launcher is told too that this daemon reads the guard's report of a role's own
+// agent (AgentKills, shimwire.MemoryKillCauseGuardAgent, INFRA-7466 R6), whatever the guard's
+// settings, so a gVisor issue pod's guard may end a role's grown agent where it would give a rise
+// up, and that role is told why; a microVM issue pod's launcher runs no guard and ignores it. The
+// controller's launcher is not told it, so the controller pod's guard, in either form, ends no
+// agent, as INFRA-7466 leaves the controller pod's rules where they were.
 func (r *Runtime) launcherHelloAck(kind podKind) shimwire.LauncherHelloAck {
 	ack := shimwire.LauncherHelloAck{KernelKills: true}
 	switch kind.(type) {
 	case issuePod:
 		ack.MemoryGuard = r.memoryGuard
 		ack.VolumeTrim = r.volumeTrim
+		ack.AgentKills = true
 	case controllerPod:
 		ack.MemoryGuard = r.controllerMemoryGuard
 	}

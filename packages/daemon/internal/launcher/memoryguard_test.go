@@ -1432,7 +1432,7 @@ func TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten(t *testing.T)
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		m.openMemoryReports(shimwire.NewWriter(conn), true)
+		m.openMemoryReports(shimwire.NewWriter(conn), true, false)
 	}()
 	select {
 	case <-conn.writing:
@@ -4107,15 +4107,28 @@ func TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn
 // first, up to its hello, and the launcher's log.
 func waitingKillReport(t *testing.T, microVM bool, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
 	t.Helper()
+	cfg, tokens := issueRolesConfig(t, microVM, "tester")
+	return servedKillReport(t, tokens[0], cfg, report)
+}
+
+// issueRolesConfig is the configuration an issue pod's launcher of roles is run with, in the
+// roles-dir form, whether the pod is a microVM's or not, over a roles directory that holds each
+// role's launcher token, one of the test's own (ownToken): the configuration, and the tokens in
+// the order of roles.
+func issueRolesConfig(t *testing.T, microVM bool, roles ...string) (Config, []string) {
+	t.Helper()
 	rolesDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(rolesDir, "tester", RoleLauncherDir), 0o755); err != nil {
-		t.Fatal(err)
+	tokens := make([]string, len(roles))
+	for i, role := range roles {
+		if err := os.MkdirAll(filepath.Join(rolesDir, role, RoleLauncherDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tokens[i] = ownToken("launcher-token-" + role)
+		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(tokens[i]+"\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
 	}
-	token := ownToken("launcher-token-tester")
-	if err := os.WriteFile(filepath.Join(rolesDir, "tester", RoleLauncherDir, LauncherTokenFile), []byte(token+"\n"), 0o400); err != nil {
-		t.Fatal(err)
-	}
-	return servedKillReport(t, token, Config{Sandbox: "legion-legion-legion-208", RolesDir: rolesDir, Roles: []string{"tester"}, MicroVM: microVM}, report)
+	return Config{Sandbox: "legion-legion-legion-208", RolesDir: rolesDir, Roles: roles, MicroVM: microVM}, tokens
 }
 
 // waitingControllerKillReport is waitingKillReport for the controller pod's one role: the
@@ -4128,10 +4141,20 @@ func waitingControllerKillReport(t *testing.T, microVM bool, report shimwire.Lau
 	}, report)
 }
 
-// servedKillReport is the rest of waitingKillReport and waitingControllerKillReport: it builds
-// cfg's first manager, with a daemon end that takes its hello under token, the pod, the log and the
-// stop grace every such test's is given, queues report on it and serves it until the test's end.
+// servedKillReport is the rest of waitingKillReport and waitingControllerKillReport: it serves
+// cfg's first manager with report queued on it (servedManager), and answers the daemon's end of
+// its first connection, up to its hello, and the launcher's log.
 func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
+	t.Helper()
+	_, listener, stderr := servedManager(t, token, cfg, report)
+	return acceptRole(t, listener), stderr
+}
+
+// servedManager builds cfg's first manager, with a daemon end that takes its hello under token,
+// the pod, the log and the stop grace every such test's is given, queues reports on it and serves
+// its connections until the test's end (serveUntil), dialling again after each one ends: it
+// answers the manager, the daemon end and the launcher's log.
+func servedManager(t *testing.T, token string, cfg Config, reports ...shimwire.LauncherMemoryKill) (*manager, *daemonEnd, *lockedBuffer) {
 	t.Helper()
 	listener := listenForLauncher(t, token)
 	stderr := &lockedBuffer{}
@@ -4141,7 +4164,9 @@ func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.La
 		t.Fatal(err)
 	}
 	m := managers[0]
-	m.queueMemoryKill(report)
+	for _, report := range reports {
+		m.queueMemoryKill(report)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan struct{})
 	go func() {
@@ -4156,7 +4181,7 @@ func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.La
 			t.Errorf("the %s's manager did not return after its context ended; its log: %s", m.role, stderr.String())
 		}
 	})
-	return acceptRole(t, listener), stderr
+	return m, listener, stderr
 }
 
 // A microVM pod's launcher opens its kill reports on a connection whose acknowledgement carries

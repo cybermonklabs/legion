@@ -2398,7 +2398,7 @@ func TestMemoryGuardAssessesTheReadingAtTheMarkWhereNothingIsHeld(t *testing.T) 
 			pod.setAnon(3200 * mib)
 			h := newHarness(t, pod, protect("tester", 100)).run()
 			if tc.off {
-				h.g.Apply(nil)
+				h.g.Apply("tester", nil, false)
 			}
 			pod.resize(&idle, 600*mib)
 			pod.setAnon(tc.before)
@@ -2407,7 +2407,7 @@ func TestMemoryGuardAssessesTheReadingAtTheMarkWhereNothingIsHeld(t *testing.T) 
 				t.Fatalf("after the reading before the mark the guard holds %d processes, want %d", got, tc.held)
 			}
 			if tc.off {
-				h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100})
+				h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
 			}
 			pod.resize(&grower, 700*mib)
 			pod.setAnon(3500 * mib)
@@ -5724,10 +5724,10 @@ func TestMemoryGuardEndsOneKernelForAProtectedRiseThoughItDecidesAtEachReadingAf
 	pod.setAnon(3100 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
 	settings := ControllerDefaults()
-	h.g.Apply(&shimwire.LauncherMemoryGuard{
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{
 		ActPercent: settings.ActPercent, FloorPercent: settings.FloorPercent,
 		WaitSeconds: int(settings.Wait / time.Second), IntervalMilliseconds: int(settings.Interval / time.Millisecond),
-	})
+	}, false)
 	h.signal.onKill = exitFreeing(pod, 0)
 	h.run()
 	grow := func(by uint64) {
@@ -5798,7 +5798,7 @@ func TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow(t *testing.T) 
 	pod.add(agent(2*gib), grower, fakeProcess{pid: 301, ppid: 100, args: []string{"python3", "idle.py"}, anon: 800 * mib})
 	pod.setAnon(3100 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 500})
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 500}, false)
 	h.run()
 	if h.pending.d != 500*time.Millisecond {
 		t.Fatalf("the guard waits %v between readings, want 500ms", h.pending.d)
@@ -6370,7 +6370,7 @@ func TestMemoryGuardTurnsOffWhenPidfdOpenIsUnsupported(t *testing.T) {
 	if got := h.log.all(); !slices.Equal(got, want) {
 		t.Fatalf("the log is %q, want %q", got, want)
 	}
-	h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 60, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100})
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 60, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
 	if got := h.log.all(); len(got) != 1 {
 		t.Fatalf("a guard that is off for good took settings: %q", got)
 	}
@@ -6389,8 +6389,8 @@ func TestMemoryGuardTakesSettingsInPlace(t *testing.T) {
 	}
 
 	settings := &shimwire.LauncherMemoryGuard{ActPercent: 60, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 200}
-	h.g.Apply(settings)
-	h.g.Apply(settings)
+	h.g.Apply("tester", settings, false)
+	h.g.Apply("tester", settings, false)
 	want := []string{"launcher: memory guard: settings act_percent=60 floor_percent=10 wait=5s interval=200ms"}
 	if got := h.log.with("settings"); !slices.Equal(got, want) {
 		t.Fatalf("the settings lines are %q, want %q", got, want)
@@ -6408,7 +6408,7 @@ func TestMemoryGuardTakesSettingsInPlace(t *testing.T) {
 func TestMemoryGuardRefusesSettingsOutsideTheirRanges(t *testing.T) {
 	pod := newFakePod(t)
 	h := newHarness(t, pod, nil)
-	h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 96, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100})
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 96, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
 	want := []string{"launcher: memory guard: settings refused: shimwire: malformed frame: launcher_hello_ack memoryGuard.actPercent is 96, not between 50 and 95; nothing changes"}
 	if got := h.log.all(); !slices.Equal(got, want) {
 		t.Fatalf("the log is %q, want %q", got, want)
@@ -6511,8 +6511,8 @@ func TestMemoryGuardTurnsOffAndOnWithTheHourlyCountUnchanged(t *testing.T) {
 	pod.setAnon(2000 * mib)
 	h := newHarness(t, pod, protect("tester", 100)).run()
 
-	h.g.Apply(nil)
-	h.g.Apply(nil)
+	h.g.Apply("tester", nil, false)
+	h.g.Apply("tester", nil, false)
 	if got := h.log.with("off"); !slices.Equal(got, []string{"launcher: memory guard: off: the daemon's acknowledgement carries no settings"}) {
 		t.Fatalf("the off lines are %q, want one", got)
 	}
@@ -6521,7 +6521,7 @@ func TestMemoryGuardTurnsOffAndOnWithTheHourlyCountUnchanged(t *testing.T) {
 	h.tick()
 	h.requireKilled()
 
-	h.g.Apply(&shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100})
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
 	if got := h.log.with("settings"); len(got) != 1 {
 		t.Fatalf("the settings lines are %q, want the one that turned the guard on", got)
 	}

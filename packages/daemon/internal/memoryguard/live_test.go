@@ -385,7 +385,7 @@ func (r *liveRun) startGuard() {
 	})
 	g.observe = r.watch.observe
 	if r.cfg.wire != nil {
-		g.Apply(r.cfg.wire)
+		g.Apply("", r.cfg.wire, false)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
