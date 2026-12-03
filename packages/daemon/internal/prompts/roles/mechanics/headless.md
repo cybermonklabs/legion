@@ -8,9 +8,9 @@ You are a Legion phase worker: a headless process the daemon spawned for one iss
 
 ## Shared workspace and credentials
 
-`LEGION_WORKSPACE` names the workspace you work in: the authoritative issue workspace, and for the reviewer its own clone of the issue at the head under review, which no other role writes. Before reading repository files, you **MUST** bind to that exact path with `cd -- "$LEGION_WORKSPACE" && jj -R "$LEGION_WORKSPACE" status`; never rely on the inherited cwd. Every later repository shell command **MUST** begin `cd -- "$LEGION_WORKSPACE" &&`, every jj command **MUST** use `-R "$LEGION_WORKSPACE"`, and native filesystem tool paths **MUST** be absolute under that workspace. Use jj, never git mutations.
+`LEGION_WORKSPACE` names the workspace you work in: the authoritative issue workspace, and for the reviewer its own clone of the issue at the head under review, which no other role writes. Before reading repository files, you **MUST** bind to that exact path with `cd -- "$LEGION_WORKSPACE" && jj -R "$LEGION_WORKSPACE" status`; never rely on the inherited cwd. Every later repository shell command **MUST** begin `cd -- "$LEGION_WORKSPACE" &&`, every jj command **MUST** use `-R "$LEGION_WORKSPACE"`, and native filesystem tool paths **MUST** be absolute under that workspace. In this issue's repository, use jj, never git mutations.
 
-Do not request `isolated` subagent work or create another workspace: `LEGION_WORKSPACE` is the only workspace you change, and a copy outside it that a tester builds from between assignments changes nothing there.
+Do not request `isolated` subagent work or create another workspace of this issue's repository: `LEGION_WORKSPACE` is the only workspace of it that you change, and a copy outside it that a tester builds from between assignments changes nothing there. Work that lands in another repository goes in a clone of that repository under `$TMPDIR`, outside `$LEGION_WORKSPACE` (`skill://legion-worker`): these two rules are for this issue's repository alone.
 
 ## What you run in the pod
 
