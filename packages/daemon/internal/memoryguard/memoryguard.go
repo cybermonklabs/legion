@@ -174,8 +174,9 @@
 // held first has exited or its pid names another process (its start time changed), or where the
 // held sizes, or the sizes once read again, are under the floor or name no process: it never gives
 // a rise up on held sizes alone. Below the band, while it is off and once it has given a rise up,
-// it reads no size and keeps none: a pod that sits below its band pays for nothing but its
-// readings.
+// it reads no size and keeps none, but for an issue pod's reading 1% of the limit or more above the
+// lowest since the give-up (actAfterStop, below): a pod that sits below its band pays for nothing
+// but its readings and its scans of the hour.
 //
 // After the kills of a reading the guard reads the sizes at each interval too, and waits only
 // while a process it killed there has not exited (each one's Handle's Exited), and no longer than
@@ -262,6 +263,19 @@
 // end nothing more for that rise, until the reading has gone below the mark; a stop that repeats is
 // logged at most once a minute (stopRise).
 //
+// An issue pod's guard (Config.IssuePod) has two rules more for such a rise (INFRA-7466 R6 and
+// R7), and the controller pod's keeps the rules above. Where it would give the rise up, for either
+// reason, it first ends the role's agent (Class.Agent) that grew the most since the stay's base
+// scan, by the floor or more, of a role whose own newest acknowledgement carried AgentKills, one at
+// a reading, and gives the rise up only where it finds none (endAgent): a role's Oh My Pi process
+// is protected from the order of ends, and it held the memory of whole-pod kills INFRA-7466 R1
+// read. And once it has given the rise up it acts again, while the reading stays at or above the
+// mark, at each reading 1% of the limit or more above the lowest since the give-up: by the order of
+// ends where what it may end holds the floor, else the process it may end that grew the most since
+// the give-up by 1% of the limit or more, else such an agent; where it finds none of them it gives
+// the rise up again and measures the next step from there (actAfterStop), since at an issue pod's
+// act share of 75 many pods rest above the mark.
+//
 // The order's third tier is growth since the first kill of this stay in the band, measured the same
 // way from the sizes as of that kill (atFirstKill), and not since the previous kill, which decides
 // only whether the guard goes on (INFRA-3531 R1 of spec version 34): growers that step every 250 ms
@@ -300,12 +314,19 @@
 // process whose exe, ns/pid or smaps fails to read after its stat was read is left out the same
 // way when its stat, read again, shows it gone or exited, since it may have exited in between.
 //
+// After each scan of every process, on a goroutine of its own that no reading or kill waits for,
+// the guard writes a processes line that names each large process with its role, its size and its
+// executable (processesLine, INFRA-7466 R2; lines.go): at the hour's scans, at a stay's first
+// reading at or above the band's start and then once in each bandScanEvery, after a rise's first
+// kill and after each stopped line it writes (startScans, takeScan).
+//
 // What it may end is its caller's to say (Classifier): the launcher protects Legion's own
 // processes and the agents', in an issue pod's container and, as process 1 of the controller's
 // container, in the controller's pod (INFRA-3531), whose every process it reports as the
 // controller's and whose guard it starts at ControllerDefaults, or, where the controller's pod runs
-// the launcher's roles-dir form, at ControllerRolesDirStart. The package protects only its own
-// process.
+// the launcher's roles-dir form, at ControllerRolesDirStart. In an issue pod it marks each role's
+// agent too (Class.Agent) and runs the guard as an issue pod's (Config.IssuePod), which it tells by
+// the pod's roles and not by its form (INFRA-7466 R5). The package protects only its own process.
 //
 // In a pod that runs in a GKE Sandbox microVM (INFRA-3729) the launcher runs Guest in place of the
 // guard (guest.go). The microVM's kernel is the pod's own, and its out-of-memory killer stops one
@@ -315,8 +336,10 @@
 // a command before an agent. It names each process that the kernel stopped from a rise of the
 // cgroup's oom_kill counter, writes the guard's own ended line for it and gives the sink a Kill,
 // through the guard's own writer (writeKill), with one of the kernel's two causes, the second for
-// a process the Classifier protects; and it logs the cgroup's memory each hour. Like the guard, it
-// runs only where its launcher is the container's first process.
+// a process the Classifier protects; and it logs the cgroup's memory each hour, with the guard's
+// processes line, under its own prefix, after each hour line and after each process the kernel
+// stopped, each process sized by the RssAnon and RssShmem of its status (INFRA-7466 R4). Like the
+// guard, it runs only where its launcher is the container's first process.
 package memoryguard
 
 import (
