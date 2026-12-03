@@ -18,7 +18,13 @@ import (
 // replayed runs rec on a fresh database and fails the test on any error of the run.
 func replayed(t *testing.T, rec *Record) *Result {
 	t.Helper()
-	res, err := Run(t.Context(), storetest.Open(t), rec, Options{})
+	return replayedWith(t, rec, Options{})
+}
+
+// replayedWith is replayed with opt.
+func replayedWith(t *testing.T, rec *Record, opt Options) *Result {
+	t.Helper()
+	res, err := Run(t.Context(), storetest.Open(t), rec, opt)
 	if err != nil {
 		t.Fatalf("replay the record: %v", err)
 	}

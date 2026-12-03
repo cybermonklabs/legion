@@ -1,0 +1,217 @@
+package replay
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+// BrokenMerge is one merge R4 of dispatch://INFRA-7584/spec lists: pull request Merged merged at
+// At, moving the default branch from Base, and its head MergedHead adds a conflict to the head
+// BrokenHead of the ready pull request Broken, which ranked above it (MergedRank, BrokenRank)
+// and was ready from ReadySince through the merge, at or before Merged's last entry to the merge
+// queue (Entered; At itself where Queued is false, for a merge with no queue stay). Files are the
+// files the record's answer names. Post is the place in Result.Posts of the newest post with a
+// structured verdict at MergedHead before that entry, the window's verdict when it entered, and
+// Verdict Merged's line of it; -1 and nil where none was posted. Unchecked says what the record
+// lacks where it cannot decide whether the pair belongs on the list ("" where it decides it does).
+type BrokenMerge struct {
+	Merged, Broken         int
+	At                     time.Time
+	Base                   string
+	MergedHead, BrokenHead string
+	Entered                time.Time
+	Queued                 bool
+	ReadySince             time.Time
+	MergedRank, BrokenRank string
+	Files                  []string
+	Post                   int
+	Verdict                *mergewindow.PullRequestVerdict
+	Unchecked              string
+}
+
+// VerdictText is the window's verdict on Merged when it entered, in words: Held with its holders,
+// Not judged with its unread facts, Free, Queued, or no verdict posted.
+func (b BrokenMerge) VerdictText() string {
+	v := b.Verdict
+	if v == nil {
+		return "no verdict posted"
+	}
+	switch v.Kind {
+	case mergewindow.Held:
+		holders := make([]string, len(v.Holders))
+		for i, h := range v.Holders {
+			holders[i] = fmt.Sprintf("#%d", h.Number)
+		}
+		return "Held by " + strings.Join(holders, ", ")
+	case mergewindow.NotJudged:
+		return "Not judged: " + strings.Join(v.Unread, "; ")
+	}
+	return kindName(v.Kind)
+}
+
+// Merges lists each merge of rec's window [From, To) that turned a ready pull request's clean
+// head into a conflict, where the merged pull request had lower delivery rank and entered the
+// queue after the broken one became ready (R4), with the verdict res posted on the merged pull
+// request at that entry. For a pull request m merged into the default branch at tm, the facts are
+// those just before tm, when the default branch's head was B: each other pull request r based on
+// the default branch, open and ready then, whose delivery rank is above m's, ready from a time at
+// or before m's last queue entry before tm through tm, and to whose head the record answers that
+// landing m's head on B adds a conflict. A pair whose facts the record leaves open, and none
+// decided against it, is listed with Unchecked set.
+func Merges(rec *Record, res *Result) []BrokenMerge {
+	var list []BrokenMerge
+	for i := range rec.Pulls {
+		p := &rec.Pulls[i]
+		for _, state := range p.States {
+			if state.State == "merged" && !state.At.Before(rec.From) && state.At.Before(rec.To) {
+				list = append(list, brokenBy(rec, res, p, state.At)...)
+			}
+		}
+	}
+	slices.SortStableFunc(list, func(a, b BrokenMerge) int {
+		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Merged, b.Merged), cmp.Compare(a.Broken, b.Broken))
+	})
+	return list
+}
+
+// brokenBy is every pair R4 lists for the merge of p at at.
+func brokenBy(rec *Record, res *Result, p *Pull, at time.Time) []BrokenMerge {
+	before := at.Add(-time.Nanosecond)
+	m := newMoment(rec, before)
+	merged := m.pull(p.Number)
+	if merged == nil || !merged.open || merged.s.Base != rec.DefaultBranch {
+		return nil
+	}
+	entered, queued := at, false
+	for _, stay := range p.Queue {
+		if stay.Entered.Before(at) {
+			entered, queued = stay.Entered, true
+		}
+	}
+	post, verdict := verdictBefore(res, merged.s.Head, p.Number, entered)
+	var list []BrokenMerge
+	for _, r := range m.open() {
+		if r.n == merged.n || r.s.Base != rec.DefaultBranch {
+			continue
+		}
+		var c cond
+		c.need(r.ready, r.readyUnread, "")
+		above, rankUnread := aboveAny(r, []*pullFacts{merged})
+		c.need(above, rankUnread, "")
+		conflict, _, answerUnread := m.conflict(merged.s.Head, r.s.Head)
+		c.need(conflict, answerUnread, "")
+		if len(c.failed) > 0 {
+			continue
+		}
+		since, sinceUnread := readySince(rec, r.n, before, entered)
+		c.need(!since.IsZero() && !since.After(entered), sinceUnread, "")
+		if len(c.failed) > 0 {
+			continue
+		}
+		var files []string
+		if conflict {
+			answer, _ := rec.AnswerAt(m.base, conflicts.Question{Head: merged.s.Head, Protected: r.s.Head})
+			files = answer.Files
+		}
+		list = append(list, BrokenMerge{Merged: merged.n, Broken: r.n, At: at, Base: m.base, MergedHead: merged.s.Head, BrokenHead: r.s.Head,
+			Entered: entered, Queued: queued, ReadySince: since, MergedRank: rankText(merged.rank), BrokenRank: rankText(r.rank),
+			Files: files, Post: post, Verdict: verdict, Unchecked: strings.Join(c.open, "; ")})
+	}
+	return list
+}
+
+// readySince is the start of pull request n's last span of readiness up to before, walking back
+// from before over the times its readiness can change; the zero time where it is not ready at
+// before. Where the walk meets a readiness the record leaves unread while the span still starts
+// after entered, it answers what the record lacks.
+func readySince(rec *Record, n int, before, entered time.Time) (time.Time, string) {
+	var since time.Time
+	for _, at := range readinessChanges(rec, n, before) {
+		f := newMoment(rec, at).pull(n)
+		switch {
+		case f == nil || !f.open || !f.ready && f.readyUnread == "":
+			return since, ""
+		case f.readyUnread != "":
+			if !since.IsZero() && !since.After(entered) {
+				return since, ""
+			}
+			return since, fmt.Sprintf("whether #%d was ready at %s: %s", n, stamp(at), f.readyUnread)
+		}
+		since = at
+	}
+	return since, ""
+}
+
+// readinessChanges is every time at or before before that pull request n's readiness can change
+// at, latest first: its own facts' changes, the default branch's moves (which change the
+// forward-merge answers) and the bounds of the record's unread spans.
+func readinessChanges(rec *Record, n int, before time.Time) []time.Time {
+	p, ok := rec.Pull(n)
+	if !ok {
+		return nil
+	}
+	times := []time.Time{p.Opened}
+	for _, s := range p.States {
+		times = append(times, s.At)
+	}
+	for _, h := range p.Heads {
+		times = append(times, h.At)
+	}
+	for _, b := range p.Bases {
+		times = append(times, b.At)
+	}
+	for _, d := range p.Drafts {
+		times = append(times, d.At)
+	}
+	for _, v := range p.Reviews {
+		times = append(times, v.SubmittedAt)
+		if v.DismissedAt != nil {
+			times = append(times, *v.DismissedAt)
+		}
+	}
+	for _, c := range p.Checks {
+		times = append(times, c.StartedAt)
+		if c.CompletedAt != nil {
+			times = append(times, *c.CompletedAt)
+		}
+	}
+	for _, q := range p.Queue {
+		times = append(times, q.Entered)
+		if q.Left != nil {
+			times = append(times, *q.Left)
+		}
+	}
+	for _, main := range rec.Main {
+		times = append(times, main.At)
+	}
+	for _, u := range rec.Unread {
+		times = append(times, u.From, u.To)
+	}
+	times = slices.DeleteFunc(times, func(t time.Time) bool { return t.After(before) || t.Before(p.Opened) })
+	slices.SortFunc(times, func(a, b time.Time) int { return b.Compare(a) })
+	return slices.CompactFunc(times, time.Time.Equal)
+}
+
+// verdictBefore is the place of the newest post with a structured verdict at head before at, and
+// pull request n's line of it; -1 and nil for none.
+func verdictBefore(res *Result, head string, n int, at time.Time) (int, *mergewindow.PullRequestVerdict) {
+	for k := len(res.Posts) - 1; k >= 0; k-- {
+		post := &res.Posts[k]
+		if post.Head != head || !post.At.Before(at) || post.Verdict == nil {
+			continue
+		}
+		for i := range post.Verdict.PullRequests {
+			if line := &post.Verdict.PullRequests[i]; line.Number == n {
+				return k, line
+			}
+		}
+		return k, nil
+	}
+	return -1, nil
+}

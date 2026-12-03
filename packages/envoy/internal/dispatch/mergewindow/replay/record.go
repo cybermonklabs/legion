@@ -2,8 +2,12 @@
 // window's own code. A Record holds that history; Run feeds it in time order through Dispatch's
 // intake, its window reconcile and the merge window's evaluator, on a fake clock, against a fake
 // GitHub and a fake conflict worker that answer from the record alone, and answers every check run
-// the evaluator posted. This file holds the record and its time-state helpers; github.go and
-// worker.go hold the two fakes, and replay.go the run.
+// the evaluator posted. Judge checks each posted verdict against the window's rules with the facts
+// of its moment as the record holds them, Merges lists the merges that broke ready work of higher
+// rank, and Report says what a replay proved. This file holds the record and its time-state
+// helpers; github.go and worker.go hold the two fakes, replay.go the run, judge.go the judge,
+// merges.go the merge list, report.go the report, and faults.go the planted faults the judge must
+// find.
 package replay
 
 import (
