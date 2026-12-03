@@ -1,3 +1,4 @@
+-- owner: platform
 -- Refuse protocol-0 builds at registration and publish, and retire the owner lock gate.
 -- Protocol-1 releases still publish and register, and still call owner_lock with the old
 -- signature and result columns, so an image rollback to a protocol-1 release needs no SQL.
