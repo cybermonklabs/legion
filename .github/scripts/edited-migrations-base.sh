@@ -6,7 +6,9 @@
 # ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
 # request (pull_request_review) and on a dispatch of a branch that selects by its diff, and hands
 # the base it prints to the filter generation as CI_FILTERS_BASE
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
+# too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
+# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch: the first parent of the commit the run checked out. That
@@ -41,8 +43,11 @@
 # clone, such as a developer's, it fetches with no depth, since a depth would make the clone
 # shallow and cut the history that every worktree of the clone reads.
 #
-# Run inside the checkout: .github/scripts/edited-migrations-base.sh
-# Its tests are in edited-migrations-base.test.sh, which ci.yaml's test job runs.
+# Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor].
+# On a dispatch with migration-base, --require-ancestor requires that commit to be an
+# ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
+# until the registry's first-parent range has no shallow boundary.
+# ci.yaml's test job runs edited-migrations-base.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -50,6 +55,37 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
+case "$#:${1:-}" in
+  0:|1:--require-ancestor) ;;
+  *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
+esac
+
+# Retry only while the predicate says more history could answer the question.
+deepen_until() {
+  local predicate=$1 depth=$2 status
+  shift 2
+  while :; do
+    if "$predicate"; then
+      return 0
+    else
+      status=$?
+    fi
+    [ "$status" -eq 1 ] || return "$status"
+    "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$@" >&2
+    depth=$((depth * 4))
+  done
+}
+
+no_shallow_commit_in() {
+  local shallow_file all uncut
+  local -a cut_off=()
+  shallow_file=$(git rev-parse --git-path shallow) || return 2
+  [ -s "$shallow_file" ] || return 0
+  mapfile -t cut_off < "$shallow_file" || return 2
+  all=$(git rev-list --count "$@") || return 2
+  uncut=$(git rev-list --count "$@" --not "${cut_off[@]}") || return 2
+  [ "$all" -eq "$uncut" ]
+}
 
 if [ "$event" != workflow_dispatch ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
@@ -62,6 +98,31 @@ fi
 ref=${GITHUB_REF:?GITHUB_REF must name the ref the run was started on}
 if [ -n "${MIGRATION_BASE:-}" ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
+  if [ "${1:-}" = --require-ancestor ]; then
+    explicit_ancestor_ready() {
+      local status
+      if git merge-base --is-ancestor "$MIGRATION_BASE" "$sha"; then
+        # The registry walks base..head along the first parent. An off-line base
+        # needs only the range to the common history, not the whole checkout.
+        no_shallow_commit_in --first-parent "$sha" "^$MIGRATION_BASE"
+        return "$?"
+      else
+        status=$?
+      fi
+      if [ "$status" -ne 1 ]; then
+        echo "::error::git could not check ancestry from $sha to $MIGRATION_BASE (exit $status)" >&2
+        return 2
+      fi
+      # An unrelated shallow ref does not make HEAD's ancestry incomplete.
+      if no_shallow_commit_in "$sha"; then
+        echo "::error::migration-base $MIGRATION_BASE is not an ancestor of $sha" >&2
+        return 2
+      else
+        return "$?"
+      fi
+    }
+    deepen_until explicit_ancestor_ready 64 "$sha"
+  fi
   echo "edited-migrations base: $MIGRATION_BASE, the migration-base this workflow_dispatch run on $ref names" >&2
   echo "$MIGRATION_BASE"
   exit 0
@@ -100,8 +161,9 @@ main=refs/remotes/origin/main
 depth=64
 "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main" >&2
 main_sha=$(git rev-parse "$main")
-shallow_file=$(git rev-parse --git-path shallow)
-while :; do
+# On success, branch_base_ready sets base to the complete merge base.
+branch_base_ready() {
+  local found shallow_repo
   if base=$(git merge-base HEAD "$main_sha"); then
     found=0
   else
@@ -109,26 +171,19 @@ while :; do
   fi
   if [ "$found" -gt 1 ]; then
     echo "::error::git merge-base HEAD $main_sha exited $found, not 0 (a base) or 1 (no base), so this workflow_dispatch run on $ref could not tell its base; git's message is above" >&2
-    exit 2
-  fi
-  shallow_repo=$(git rev-parse --is-shallow-repository)
-  if [ "$shallow_repo" = false ]; then
-    if [ "$found" -eq 1 ]; then
-      echo "::error::HEAD $sha and main $main_sha share no commit, so this workflow_dispatch run on $ref has no base to compare its migrations with; name one with -f migration-base=<commit>" >&2
-      exit 2
-    fi
-    break
+    return 2
   fi
   if [ "$found" -eq 0 ]; then
-    mapfile -t cut_off < "$shallow_file"
-    above=$(git rev-list --count HEAD "$main_sha" --not "$base")
-    above_uncut=$(git rev-list --count HEAD "$main_sha" --not "$base" "${cut_off[@]}")
-    if [ "$above" -eq "$above_uncut" ]; then
-      break
-    fi
+    no_shallow_commit_in HEAD "$main_sha" "^$base"
+    return "$?"
   fi
-  depth=$((depth * 4))
-  "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "$main_sha" >&2
-done
+  shallow_repo=$(git rev-parse --is-shallow-repository) || return 2
+  if [ "$shallow_repo" = false ]; then
+    echo "::error::HEAD $sha and main $main_sha share no commit, so this workflow_dispatch run on $ref has no base to compare its migrations with; name one with -f migration-base=<commit>" >&2
+    return 2
+  fi
+  return 1
+}
+deepen_until branch_base_ready "$((depth * 4))" "$sha" "$main_sha"
 echo "edited-migrations base: $base, the merge base of HEAD $sha with main $main_sha: this workflow_dispatch run on $ref names no migration-base, and a branch lands onto main" >&2
 echo "$base"
