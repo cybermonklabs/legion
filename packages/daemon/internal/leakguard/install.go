@@ -446,13 +446,13 @@ func mkdirShared(target string) error {
 // the line naming the shapes this package calls, `check-public-text` and `gh-guard` — and exits
 // 1; a copy whose python file did not land beside the launcher prints `LEAK CHECK ERROR: … is
 // missing, so the check could not start` and exits 2, as does one whose /usr/bin/python3 will not
-// start. Measured on 2026-11-27, `--help` of each tag a deployment pins (leak-check-v15,
-// leak-check-v21, leak-check-v33) printed its usage, both shapes in one line, on standard output
-// and nothing on standard error. So an install that cannot name its own shapes on standard output
-// is a failed install, and a check that answers nothing at all is the same failure: this pod
-// would otherwise run with a PUBLIC_LEAK_CHECK that refuses every write it is asked about. A
-// failure quotes what the check said on standard error first, where a check says why it could not
-// start, and then what it said on standard output.
+// start. Measured on 2026-11-27 (leak-check-v15, leak-check-v21, leak-check-v33) and on
+// 2026-12-03 (leak-check-v39), `--help` of each tag a deployment pins printed its usage, both
+// shapes in one line, on standard output and nothing on standard error. So an install that cannot
+// name its own shapes on standard output is a failed install, and a check that answers nothing at
+// all is the same failure: this pod would otherwise run with a PUBLIC_LEAK_CHECK that refuses
+// every write it is asked about. A failure quotes what the check said on standard error first,
+// where a check says why it could not start, and then what it said on standard output.
 func verifyServed(ctx context.Context, start procgroup.Starter, check, parent string) error {
 	cmd := exec.CommandContext(ctx, check, "--help")
 	procgroup.Configure(cmd)

@@ -979,19 +979,22 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // `gh-guard`) from `--help`'s standard output alone, never from standard error, and quotes the
 // first line of standard error when the check fails to name them.
 //
-// The fixtures under testdata/served-check-help/ were captured on 2026-11-27 from the shared
-// check's repository at each tag a deployment pins (`leak-check-v15`, `leak-check-v21`,
-// `leak-check-v33`): `leak-check/public-leak-check.sh` and `leak-check/public_leak_check.py`
-// beside it were fetched at each tag with
+// The fixtures under testdata/served-check-help/ were captured from the shared check's repository
+// at each tag a deployment pins, on 2026-11-27 (`leak-check-v15`, `leak-check-v21`,
+// `leak-check-v33`) and on 2026-12-03 (`leak-check-v39`): `leak-check/public-leak-check.sh` and
+// `leak-check/public_leak_check.py` beside it were fetched at each tag with
 // `gh api "repos/<shared-check-repo>/contents/leak-check/<file>?ref=<tag>" -H "Accept: application/vnd.github.raw"`
 // and run with `env -i PATH="$PATH" HOME=<dir> TMPDIR=<dir> bash ./public-leak-check.sh --help`
-// (exit 1, standard output only), as verifyServed runs it.
+// (exit 1, standard output only), as verifyServed runs it. leak-check-v39's run names, on one
+// line, a machine of the check's owner and a script named after it, which this public repository
+// names nowhere: its fixture writes `example-devbox` for that machine's name in both, and is
+// otherwise the run's standard output byte for byte.
 func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 	diagnostics := printsToStderr(
 		"* trace: starting public-leak-check.sh",
 		"> python3 -I public_leak_check.py --help",
 	)
-	for _, tag := range []string{"leak-check-v15", "leak-check-v21", "leak-check-v33"} {
+	for _, tag := range []string{"leak-check-v15", "leak-check-v21", "leak-check-v33", "leak-check-v39"} {
 		t.Run(tag+" on stdout with diagnostics on stderr", func(t *testing.T) {
 			usage, err := os.ReadFile(filepath.Join("testdata", "served-check-help", tag+".stdout"))
 			if err != nil {
