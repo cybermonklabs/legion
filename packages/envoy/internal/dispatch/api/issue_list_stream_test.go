@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"runtime"
 	"runtime/metrics"
@@ -223,16 +224,35 @@ func seedSmallStreamIssues(t *testing.T, database *store.Store, project string, 
 	return keys
 }
 
+// issueListScaleTestsEnv is the variable that runs the four tests over issuelistseed.Scale(7558)
+// and Scale(75580): each skips unless it is 1 (requireIssueListScaleTests).
+const issueListScaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
+
+// requireIssueListScaleTests skips t unless issueListScaleTestsEnv is 1: a test over a Scale
+// corpus seeds for minutes, and under the race detector longer than a package's CI timeout.
+func requireIssueListScaleTests(t *testing.T) {
+	t.Helper()
+	if os.Getenv(issueListScaleTestsEnv) != "1" {
+		t.Skip(issueListScaleTestsEnv + " is unset: these tests seed 7,558 and 75,580 issues and run in the Job's " +
+			"check-stream mode (packages/envoy/loadtest/job/issue-list-run.sh), which sets it; CI never sets it")
+	}
+}
+
+// scaleCorpusReader is who a scale test reads as: a Scale corpus is all public and names no owner.
+var scaleCorpusReader = issuelistseed.Login(0)
+
 // TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast proves R6's first term over
 // Scale(7558) and Scale(75580) through a real HTTP server, with identity and with gzip: a test
 // hook holds the stream before its last fetch; the client decodes the first issue while the stream
 // is held, SentStatements shows the cursor's fetches so far and not the last, and after release
 // the body equals the buffered answer byte for byte.
 //
-// Scale test: compiled in the pod and run in the Job's check-stream mode and in CI, never in the pod.
+// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
+// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
 // Base verdict: fails at the base commit (the base buffers the whole listing and sends no cursor).
 func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 	// Not parallel: measures and holds the process with one large listing at a time.
+	requireIssueListScaleTests(t)
 	for _, n := range []int{7558, 75580} {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
 			rawDB := storetest.Open(t)
@@ -252,7 +272,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 			target := "/api/v1/issues?project=" + corpus.LargestProject
 			// Capture the buffered reference bytes once via the buffered seam.
 			setIssueStreamBuffered(served, true)
-			refResp := dispatchRequest(t, handler, http.MethodGet, target, nil, corpus.Owner)
+			refResp := dispatchRequest(t, handler, http.MethodGet, target, nil, scaleCorpusReader)
 			if refResp.Code != http.StatusOK {
 				t.Fatalf("buffered reference: status=%d body=%.200s", refResp.Code, refResp.Body.String())
 			}
@@ -289,7 +309,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 					if err != nil {
 						t.Fatalf("new request: %v", err)
 					}
-					req.Header.Set("X-Dispatch-User", corpus.Owner)
+					req.Header.Set("X-Dispatch-User", scaleCorpusReader)
 					if encoding == "gzip" {
 						req.Header.Set("Accept-Encoding", "gzip")
 					}
@@ -395,10 +415,12 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 // for its fetches), accesses at most 1.2x the shared buffers of the base's unpaged listIssuesQuery;
 // the offset-pages control (listIssuesPageQuery at 250/page) exceeds 1.2x.
 //
-// Scale test: compiled in the pod and run in the Job's check-stream mode and in CI, never in the pod.
+// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
+// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
 // Base verdict: fails at the base commit (base sends no cursor DECLARE/FETCH).
 func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 	// Not parallel: measures shared buffer counts on large seeded corpora one listing at a time.
+	requireIssueListScaleTests(t)
 	for _, n := range []int{7558, 75580} {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
 			rawDB := storetest.Open(t)
@@ -422,7 +444,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 			before := len(sent.Statements())
 			trace.take()
 			req := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
-			req.Header.Set("X-Dispatch-User", corpus.Owner)
+			req.Header.Set("X-Dispatch-User", scaleCorpusReader)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
@@ -521,10 +543,12 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 // listing at 75,580 issues is at most twice that at 7,558 issues, while the buffered path control
 // grows past twice.
 //
-// Scale test: compiled in the pod and run in the Job's check-stream mode and in CI, never in the pod.
+// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
+// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
 // Base verdict: fails at the base commit (base buffers the whole listing so heap grows ~10x).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	// Not parallel: measures process-wide heap bytes with one listing running at a time.
+	requireIssueListScaleTests(t)
 	readHeapObjects := func() uint64 {
 		samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
 		metrics.Read(samples)
@@ -607,7 +631,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 			ts:     ts,
 			served: served,
 			target: "/api/v1/issues?project=" + corpus.LargestProject,
-			owner:  corpus.Owner,
+			owner:  scaleCorpusReader,
 		})
 	}
 
@@ -637,10 +661,12 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 // blocked write (which also cancels r.Context()), the body is cut, the line records aborted=true
 // and stream_end=timeout (never 499), and the connection returns to the pool.
 //
-// Scale test: compiled in the pod and run in the Job's check-stream mode and in CI, never in the pod.
+// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
+// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
 // Base verdict: fails at the base commit (no stream bound, no write deadline, no stream_end=timeout).
 func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	// Not parallel: swaps the default slog logger and holds a real socket buffer full.
+	requireIssueListScaleTests(t)
 	db := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(t.Context(), db.Pool, issuelistseed.Scale(7558))
 	if err != nil {
@@ -664,7 +690,7 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 
 	target := "/api/v1/issues?project=" + corpus.LargestProject
 	reqText := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: %s\r\n\r\n",
-		target, ts.Listener.Addr().String(), corpus.Owner)
+		target, ts.Listener.Addr().String(), scaleCorpusReader)
 	if _, err := io.WriteString(conn, reqText); err != nil {
 		t.Fatalf("send request: %v", err)
 	}
