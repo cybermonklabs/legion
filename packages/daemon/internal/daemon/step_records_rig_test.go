@@ -50,12 +50,13 @@ import (
 type stepRecordsRig struct {
 	liveProof
 	walkIssue
-	rt       *fake.Runtime
-	built    *built
-	dispatch *scratchDispatch
-	github   *stepRecordsGitHub
-	issues   []walkIssue
-	claims   map[claim.Token]*stepClaimant
+	githubRepository string
+	rt               *fake.Runtime
+	built            *built
+	dispatch         *scratchDispatch
+	github           *stepRecordsGitHub
+	issues           []walkIssue
+	claims           map[claim.Token]*stepClaimant
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -561,15 +562,19 @@ func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer
 	t := r.t
 	t.Helper()
 	r.reviews++
+	repository := r.githubRepository
+	if repository == "" {
+		repository = liveRepo
+	}
 	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "state": state,
+		"action": "submitted", "kind": "review", "repo": repository, "number": strconv.Itoa(number), "state": state,
 		"commit_id": head, "head_sha": head, "author": author, "body": "round " + strconv.Itoa(r.reviews) + footer,
 		"review_id": strconv.Itoa(number*10 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number)
+	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", strings.ReplaceAll(strings.ToLower(repository), "/", "."), number)
 	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 

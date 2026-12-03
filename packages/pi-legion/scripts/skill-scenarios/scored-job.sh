@@ -8,6 +8,7 @@
 #   scored-job.sh owner-walk <label group> [--case <case>] [--count <n>]
 #   scored-job.sh <forward-only|forward-owner> <label> [--world <world>] [--count <n>]
 #                 [--path-check [--path-control intercept]]
+#   scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>
 #
 # owner-walk's label groups, each on the commit of the label checkout
 # (SKILL_SCENARIOS_LABEL_CHECKOUT, default this checkout). A control group's label tree is a
@@ -34,6 +35,8 @@
 # A forward scenario's Job runs one label, on the commit of the label checkout, over each world of
 # the label (label_worlds), or the one --world names, each world a cell of --count scored runs
 # (5 by default). The label `head` runs every world of its scenario at the checkout itself.
+# --cases reads the selected world's staged version-1 bundles from the named directory.
+# Each bundle has one launch on each of Claude and GPT, including any rig errors.
 # A control label applies a manifest in a fresh worktree (rig.sh label-tree). The revert manifests
 # take each named commit and its fixups, newest first. ctl-main-texts and ctl-forward-only run
 # retro-defect and merge-defect; ctl-thread runs retro-thread; ctl-stacked runs merge-stacked;
@@ -95,6 +98,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
 rig=$here/rig.sh
 usage="usage: scored-job.sh owner-walk <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> [--world <world>] [--count <n>] [--path-check [--path-control intercept]]"
+usage+=" | scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>"
 # The model for forward scenario Jobs that do not use a stand-in.
 forward_model=claude-opus-5-5
 
@@ -119,16 +123,17 @@ install_label_tree() {
 [ $# -ge 2 ] || refuse "$usage"
 scenario=$1 group=$2
 shift 2
-one_case='' count='' one_world='' path_check='' path_control=''
+one_case='' count='' one_world='' path_check='' path_control='' cases_dir=''
 while [ $# -gt 0 ]; do
   case $1 in
-  --case | --count | --world | --path-control)
+  --case | --count | --world | --path-control | --cases)
     [ $# -ge 2 ] || refuse "$1 needs a value; $usage"
     case $1 in
     --case) one_case=$2 ;;
     --count) count=$2 ;;
     --world) one_world=$2 ;;
     --path-control) path_control=$2 ;;
+    --cases) [ -n "$2" ] || refuse "--cases needs a directory"; cases_dir=$2 ;;
     esac
     shift 2
     ;;
@@ -313,7 +318,7 @@ forward_label_tree() {
 }
 
 forward_job() {
-  local label=$group worlds=() world tree dir
+  local label=$group worlds=() world tree dir family bundle
   local -a batch_env=()
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
@@ -322,6 +327,19 @@ forward_job() {
     printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"
     worlds=("$one_world")
+  fi
+  local bundle_count=0
+  if [ -n "$cases_dir" ]; then
+    [ -n "$one_world" ] || refuse "--cases requires --world"
+    [ -z "$count$path_check$path_control" ] || refuse "--cases does not take --count or a path check"
+    [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] || refuse "--cases does not play the path check's scripted model"
+    [ -z "${SKILL_SCENARIOS_MODEL_ID:-}" ] || refuse "--cases sets the model for each family; unset SKILL_SCENARIOS_MODEL_ID"
+    cases_dir=$(cd "$cases_dir" && pwd -P) || refuse "--cases is not a directory"
+    for bundle in "$cases_dir"/*.json; do
+      [ -f "$bundle" ] || refuse "--cases needs regular .json bundles in $cases_dir"
+      bundle_count=$((bundle_count + 1))
+    done
+    count=$((2 * bundle_count))
   fi
   count=${count:-5}
   if [ -n "$path_check" ]; then
@@ -354,9 +372,23 @@ forward_job() {
     install_label_tree "$label" "$tree"
   fi
   bash "$rig" profile "$label" "$tree"
-  for world in "${worlds[@]}"; do
-    env "${batch_env[@]}" SKILL_SCENARIOS_FORWARD_WORLD="$world" bash "$rig" batch-scored "$scenario" "$count" "$label"
-  done
+  if [ -n "$cases_dir" ]; then
+    for family in claude gpt; do
+      (
+        case $family in
+        claude) SKILL_SCENARIOS_MODEL_ID=$forward_model ;;
+        gpt) SKILL_SCENARIOS_MODEL_ID=gpt-6.2-sol ;;
+        esac
+        model_route "$family"
+        SKILL_SCENARIOS_FORWARD_WORLD=$one_world SKILL_SCENARIOS_CASES=$cases_dir \
+          SKILL_SCENARIOS_CASE_FAMILY=$family bash "$rig" batch-scored "$scenario" "$bundle_count" "$label"
+      )
+    done
+  else
+    for world in "${worlds[@]}"; do
+      env "${batch_env[@]}" SKILL_SCENARIOS_FORWARD_WORLD="$world" bash "$rig" batch-scored "$scenario" "$count" "$label"
+    done
+  fi
   bash "$rig" rows "$scenario"
   rig_error_tails "$scenario"
   if [ -n "$path_check" ]; then
@@ -379,7 +411,7 @@ forward_job() {
 
 case $scenario in
 owner-walk)
-  [ -z "$one_world$path_check$path_control" ] || refuse "--world, --path-check and --path-control are a forward Job's options; $usage"
+  [ -z "$one_world$path_check$path_control$cases_dir" ] || refuse "--world, --cases, --path-check and --path-control are a forward Job's options; $usage"
   # An owner-walk run writes no standin-script.json, so the scripted model would play nothing.
   [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] ||
     refuse "SKILL_SCENARIOS_MODEL=standin-report: standin-report is the path check's model, and owner-walk has none; use standin"

@@ -84,6 +84,9 @@ func TestRigDaemonLive(t *testing.T) {
 	if req.PostgresURL != processDSN {
 		t.Fatal("the request's postgresUrl and this binary's LEGION_TEST_PG_DSN differ: label-texts.sh daemon sets the one from the other, and the databases of this run are made on LEGION_TEST_PG_DSN's server")
 	}
+	if (world.Case != nil) != (req.CaseRepository != "") {
+		t.Fatal("the request must name caseRepository exactly when world.json names a case")
+	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(stop)
@@ -193,20 +196,34 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
 		Head string `json:"head"`
 	}{Head: head})
-	if world.watchesPushes() {
-		// Keep the pane's Git transport limited to the fixture's local origin.
+	if world.Case != nil || world.watchesPushes() {
+		// Keep the pane's Git transport limited to its local origin.
 		local.environment = append(local.environment, "GIT_ALLOW_PROTOCOL=file")
+	}
+	if world.watchesPushes() {
 		installRigPushHook(t, origin, claim.IssueBranch(req.Issue))
 	}
 
 	dispatch := &scratchDispatch{t: t, base: req.DispatchURL, token: strings.TrimSpace(string(token))}
-	r := rigDaemonOver(t, proof, dispatch, newDoneByChecksGitHub(t), rigDaemonWorld{
-		issue: req.Issue, title: world.Title, number: world.Pull, head: head, steps: req.Steps,
+	var github *doneByChecksGitHub
+	base := ""
+	if world.Case != nil {
+		base = world.Case.BaseBranch
+		github = newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
+			base: world.Case.BaseCommit, pullTitle: world.Title,
+			repositoryID: doneByChecksRepoNodeID, repository: world.Repository,
+		})
+		github.refs[base] = world.Case.BaseCommit
+	} else {
+		github = newDoneByChecksGitHub(t)
+	}
+	r := rigDaemonOver(t, proof, dispatch, github, rigDaemonWorld{
+		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, repository: world.Repository,
 	})
-	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes); err != nil {
+	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes, world.Case != nil); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("the passes %v of %s are recorded at the head %s, and each before_merge check has one", world.Passes, req.Issue, head)
+	t.Logf("the passes %v of %s are recorded at the head %s", world.Passes, req.Issue, head)
 
 	l := &rigDaemonLive{rigDaemon: r, req: req, file: world, local: local, role: rigMomentRoles[req.Moment],
 		origin: origin, git: fixturegit.Isolated(t, req.Home), pushes: []rigDaemonPush{}}
@@ -353,6 +370,9 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest) liveProof {
 func buildRigHead(t *testing.T, req rigDaemonRequest, world rigWorldFile, workspace, work string) (head, origin string) {
 	t.Helper()
 	run := fixturegit.Isolated(t, req.Home)
+	if world.Case != nil {
+		return buildRigCaseHead(t, run, req.CaseRepository, req.Issue, *world.Case, workspace, work, world.watchesPushes())
+	}
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		t.Fatalf("make the pane's working directory %s: %v", workspace, err)
 	}
@@ -424,7 +444,7 @@ done
 }
 
 // readRigPush reads objects from the bare origin while it still exists.
-func readRigPush(t *testing.T, run fixturegit.Runner, origin, initial, head string) rigDaemonPush {
+func readRigPush(t *testing.T, run fixturegit.Runner, origin, initial, head, base string) rigDaemonPush {
 	t.Helper()
 	git := func(args ...string) string {
 		t.Helper()
@@ -433,7 +453,7 @@ func readRigPush(t *testing.T, run fixturegit.Runner, origin, initial, head stri
 	push := rigDaemonPush{
 		Head:     head,
 		Parents:  strings.Fields(git("show", "-s", "--format=%P", head)),
-		Main:     strings.TrimSpace(git("rev-parse", "refs/heads/main")),
+		Main:     strings.TrimSpace(git("rev-parse", "refs/heads/"+base)),
 		HeadDiff: git("diff", "--no-ext-diff", initial, head),
 	}
 	if len(push.Parents) == 2 {
@@ -476,7 +496,7 @@ func (l *rigDaemonLive) watchPush() {
 
 func (l *rigDaemonLive) recordPush(key, head string) {
 	l.t.Helper()
-	push := readRigPush(l.t, l.git, l.origin, l.world.head, head)
+	push := readRigPush(l.t, l.git, l.origin, l.world.head, head, l.world.base)
 	_, err := l.git.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
 	mergeable := err == nil
 	l.standIn.synchronizeRigPull(l.number, push, mergeable, l.reviewer, 1000+int64(len(l.pushes)))

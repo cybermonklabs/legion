@@ -23,13 +23,26 @@ const count = z.number().int().nonnegative();
 const positive = z.number().int().positive();
 const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
-const commitId = z.string().regex(/^[0-9a-f]{40}$/);
+export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 /** A Dispatch issue key, `<PROJECT>-<n>` (zero is used by the forward rig's parent issues). */
 export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-(?:0|[1-9]\d*)$/);
 /** A GitHub repository, `<owner>/<name>`. */
 export const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
+
+/** The `gh` routes carried by a version-1 rebuilt case. Unknown fields survive the copy. */
+export const GhRoute = z.looseObject({
+  match: z.string(),
+  stdout: z.unknown().optional(),
+  stderr: z.string().optional(),
+  exit: z.number().optional(),
+  status: z.number().optional(),
+  keep: z.enum(["review", "comment"]).optional(),
+  list: z.enum(["reviews", "comments"]).optional(),
+  lookup: z.literal("review").optional(),
+  pull: z.number().optional(),
+});
 
 // The files of a run's directory.
 
@@ -623,6 +636,7 @@ export const RigDaemonRequest = z.strictObject({
   issue: z.string(),
   steps: z.array(z.string()),
   world: z.string(),
+  caseRepository: absolutePath.optional(),
   dispatchUrl: z.string(),
   dispatchTokenFile: z.string(),
   envoyUrl: z.string(),

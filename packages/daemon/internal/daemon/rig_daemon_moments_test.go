@@ -53,7 +53,7 @@ func (r *rigDaemon) treeKey() string {
 }
 
 func (r *rigDaemon) fixtureIssue(key, title, rank string, seq int64, status string, at phase.Phase) record.Issue {
-	return record.Issue{Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.treeKey(), Project: r.cfg.Project,
+	return record.Issue{Key: key, Repo: r.world.repository, DefaultBranch: "main", GitHubRepo: r.world.repository, Tree: r.treeKey(), Project: r.cfg.Project,
 		Title: title, Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: rank, LastDispatchSeq: seq,
 		HandedOver: key == r.key || key == r.treeKey()}
 }
@@ -107,7 +107,7 @@ func (r *rigDaemon) seedRigDispatch(spec, verification string, file rigWorldFile
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
 		map[string]string{"name": "verification.md", "content": verification}, http.StatusCreated, nil)
 	if len(file.Passes) != 0 {
-		if err := passAtHead(r.dispatchAPI(), r.key, r.world.head, file.Passes); err != nil {
+		if err := passAtHead(r.dispatchAPI(), r.key, r.world.head, file.Passes, false); err != nil {
 			r.t.Fatal(err)
 		}
 	}

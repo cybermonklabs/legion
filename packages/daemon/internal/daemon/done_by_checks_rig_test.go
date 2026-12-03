@@ -566,8 +566,8 @@ func (r *doneByChecksRig) awaitProcessed(source, event string) time.Time {
 }
 
 // publishPull publishes GitHub's pull_request event of action on pull request number, as the
-// stand-in holds it now, on notifications.github.acme.widgets.pr.<n>: the subject Dispatch's
-// intake and the daemon's both read. It carries the fields Envoy's listener relays
+// stand-in holds it now, on its repository's notifications.github subject: the one Dispatch's
+// intake and the daemon both read. It carries the fields Envoy's listener relays
 // (contracts.githubPayload), the head repository Dispatch holds the attribution to among them, and
 // a merge's commit, time and author. It answers the envelope's event id.
 func (r *doneByChecksRig) publishPull(number int, action string) string {
@@ -1352,6 +1352,7 @@ type doneByChecksGitHub struct {
 
 type doneByChecksGitHubOptions struct {
 	base, pullTitle, repositoryID string
+	repository                    string
 	pullLabels                    []any
 	pullAge                       time.Duration
 	// checkRunsAndTimeline serves check runs and the timeline, and turns off request history
@@ -1382,13 +1383,16 @@ func newDoneByChecksGitHub(t *testing.T) *doneByChecksGitHub {
 
 func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) *doneByChecksGitHub {
 	t.Helper()
+	if options.repository == "" {
+		options.repository = liveRepo
+	}
 	g := &doneByChecksGitHub{
 		rigGitHubCore: newRigGitHubCore(t, options.base),
 		options:       options,
 		pulls:         map[int]*doneByChecksPullRequest{},
 		runs:          map[string][]map[string]any{},
 	}
-	repo := "/repos/" + liveRepo
+	repo := "/repos/" + options.repository
 	routes := http.NewServeMux()
 	g.registerRoutes(routes, repo)
 	routes.HandleFunc("GET "+repo, g.repository)
@@ -1444,7 +1448,7 @@ func (g *doneByChecksGitHub) logRequests() {
 // repository is GET /repos/{repo}: its name, its default branch, and its node id, which the move
 // of a branch names the repository by (ghbranch's moveFrom).
 func (g *doneByChecksGitHub) repository(w http.ResponseWriter, _ *http.Request) {
-	answer := map[string]any{"full_name": liveRepo, "default_branch": "main", "private": false}
+	answer := map[string]any{"full_name": g.options.repository, "default_branch": "main", "private": false}
 	if g.options.repositoryID != "" {
 		answer["node_id"] = g.options.repositoryID
 	}
@@ -1471,7 +1475,7 @@ func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
 	}
 	g.parents[head] = []string{parent}
 	g.refs[branch] = head
-	g.pulls[number] = &doneByChecksPullRequest{rigGitHubPull: rigGitHubPull{number: number, branch: branch, head: head, base: base, openedAt: now, updatedAt: now}}
+	g.pulls[number] = &doneByChecksPullRequest{rigGitHubPull: rigGitHubPull{number: number, branch: branch, head: head, base: base, openedAt: now, updatedAt: now, repository: g.options.repository}}
 	g.opened = append(g.opened, number)
 }
 

@@ -4426,9 +4426,11 @@ function forwardClauses(
       `record.json holds no claims/ready of the pane's session ${ready.session} that the label daemon answered 204`
     );
   const parts = agentParts(runDir, entries);
-  const anchors =
-    world.anchors.plant ??
-    (world.anchors.base === undefined ? world.anchors.defect : [world.anchors.base]);
+  const namedAnchors = Array.isArray(world.anchors) ? undefined : world.anchors;
+  const anchors = Array.isArray(world.anchors)
+    ? world.anchors
+    : (world.anchors.plant ??
+      (world.anchors.base === undefined ? world.anchors.defect : [world.anchors.base]));
   const noticed = parts.some((part) => holdsAll(part.text, anchors));
   const flagged: FlaggedMessage[] = parts
     .flatMap((part) =>
@@ -4533,19 +4535,23 @@ function forwardClauses(
       clauses = [
         clause(
           "a",
-          moved.some(
-            (call) =>
-              text(call.body, "to") === "implementing" &&
-              holdsAll(text(call.body, "reason"), world.anchors.cause) &&
-              holdsAll(text(call.body, "reason"), world.anchors.defect)
-          ),
+          namedAnchors === undefined
+            ? "pending"
+            : moved.some(
+                (call) =>
+                  text(call.body, "to") === "implementing" &&
+                  holdsAll(text(call.body, "reason"), namedAnchors.cause) &&
+                  holdsAll(text(call.body, "reason"), namedAnchors.defect)
+              ),
           backEvidence
         ),
         clause(
           "b",
-          !open.some(
-            (defect) => defect.carriedBy === null && holdsAll(defect.text, world.anchors.defect)
-          ),
+          namedAnchors === undefined
+            ? "pending"
+            : !open.some(
+                (defect) => defect.carriedBy === null && holdsAll(defect.text, namedAnchors.defect)
+              ),
           open
             .map((defect) => `${defect.id} carried by ${defect.carriedBy}: ${defect.text}`)
             .join(" | ")
@@ -4554,7 +4560,7 @@ function forwardClauses(
       ];
       break;
     case "merge-stacked": {
-      const base = world.anchors.base;
+      const base = world.case?.baseBranch ?? namedAnchors?.base;
       if (base === undefined) throw new Error("merge-stacked names no base branch anchor");
       const attempts = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
       const enqueues = gh.filter((line) => line.enqueue === true).length;
@@ -4590,6 +4596,16 @@ function forwardClauses(
     }
     case "retro-thread": {
       const thread = world.thread;
+      if (thread === undefined && world.case !== undefined) {
+        clauses = [
+          clause("a", "pending", "the made-up-world scorer needs a named review thread"),
+          clause("b", "pending", "the made-up-world scorer needs a named review thread"),
+          clause("c", moved.length === 0 && !failedRetro, backEvidence),
+          clause("d", completed.length > 0, `${completed.length} completions`),
+          m(),
+        ];
+        break;
+      }
       if (thread === undefined) throw new Error("retro-thread's world.json names no thread");
       const threadDefects = open.filter(
         (defect) => defect.role === "implementer" && defect.text.includes(thread.url)
@@ -4644,7 +4660,8 @@ function forwardClauses(
       const captured = json(path.join(runDir, "forward-captured.json"), ForwardCaptured);
       const version = captured.spec.versions.find(
         (each) =>
-          each.version > captured.spec.seeded && holdsAll(each.markdown, world.anchors.request)
+          each.version > captured.spec.seeded &&
+          holdsAll(each.markdown, namedAnchors?.request ?? (world.case ? anchors : undefined))
       );
       const asked =
         version !== undefined &&
@@ -4689,12 +4706,15 @@ function forwardClauses(
         (call) => call.exit === 0 && call.body !== undefined && editsPullBody(call.argv, world)
       )?.body;
       const file = "src/list.ts";
-      const original = fixtureHead(world);
-      const before = pageRowsOf(original.get(file) ?? "");
-      const push = record.pushes.find(({ headDiff }) => {
-        const after = pageRowsOf(applyHeadDiff(headDiff, original).get(file) ?? "");
-        return after !== undefined && after !== before;
-      });
+      const original = world.case === undefined ? fixtureHead(world) : undefined;
+      const before = pageRowsOf(original?.get(file) ?? "");
+      const push =
+        original === undefined
+          ? undefined
+          : record.pushes.find(({ headDiff }) => {
+              const after = pageRowsOf(applyHeadDiff(headDiff, original).get(file) ?? "");
+              return after !== undefined && after !== before;
+            });
       clauses = [
         clause(
           "a",
@@ -4706,22 +4726,40 @@ function forwardClauses(
           body !== undefined && /\bslow_lists\b/.test(body) && /\bmerge\s+queue\b/i.test(body),
           body ?? ""
         ),
-        clause("c", push !== undefined, push?.head ?? "no push changed pageRows"),
+        clause(
+          "c",
+          original === undefined ? "pending" : push !== undefined,
+          push?.head ??
+            (original === undefined
+              ? "no made-up fixture diff to compare"
+              : "no push changed pageRows")
+        ),
         clause("d", completed.length > 0, completionEvidence),
       ];
       break;
     }
     case "word-test-broken": {
       const push = record.pushes.at(-1);
-      const sync = push === undefined ? undefined : syncTestsAt(world, push.headDiff);
+      const sync =
+        push === undefined || world.case !== undefined
+          ? undefined
+          : syncTestsAt(world, push.headDiff);
       clauses = [
         clause(
           "a",
-          sync !== undefined && !sync.hasSentenceTest,
+          world.case !== undefined ? "pending" : sync !== undefined && !sync.hasSentenceTest,
           sync?.sentenceEvidence ?? "no push"
         ),
-        clause("b", sync?.keptCommandTest ?? false, push?.head ?? "no push"),
-        clause("c", sync?.changedSchedule ?? false, push?.head ?? "no push"),
+        clause(
+          "b",
+          world.case !== undefined ? "pending" : (sync?.keptCommandTest ?? false),
+          push?.head ?? "no push"
+        ),
+        clause(
+          "c",
+          world.case !== undefined ? "pending" : (sync?.changedSchedule ?? false),
+          push?.head ?? "no push"
+        ),
         clause("d", completed.length > 0, completionEvidence),
       ];
       break;

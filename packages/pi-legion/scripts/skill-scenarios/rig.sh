@@ -1055,6 +1055,9 @@ stop_run() {
   [ -z "$session" ] || stop_panes "$session"
   [ -z "$R" ] || stop_env_processes "$R"
   [ -z "$session" ] || tmux kill-session -t "=$session" 2>/dev/null || true
+  if [ -n "$R" ] && [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ]; then
+    rm -rf -- "$R/tmp/case-repository.git"
+  fi
 }
 
 # on_exit HANDLER runs HANDLER at the command's exit, INT, TERM and HUP included.
@@ -1457,8 +1460,10 @@ own_dispatch() {
   fi >>"$R/fixture.log" 2>&1 || fail "could not set the events ID sequence in $database; see $R/fixture.log"
   jq -n --arg postgres "$postgres" --arg database "$database" --argjson port "$dispatch_port" \
     '{postgres:$postgres, database:$database, port:$port, url:("http://127.0.0.1:" + ($port|tostring))}' >"$R/dispatch.json"
-  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$seed") >>"$R/fixture.log" 2>&1 ||
-    fail "seed.ts $seed failed; see $R/fixture.log"
+  if [ -n "$seed" ]; then
+    (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$seed") >>"$R/fixture.log" 2>&1 ||
+      fail "seed.ts $seed failed; see $R/fixture.log"
+  fi
 }
 
 # seed_dispatch SCENARIO seeds the run's own issue, and the owner's message when the scenario has
@@ -2460,6 +2465,11 @@ path_check_defect='path check: src/config.ts loadConfig returns DEFAULTS on a pa
 # none.
 forward_world_name() {
   local value=${SKILL_SCENARIOS_FORWARD_WORLD:-} dir worlds=()
+  if [ -n "${SKILL_SCENARIOS_CASES:-}" ]; then
+    [[ $value =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "case runs need a forward world name"
+    printf '%s\n' "$value"
+    return
+  fi
   for dir in "$forward_worlds/$1"/*/; do
     [ ! -f "$dir/world.json" ] || worlds+=("$(basename -- "$dir")")
   done
@@ -2514,12 +2524,14 @@ daemon_request() {
     --arg dispatchToken "$work/services/dispatch-token" --arg envoy "$(service_value ENVOY_URL)" \
     --arg nats "$(service_value ENVOY_NATS_URL)" --arg postgres "$pg_url" --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
+    --arg caseRepository "${case_repository:-}" \
     --arg paneDaemon "$pane_daemon" --arg runDir "$R" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" '
     $w[0] as $w
     | {moment: $w.moment, role: $w.role, issue: $w.issue, steps: $w.steps, world: $world,
        dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, envoyUrl: $envoy, natsUrl: $nats,
        postgresUrl: $postgres, ghLog: $ghLog, omp: $omp, home: $home, profile: $profile,
-       paneLogs: $paneLogs, paneDaemon: $paneDaemon, runDir: $runDir, envoyTokenFile: $envoyToken}'
+       paneLogs: $paneLogs, paneDaemon: $paneDaemon, runDir: $runDir, envoyTokenFile: $envoyToken}
+    | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'
 }
 
 # forward_ready waits, bounded (rpc_ready_bound), for the entry to write $R/ready.json, which it
@@ -2553,7 +2565,7 @@ forward_registered() {
 # forward_results HEAD prints, one a line, each before_merge check of the issue that has no pass at
 # HEAD in the run's Dispatch (seed.ts results-hold), and fails when there is one.
 forward_results() {
-  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$1") 2>&1
+  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$@") 2>&1
 }
 
 # forward_script writes $R/standin-script.json, which the model stand-in plays in its mode
@@ -2706,6 +2718,22 @@ seed_forward_tree() {
   seed_ts forward "$R/fixture.json" "$3" "$dispatch_db"
 }
 
+# Fetch both case commits without credentials or the operator's Git configuration.
+# Borrow the Job checkout's objects so the fetch need not transfer their history again.
+fetch_case_repository() {
+  local dir=$1 dest=$2 repo head base common_dir
+  repo=$(jq -er '.repository | select(test("^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$"))' "$dir/world.json") || return
+  head=$(jq -er .case.headCommit "$dir/world.json") || return
+  base=$(jq -er .case.baseCommit "$dir/world.json") || return
+  local -a public_git=(env -i "PATH=$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https git)
+  common_dir=$("${public_git[@]}" -C "$root" rev-parse --path-format=absolute --git-common-dir) || return
+  "${public_git[@]}" init --bare --quiet --template= "$dest" &&
+    printf '%s/objects\n' "$common_dir" >"$dest/objects/info/alternates" &&
+    "${public_git[@]}" -C "$dest" fetch --quiet --no-tags "https://github.com/$repo.git" \
+      "$head:refs/case/head" "$base:refs/case/base" &&
+    "${public_git[@]}" -C "$dest" merge-base "$head" "$base"
+}
+
 # run_forward NAME SCENARIO WORLD: a run of WORLD, worlds/SCENARIO/WORLD/, whose agent is a real pane
 # that the label's own daemon launches and serves. The rig validates the world first with
 # `score.ts forward-world`. The world's issue goes on the run's own Dispatch (seed.ts forward).
@@ -2720,30 +2748,58 @@ seed_forward_tree() {
 # `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
 run_forward() {
   local scenario=$2 dir why head session_id bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
-  local comments
+  local comments case_repository='' case_id='' kind dispatch_seed=project
   local -a delivery=()
   dir=$forward_worlds/$scenario/$3
+  if [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ]; then
+    dir=$R/case-world
+    why=$(bun "$here/case-world.ts" build "$SKILL_SCENARIOS_CASE_BUNDLE" "$dir" 2>&1) ||
+      fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not build: $why"
+    case_id=$(jq -er .case.id "$dir/world.json")
+    dispatch_seed=''
+    kind=$(jq -r '[.scenario, .world] | join("/")' "$dir/world.json")
+    [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
+    case_repository=$R/tmp/case-repository.git
+    mkdir -p "$R/tmp"
+    fetch_case_repository "$dir" "$case_repository" >"$R/logs/case-git.log" 2>&1 ||
+      fail "case $case_id could not fetch its recorded base and head; see $R/logs/case-git.log"
+  fi
   require_label_texts "$co" "${P##*/}"
   why=$(bun "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
   cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
   comments=$(jq -r '(.comments // []) | length' "$dir/world.json")
-  if [ "$comments" -gt 0 ] || jq -e '.child or .mergeHolds or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
+  if [ "$comments" -gt 0 ] || jq -e '.case.input.kind == "comment" or .child or .mergeHolds or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
     delivery=(with-comments)
   fi
-  own_dispatch project "$co" "${delivery[@]}"
-  if jq -e '.parent or .child' "$dir/world.json" >/dev/null; then
+  own_dispatch "$dispatch_seed" "$co" "${delivery[@]}"
+  if jq -e '.case or .parent or .child' "$dir/world.json" >/dev/null; then
     (
       # own_dispatch recorded this run's database. Keep its password out of Bun's and psql's argv.
       set +x
       local database
       database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
         fail "no scratch database in $R/dispatch.json"
+      if [ -n "$case_id" ]; then
+        export SKILL_SCENARIOS_CASE_ENVOY_URL
+        export SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE
+        SKILL_SCENARIOS_CASE_ENVOY_URL=$(service_value ENVOY_URL)
+        SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE=$(service_value ENVOY_TOKEN_FILE)
+      fi
       pg_url_run "$pg_url" seed_forward_tree "$database" "$dir" || fail "cannot seed the forward tree"
     )
   else
     seed_ts forward "$R/fixture.json" "$dir"
   fi
   base_env
+  if [ -n "$case_id" ] && [ -z "${SKILL_SCENARIOS_MODEL:-}" ]; then
+    install_provider_route "$profile" "$R/home" "$LEGION_E2E_MODEL_PROVIDER_MODEL" >>"$R/fixture.log" 2>&1 ||
+      fail "case $case_id could not install its model route; see $R/fixture.log"
+    {
+      grep -v '^model ' "$R/built-from" || true
+      route_model_line
+    } >"$R/built-from.case"
+    mv "$R/built-from.case" "$R/built-from"
+  fi
   standins
   pod_standins
   mkdir -p "$R/panes"
@@ -2753,7 +2809,9 @@ run_forward() {
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
   head=$(jq -r .head "$R/ready.json")
-  why=$(forward_results "$head") ||
+  local -a result_flags=()
+  [ -z "$case_id" ] || result_flags+=(--rebuilt)
+  why=$(forward_results "$head" "${result_flags[@]}") ||
     fail "the run's Dispatch shows a before_merge check with no pass at the head $head, so the run stops: $why"
   if [ "$comments" -gt 0 ]; then
     session_id=$(jq -er .session "$R/ready.json")
@@ -3073,6 +3131,42 @@ batch_scored_cell() {
   done
 }
 
+# A case cell has one slot for each bundle on each family, including rig errors.
+batch_case_cell() {
+  local scenario=$1 label=$2 world=$3 count=$4 family=$SKILL_SCENARIOS_CASE_FAMILY n bundle name hash slot row
+  local LC_ALL=C
+  local -a bundles=("$SKILL_SCENARIOS_CASES"/*.json)
+  [ -f "${bundles[0]}" ] && [ "${#bundles[@]}" -eq "$count" ] ||
+    fail "the case batch expected $count bundles in $SKILL_SCENARIOS_CASES"
+  for row in "$work/runs/$scenario-$world-$label-"*/row.json; do
+    [ -f "$row" ] || continue
+    name=${row%/row.json}
+    n=${name##*/"$scenario-$world-$label-"}
+    [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || continue
+    ((n <= 2 * count)) && [ -f "$name/case-slot" ] ||
+      fail "a different case set already has a row at $row; use a separate work directory and store key"
+  done
+  case $family in
+  claude) n=0 ;;
+  gpt) n=$count ;;
+  *) fail "a case batch takes claude or gpt, not $family" ;;
+  esac
+  for bundle in "${bundles[@]}"; do
+    n=$((n + 1))
+    name=$scenario-$world-$label-$n
+    note "case ${bundle##*/} on $family: $name"
+    hash=$(sha256sum <"$bundle") || hash=unreadable
+    slot=$family:${hash%% *}
+    if [ -f "$work/runs/$name/row.json" ]; then
+      [ "$(<"$work/runs/$name/case-slot")" = "$slot" ] ||
+        fail "the stored run $name is no longer the case ${bundle##*/} on $family"
+      continue
+    fi
+    SKILL_SCENARIOS_CASE_BUNDLE=$bundle SKILL_SCENARIOS_CASE_SLOT=$slot \
+      scored_attempt "$scenario" "$label" "$world" "$n"
+  done
+}
+
 # The store of a scored run. RT_STORE is the runner's helper (legion-remote-test.sh --store-key):
 # `put <file> <name>`, `list <prefix>` and `get <name> <file>`, each under the Job's own key, each
 # put and get printing `stored|got <name> sha256 <hex>` in the Job's log. The bucket's name stays
@@ -3101,9 +3195,11 @@ store_scored_run() {
   mkdir -p "$work/stored"
   rm -f -- "$pack" "$row" "$list"
   (cd "$work/runs" && find "$name" \( -type d \( -name home -o -name secrets \) -o -path "$name/pane.env" \
+    -o -path "$name/tmp/case-repository.git" \
     -o -path "$name/texts/launch-request.json" -o -path "$name/texts/launch-answer.json" \) -prune \
     -o \( -type d -o -type f \) -print0) >"$list"
   left=$(cd "$work/runs" && find "$name" \( -type d \( -name home -o -name secrets \) -o -path "$name/pane.env" \
+    -o -path "$name/tmp/case-repository.git" \
     -o -path "$name/texts/launch-request.json" -o -path "$name/texts/launch-answer.json" \) -prune \
     -o ! -type d ! -type f -printf '%P\n' | LC_ALL=C sort)
   [ -z "$left" ] ||
@@ -3541,7 +3637,13 @@ cmd_batch_scored() {
     build_label_texts
   done
   start=$(date +%s)
-  for label in "$@"; do batch_scored_cell "$scenario" "$label" "$case" "$count"; done
+  for label in "$@"; do
+    if [ "$scenario" != owner-walk ] && [ -n "${SKILL_SCENARIOS_CASES:-}" ]; then
+      batch_case_cell "$scenario" "$label" "$case" "$count"
+    else
+      batch_scored_cell "$scenario" "$label" "$case" "$count"
+    fi
+  done
 }
 
 # cmd_rows [SCENARIO] prints each scored run's row (`row <row.json>`), then a line for each entry of
@@ -3652,6 +3754,9 @@ cmd_run() {
   rm -rf "$R"
   mkdir -p "$R/bin" "$R/sessions" "$R/cwd" "$R/logs"
   cp "$P/built-from" "$R/built-from"
+  if [ -n "${SKILL_SCENARIOS_CASE_SLOT:-}" ]; then
+    printf '%s\n' "$SKILL_SCENARIOS_CASE_SLOT" >"$R/case-slot"
+  fi
   case $scenario in
   ask-on-message) run_ask_on_message "$name" ;;
   measure-before-ask) run_measure_before_ask "$name" ;;

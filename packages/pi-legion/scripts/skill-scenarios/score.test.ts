@@ -5916,6 +5916,8 @@ describe("forwardOnly", () => {
         problems: [],
       });
       const read = readForwardWorld(dir);
+      if (Array.isArray(world.anchors))
+        throw new Error("expected named anchors for a made-up world");
       if (world.anchors.plant !== undefined) expect(read).toEqual(world);
       expect({
         anchors: read.anchors,
@@ -6157,6 +6159,8 @@ describe("forwardOnly", () => {
         problems: [],
       });
       const read = readForwardWorld(dir);
+      if (Array.isArray(world.anchors))
+        throw new Error("expected named anchors for a made-up world");
       if (world.anchors.plant !== undefined) {
         const expected =
           world === childInRetro

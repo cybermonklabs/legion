@@ -15,11 +15,12 @@ import (
 // rigGitHubCore holds the App and commit graph shared by the GitHub stand-ins. Each stand-in
 // defines its own pull request list, repository metadata and GraphQL answers.
 type rigGitHubCore struct {
-	t       *testing.T
-	url     string
-	mu      sync.Mutex
-	parents map[string][]string
-	refs    map[string]string
+	t          *testing.T
+	url        string
+	mu         sync.Mutex
+	parents    map[string][]string
+	refs       map[string]string
+	repository string
 	// requests is nil for a stand-in that does not inspect request history.
 	requests *rigGitHubRequests
 }
@@ -40,6 +41,7 @@ func newRigGitHubCore(t *testing.T, base string) *rigGitHubCore {
 }
 
 func (g *rigGitHubCore) registerRoutes(routes *http.ServeMux, repo string) {
+	g.repository = strings.TrimPrefix(repo, "/repos/")
 	routes.HandleFunc("GET /app/installations", g.installations)
 	routes.HandleFunc("GET "+repo+"/installation", g.installation)
 	routes.HandleFunc("POST /app/installations/{id}/access_tokens", g.accessToken)
@@ -93,8 +95,9 @@ func (g *rigGitHubCore) noRoute(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 }
 
-func doneByChecksInstallation() map[string]any {
-	return map[string]any{"id": 77, "app_slug": "dispatch-scratch", "account": map[string]any{"login": "acme"}, "permissions": doneByChecksPermissions()}
+func (g *rigGitHubCore) installationAnswer() map[string]any {
+	owner, _, _ := strings.Cut(g.repository, "/")
+	return map[string]any{"id": 77, "app_slug": "dispatch-scratch", "account": map[string]any{"login": owner}, "permissions": doneByChecksPermissions()}
 }
 
 func doneByChecksPermissions() map[string]string {
@@ -102,11 +105,11 @@ func doneByChecksPermissions() map[string]string {
 }
 
 func (g *rigGitHubCore) installations(w http.ResponseWriter, _ *http.Request) {
-	g.write(w, http.StatusOK, []any{doneByChecksInstallation()})
+	g.write(w, http.StatusOK, []any{g.installationAnswer()})
 }
 
 func (g *rigGitHubCore) installation(w http.ResponseWriter, _ *http.Request) {
-	g.write(w, http.StatusOK, doneByChecksInstallation())
+	g.write(w, http.StatusOK, g.installationAnswer())
 }
 
 func (g *rigGitHubCore) accessToken(w http.ResponseWriter, _ *http.Request) {
@@ -116,7 +119,7 @@ func (g *rigGitHubCore) accessToken(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (g *rigGitHubCore) repositories(w http.ResponseWriter, _ *http.Request) {
-	g.write(w, http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{map[string]any{"full_name": liveRepo}}})
+	g.write(w, http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{map[string]any{"full_name": g.repository}}})
 }
 
 // resolve returns the commit named by a branch or SHA. Its caller holds g.mu.
@@ -264,6 +267,7 @@ func (g *rigGitHubCore) permission(w http.ResponseWriter, r *http.Request) {
 type rigGitHubPull struct {
 	number             int
 	branch, head, base string
+	repository         string
 	merged             bool
 	merge              string
 	openedAt           time.Time
@@ -274,8 +278,15 @@ type rigGitHubPull struct {
 	rigReview          *githubReview
 }
 
+func (p rigGitHubPull) repo() string {
+	if p.repository != "" {
+		return p.repository
+	}
+	return liveRepo
+}
+
 func (p rigGitHubPull) url() string {
-	return fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, p.number)
+	return fmt.Sprintf("https://github.com/%s/pull/%d", p.repo(), p.number)
 }
 
 func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
@@ -285,8 +296,8 @@ func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
 		"state": "open", "merged": false, "merged_at": nil, "closed_at": nil, "merge_commit_sha": nil,
 		"mergeable": true, "mergeable_state": "clean", "additions": 1, "deletions": 0,
 		"created_at": p.openedAt.UTC().Format(time.RFC3339), "updated_at": p.updatedAt.UTC().Format(time.RFC3339),
-		"head": map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": liveRepo}},
-		"base": map[string]any{"ref": p.base, "repo": map[string]any{"full_name": liveRepo}},
+		"head": map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": p.repo()}},
+		"base": map[string]any{"ref": p.base, "repo": map[string]any{"full_name": p.repo()}},
 	}
 	if p.conflicting {
 		answer["mergeable"], answer["mergeable_state"] = false, "dirty"
@@ -307,9 +318,9 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 	pull.before, pull.head, pull.updatedAt = pull.head, push.Head, time.Now().UTC()
 	pull.conflicting = !mergeable
 	g.refs[pull.branch] = push.Head
-	if prior := g.refs["main"]; prior != push.Main {
+	if prior := g.refs[pull.base]; prior != push.Main {
 		g.parents[push.Main] = []string{prior}
-		g.refs["main"] = push.Main
+		g.refs[pull.base] = push.Main
 	}
 	g.parents[push.Head] = push.Parents
 	pull.rigReview = nil
@@ -325,9 +336,9 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 func publishRigPull(p *liveProof, pull rigGitHubPull, title, action, event string) string {
 	p.t.Helper()
 	fields := map[string]string{
-		"action": action, "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(pull.number), "title": title,
+		"action": action, "kind": "pr", "repo": pull.repo(), "number": strconv.Itoa(pull.number), "title": title,
 		"url": pull.url(), "body": "", "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
-		"head_repo": liveRepo, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
+		"head_repo": pull.repo(), "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
 	}
 	if action == "synchronize" && pull.before != "" {
@@ -341,6 +352,6 @@ func publishRigPull(p *liveProof, pull rigGitHubPull, title, action, event strin
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), pull.number)
+	subject := fmt.Sprintf("notifications.github.%s.pr.%d", strings.ReplaceAll(strings.ToLower(pull.repo()), "/", "."), pull.number)
 	return p.publish(subject, "github", event, string(payload))
 }

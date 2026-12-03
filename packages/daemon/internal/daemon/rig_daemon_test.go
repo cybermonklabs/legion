@@ -188,6 +188,7 @@ type rigDaemonWorld struct {
 	child        *rigDispatchIssue
 	number       int
 	head, base   string
+	repository   string
 	steps        []string
 }
 
@@ -289,6 +290,10 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	if r.world.base == "" {
 		r.world.base = "main"
 	}
+	if r.world.repository == "" {
+		r.world.repository = liveRepo
+	}
+	r.stepRecordsRig.githubRepository = r.world.repository
 	// Dispatch checks that a result's commit exists before it records the world's passes.
 	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	return r
@@ -304,7 +309,7 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	t.Helper()
 	r.seedAt(handed.Rank, handed.LastSeq, spec)
 	opened := r.publishPull(r.number, "opened")
-	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, liveRepo, claim.IssueBranch(r.key), r.world.head, opened)
+	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.world.repository, claim.IssueBranch(r.key), r.world.head, opened)
 	r.bootRig(o)
 	r.worker(claim.RoleArchitect)
 }

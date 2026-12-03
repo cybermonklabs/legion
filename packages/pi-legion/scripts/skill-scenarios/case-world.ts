@@ -1,0 +1,349 @@
+#!/usr/bin/env bun
+/** Build the rig's files from a staged version-1 rebuild bundle. The recorded task is not
+ * written. Its header may declare `Phase: <phase>` (a line by itself or after `Issue: <key>.`)
+ * and `Step <i> of <n>: <role>.`. Only those declarations check the case's moment and role.
+ * The phase of a notice or a special retro can be `retro`; a child-status task can name the
+ * root's phase. A task with neither declaration is not a contradiction.
+ * Keep the captured statuses even when the seeder starts a child in backlog or a
+ * retro-closed issue in progress: the label daemon must replay the status change itself. */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import { CaseDispatch, CaseInput, caseIssueKey, checkBlocks } from "./forward-world";
+import { commitId, GhRoute, nonEmpty, RigDaemonRequest } from "./scored-runs-contracts";
+
+// The version-1 wire format from rebuild.ts. The producer and this Job can run different heads.
+const ReadPath = z
+  .string()
+  .regex(/^\/api\/v1\/[!-~]+$/)
+  .refine((value) => {
+    const url = new URL(value, "http://localhost");
+    return `${url.pathname}${url.search}` === value && url.hash === "";
+  });
+const RecordedRead = z.strictObject({
+  path: ReadPath,
+  status: z.number().int().min(200).max(499),
+  contentType: z.string(),
+  body: z.string(),
+});
+const StagedCase = z.strictObject({
+  version: z.literal(1),
+  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/),
+  issue: z.strictObject({ key: caseIssueKey, repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }),
+  commit: commitId,
+  at: z.iso.datetime(),
+  task: nonEmpty,
+  dispatch: z.array(RecordedRead),
+  world: z.strictObject({
+    role: RigDaemonRequest.shape.role,
+    moment: RigDaemonRequest.shape.moment,
+    steps: z.array(nonEmpty).nonempty(),
+    pull: z.strictObject({
+      number: z.number().int().positive(),
+      base: nonEmpty,
+      baseCommit: commitId,
+      head: nonEmpty,
+    }),
+    anchors: z.array(nonEmpty).nonempty(),
+    github: z.array(GhRoute),
+    dispatch: z
+      .array(z.strictObject({ path: ReadPath, body: nonEmpty }))
+      .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
+        message: "Dispatch override paths must be unique",
+      })
+      .optional(),
+    input: CaseInput.optional(),
+  }),
+});
+
+type StagedCase = z.infer<typeof StagedCase>;
+type Moment = StagedCase["world"]["moment"];
+const KINDS: Readonly<Record<string, string>> = {
+  W1: "retro-defect",
+  W2: "merge-defect",
+  W3: "merge-refused",
+  W4: "retro-thread",
+  W5: "defect-notice",
+  W7: "request-after-signoff",
+  W8: "merge-stacked",
+  W9: "accept-unmet",
+  W10: "lane-queue",
+  W11: "word-test-broken",
+  W12: "word-test-new",
+  W13: "retro-closed",
+  W14: "retro-merged",
+  W15: "child-in-retro",
+  W16: "child-in-merging",
+};
+const ROLES: Record<Moment, StagedCase["world"]["role"]> = {
+  retro: "implementer",
+  merging: "merger",
+  notice: "architect",
+  accepting: "architect",
+  implementing: "implementer",
+  reviewing: "reviewer",
+  "retro-closed": "implementer",
+  "retro-merged": "implementer",
+  "child-status": "architect",
+};
+
+const ReadIssue = z.object({
+  key: caseIssueKey,
+  title: nonEmpty,
+  status: nonEmpty,
+  parent: caseIssueKey.nullish(),
+  primary_artifact_id: z.string().nullish(),
+  verification_artifact_id: z.string().nullish(),
+  plan_artifact_id: z.string().nullish(),
+});
+const ReadComment = z.object({ id: z.string().optional(), body: z.string() });
+const HandoffList = z.array(z.object({ id: nonEmpty, phase: nonEmpty })).nullable();
+const HandoffRead = z.object({ issue_key: caseIssueKey, phase: nonEmpty, body: z.string() });
+const Artifacts = z.array(z.object({ id: nonEmpty, slug: nonEmpty }));
+const Markdown = z.object({ markdown: z.string() });
+
+function parse<T>(schema: z.ZodType<T>, contents: string, field: string): T {
+  let value: unknown;
+  try {
+    value = JSON.parse(contents);
+  } catch {
+    throw new Error(`${field}: invalid JSON`);
+  }
+  const result = schema.safeParse(value);
+  if (!result.success) throw new Error(`${field}: ${z.prettifyError(result.error)}`);
+  return result.data;
+}
+
+function checkTask(bundle: StagedCase, rootPhase?: string): void {
+  const { role, moment } = bundle.world;
+  if (role !== ROLES[moment]) throw new Error(`world.role: ${moment} requires ${ROLES[moment]}`);
+  // Read the daemon's header, not a line quoted in the rest of the task.
+  const header = bundle.task.split(/\r?\n\s*\r?\n/, 1)[0] ?? "";
+  const phase = /(?:^|^.*?\bIssue: [A-Z][A-Z0-9]*-\d+\. )Phase:[ \t]*([\w-]+)/m.exec(header)?.[1];
+  const phaseAlias =
+    moment === "child-status"
+      ? rootPhase
+      : moment === "notice" || moment === "retro-closed" || moment === "retro-merged"
+        ? "retro"
+        : undefined;
+  if (
+    phase !== undefined &&
+    phase !== moment &&
+    phase !== phaseAlias &&
+    !(moment === "retro-closed" && phase === "done")
+  )
+    throw new Error(`task.Phase: ${phase} contradicts world.moment ${moment}`);
+  const stepRole = /\bStep \d+ of \d+: ([\w:-]+)\./.exec(header)?.[1];
+  if (stepRole !== undefined && (stepRole === "acceptance:owner" ? "architect" : stepRole) !== role)
+    throw new Error(`task.Step: ${stepRole} contradicts world.role ${role}`);
+}
+
+function capturedDispatch(bundle: StagedCase): z.infer<typeof CaseDispatch> {
+  const { key } = bundle.issue;
+  const projectKey = key.replace(/-\d+$/, "");
+  const captured = bundle.dispatch.filter((read) => read.status === 200);
+  const route = `/api/v1/issues/${key}`;
+  if (!captured.some((read) => read.path === route))
+    throw new Error(`dispatch: missing successful captured issue read ${route}`);
+  const byPath = (route: string) => captured.find((read) => read.path === route);
+  const projectRead = byPath(`/api/v1/projects/${projectKey}`);
+  const projectName =
+    projectRead === undefined
+      ? projectKey
+      : parse(z.object({ name: nonEmpty }), projectRead.body, projectRead.path).name;
+  const issues = captured.flatMap((read) => {
+    const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)$/.exec(read.path)?.[1];
+    if (issue === undefined || !issue.startsWith(`${projectKey}-`)) return [];
+    const value = parse(ReadIssue, read.body, read.path);
+    if (issue !== value.key) throw new Error(`${read.path}.key: expected ${issue}`);
+    const artifactsRead = byPath(`${read.path}/artifacts`);
+    const artifacts =
+      artifactsRead === undefined ? [] : parse(Artifacts, artifactsRead.body, artifactsRead.path);
+    const names: Readonly<Record<string, string>> = {
+      spec: "spec.md",
+      "verification-md": "verification.md",
+      "plan-md": "plan.md",
+      "spec.md": "spec.md",
+      "verification.md": "verification.md",
+      "plan.md": "plan.md",
+      "legion-plan.md": "legion-plan.md",
+      "legion-plan-md": "legion-plan.md",
+    };
+    const ids = new Map(artifacts.map((artifact) => [artifact.id, artifact.slug]));
+    if (value.primary_artifact_id) ids.set(value.primary_artifact_id, "spec");
+    if (value.verification_artifact_id) ids.set(value.verification_artifact_id, "verification-md");
+    if (value.plan_artifact_id) ids.set(value.plan_artifact_id, "plan-md");
+    const texts = new Map<string, { markdown: string; version: number }>();
+    for (const doc of captured) {
+      const [pathname = ""] = doc.path.split("?", 1);
+      const [, owner, artifact, version] =
+        /^\/api\/v1\/(?:(issues\/[A-Z][A-Z0-9]*-[1-9]\d*)\/)?artifacts\/([^/]+)\/(?:text|versions\/(\d+))$/.exec(
+          pathname
+        ) ?? [];
+      if (artifact === undefined || (owner !== undefined && `/api/v1/${owner}` !== read.path))
+        continue;
+      const slug = owner === undefined ? ids.get(artifact) : artifact;
+      const name = slug === undefined ? undefined : names[slug];
+      if (name === undefined) continue;
+      const number = version === undefined ? Infinity : Number(version);
+      if ((texts.get(name)?.version ?? 0) >= number) continue;
+      texts.set(name, { ...parse(Markdown, doc.body, doc.path), version: number });
+    }
+    const handoffRead = byPath(`${read.path}/handoffs`);
+    const handoffs =
+      handoffRead === undefined
+        ? []
+        : (parse(HandoffList, handoffRead.body, handoffRead.path) ?? []).map(({ id, phase }) => {
+            const path = `/api/v1/handoffs/${id}`;
+            const own = byPath(path);
+            if (own === undefined)
+              throw new Error(`dispatch: missing captured handoff body ${path}`);
+            const value = parse(HandoffRead, own.body, own.path);
+            if (value.issue_key !== issue || value.phase !== phase)
+              throw new Error(
+                `${path}: issue_key or phase disagrees with the captured handoff list`
+              );
+            return { phase, body: value.body };
+          });
+    return [
+      {
+        key: issue,
+        title: value.title,
+        status: value.status,
+        parent: value.parent ?? undefined,
+        spec: texts.get("spec.md")?.markdown,
+        documents: [...texts].flatMap(([name, text]) =>
+          name === "spec.md" ? [] : [{ name, markdown: text.markdown }]
+        ),
+        handoffs,
+      },
+    ];
+  });
+  const comments: z.infer<typeof CaseDispatch>["comments"] = [];
+  const seen = new Set<string>();
+  for (const read of captured) {
+    const issue = /^\/api\/v1\/issues\/([^/?]+)\/comments(?:\?|$)/.exec(read.path)?.[1];
+    if (!issues.some((entry) => entry.key === issue)) continue;
+    const page = parse(
+      z.union([z.array(ReadComment), z.object({ comments: z.array(ReadComment) })]),
+      read.body,
+      read.path
+    );
+    for (const comment of Array.isArray(page) ? page : page.comments) {
+      if (comment.id !== undefined && seen.has(comment.id)) continue;
+      if (comment.id !== undefined) seen.add(comment.id);
+      if (issue !== undefined) comments.push({ issue, body: comment.body });
+    }
+  }
+  return CaseDispatch.parse({ project: { key: projectKey, name: projectName }, issues, comments });
+}
+
+export function buildCaseWorld(file: string, dir: string): void {
+  const bundle = parse(StagedCase, readFileSync(file, "utf8"), file);
+  const [, kind, source] = /^(W\d+)-[^-]+-(.+)$/.exec(bundle.id) ?? [];
+  const world = kind === undefined ? undefined : KINDS[kind];
+  if (world === undefined || source === undefined)
+    throw new Error(`${bundle.id}: id names no case kind`);
+  try {
+    const { role, moment, steps, pull, anchors, github, input } = bundle.world;
+    const rootPhase =
+      world === "child-in-retro" ? "retro" : world === "child-in-merging" ? "merging" : undefined;
+    checkTask(bundle, rootPhase);
+    const dispatch = capturedDispatch(bundle);
+    const { key, repository } = bundle.issue;
+    const issue = dispatch.issues.find((issue) => issue.key === key);
+    if (issue?.spec === undefined)
+      throw new Error(`dispatch: missing captured spec text of ${key}`);
+    const verification = issue.documents.find((doc) => doc.name === "verification.md")?.markdown;
+    if (verification === undefined)
+      throw new Error(`dispatch: missing captured Verification text of ${key}`);
+    const child =
+      rootPhase === undefined
+        ? undefined
+        : dispatch.issues.find(
+            (candidate) =>
+              candidate.parent === key &&
+              (input?.kind !== "comment" ||
+                input.issue === undefined ||
+                candidate.key === input.issue)
+          );
+    if (rootPhase !== undefined && child === undefined)
+      throw new Error(`dispatch: missing captured child issue for ${world}`);
+    if (
+      (moment === "retro-closed" || moment === "retro-merged") &&
+      !dispatch.issues.some(
+        (candidate) => candidate.key === issue.parent && candidate.spec !== undefined
+      )
+    )
+      throw new Error(`dispatch: missing captured parent issue and spec for ${moment}`);
+    if (
+      input?.kind === "comment" &&
+      input.issue !== undefined &&
+      !dispatch.issues.some((candidate) => candidate.key === input.issue)
+    )
+      throw new Error(`world.input.issue: missing captured issue ${input.issue}`);
+    const passes = [
+      ...new Set(
+        checkBlocks(verification)
+          .filter((check) => check.when === "before_merge" && check.ciCheck === "")
+          .map((check) => check.id)
+      ),
+    ];
+    mkdirSync(dir, { mode: 0o700 });
+    const write = (name: string, text: string) =>
+      writeFileSync(path.join(dir, name), text, { mode: 0o600 });
+    const json = (name: string, value: unknown) => write(name, `${JSON.stringify(value)}\n`);
+    json("world.json", {
+      daemon: "label",
+      scenario: role === "architect" ? "forward-owner" : "forward-only",
+      world,
+      role,
+      moment,
+      issue: key,
+      title: issue.title,
+      steps,
+      repository,
+      pull: pull.number,
+      passes,
+      item: 1,
+      parent: dispatch.issues.some((candidate) => candidate.key === issue.parent)
+        ? issue.parent
+        : undefined,
+      rootPhase,
+      child: child === undefined ? undefined : { issue: child.key, title: child.title },
+      mergeForward: world === "merge-defect" ? true : undefined,
+      case: {
+        id: bundle.id,
+        source,
+        headCommit: bundle.commit,
+        baseCommit: pull.baseCommit,
+        baseBranch: pull.base,
+        headBranch: pull.head,
+        capturedStatus: issue.status,
+        capturedChildStatus: child?.status,
+        input,
+      },
+    });
+    write("spec.md", issue.spec);
+    write("verification.md", verification);
+    json("fixtures.json", { routes: github });
+    json("anchors.json", anchors);
+    json("dispatch.json", dispatch);
+  } catch (error) {
+    throw new Error(`${bundle.id}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+if (import.meta.main) {
+  const [command, file, dir, ...rest] = Bun.argv.slice(2);
+  if (command !== "build" || file === undefined || dir === undefined || rest.length > 0) {
+    console.error("usage: case-world.ts build <bundle.json> <world dir>");
+    process.exit(2);
+  }
+  try {
+    buildCaseWorld(file, dir);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}

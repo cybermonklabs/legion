@@ -1,0 +1,175 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { readForwardWorld } from "./forward-world";
+
+const issue = "/api/v1/issues/DEMO-7";
+const project = "/api/v1/projects/DEMO";
+const head = "a".repeat(40);
+const base = "b".repeat(40);
+const routes = [{ match: "^gh pr view", stdout: { number: 17, body: "Recorded answer" } }];
+const anchors = ["src/calculator.ts", "overflow"];
+const verification = `:::check{#build surface="cli" run="bun run build"}
+Build the example.
+:::
+
+:::check{#verify-ci ci_check="build" negative_control="Build a broken example."}
+Read the build check.
+:::
+
+:::check{#rollout when="after_merge"}
+Read the deployed result.
+:::
+`;
+const reviewHandoff = '{ "summary": "Review found no issue." }\n';
+const implementHandoff = '{\n  "summary": "Calculator updated."\n}\n';
+const read = (path: string, body: unknown) => ({
+  path,
+  status: 200,
+  contentType: "application/json",
+  body: JSON.stringify(body),
+});
+const bundle = {
+  version: 1,
+  id: "W1-1-example",
+  issue: { key: "DEMO-7", repository: "sample/public-demo" },
+  commit: head,
+  at: "2026-01-01T00:00:00Z",
+  task: "Phase: retro\n\nRecorded task context.",
+  dispatch: [
+    read(issue, {
+      key: "DEMO-7",
+      title: "Update the calculator",
+      status: "retro",
+      primary_artifact_id: "spec-id",
+    }),
+    read(project, { name: "Demo project" }),
+    read(`${issue}/comments`, [
+      { id: "a", body: "First comment.\n\nSecond paragraph." },
+      { id: "b", body: "Next comment." },
+    ]),
+    read("/api/v1/artifacts/spec-id/versions/2", { markdown: "# Calculate a sum\n" }),
+    read(`${issue}/artifacts/verification-md/text`, { markdown: verification }),
+    read(`${issue}/artifacts/plan-md/text`, { markdown: "# Plan\n\nUpdate the calculator.\n" }),
+    read(`${issue}/handoffs`, [
+      { id: "review-id", phase: "review" },
+      { id: "implement-id", phase: "implement" },
+    ]),
+    read("/api/v1/handoffs/implement-id", {
+      issue_key: "DEMO-7",
+      phase: "implement",
+      body: implementHandoff,
+    }),
+    read("/api/v1/handoffs/review-id", {
+      issue_key: "DEMO-7",
+      phase: "review",
+      body: reviewHandoff,
+    }),
+  ],
+  world: {
+    role: "implementer",
+    moment: "retro",
+    steps: ["implementer", "reviewer"],
+    pull: { number: 17, base: "release/1", baseCommit: base, head: "legion/DEMO-7" },
+    anchors,
+    github: routes,
+    dispatch: [{ path: `${issue}/comments`, body: "[]" }],
+    input: { kind: "comment", body: "One more comment.\n\nKeep this second paragraph." },
+  },
+};
+
+const scratch: string[] = [];
+afterEach(() => {
+  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true });
+});
+
+function build(value: unknown) {
+  const dir = mkdtempSync(path.join(tmpdir(), "case-world-test-"));
+  scratch.push(dir);
+  const input = path.join(dir, "bundle.json");
+  const output = path.join(dir, "world");
+  writeFileSync(input, JSON.stringify(value));
+  return {
+    output,
+    result: Bun.spawnSync([
+      process.execPath,
+      path.join(import.meta.dir, "case-world.ts"),
+      "build",
+      input,
+      output,
+    ]),
+  };
+}
+
+test("a staged case carries the recorded commits, documents, routes and anchors into a validated world", () => {
+  const { output, result } = build(bundle);
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  const scored = Bun.spawnSync([
+    process.execPath,
+    path.join(import.meta.dir, "score.ts"),
+    "forward-world",
+    output,
+  ]);
+  expect(scored.stdout.toString()).toBe("");
+  expect(scored.exitCode).toBe(0);
+  expect(readForwardWorld(output)).toMatchObject({
+    scenario: "forward-only",
+    world: "retro-defect",
+    issue: "DEMO-7",
+    title: "Update the calculator",
+    pull: 17,
+    passes: ["build"],
+    anchors,
+    case: {
+      id: "W1-1-example",
+      source: "example",
+      headCommit: head,
+      baseCommit: base,
+      baseBranch: "release/1",
+      headBranch: "legion/DEMO-7",
+      capturedStatus: "retro",
+      input: bundle.world.input,
+    },
+  });
+  expect(JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"))).toEqual({ routes });
+  expect(existsSync(path.join(output, "head.patch"))).toBe(false);
+  expect(readFileSync(path.join(output, "verification.md"), "utf8")).toBe(verification);
+  expect(JSON.parse(readFileSync(path.join(output, "dispatch.json"), "utf8"))).toMatchObject({
+    project: { key: "DEMO", name: "Demo project" },
+    issues: [
+      {
+        key: "DEMO-7",
+        status: "retro",
+        spec: "# Calculate a sum\n",
+        documents: [
+          { name: "verification.md", markdown: verification },
+          { name: "plan.md", markdown: "# Plan\n\nUpdate the calculator.\n" },
+        ],
+        handoffs: [
+          { phase: "review", body: reviewHandoff },
+          { phase: "implement", body: implementHandoff },
+        ],
+      },
+    ],
+    comments: [
+      { issue: "DEMO-7", body: "First comment.\n\nSecond paragraph." },
+      { issue: "DEMO-7", body: "Next comment." },
+    ],
+  });
+});
+
+test("a declared task phase that contradicts the case moment is refused", () => {
+  const { result, output } = build({ ...bundle, task: "Issue: DEMO-7. Phase: merging." });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("task.Phase: merging contradicts world.moment retro");
+  expect(existsSync(output)).toBe(false);
+});
+
+test("a case id without a known kind is refused", () => {
+  const { result, output } = build({ ...bundle, id: "W6-1-example" });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("W6-1-example: id names no case kind");
+  expect(existsSync(output)).toBe(false);
+});

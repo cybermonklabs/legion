@@ -997,8 +997,13 @@ async function main(argv: string[]): Promise<boolean> {
     await forwardIssues(file, second, third);
   else if (command === "forward-comments" && file !== undefined && second !== undefined && n === 3)
     await forwardComments(file, second);
-  else if (command === "results-hold" && file !== undefined && second !== undefined && n === 3) {
-    if (!(await resultsHold(file, second))) process.exitCode = 1;
+  else if (
+    command === "results-hold" &&
+    file !== undefined &&
+    second !== undefined &&
+    (n === 3 || (n === 4 && argv[3] === "--rebuilt"))
+  ) {
+    if (!(await resultsHold(file, second, n === 4))) process.exitCode = 1;
   } else if (command === "capture-forward" && file !== undefined && second !== undefined && n === 3)
     await captureForward(file, second);
   else return false;
