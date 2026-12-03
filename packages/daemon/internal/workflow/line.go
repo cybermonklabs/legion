@@ -353,6 +353,32 @@ func unheld(issue record.Issue) record.Issue {
 	return issue
 }
 
+// ReleaseHeldTasks writes each held task of issue's run (record.TaskHeld) running again at its
+// place, with no hold reason (record.Store.ReleaseTask), in task id order; a run with no plan rows
+// holds none. Each write that ends issue's hold with no task of its own and without a move of its
+// task makes it, in its transaction and before the write of the issue: the adoption into another
+// tree (moveIntoTree) and admission's re-admission at a new generation. The two writes that end the
+// hold of one task release that task alone, on its scope (releaseTask): the retry (retryPhase) and
+// the start of a retro held for children (StartHeldRetro). A move of the task (moveTask) needs
+// none, since a move of a held task ends its hold (record.Store.MoveTask). So a task held with its
+// issue, as store migration 20261202200000_task_held holds the running task of each issue held at
+// the upgrade, does not stay held once the issue's hold has ended.
+func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return err
+	}
+	for _, task := range stored.Tasks {
+		if task.State != record.TaskHeld {
+			continue
+		}
+		if err := e.store.ReleaseTask(ctx, tx, issue.Key, issue.Generation, task.Task); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // WriteIssue writes issue (record.Store.PutIssue), the issue itself and never a copy read for one
 // of its tasks, which a step handler writes through putScope: the aggregate write of the workflow
 // and of admission, and no other code of either package calls a store's PutIssue. issues.phase and

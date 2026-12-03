@@ -30,10 +30,33 @@ type TaskScope struct {
 // Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
 func (s TaskScope) Task() string { return s.walk.Task }
 
-// textNamesTask says whether arrive's journal line names s's task: it does only where s's plan
-// holds more than one task, and a plan of one task, and a run with no plan rows, write it with no
-// task in it.
+// textNamesTask says whether arrive's journal line and the held notice's summary (heldSummary)
+// name s's task: they do only where s's plan holds more than one task, and a plan of one task, and
+// a run with no plan rows, write them with no task in them.
 func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
+
+// heldSummary is what a held notice of s's task says of the step it holds (heldTaskSummary): its
+// owner reads which of its tasks is held only where the plan holds a choice of them
+// (textNamesTask), so a plan of one task, and a run with no plan rows, say none.
+func heldSummary(s TaskScope) string {
+	if !textNamesTask(s) {
+		return ""
+	}
+	return heldTaskSummary(s.walk)
+}
+
+// heldTaskSummary is what the held notice of one task of a plan of several says of the step it
+// holds, so its owner reads which of its tasks is held: `task <id>, step <i>`, or the task's retro
+// or its merge.
+func heldTaskSummary(w Walk) string {
+	switch w.Place.Kind {
+	case record.PlaceRetro:
+		return fmt.Sprintf("task %s, its retro", w.Task)
+	case record.PlaceMerge:
+		return fmt.Sprintf("task %s, its merge", w.Task)
+	}
+	return fmt.Sprintf("task %s, step %d", w.Task, w.Place.Position)
+}
 
 // StepKey is the step of s's task the copy stands in, as a phases row keys it
 // (record.PhaseRow.StepTask, StepPlace, which enter writes): the task and the place of the step
@@ -481,6 +504,44 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return mergingScopeOn(issue, stored)
 }
 
+// heldScopes is the scope of each held task an owner's decision on a hold is of
+// (retryOrEscalate): each held task of the plan, in task id order; and with none held, the first
+// stopped task, whose hold its stop is (planHoldRefusal refuses its release). A task stands held
+// where its copy does (scopeStanding, standsHeld): a held task, and a running task whose issue the
+// release before held from its phase. With no task held or stopped there is none, and the decision
+// changes nothing. A run with no plan rows is its issue where that issue stands held. A plan of one
+// task holds its one task or none, so the decision on its issue is of that one hold.
+func (e *Engine) heldScopes(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]TaskScope, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		if !standsHeld(issue) {
+			return nil, nil
+		}
+		return []TaskScope{noPlanScope(issue)}, nil
+	}
+	scopes, err := scopesOn(issue, stored)
+	if err != nil {
+		return nil, err
+	}
+	var held, stopped []TaskScope
+	for _, s := range scopes {
+		switch {
+		case !standsHeld(s.issue):
+		case s.walk.State == record.TaskStopped:
+			stopped = append(stopped, s)
+		default:
+			held = append(held, s)
+		}
+	}
+	if len(held) == 0 && len(stopped) > 0 {
+		return stopped[:1], nil
+	}
+	return held, nil
+}
+
 // standsHeld says whether issue, or a copy of it read for one task, stands held: in the phase held,
 // with the hold it stands in.
 func standsHeld(issue record.Issue) bool {
@@ -691,4 +752,36 @@ func heldBeforeOver(tasks []Walk) bool {
 		}
 	}
 	return running
+}
+
+// holdTask holds s's task at its place for reason (record.Store.HoldTask), for a run with plan
+// rows whatever the plan's count of tasks, and sets that state on s's walk, which putScope's
+// derivation reads: every hold of a step is written on its task row, so the issue's hold is derived
+// from its tasks. A run with no plan rows has no task row to hold.
+func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason record.HoldReason) error {
+	if !s.walk.Stored {
+		return nil
+	}
+	if err := e.store.HoldTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, reason); err != nil {
+		return err
+	}
+	s.walk.State, s.walk.HoldReason = record.TaskHeld, reason
+	return nil
+}
+
+// releaseTask writes s's task running again at its place with no hold reason
+// (record.Store.ReleaseTask) where it is held, and sets that state on s's walk: the scope's release
+// of its own held task, which the retry of a held step makes before it writes the issue
+// (retryPhase), so a retry releases the task it is of and no other. A task that is not held, and a
+// run with no plan rows, have nothing to release. The writes that end an issue's hold with no task
+// of their own release each held task of the issue (ReleaseHeldTasks).
+func (e *Engine) releaseTask(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
+	if !s.walk.Stored || s.walk.State != record.TaskHeld {
+		return nil
+	}
+	if err := e.store.ReleaseTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task); err != nil {
+		return err
+	}
+	s.walk.State, s.walk.HoldReason = record.TaskRunning, ""
+	return nil
 }

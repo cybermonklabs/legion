@@ -130,7 +130,10 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                       {calls: 1, test: "TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"},
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                      {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 2, test: "TestAnIssueAtAdmittedRunsNoStep"},
-	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:                        {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
+	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
+	// CI settlement wakes the owning architect for; never admitted.
+	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, test: "TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"},
+	{file: "internal/workflow/steps.go", fn: "endOfTransition"}: {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The
