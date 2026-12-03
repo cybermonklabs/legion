@@ -44,9 +44,8 @@ func snippetSharing(t *testing.T, q queryer, title string, words ...string) stri
 }
 
 // The default parser reads a compound, a hyphenated word or an address, and then its parts again,
-// so a candidate's snippet writes the compound once, marks it whole where a word inside it is
-// shared, and writes what follows it as the title does. Two equal tokens side by side are no
-// compound and its parts.
+// so a candidate's snippet writes the compound once and what follows it as the title does. Two
+// equal tokens side by side are no compound and its parts.
 func TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -184,14 +184,13 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 	}
 }
 
-// A candidate's snippet is its title as written, with each word whose lexemes are among the terms
-// the check matched against the candidate marked at its own place (candidateSnippet): for a scored
-// candidate, the picked words of the new title and spec; for an equal candidate, every word of the
-// new title. A tag the title holds stands in it, one over 2,047 bytes included, and a U+E000 the
-// title holds is text, never a sentinel. Each of the gate's statements is read: the score
-// (duplicateScoreQuery) for a title and spec it can score, and the equality
-// (duplicateEqualLexemesQuery) for a title of two words with no spec. A title is never cut, so a
-// long title keeps its `*`, and a compound the parser also reads in parts writes its text once.
+// A candidate's snippet is its title as written, with a word marked where its lexemes are among
+// the terms the check matched against that candidate (candidateSnippet): a tag the title holds
+// stands in it, one over 2,047 bytes included, and a U+E000 the title holds is text, never a
+// sentinel. Each of the gate's statements is read: the score (duplicateScoreQuery) for a title and
+// spec it can score, and the equality (duplicateEqualLexemesQuery) for a title of two words with
+// no spec. A title is never cut, so a long title keeps its `*`, and a compound the parser also
+// reads in parts writes its text once.
 func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -256,10 +255,12 @@ func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(
 	}
 }
 
-// A candidate's snippet marks each word the statement shares at its own place in the title. Each
-// row's headline marks the shared words (snippetOfHeadline), and its title holds a tag over 2,047
-// bytes beside them, which ts_headline leaves out, a run of sixteen underscore-joined segments,
-// which search_text breaks with a space, or a U+E000, a sentinel's character.
+// A candidate's snippet marks a word at its own place in the title where its lexemes are among the
+// terms the check matched against that candidate. Each row's headline marks those words
+// (snippetOfHeadline). The first row marks a plain word; each other row's title holds a tag over
+// 2,047 bytes beside the marked words, which ts_headline leaves out, a run of more than sixteen
+// underscore-joined segments, which search_text breaks with a space after the sixteenth
+// underscore, or a U+E000, a sentinel's character.
 func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
