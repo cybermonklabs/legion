@@ -316,6 +316,8 @@ packages/envoy:
       - internal/dispatch/outbox/copyrule       # 2 s
       - internal/dispatch/itemblocks
       - internal/dispatch/askreplay
+      - internal/dispatch/askreplay/cmd/ask-repeat-items
+      - internal/dispatch/askreplay/cmd/ask-repeat-table
       - internal/dispatch/searchterms
       - internal/dispatch/auth
       - internal/dispatch/specgraph/specgraphtest
