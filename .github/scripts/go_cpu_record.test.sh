@@ -919,12 +919,7 @@ import go_cpu_record as r
 def step(symbol, files, match="exact"):
     print(symbol, files, match, getattr(r, symbol), sep="\t")
 
-step("SKIP_COUNTER_STEP", "ci-job-envoy-go.yaml")
 step("POOL_WAIT_STEP", "ci-job-test.yaml")
-step("GH_READ_STEP", "ci-job-test.yaml")
-step("DISPATCH_BROWSER_RUN_READS_STEP", "ci-job-test.yaml")
-step("HARNESS_POOL_STEP", "ci-job-test.yaml")
-step("FORCED_ORDER_STEP", "ci-job-envoy-go-race.yaml")
 step("UPLOAD_EVENTS_STEP", "ci-job-envoy-go.yaml")
 step("CHECK_EVENTS_STEP", "ci-job-envoy-go.yaml")
 step("IDLE_ROUNDTRIPS_STEP_PREFIX", "ci-job-envoy-go.yaml", "prefix")
@@ -947,6 +942,33 @@ while IFS=$'\t' read -r symbol workflow_list match step_name; do
   done
   check "$symbol ($step_name) matches a step in $workflow_list" "$found"
 done <<< "$step_specs"
+
+echo "case R0 direct steps: each named workflow step runs its mapped harness"
+direct_pairs=$(
+  shopt -s nullglob
+  yq -o=json -I=0 '.jobs[].steps[] | select(has("name") and has("run")) | {"name": .name, "run": .run}' \
+    "$script_dir/../workflows/"*.yaml "$script_dir/../workflows/"*.yml |
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import json
+import sys
+
+import go_cpu_record as r
+
+paths = {}
+for line in sys.stdin:
+    step = json.loads(line)
+    run = step["run"]
+    if isinstance(run, str) and (match := r.DIRECT_GROUP.match("Run " + run.partition("\n")[0].strip())):
+        paths.setdefault(step["name"], set()).add(match[1].removeprefix("./"))
+
+for script, name in r.DIRECT_HARNESS_STEPS.items():
+    found = any(r.harness_is(script, path) for path in paths.get(name, ()))
+    print(str(found).lower(), script, name, sep="\t")
+'
+)
+while IFS=$'\t' read -r found script step_name; do
+  check "$script matches the run line of step \"$step_name\"" "$found"
+done <<< "$direct_pairs"
 
 echo "case R1: roundtrips selects executions, and keeps invocation, service and exact window"
 rt="$work/roundtrips"
@@ -2294,12 +2316,22 @@ kept_skip_ranks="$work/kept-skip-ranks"
 kept_stage "$kept_skip_ranks" 93001 "$skip_h" "$skip_h" "$kept_base"
 kept_stage "$kept_skip_ranks" 93002 143658820420 143658820420 "$kept_changed_skip_harness"
 skip_step='Test the database skip counter'
-for run in 93001 93002; do
-  k_change "$kept_skip_ranks/jobs-$run-all-p1.json" --arg name "$skip_step" \
-    ".jobs[0].steps += [{name:\$name, conclusion:\"success\"}]"
-done
+k_change "$kept_skip_ranks/jobs-93002-all-p1.json" --arg name "$skip_step" \
+  ".jobs[0].steps += [{name:\$name, conclusion:\"success\"}]"
+kept_read "$kept_skip_ranks" "$kept_changed_skip_harness"
+kept_expect "a direct harness with no step on the base jobs page passes" 0 '0 failure(s)'
+
+kept_variant="$work/kept-base-direct-step-renamed"
+cp -R "$kept_skip_ranks" "$kept_variant"
+k_change "$kept_variant/jobs-93001-all-p1.json" \
+  '.jobs[0].steps += [{name:"Check the database skip counter", conclusion:"success"}]'
+kept_read "$kept_variant" "$kept_changed_skip_harness"
+kept_expect "a direct harness with a renamed step on the base jobs page passes" 0 '0 failure(s)'
+
 kept_direct="$work/kept-direct-verdict"
 cp -R "$kept_skip_ranks" "$kept_direct"
+k_change "$kept_direct/jobs-93001-all-p1.json" --arg name "$skip_step" \
+  ".jobs[0].steps += [{name:\$name, conclusion:\"success\"}]"
 log="$kept_direct/logs/143658820420.txt"
 kept_read "$kept_direct" "$kept_changed_skip_harness"
 kept_expect "the unchanged direct harness log passes" 0 '0 failure(s)'
@@ -2432,7 +2464,7 @@ mv "$log.new" "$log"
 kept_read "$kept_variant" "$kept_changed_shell"
 kept_expect "a changed harness not run at head fails by name" 1 'no job ran harness .github/scripts/go_cpu_record.test.sh'
 
-# Serve the CPU reader's verdicts under a direct header, although it now runs in the pool.
+# Append the CPU reader's pooled verdicts under a "Run" header that names no step kept knows.
 direct_log="$log"
 awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
     print $1 " ##[group]Run .github/scripts/go_cpu_record.test.sh"
