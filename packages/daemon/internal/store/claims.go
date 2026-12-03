@@ -823,17 +823,30 @@ func readClaims(ctx context.Context, tx pgx.Tx, filter string, args ...any) ([]s
 // claimRepository, the tmux runtime's Options.ClaimRepository), the one its bundle's write token
 // reaches, since a token spells its issue lowercased. A token no claim holds is refused.
 func (s *Store) ClaimIssue(ctx context.Context, token claim.Token) (string, error) {
-	var issue string
+	return s.claimColumn(ctx, token, "issue")
+}
+
+// ClaimRole reads the claim's stored role, not the agent encoded in its token.
+// The tmux refresher uses it for panes whose launches this daemon did not see.
+func (s *Store) ClaimRole(ctx context.Context, token claim.Token) (claim.Role, error) {
+	role, err := s.claimColumn(ctx, token, "role")
+	return claim.Role(role), err
+}
+
+// claimColumn reads a claim by token in a read-only transaction. Callers pass only a fixed
+// column name, never user input.
+func (s *Store) claimColumn(ctx context.Context, token claim.Token, column string) (string, error) {
+	var value string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select issue from claims where token = $1`, string(token)).Scan(&issue)
+		return tx.QueryRow(ctx, `select `+column+` from claims where token = $1`, string(token)).Scan(&value)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("no claim holds token %s", token)
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the issue of claim %s: %w", token, err)
+		return "", fmt.Errorf("read the %s of claim %s: %w", column, token, err)
 	}
-	return issue, nil
+	return value, nil
 }
 
 // claimMayRun is the stored claim that may still hold a process: one in a state that runs, or one
