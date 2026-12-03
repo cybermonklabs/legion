@@ -8,7 +8,9 @@ export const gitEnvironment = {
   GIT_ALLOW_PROTOCOL: "https",
 };
 
-async function patchGit(
+/** Git for the case's repository, the one way this tool runs it: hooks off, the pinned
+ * environment, and stdout returned. */
+export async function caseGit(
   cwd: string,
   args: string[],
   stdin: Blob | "ignore",
@@ -34,22 +36,18 @@ export async function applyRebuildPatch(
   cwd: string
 ): Promise<string> {
   const mail = new Blob([patch]);
-  const info = await patchGit(
-    cwd,
-    ["mailinfo", "--encoding=UTF-8", "/dev/null", "/dev/null"],
-    mail
-  );
+  const info = await caseGit(cwd, ["mailinfo", "--encoding=UTF-8", "/dev/null", "/dev/null"], mail);
   const name = /^Author: (.+)$/m.exec(info)?.[1];
   const email = /^Email: (.+)$/m.exec(info)?.[1];
   const date = /^Date: (.+)$/m.exec(info)?.[1];
   if (!name || !email || !date) throw new Error("the patch must name an author, email and date");
-  await patchGit(cwd, ["am", "--no-3way", "--committer-date-is-author-date"], mail, {
+  await caseGit(cwd, ["am", "--no-3way", "--committer-date-is-author-date"], mail, {
     ...gitEnvironment,
     GIT_COMMITTER_NAME: name,
     GIT_COMMITTER_EMAIL: email,
   });
   const [head, parent, ...others] = (
-    await patchGit(cwd, ["show", "-s", "--format=%H %P", "HEAD"], "ignore")
+    await caseGit(cwd, ["show", "-s", "--format=%H %P", "HEAD"], "ignore")
   )
     .trim()
     .split(" ");

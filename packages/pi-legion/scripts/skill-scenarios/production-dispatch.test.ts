@@ -115,6 +115,7 @@ test("a read is one GET with the bearer and nothing else", async () => {
   expect(sent[0]?.url.toString()).toBe("http://dispatch.test/api/v1/issues/ACME-1/comments");
   expect(sent[0]?.init.method).toBe("GET");
   expect(sent[0]?.init.body).toBeUndefined();
+  expect(sent[0]?.init.redirect).toBe("error");
   expect(sent[0]?.init.headers).toEqual({
     Accept: "application/json",
     Authorization: `Bearer ${DISPATCH_TOKEN}`,

@@ -5,17 +5,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { outage } from "@legion/contracts/http-status";
-import { credentialDeadline } from "@legion/envoy-client/bearer";
-import type { DispatchEnvironment } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
-import { applyRebuildPatch, gitEnvironment } from "./case-patch";
-import { parseInstant, resolveDispatch } from "./production-dispatch";
+import { applyRebuildPatch, caseGit } from "./case-patch";
+import { dispatchGet, outRefusal, parseInstant, resolveDispatch } from "./production-dispatch";
 import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
+import { SessionEntry } from "./transcript";
 
 const REPOSITORY = "cybermonklabs/legion";
 const DISPATCH_READ = /^\/api\/v1\/[!-~]+$/;
-const REQUEST_TIMEOUT_MS = 60_000;
+/** The broker's cut form, matched exactly as `CUT_FORM` of packages/envoy-client/src/
+ * dispatch-config.ts, which that module does not export: at most six fractional digits. */
+const BROKER_CUT =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 const ReadPath = z
   .string()
@@ -26,6 +28,19 @@ const ReadPath = z
       `${url.pathname}${url.search}` === value && url.hash === "" && !url.searchParams.has("as_of")
     );
   });
+
+/** Text that is one JSON value, as Dispatch's API answers. */
+const JsonText = z.string().refine(
+  (text) => {
+    try {
+      JSON.parse(text);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: "must be JSON text" }
+);
 
 export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
 export const CASE_MOMENTS = [
@@ -54,7 +69,7 @@ const CaseWorldFields = z.strictObject({
   anchors: z.array(nonEmpty).nonempty(),
   github: z.array(GhRoute),
   dispatch: z
-    .array(z.strictObject({ path: ReadPath, body: nonEmpty }))
+    .array(z.strictObject({ path: ReadPath, body: JsonText }))
     .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
       message: "Dispatch override paths must be unique",
     })
@@ -98,21 +113,27 @@ export const RebuildCase = z.strictObject({
   }),
   commit: commitId,
   patch: nonEmpty.optional(),
-  at: z.iso.datetime(),
+  at: z.iso.datetime().regex(BROKER_CUT, "at must have at most six fractional digits"),
   session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
   dispatchReads: z.array(ReadPath).default([]),
   world: CaseWorld,
 });
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
-const RecordedRead = z.strictObject({
+const ReadAnswer = {
   path: ReadPath,
   status: z.number().int().min(200).max(499),
   contentType: z.string(),
-  body: z.string(),
-});
+};
+/** One answer as Dispatch sent it: its body as text when it is UTF-8, else its bytes in base64. */
+const RecordedRead = z.union([
+  z.strictObject({ ...ReadAnswer, body: z.string() }),
+  z.strictObject({ ...ReadAnswer, bodyBase64: z.base64() }),
+]);
 type RecordedRead = z.infer<typeof RecordedRead>;
 
+/** The Job's trusted step reads `task` only to check the case's role and moment against its row;
+ * `runStagedCase` hands it to no launcher. */
 const StagedCase = z.strictObject({
   version: z.literal(1),
   id: ScratchName,
@@ -127,6 +148,7 @@ const StagedCase = z.strictObject({
 type StagedCase = z.infer<typeof StagedCase>;
 
 type Environment = Readonly<Record<string, string | undefined>>;
+/** Makes a detached checkout of commit in directory, with no remote. */
 type Checkout = (commit: string, directory: string) => Promise<void>;
 type ScanResult = "clean" | "refused";
 type Staging = {
@@ -136,11 +158,7 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
-  dispatch: (
-    env: DispatchEnvironment,
-    paths: readonly string[],
-    at: string
-  ) => Promise<RecordedRead[]>;
+  dispatch: (env: Environment, paths: readonly string[], at: string) => Promise<RecordedRead[]>;
   transcript: (sessionPath: string) => Promise<string>;
   scan: (file: string) => Promise<ScanResult>;
   staging: Staging;
@@ -149,7 +167,7 @@ type RebuildDependencies = {
 };
 
 type CaseEvent =
-  | { event: "dispatch"; result: "refused"; reason: string }
+  | { event: "dispatch"; result: "refused" | "unavailable"; reason: string }
   | { event: "patch"; result: "refused"; reason: string }
   | { event: "scan"; result: ScanResult | "unavailable" }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
@@ -172,14 +190,13 @@ const TextContent = z.union([
   z.string(),
   z.array(z.looseObject({ type: z.string(), text: z.string().optional() })),
 ]);
-const TranscriptEntry = z.looseObject({
-  type: z.string(),
-  id: z.string().optional(),
-  timestamp: z.string().optional(),
-  message: z.looseObject({ role: z.string(), content: z.unknown() }).optional(),
-  content: z.unknown(),
-  customType: z.string().optional(),
-  data: z.unknown(),
+const SessionMessage = SessionEntry.shape.message.unwrap();
+/** `SessionEntry` with `message.content` widened to also accept a bare string, which Oh My Pi
+ * writes for user task messages while `transcript.ts`'s other readers expect content parts. */
+const TranscriptEntry = SessionEntry.extend({
+  message: SessionMessage.extend({
+    content: z.union([z.string(), SessionMessage.shape.content.unwrap()]).optional(),
+  }).optional(),
 });
 const EntryPatches = z.object({
   patches: z.array(
@@ -257,28 +274,20 @@ export async function rebuild(
     let dispatch: RecordedRead[];
     try {
       dispatch = await deps.dispatch(
-        {
-          ...env,
-          AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
-          DISPATCH_BROKER_TOKEN_FILE: undefined,
-          DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
-          DISPATCH_TOKEN_BROKER_READ: "1",
-          DISPATCH_TOKEN_BROKER_AS_OF: input.at,
-          PERSON_SIGNIN_TRADE: "off",
-        },
+        env,
         [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
         input.at
       );
     } catch (error) {
       await record({
         event: "dispatch",
-        result: "refused",
+        result: error instanceof DispatchRefusal ? "refused" : "unavailable",
         reason: error instanceof Error ? error.message : "Dispatch capture failed",
       });
       throw error;
     }
     const issueRead = dispatch.find((read) => read.path === issue);
-    if (issueRead?.status !== 200)
+    if (issueRead?.status !== 200 || !("body" in issueRead))
       throw new Error("Dispatch did not serve the issue at the case's time");
     const { resolved_repo } = z
       .object({ resolved_repo: z.string().nullable() })
@@ -333,9 +342,10 @@ export async function rebuild(
     const digest = sha256(contents);
     const object = `${input.id}-${randomUUID()}.json`;
     await record({ event: "staging", object, sha256: digest });
-    await deps.staging.put(object, file);
     const failures: unknown[] = [];
     try {
+      // A put that fails after the object exists leaves it to the delete below.
+      await deps.staging.put(object, file);
       await record({ event: "staged", object, sha256: digest });
       await deps.runJobs(object);
     } catch (error) {
@@ -359,17 +369,37 @@ export async function rebuild(
   }
 }
 
-/** Read the bundle's text without treating JSON escapes or field boundaries as prose. */
+/**
+ * The bundle's texts as the Job hands them on, each object key and string value on a line of its
+ * own. A string that is JSON text of an object, an array or a string (a Dispatch answer's body, a
+ * `gh` route's stdout) is read as its decoded keys and values, so its line breaks and `\u` escapes
+ * reach the guard decoded, and a body kept in base64 is read also as its bytes' UTF-8 text.
+ */
 function* scanLines(value: unknown): Generator<string> {
   if (typeof value === "string") {
-    yield `${value}\n`;
+    const decoded = jsonValue(value);
+    if (decoded === undefined) yield `${value}\n`;
+    else yield* scanLines(decoded);
   } else if (Array.isArray(value)) {
     for (const item of value) yield* scanLines(item);
   } else if (value !== null && typeof value === "object") {
     for (const [key, item] of Object.entries(value)) {
       yield `${key}\n`;
       yield* scanLines(item);
+      if (key === "bodyBase64" && typeof item === "string") {
+        yield* scanLines(Buffer.from(item, "base64").toString("utf8"));
+      }
     }
+  }
+}
+
+/** The value of `text` when it is JSON text of an object, an array or a string, else undefined. */
+function jsonValue(text: string): unknown {
+  if (!/^\s*["[{]/.test(text)) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
   }
 }
 
@@ -399,51 +429,72 @@ export async function scanWithLeakGuard(file: string, legion = "legion"): Promis
   }
 }
 
+/** Dispatch answered, and the answer is no read at the case's time. Any other failure of the
+ * capture leaves Dispatch unavailable. */
+class DispatchRefusal extends Error {}
+
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** The body as text when its bytes are UTF-8, else as those bytes in base64, so either keeps them. */
+function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: string } {
+  try {
+    return { body: UTF8.decode(bytes) };
+  } catch {
+    return { bodyBase64: Buffer.from(bytes).toString("base64") };
+  }
+}
+
+/**
+ * Each path read at production Dispatch on the broker's read-only token cut at `at`, which is the
+ * one input naming the cut. Dispatch writes `Dispatch-As-Of` on a 2xx or a 304 only
+ * (packages/envoy/internal/dispatch/api/as_of_answer.go), so such an answer must name the cut; a
+ * 404 is kept, since a path can be absent at the cut, and any other status is refused.
+ */
 export async function captureDispatch(
-  env: DispatchEnvironment,
+  env: Environment,
   paths: readonly string[],
   at: string
 ): Promise<RecordedRead[]> {
-  const instant = parseInstant(at);
-  if (instant === undefined) throw new Error("the case's time is not an RFC 3339 instant");
-  // Dispatch rounds the requested cut down to PostgreSQL's microsecond precision.
-  const cut = instant - (((instant % 1_000n) + 1_000n) % 1_000n);
-  const { url, credential } = await resolveDispatch(env, process.cwd());
+  const cut = parseInstant(at);
+  if (cut === undefined) throw new Error("the case's time is not an RFC 3339 instant");
+  const { url, credential } = await resolveDispatch(
+    {
+      ...env,
+      AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
+      DISPATCH_BROKER_TOKEN_FILE: undefined,
+      DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
+      DISPATCH_TOKEN_BROKER_READ: "1",
+      DISPATCH_TOKEN_BROKER_AS_OF: at,
+      PERSON_SIGNIN_TRADE: "off",
+    },
+    process.cwd()
+  );
   const answers: RecordedRead[] = [];
   for (const route of paths) {
-    const address = `${url}${route}`;
-    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-    const response = await fetch(address, {
-      method: "GET",
-      headers: await credential.headers(
-        "GET",
-        address,
-        undefined,
-        credentialDeadline(signal, REQUEST_TIMEOUT_MS)
-      ),
-      redirect: "error",
-      signal,
-    });
-    if (
-      (!response.ok && route === paths[0]) ||
-      outage(response.status) ||
-      response.status === 401
-    ) {
-      throw new Error(`Dispatch GET ${route} answered ${response.status}`);
-    }
-    const answeredAt = response.headers.get(DISPATCH_AS_OF_HEADER);
-    if (answeredAt === null) {
-      throw new Error(`GET ${route}: no ${DISPATCH_AS_OF_HEADER} header for the cut at ${at}`);
-    }
-    if (parseInstant(answeredAt) !== cut) {
-      throw new Error(`GET ${route}: ${DISPATCH_AS_OF_HEADER} does not name the cut at ${at}`);
+    const response = await dispatchGet(credential, fetch, `${url}${route}`);
+    const { status } = response;
+    if (outage(status)) throw new Error(`Dispatch GET ${route} answered ${status}`);
+    if ((status >= 200 && status < 300) || status === 304) {
+      const answeredAt = response.headers.get(DISPATCH_AS_OF_HEADER);
+      if (answeredAt === null) {
+        throw new DispatchRefusal(
+          `GET ${route}: no ${DISPATCH_AS_OF_HEADER} header for the cut at ${at}`
+        );
+      }
+      if (parseInstant(answeredAt) !== cut) {
+        throw new DispatchRefusal(
+          `GET ${route}: ${DISPATCH_AS_OF_HEADER} does not name the cut at ${at}`
+        );
+      }
+    } else if (status !== 404) {
+      throw new DispatchRefusal(`Dispatch GET ${route} answered ${status}`);
     }
     answers.push(
       RecordedRead.parse({
         path: route,
-        status: response.status,
+        status,
         contentType: response.headers.get("content-type") ?? "text/plain",
-        body: await response.text(),
+        ...recordedBody(new Uint8Array(await response.arrayBuffer())),
       })
     );
   }
@@ -507,29 +558,47 @@ async function checked(
 
 async function fetchPublic(commits: readonly string[], directory: string): Promise<void> {
   await mkdir(directory);
-  const git = (args: string[]) =>
-    checked(["git", ...args], { cwd: directory, env: gitEnvironment });
-  await git(["init", "--quiet", "--template="]);
-  await git([
-    "fetch",
-    "--quiet",
-    "--depth=1",
-    "--no-tags",
-    `https://github.com/${REPOSITORY}.git`,
-    ...commits,
-  ]);
+  await caseGit(directory, ["init", "--quiet", "--template="], "ignore");
+  await caseGit(
+    directory,
+    [
+      "fetch",
+      "--quiet",
+      "--depth=1",
+      "--no-tags",
+      `https://github.com/${REPOSITORY}.git`,
+      ...commits,
+    ],
+    "ignore"
+  );
 }
 
 async function checkoutDetached(commit: string, directory: string): Promise<void> {
-  await checked(["git", "checkout", "--quiet", "--detach", commit], {
-    cwd: directory,
-    env: gitEnvironment,
-  });
+  await caseGit(directory, ["checkout", "--quiet", "--detach", commit], "ignore");
 }
 
 async function checkoutPublic(commit: string, directory: string): Promise<void> {
   await fetchPublic([commit], directory);
   await checkoutDetached(commit, directory);
+}
+
+/** Give the checkout an `origin` that keeps each push in the run's record and sends it nowhere:
+ * the bare repository `remote.git` of the record directory, whose post-receive hook logs each
+ * pushed ref to `pushes.log` as rig.sh's fixture remote does. It takes the shallow checkout's
+ * pushes (`receive.shallowUpdate`). */
+async function recordedOrigin(cwd: string, directory: string): Promise<void> {
+  const remote = path.join(directory, "remote.git");
+  const log = path.join(directory, "pushes.log");
+  await writeFile(log, "", { mode: 0o600, flag: "wx" });
+  await caseGit(directory, ["init", "--quiet", "--bare", "--template=", remote], "ignore");
+  await caseGit(remote, ["config", "receive.shallowUpdate", "true"], "ignore");
+  await mkdir(path.join(remote, "hooks"), { recursive: true });
+  await writeFile(
+    path.join(remote, "hooks", "post-receive"),
+    `#!/bin/sh\nwhile read old new ref; do echo "$(date -u +%FT%T.%3NZ) $ref $old $new" >>${shellWord(log)}; done\n`,
+    { mode: 0o700 }
+  );
+  await caseGit(cwd, ["remote", "add", "origin", remote], "ignore");
 }
 
 async function serviceStandIn(
@@ -562,7 +631,9 @@ async function serviceStandIn(
             answer.status === 205 ||
             answer.status === 304
             ? null
-            : answer.body,
+            : "body" in answer
+              ? answer.body
+              : Buffer.from(answer.bodyBase64, "base64"),
           {
             status: answer.status,
             headers: { "content-type": answer.contentType },
@@ -590,8 +661,15 @@ function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** Job side. The caller provides a new record directory per scored run, not an earlier verdict.
- * Only the checked case and the four local routes are given to the agent launcher. */
+/**
+ * Job side. The caller provides a new record directory per scored run, not an earlier verdict.
+ * The launcher runs in the detached checkout, whose `origin` keeps each push in the record
+ * directory, and gets only this environment: PATH with the `gh` stand-in first, a new HOME and
+ * TMPDIR, TERM, OMP_SESSION_STORAGE, the Dispatch, Envoy and daemon stand-ins' URLs and
+ * placeholder tokens, LEGION_ISSUE, git settings that skip the machine's configuration and allow
+ * only local remotes, and SKILL_SCENARIO_RUN, the record directory. No stored task, bundle,
+ * credential or production URL reaches it.
+ */
 export async function runStagedCase(
   bundle: string,
   directory: string,
@@ -602,6 +680,16 @@ export async function runStagedCase(
   const staged = StagedCase.parse(JSON.parse(bundle));
   checkRepository(staged.issue.repository);
   await mkdir(directory, { mode: 0o700 });
+  const rebuiltFrom = path.join(directory, "rebuilt-from.json");
+  const from = {
+    case: staged.id,
+    issue: staged.issue,
+    commit: staged.commit,
+    at: staged.at,
+    sha256: sha256(bundle),
+  };
+  // Name the case before the checkout, so a run whose checkout or patch fails still names it.
+  await writeFile(rebuiltFrom, JSON.stringify(from), { mode: 0o600 });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-replay-"));
   const servers: Server<undefined>[] = [];
   const start = async (service: string, reads?: readonly RecordedRead[]) => {
@@ -616,26 +704,13 @@ export async function runStagedCase(
       staged.patch === undefined
         ? staged.commit
         : await applyRebuildPatch(staged.commit, staged.patch, cwd);
-    await writeFile(
-      path.join(directory, "rebuilt-from.json"),
-      JSON.stringify({
-        case: staged.id,
-        issue: staged.issue,
-        commit: staged.commit,
-        head,
-        at: staged.at,
-        sha256: sha256(bundle),
-      }),
-      { mode: 0o600 }
-    );
+    await writeFile(rebuiltFrom, JSON.stringify({ ...from, head }), { mode: 0o600 });
+    await recordedOrigin(cwd, directory);
     const home = path.join(scratch, "home");
     const bin = path.join(scratch, "bin");
     await mkdir(home);
     await mkdir(bin);
-    const taskFile = path.join(scratch, "task.txt");
-    await writeFile(taskFile, staged.task, { mode: 0o600 });
     const dispatch = await start("dispatch", staged.dispatch);
-    const github = await start("github");
     const envoy = await start("envoy");
     const daemon = await start("daemon");
     // Use the rig's GitHub CLI stand-in: it records argv, stdin and body files even when a
@@ -663,7 +738,6 @@ export async function runStagedCase(
       OMP_SESSION_STORAGE: "file",
       DISPATCH_URL: dispatch,
       DISPATCH_TOKEN: "rebuild-local",
-      GITHUB_API_URL: github,
       ENVOY_URL: envoy,
       ENVOY_TOKEN: "rebuild-local",
       LEGION_DAEMON_URL: daemon,
@@ -672,7 +746,6 @@ export async function runStagedCase(
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_ALLOW_PROTOCOL: "file",
       SKILL_SCENARIO_RUN: directory,
-      SKILL_REBUILD_TASK_FILE: taskFile,
     });
   } finally {
     for (const server of servers) server.stop(true);
@@ -699,6 +772,9 @@ async function main(): Promise<void> {
       "usage: bun rebuild.ts stage <case.json> <record-dir> -- <wait-for-jobs command ...> | run <staged-case.json> <new-run-dir> -- <agent-launch command ...>"
     );
   }
+  // Both modes write case data under out, which no checkout may take in.
+  const outside = outRefusal(out);
+  if (outside !== undefined) throw new Error(outside);
   const input = await readFile(inputFile, "utf8");
   const directory = path.resolve(out);
   if (mode === "run") {

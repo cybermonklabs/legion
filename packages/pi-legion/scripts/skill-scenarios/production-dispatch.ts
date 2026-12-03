@@ -96,6 +96,36 @@ export function backoffMs(n: number): number {
   return Math.min(30_000, 1000 * 2 ** (n - 1));
 }
 
+/**
+ * One GET of `url` at production Dispatch, the request every reader of it sends. One deadline
+ * holds the credential and the read, 60 s, the credential waiting on all of it but the read's 1 s
+ * reserve (`credentialDeadline`): a broker credential waiting on a pod's missing registration
+ * stops there, and one that hands over its live token leaves the read that reserve. A redirect
+ * fails the request, since Dispatch's API answers none and following one would send the
+ * credential's headers to another address. The caller reads the body on the same deadline.
+ */
+export async function dispatchGet(
+  credential: RequestCredential,
+  fetchImpl: Fetch,
+  url: string
+): Promise<Response> {
+  const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  return fetchImpl(url, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      ...(await credential.headers(
+        "GET",
+        url,
+        undefined,
+        credentialDeadline(deadline, REQUEST_TIMEOUT_MS)
+      )),
+    },
+    redirect: "error",
+    signal: deadline,
+  });
+}
+
 /** A GET-only client of production Dispatch's API. */
 export class ProductionDispatch {
   readonly #base: string;
@@ -175,24 +205,7 @@ export class ProductionDispatch {
       let response: Response;
       let text: string;
       try {
-        // One deadline for the credential and the read, 60 s, the credential waiting on all of
-        // it but the read's 1 s reserve (`credentialDeadline`): a broker credential waiting on a
-        // pod's missing registration stops there, and one that hands over its live token leaves
-        // the read that reserve.
-        const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-        response = await this.#fetch(url.toString(), {
-          method: "GET",
-          headers: {
-            Accept: "application/json",
-            ...(await this.#credential.headers(
-              "GET",
-              url.toString(),
-              undefined,
-              credentialDeadline(deadline, REQUEST_TIMEOUT_MS)
-            )),
-          },
-          signal: deadline,
-        });
+        response = await dispatchGet(this.#credential, this.#fetch, url.toString());
         text = await response.text();
       } catch (error) {
         last = `failed: ${messageFor(error)}`;
