@@ -142,8 +142,8 @@ export interface AskBodyProps {
    *  `NoTooltips` whatever the host hands (`ON_PAGE`), so today's Dashboard, which is drawn
    *  there, keeps `main`'s children while the new page's Dashboard and Threads' opened record
    *  (`issue-page/threads/ThreadRecord.tsx`, through `DashboardAskBody`) hand `page` and draw
-   *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
-   *  hosts hand none, so every other surface draws the elements it always drew. */
+   *  every element of the body in the page's colours (part N's R13), as `AskCard` does for the new
+   *  page's opened documents. The other hosts hand none and draw what they always drew. */
   palette?: AskPalette;
   /** The caller's renderer of every text of the ask the body draws (R17, `AskText`): the
    *  question, the options' labels and descriptions, and in the record the answer, the earlier

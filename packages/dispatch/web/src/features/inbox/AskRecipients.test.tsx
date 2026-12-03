@@ -12,6 +12,7 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { AskRecipients, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
@@ -95,6 +96,36 @@ test("AskRecipients draws its Reaches control in today's colours, and the page's
     } finally {
       drawn.unmount();
     }
+  }
+});
+
+// The opened list's colours (`LIST_TONES`): with no palette, each chip, its remove control and
+// the line over the subscribers draw exactly the classes `main`'s lines set.
+test("AskRecipients draws its opened list in today's classes where no palette is handed", async () => {
+  const drawn = await renderRecipients({
+    props: { followers: [followers[0] as AskFollower] },
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const viaIssue = await within(section).findByRole("list", { name: "Via issue subscription" });
+    const follower = within(within(section).getByRole("list", { name: "Followers" })).getByRole(
+      "listitem"
+    );
+    const subscribed = within(viaIssue).getByRole("listitem");
+    expect(follower.className).toBe(sessionChipClassName);
+    expect(subscribed.className).toBe(sessionChipClassName);
+    expect(within(follower).getByRole("button", { name: "Unfollow" }).className).toBe(
+      sessionRemoveButtonClassName
+    );
+    expect(within(subscribed).getByRole("button", { name: "Unsubscribe" }).className).toBe(
+      sessionRemoveButtonClassName
+    );
+    expect(viaIssue.previousElementSibling?.className).toBe(
+      `mt-1.5 text-xs italic ${textMutedOnSurface}`
+    );
+  } finally {
+    drawn.unmount();
   }
 });
 

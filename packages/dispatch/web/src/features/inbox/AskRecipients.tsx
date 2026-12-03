@@ -16,6 +16,7 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import type { AskPalette } from "../ask-body/ask-text";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
+import { PAGE_SESSION_CHIP, PAGE_SESSION_REMOVE } from "../issue/SubscribedAgents";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { PAGE_REACHES } from "../issue-page/reaches-palette";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -26,6 +27,19 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
   api.removeAskFollower(askId, sessionId, bounds);
 
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
+
+/** The opened list's colours by the palette the card hands (`AskPalette`), as
+ *  `ask-body/AskCompletionCard.tsx` keeps its own: `main`'s session chip, remove control and muted
+ *  line, or the new issue page's (part N's R13), whose chip and remove control are the ones
+ *  `issue/SubscribedAgents.tsx` draws there and whose line takes the Reaches control's words. */
+const LIST_TONES = {
+  main: {
+    chip: sessionChipClassName,
+    line: textMutedOnSurface,
+    remove: sessionRemoveButtonClassName,
+  },
+  page: { chip: PAGE_SESSION_CHIP, line: PAGE_REACHES.text, remove: PAGE_SESSION_REMOVE },
+} as const;
 
 /** The ask's owner, whose topic subscribers also hear every event on the ask. An ask on an
  *  issue (including one in an issue-linked document) routes through the issue's topics; an
@@ -79,9 +93,10 @@ export interface AskRecipientsProps {
    *  default, the app's. */
   freshness?: EventFreshness;
   owner: AskOwner;
-  /** Whose colours the card draws its Reaches control in: the new issue page's (`page`, part N's
-   *  R13), which Details' facts of a focused question hand (`FocusedNodeFacts.tsx`), or by
-   *  default today's (`main`), as every other surface draws it. */
+  /** Whose colours the card draws its Reaches control and its opened list in: the new issue
+   *  page's (`page`, part N's R13), which Details' facts of a focused question
+   *  (`FocusedNodeFacts.tsx`) and an opened document's question card inside `NoTooltips`
+   *  (`AskCard.tsx`) hand, or by default today's (`main`), as every other surface draws it. */
   palette?: AskPalette;
   /** Write seam for tests; defaults to the real API. */
   removeFollower?: (askId: string, sessionId: string, bounds: WriteBounds) => Promise<void>;
@@ -369,12 +384,12 @@ export function AskRecipients({
           {followers.length === 0 ? null : (
             <ul aria-label="Followers" className="mt-1 flex flex-wrap gap-2">
               {followers.map((follower) => (
-                <li className={sessionChipClassName} key={follower.session_id}>
+                <li className={LIST_TONES[palette].chip} key={follower.session_id}>
                   <span title={follower.session_id}>
                     <AgentName sessionId={follower.session_id} storedTitle={undefined} />
                   </span>
                   <button
-                    className={sessionRemoveButtonClassName}
+                    className={LIST_TONES[palette].remove}
                     disabled={unfollow.isPending}
                     onClick={() =>
                       setConfirming({ kind: "follower", sessionId: follower.session_id })
@@ -390,7 +405,7 @@ export function AskRecipients({
           {issueRows.length === 0 ? null : (
             <ul aria-label="Via claim or route" className="mt-1 flex flex-wrap gap-2">
               {issueRows.map((row) => (
-                <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
+                <li className={LIST_TONES[palette].chip} key={`${row.via}:${row.id}`}>
                   {row.reaches ? (
                     <span title={row.id}>
                       <AgentName sessionId={row.id} storedTitle={undefined} />
@@ -417,19 +432,19 @@ export function AskRecipients({
           )}
           {subscribers.length === 0 ? null : (
             <>
-              <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+              <p className={`mt-1.5 text-xs italic ${LIST_TONES[palette].line}`}>{viaLabel}</p>
               <ul
                 aria-label={`Via ${subscription?.noun} subscription`}
                 className="mt-1 flex flex-wrap gap-2"
               >
                 {subscribers.map((subscriber) => (
-                  <li className={sessionChipClassName} key={subscriber.session_id}>
+                  <li className={LIST_TONES[palette].chip} key={subscriber.session_id}>
                     <span title={subscriber.session_id}>
                       <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
                     </span>
                     {subscriber.removable ? (
                       <button
-                        className={sessionRemoveButtonClassName}
+                        className={LIST_TONES[palette].remove}
                         disabled={unsubscribe.isPending}
                         onClick={() =>
                           setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })

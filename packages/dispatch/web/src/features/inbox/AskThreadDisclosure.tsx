@@ -2,7 +2,8 @@ import { type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
 import type { Ask } from "../../api/types";
-import { linkHoverText, linkText } from "../../theme/shell-classes";
+import { linkHoverText, linkText, pageInkText } from "../../theme/shell-classes";
+import type { AskPalette } from "../ask-body/ask-text";
 import type { DocumentOwner } from "../refs/routes";
 import type { DwellRef } from "../shell/useDwell";
 import { composerFirst } from "../threads/thread-layout";
@@ -16,6 +17,15 @@ import {
   UnsentReply,
   useUnsentReply,
 } from "./AskThread";
+
+/** The colours of the thread's two controls, Write a reply and the retry of a failed read, by the
+ *  palette the card hands (`AskPalette`), as `ask-body/AskCompletionCard.tsx` keeps its own:
+ *  `main`'s link blue, or the new issue page's ink (part N's R13), which every link of the ask
+ *  body takes there. */
+const CONTROL_TONES = {
+  main: `${linkText} ${linkHoverText}`,
+  page: pageInkText,
+} as const;
 
 interface AskThreadDisclosureProps {
   ask: Ask;
@@ -37,6 +47,10 @@ interface AskThreadDisclosureProps {
   order: ThreadOrder;
   /** The ids of the replies the reader has not read (`AskThread`). */
   unread?: ReadonlySet<string>;
+  /** Whose colours the controls and the thread draw in (`CONTROL_TONES`, `AskThread`): the new
+   *  issue page's, which an opened document's question card hands inside `NoTooltips`, or by
+   *  default today's. */
+  palette?: AskPalette;
 }
 
 export function AskThreadDisclosure({
@@ -50,6 +64,7 @@ export function AskThreadDisclosure({
   owner,
   order,
   unread,
+  palette = "main",
 }: AskThreadDisclosureProps): ReactNode {
   const [composerOpen, setComposerOpen] = useState(false);
   const composerId = useId();
@@ -60,7 +75,7 @@ export function AskThreadDisclosure({
     return (
       <button
         aria-expanded="false"
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`mt-3 min-h-11 text-sm font-medium ${CONTROL_TONES[palette]}`}
         onClick={() => {
           void thread.refetch();
         }}
@@ -88,6 +103,7 @@ export function AskThreadDisclosure({
         markNewest={markNewest}
         order={order}
         owner={owner}
+        palette={palette}
         showComposer={false}
         thread={thread}
         unread={unread}
@@ -105,7 +121,7 @@ export function AskThreadDisclosure({
       <button
         aria-controls={composerId}
         aria-expanded={composerOpen}
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`mt-3 min-h-11 text-sm font-medium ${CONTROL_TONES[palette]}`}
         onClick={() => setComposerOpen((open) => !open)}
         type="button"
       >

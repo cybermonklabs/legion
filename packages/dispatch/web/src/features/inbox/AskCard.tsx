@@ -193,6 +193,7 @@ export function AskCard({
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const tooltips = useTooltips();
+  const palette = tooltips ? "main" : "page";
   // The copy handles' values: the title the session stamped, as the clipboard has always had it.
   const sessionAuthor = displayedAsk.author.kind === "session" ? displayedAsk.author : undefined;
   const sessionTitle = sessionAuthor?.origin?.session_title?.trim();
@@ -265,6 +266,7 @@ export function AskCard({
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
         owner={askOwner}
+        palette={palette}
         thread={threadQuery}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
@@ -278,6 +280,7 @@ export function AskCard({
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
         owner={askOwner}
+        palette={palette}
         thread={threadQuery}
         threadOn={threadOn}
         unread={unreadReplies}
@@ -331,7 +334,7 @@ export function AskCard({
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={askOwner}
-      palette={tooltips ? "main" : "page"}
+      palette={palette}
       renderText={markdownText}
       urgencyWord={false}
     />
@@ -356,7 +359,12 @@ export function AskCard({
     <Fragment key="answer">
       {body}
       {handlesNode}
-      <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+      <AskEditHistory
+        ask={displayedAsk}
+        edits={edits}
+        palette={palette}
+        renderText={markdownText}
+      />
       {referencedByNode}
     </Fragment>
   );
@@ -390,7 +398,7 @@ export function AskCard({
         followers={threadQuery.data?.followers ?? []}
         freshness={freshness}
         owner={displayedAsk}
-        palette={tooltips ? "main" : "page"}
+        palette={palette}
         route={threadQuery.data?.route ?? null}
         routeHolder={threadQuery.data?.route_holder ?? null}
         routeStatus={threadQuery.data?.route_status ?? null}
