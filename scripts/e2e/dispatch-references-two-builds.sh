@@ -46,6 +46,13 @@
 # REFERENCES_TIMEOUT at idle fails the comparison naming that it timed out at idle, and the stage's
 # note counts both the concurrent pass's asks and the items asked again at idle with how many
 # answered.
+# Each item is compared as soon as both builds have answered it, and its answers are then let go:
+# a run holds the answers of the items in flight and of those kept aside for the idle asks, and the
+# failure of the first item in work order that failed, which is the one reported whatever order
+# the answers came in. The initial stage saves, for each item, the status, the length and the sha256
+# of its answer, one JSON line an item; the planted-reserved stage holds each answer to them, so
+# an answer that changed fails naming both statuses and digests and printing the first lines of
+# the answer after, since no earlier body is kept.
 #
 # The fixture mode (no --sample). The run empties the database's `public` schema and keeps the
 # extensions it holds, so the base build migrates it from empty and this build migrates it forward,
@@ -598,9 +605,9 @@ sample_manifest() {
 # MODE is one of:
 #   compare          compare base vs head
 #   initial          compare base vs head, assert non-vacuity, and save SNAPSHOT_FILE: one JSON
-#                    line per item, {key, status, body}, the answer both builds gave
-#   check-unchanged  compare base vs head AND assert both equal the answer SNAPSHOT_FILE holds
-#                    for each item, read back one line at a time
+#                    line per item, {key, status, length, sha256}, of the answer both builds gave
+#   check-unchanged  compare base vs head AND assert both answer the status, length and sha256
+#                    SNAPSHOT_FILE holds for each item, read back one line at a time
 compare_all() {
   local stage=$1 mode=${2:-compare} snapshot=${3:-} manifest
   manifest=$(mktemp "$work/manifest.XXXXXX.json")
@@ -614,7 +621,8 @@ compare_all() {
   # environment (never argv).
   local out rc=0
   out=$(COMPARE_MANIFEST="$manifest" COMPARE_AGENT_TOKEN="$agent_token" bun -e '
-    import { closeSync, openSync, readFileSync, readSync, renameSync, writeSync } from "node:fs";
+    import { createHash } from "node:crypto";
+    import { closeSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 
     const cfg = JSON.parse(readFileSync(process.env.COMPARE_MANIFEST, "utf8"));
     const agentToken = process.env.COMPARE_AGENT_TOKEN;
@@ -787,10 +795,14 @@ compare_all() {
       for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at);
     }
 
-    // saveAnswer writes one JSON line of the snapshot: the item key and the answer both builds
-    // gave, which are equal by then.
-    function saveAnswer(fd, key, res) {
-      writeAll(fd, JSON.stringify({ key, status: res.status, body: res.body }) + "\n");
+    // digestOf is what the snapshot keeps of an answer body: its length in bytes and its sha256.
+    function digestOf(body) {
+      return { length: Buffer.byteLength(body), sha256: createHash("sha256").update(body).digest("hex") };
+    }
+
+    // firstLines prints the first ten lines of an answer as firstDiff prints lines.
+    function firstLines(raw) {
+      return prettyLines(raw).slice(0, 10).map((line, i) => `  ${i + 1}: ${line}`).join("\n");
     }
 
     // snapshotLines yields the lines of the file at path one at a time, reading it a MiB at a
@@ -819,80 +831,22 @@ compare_all() {
 
     const initial = cfg.mode === "initial";
 
+    // check-unchanged holds each item to the status, length and sha256 of the answer the initial
+    // stage saved, read back one line at a time.
+    const before = cfg.mode === "check-unchanged" ? new Map() : null;
+    if (before !== null) {
+      for (const line of snapshotLines(cfg.snapshot)) {
+        const { key, ...answer } = JSON.parse(line);
+        before.set(key, answer);
+      }
+    }
+    const snapshotFd = initial ? openSync(cfg.snapshot, "w") : null;
+
     // Build work list in deterministic order so the first mismatch reported is deterministic.
     const work = [];
     for (const reader of readers) {
       for (const req of requests) {
         work.push({ reader, req, key: `${reader.name}\t${req.route}\t${req.form}` });
-      }
-    }
-
-    const concurrency = 8;
-    const results = new Array(work.length);
-    let cursor = 0;
-    let concurrentAsks = 0;
-    let concurrentTimeouts = 0;
-
-    async function worker() {
-      while (true) {
-        const idx = cursor++;
-        if (idx >= work.length) return;
-        const { reader, req } = work[idx];
-        const [baseRes, headRes] = await Promise.all([
-          fetchOne(cfg.baseUrl + req.path, reader.headers),
-          fetchOne(cfg.headUrl + req.path, reader.headers),
-        ]);
-        concurrentAsks += 2;
-        if (timedOut(baseRes)) concurrentTimeouts++;
-        if (timedOut(headRes)) concurrentTimeouts++;
-        results[idx] = { baseRes, headRes };
-      }
-    }
-
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
-
-    // Ask every item whose base or head answered REFERENCES_TIMEOUT again at idle, one item at a
-    // time and one build at a time, in deterministic work order, before any comparison.
-    let idleItems = 0;
-    let idleAnswered = 0;
-    for (let i = 0; i < work.length; i++) {
-      let { baseRes, headRes } = results[i];
-      if (!timedOut(baseRes) && !timedOut(headRes)) continue;
-      idleItems++;
-      const { reader, req } = work[i];
-      if (timedOut(baseRes)) {
-        baseRes = await retryAtIdle(cfg.baseUrl + req.path, reader.headers, baseRes);
-      }
-      if (timedOut(headRes)) {
-        headRes = await retryAtIdle(cfg.headUrl + req.path, reader.headers, headRes);
-      }
-      results[i] = { baseRes, headRes };
-      if (!timedOut(baseRes) && !timedOut(headRes)) idleAnswered++;
-    }
-
-    // check-unchanged holds this stage against the answers the initial stage saved, reading the
-    // snapshot back one line at a time. Of the items whose answer changed, it keeps only the first
-    // in work order, with its saved answer, which the comparison below reports in work order.
-    let snapshotSeen = null;
-    let changedAt = work.length;
-    let changed = null;
-    if (cfg.mode === "check-unchanged") {
-      const index = new Map(work.map((item, i) => [item.key, i]));
-      snapshotSeen = new Uint8Array(work.length);
-      for (const line of snapshotLines(cfg.snapshot)) {
-        const prev = JSON.parse(line);
-        const i = index.get(prev.key);
-        if (i === undefined) continue;
-        snapshotSeen[i] = 1;
-        if (i > changedAt) continue;
-        const { baseRes, headRes } = results[i];
-        const res = baseRes.status !== prev.status || baseRes.body !== prev.body ? baseRes
-          : headRes.status !== prev.status || headRes.body !== prev.body ? headRes
-          : null;
-        if (res !== null) {
-          changedAt = i;
-          changed = { side: res === baseRes ? "base" : "head", prev, res };
-        }
       }
     }
 
@@ -914,13 +868,25 @@ compare_all() {
       }
     }
 
-    // The initial mode writes the snapshot under a .partial name and renames it once the stage
-    // passes, so the file exists only for a stage that passed.
-    const snapshotFd = initial ? openSync(`${cfg.snapshot}.partial`, "w") : null;
+    let idleItems = 0;
+    let idleAnswered = 0;
 
-    for (let i = 0; i < work.length; i++) {
+    // judge compares one item as soon as both builds have answered it, and keeps nothing of its
+    // answers: an item that passes writes its snapshot line (initial) or is held to its saved one
+    // (check-unchanged), and of the items that fail only the first in work order is kept, as its
+    // message (failAt, failure), whatever order the answers come in. An item at or after failAt
+    // cannot change the report and is not judged.
+    let failAt = work.length;
+    let failure = "";
+    function failed(i, message) {
+      failAt = i;
+      failure = message;
+    }
+
+    function judge(i, baseRes, headRes) {
+      if (i >= failAt) return;
       const { reader, req, key } = work[i];
-      const { baseRes, headRes } = results[i];
+      const where = `stage=${cfg.stage} reader="${reader.name}" route="${req.route}" form="${req.form}": `;
 
       if (baseRes.status >= 500 || headRes.status >= 500) {
         const baseTimedOut = timedOut(baseRes);
@@ -931,48 +897,36 @@ compare_all() {
         const reason = who
           ? `REFERENCES_TIMEOUT at idle (${who} still timed out after 4 idle asks; base=${baseRes.status} head=${headRes.status}; ${idleItems} item(s) asked again at idle, ${idleAnswered} answered)`
           : `5xx answer (base=${baseRes.status} head=${headRes.status})`;
-        console.error(
-          `stage=${cfg.stage} reader="${reader.name}" route="${req.route}" form="${req.form}": ` +
-          `${reason}\n` +
-          `base: ${baseRes.body.slice(0, 300)}\nhead: ${headRes.body.slice(0, 300)}`
-        );
-        process.exit(1);
+        return failed(i, where + `${reason}\n` + `base: ${baseRes.body.slice(0, 300)}\nhead: ${headRes.body.slice(0, 300)}`);
       }
       if (baseRes.status !== headRes.status) {
-        console.error(
-          `stage=${cfg.stage} reader="${reader.name}" route="${req.route}" form="${req.form}": ` +
-          `status differs (base=${baseRes.status} head=${headRes.status})\n` +
-          firstDiff("base", baseRes.body, "head", headRes.body)
-        );
-        process.exit(1);
+        return failed(i,
+          where + `status differs (base=${baseRes.status} head=${headRes.status})\n` +
+          firstDiff("base", baseRes.body, "head", headRes.body));
       }
       if (baseRes.body !== headRes.body) {
-        console.error(
-          `stage=${cfg.stage} reader="${reader.name}" route="${req.route}" form="${req.form}": ` +
-          `base and head answers differ (status=${baseRes.status})\n` +
-          firstDiff("base", baseRes.body, "head", headRes.body)
-        );
-        process.exit(1);
+        return failed(i,
+          where + `base and head answers differ (status=${baseRes.status})\n` +
+          firstDiff("base", baseRes.body, "head", headRes.body));
       }
+      if (before === null && !initial) return;
 
-      if (snapshotSeen !== null) {
-        if (!snapshotSeen[i]) {
-          console.error(`stage=${cfg.stage}: missing baseline snapshot for ${key}`);
-          process.exit(1);
-        }
-        if (i === changedAt) {
-          const { side, prev, res } = changed;
-          console.error(
-            `stage=${cfg.stage} reader="${reader.name}" route="${req.route}" form="${req.form}": ` +
-            `${side} answer changed after planting reserved links (before=${prev.status} after=${res.status})\n` +
-            firstDiff("before", prev.body, "after", res.body)
-          );
-          process.exit(1);
+      const answer = { status: baseRes.status, ...digestOf(baseRes.body) };
+      if (before !== null) {
+        const prev = before.get(key);
+        if (!prev) return failed(i, `stage=${cfg.stage}: missing baseline snapshot for ${key}`);
+        if (prev.status !== answer.status || prev.length !== answer.length || prev.sha256 !== answer.sha256) {
+          return failed(i,
+            where + `base answer changed after planting reserved links (before=${prev.status} after=${answer.status})\n` +
+            `before: length=${prev.length} sha256=${prev.sha256}\n` +
+            `after: length=${answer.length} sha256=${answer.sha256}\n` +
+            `the snapshot keeps the digest of each answer, not its body, so these are the first lines of the answer after:\n` +
+            firstLines(baseRes.body));
         }
       }
 
       if (initial) {
-        saveAnswer(snapshotFd, key, headRes);
+        writeAll(snapshotFd, JSON.stringify({ key, ...answer }) + "\n");
         if (sample) tallySample(reader, req, headRes);
         if (!sample && reader.name.startsWith("alice@example.com")) {
           if (req.route === "GET /api/v1/issues/{key}/references" && req.form === "PUB-2 versions absent") {
@@ -996,6 +950,55 @@ compare_all() {
           }
         }
       }
+    }
+
+    const concurrency = 8;
+    let cursor = 0;
+    let concurrentAsks = 0;
+    let concurrentTimeouts = 0;
+    const heldForIdle = [];
+
+    async function worker() {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= work.length) return;
+        const { reader, req } = work[idx];
+        const [baseRes, headRes] = await Promise.all([
+          fetchOne(cfg.baseUrl + req.path, reader.headers),
+          fetchOne(cfg.headUrl + req.path, reader.headers),
+        ]);
+        concurrentAsks += 2;
+        if (timedOut(baseRes)) concurrentTimeouts++;
+        if (timedOut(headRes)) concurrentTimeouts++;
+        if (timedOut(baseRes) || timedOut(headRes)) {
+          heldForIdle.push({ i: idx, baseRes, headRes });
+        } else {
+          judge(idx, baseRes, headRes);
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+    // Ask every item whose base or head answered REFERENCES_TIMEOUT again at idle, one item at a
+    // time and one build at a time, in deterministic work order, then judge those items.
+    heldForIdle.sort((a, b) => a.i - b.i);
+    idleItems = heldForIdle.length;
+    for (const held of heldForIdle) {
+      const { reader, req } = work[held.i];
+      if (timedOut(held.baseRes)) {
+        held.baseRes = await retryAtIdle(cfg.baseUrl + req.path, reader.headers, held.baseRes);
+      }
+      if (timedOut(held.headRes)) {
+        held.headRes = await retryAtIdle(cfg.headUrl + req.path, reader.headers, held.headRes);
+      }
+      if (!timedOut(held.baseRes) && !timedOut(held.headRes)) idleAnswered++;
+    }
+    for (const held of heldForIdle) judge(held.i, held.baseRes, held.headRes);
+
+    if (failAt < work.length) {
+      console.error(failure);
+      process.exit(1);
     }
 
     if (initial && !sample) {
@@ -1023,10 +1026,7 @@ compare_all() {
       }
       sampleNote = `; alice@example.com reads ${aliceEdges} edges of GET /api/v1/references`;
     }
-    if (initial) {
-      closeSync(snapshotFd);
-      renameSync(`${cfg.snapshot}.partial`, cfg.snapshot);
-    }
+    if (initial) closeSync(snapshotFd);
 
     const retryNote = idleItems > 0
       ? `; ${concurrentAsks} concurrent asks (${concurrentTimeouts} REFERENCES_TIMEOUT), ${idleItems} item(s) asked again at idle (${idleAnswered} answered)`
