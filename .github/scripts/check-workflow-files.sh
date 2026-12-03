@@ -62,8 +62,8 @@
 #      costs or buys. The revision is the repository and commit of the workflow file that defines
 #      the job, and a job can come from another workflow revision than its checkout: a push run of
 #      a branch runs main's ci-results.yaml, so without the revision the read-back holds main's
-#      server to the branch's list (dispatch://INFRA-7588). A service the check cannot tell is
-#      Postgres by its key or its image is not its business.
+#      server to the branch's list. A service the check cannot tell is Postgres by its key or its
+#      image is not its business.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant

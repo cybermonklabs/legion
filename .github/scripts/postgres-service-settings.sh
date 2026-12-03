@@ -10,12 +10,12 @@
 # .github/workflows must carry. .github/scripts/check-workflow-files.sh (rule 7) runs this form and
 # refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
 # and writes none of them, so a change to a setting edits this file and each Postgres service's
-# `command:` with it (22 services in 16 files at this writing; the check names each one it
-# refuses). The second form reads each setting back from the server in the container and fails
-# unless each is what the command line asks for: the line of the workflow revision that defined
-# the service when the step names that revision (the last two arguments), else this copy's. Every
-# job with a Postgres service runs it in its step "Read the service's settings back", and
-# check-workflow-files.sh refuses a job with no such step for each of its Postgres services.
+# `command:` with it (the check names each one it refuses). The second form reads each setting
+# back from the server in the container and fails unless each is what the command line asks for:
+# the line of the workflow revision that defined the service when the step names that revision
+# (the last two arguments), else this copy's. Every job with a Postgres service runs it in its
+# step "Read the service's settings back", and check-workflow-files.sh refuses a job with no such
+# step for each of its Postgres services.
 #
 # Why a command line: the runner gives the service's `command:` to `docker create` as the
 # arguments after the image (docs.github.com, "Communicating with Docker service containers",
@@ -32,21 +32,20 @@
 # connections with nothing that names the cause. A setting the server refuses never reaches this
 # script: postgres exits, and the job fails in "Initialize containers".
 #
-# Why the workflow revision (dispatch://INFRA-7588): a service's `command:` line is in the
-# workflow file that defines its job, and that file need not be at the commit the job checked
-# out. A push run of a branch runs ci-results-push.yaml, which calls
-# cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so ci-results' go-checks job starts
-# its service on main's command line while its checkout, and this file in it, is the branch's: a
-# branch that changes this list would fail that job against main's server. So each read-back step
-# passes `${{ job.workflow_repository }}` and `${{ job.workflow_sha }}`, the repository and commit
-# of the workflow file that defines the current job, a reusable workflow's own included
-# (docs.github.com, "Contexts reference", "job context"). `github.workflow_sha` and
-# GITHUB_WORKFLOW_SHA name the caller's file instead, and no environment variable carries the
-# job's. The server is then held to that revision's list: this copy's where the revision is the
-# checked-out commit, else the line that revision's own copy of this file prints with --command.
-# The script runs that copy with --command alone, which reads nothing but its own list, and the
-# job already runs that revision's workflow file. The /dev/shm size stays this copy's own
-# constant, since --command prints only the server's settings.
+# Why the workflow revision: a service's `command:` line is in the workflow file that defines its
+# job, and that file need not be at the commit the job checked out. A push run of a branch runs
+# ci-results-push.yaml, which calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so
+# ci-results' go-checks job starts its service on main's command line while its checkout, and this
+# file in it, is the branch's: a branch that changes this list would fail that job against main's
+# server. So each read-back step passes `${{ job.workflow_repository }}` and
+# `${{ job.workflow_sha }}`, the repository and commit of the workflow file that defines the
+# current job, a reusable workflow's own included (docs.github.com, "Contexts reference", "job
+# context"). `github.workflow_sha` and GITHUB_WORKFLOW_SHA name the caller's file instead, and no
+# environment variable carries the job's. The server is then held to that revision's list: this
+# copy's where the revision is the checked-out commit, else the line that revision's own copy of
+# this file prints with --command. The script runs that copy with --command alone, which reads
+# nothing but its own list, and the job already runs that revision's workflow file. The /dev/shm
+# size stays this copy's own constant, since --command prints only the server's settings.
 #
 # What each setting is for:
 #
@@ -144,20 +143,21 @@ refuse() {
 }
 
 # list_from <line>: the settings of a line `postgres -c <name>=<value> ...` into the array
-# settings, in order, in place of this copy's list; status 1 for a line of any other shape, and
-# its caller then exits before anything reads settings. A name is a Postgres setting's, letters,
-# digits, `_` and `.`, so no line can put anything but a setting into a `show`.
+# settings, in order, in place of this copy's list; status 1 for a line of any other shape, which
+# leaves settings as it was, since the pairs are read into an array of their own and settings
+# takes them only once every pair has passed. A name is a Postgres setting's, letters, digits, `_`
+# and `.`, so no line can put anything but a setting into a `show`.
 list_from() {
-  local -a words
+  local -a words parsed=()
   local index
   [[ $1 != *$'\n'* ]] || return 1
   read -ra words <<<"$1"
   [ "${#words[@]}" -ge 3 ] && [ "$((${#words[@]} % 2))" -eq 1 ] && [ "${words[0]}" = postgres ] || return 1
-  settings=()
   for ((index = 1; index < ${#words[@]}; index += 2)); do
     [ "${words[index]}" = -c ] && [[ ${words[index + 1]} =~ ^[A-Za-z_][A-Za-z0-9_.]*=.+$ ]] || return 1
-    settings+=("${words[index + 1]}")
+    parsed+=("${words[index + 1]}")
   done
+  settings=("${parsed[@]}")
 }
 
 if [ "${1:-}" = --command ]; then
@@ -196,6 +196,12 @@ else
   sha=$4
   [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
     refuse "workflow repository" "$repository" "<owner>/<repository>" job.workflow_repository
+  # The shape lets `.` and `..` through as an owner or a name, and the repository is put into the
+  # fetch URL below, where such a segment would name another path of the server than a repository.
+  owner=${repository%/*}
+  name=${repository#*/}
+  [[ $owner != . && $owner != .. && $name != . && $name != .. ]] ||
+    refuse "workflow repository" "$repository" "<owner>/<repository>: a \`.\` or \`..\` segment names no repository, and the value is put into the fetch URL" job.workflow_repository
   [[ $sha =~ ^[0-9a-f]{40}$ ]] ||
     refuse "workflow sha" "$sha" "a commit's sha, 40 lowercase hex digits" job.workflow_sha
   at=$repository@$sha

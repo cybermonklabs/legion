@@ -12,9 +12,13 @@
 # shallow, and fails with no revision named or with a value off A's list; a revision that is the
 # checkout's own commit takes the checkout's list and fetches nothing; a full-history checkout
 # fetches a revision it lacks and stays full; a copy in no git checkout reads its own list when
-# no revision is named. A revision the server does not hold, a malformed sha, an empty
-# repository and a revision named to a copy in no git checkout each fail by name before docker
-# is asked anything.
+# no revision is named. Each of these fails by name before docker is asked anything: a revision
+# the server does not hold; one whose tree holds no copy of the script; one whose copy exits 3
+# with --command; one whose copy prints with --command a line of another shape (a first word
+# other than postgres, a setting name that starts with a digit or holds a `;`, a -c without its
+# pair, a word other than -c, or two lines); a malformed or empty sha; a malformed or empty
+# repository (no slash, two slashes, a character outside the shape, or a `.` or `..` owner or
+# name); and a revision named to a copy in no git checkout.
 #
 # Each case runs the script beside this file, or a revision case's copy of it, with a fake
 # `docker` first on PATH, which records every call. It answers `docker exec <id> psql -U postgres
@@ -32,10 +36,13 @@
 # whose .github/scripts/postgres-service-settings.sh and .github/scripts/fetch-depth-if-shallow.sh,
 # which the script fetches through, are the files beside this file verbatim, and then B, whose
 # copy of the script adds log_error_verbosity=verbose to the settings array; C, an empty commit
-# on A, is on another branch. checkout is a `git clone --depth=1` of main, at B and without A, as
-# actions/checkout leaves a job's checkout, and full is a full clone of main alone, without C;
-# each revision case runs B's copy from one of them. loose holds the script beside this file in
-# no git checkout. The test stops before its first revision case when a fixture is not so.
+# on A, is on another branch, and each revision whose list the read-back cannot read is a commit
+# on A on a branch of its own, its copy of the script deleted or replaced by one that exits 3 or
+# prints the line its case names. checkout is a `git clone --depth=1` of main, at B and without A
+# or any commit of another branch, as actions/checkout leaves a job's checkout, and full is a
+# full clone of main alone, without C; each revision case runs B's copy from one of them. loose
+# holds the script beside this file in no git checkout. The test stops before its first revision
+# case when a fixture is not so.
 #
 # Run from anywhere: .github/scripts/postgres-service-settings.test.sh
 # CI runs it in ci.yaml's test job.
@@ -247,6 +254,31 @@ fixture_git -C "$source_repo" commit -q -a -m B
 rev_b=$(fixture_git -C "$source_repo" rev-parse HEAD)
 rev_c=$(fixture_git -C "$source_repo" commit-tree -p "$rev_a" -m C "$rev_a^{tree}")
 fixture_git -C "$source_repo" branch other "$rev_c"
+# revision <branch> [<body>]: a commit on A, on a branch of its own as C is, whose copy of the
+# script is a bash script of that body, or which holds no copy where no body is given; its sha.
+self=.github/scripts/postgres-service-settings.sh
+revision() {
+  fixture_git -C "$source_repo" checkout -q -b "$1" "$rev_a"
+  if [ "$#" -eq 2 ]; then
+    printf '#!/usr/bin/env bash\n%s\n' "$2" > "$copy_in_source"
+  else
+    rm "$copy_in_source"
+  fi
+  fixture_git -C "$source_repo" commit -q -a -m "$1"
+  fixture_git -C "$source_repo" rev-parse HEAD
+}
+rev_no_copy=$(revision no-copy)
+rev_exits=$(revision exits 'exit 3')
+rev_not_postgres=$(revision not-postgres "echo 'postmaster -c fsync=off'")
+rev_digit_name=$(revision digit-name "echo 'postgres -c fsync=off -c 1bad=x'")
+rev_punct_name=$(revision punct-name "echo 'postgres -c a;b=x'")
+rev_unpaired=$(revision unpaired "echo 'postgres -c fsync=off -c'")
+rev_not_c=$(revision not-c "echo 'postgres -c fsync=off -C full_page_writes=off'")
+rev_two_lines=$(revision two-lines "echo 'postgres -c fsync=off'; echo 'postgres -c full_page_writes=off'")
+unreadable=("$rev_no_copy" "$rev_exits" "$rev_not_postgres" "$rev_digit_name" "$rev_punct_name" "$rev_unpaired"
+  "$rev_not_c" "$rev_two_lines")
+# The bare clone's HEAD is the source's, so the clones below check out main.
+fixture_git -C "$source_repo" checkout -q main
 fixture_git clone -q --bare "$source_repo" "$work/server/cybermonklabs/legion"
 fixture_git clone -q --depth=1 "file://$work/server/cybermonklabs/legion" "$work/checkout"
 fixture_git clone -q --single-branch --branch main "file://$work/server/cybermonklabs/legion" "$work/full"
@@ -259,6 +291,9 @@ holds() { fixture_git -C "$work/$1" cat-file -e "$2^{commit}" 2>/dev/null && ech
 [ "$(holds checkout "$rev_a")" = false ] || fixture_broken "checkout holds A, so no case would fetch it"
 [ "$(fixture_git -C "$work/full" rev-parse --is-shallow-repository)" = false ] || fixture_broken "full is shallow"
 [ "$(holds full "$rev_c")" = false ] || fixture_broken "full holds C, so no case would fetch it"
+for rev in "${unreadable[@]}"; do
+  [ "$(holds checkout "$rev")" = false ] || fixture_broken "checkout holds $rev, so no case would fetch it"
+done
 
 # at <checkout|full|loose> [VAR=value ...] -- <arguments>: run_script with that directory's copy,
 # git kept from the machine's config and from any repository above the scratch directory, and
@@ -331,6 +366,55 @@ check "names the service, the revision and the fetch that failed" \
   "$(contains "$out" "^::error::postgres: git could not fetch the workflow revision cybermonklabs/legion@$missing from file://$work/server/cybermonklabs/legion into the checkout")"
 check "asks docker nothing" "$(is "$calls" "")"
 
+at_revision="the workflow revision cybermonklabs/legion"
+
+echo "case: a revision whose tree holds no copy of the script"
+at checkout -- c0ffee postgres cybermonklabs/legion "$rev_no_copy"
+check "exits 1" "$(is "$status" 1)"
+check "names the service, the revision and the file git could not read at it" \
+  "$(contains "$out" "^::error::postgres: git could not read $self at $at_revision@$rev_no_copy\$")"
+check "asks docker nothing" "$(is "$calls" "")"
+
+echo "case: a revision whose copy of the script exits 3 with --command"
+at checkout -- c0ffee postgres cybermonklabs/legion "$rev_exits"
+check "exits 1" "$(is "$status" 1)"
+check "names the service, the revision and the status its copy exited with" \
+  "$(contains "$out" "^::error::postgres: $self --command at $at_revision@$rev_exits exited 3, so it gives no settings list\$")"
+check "asks docker nothing" "$(is "$calls" "")"
+
+# printed_other <sha> <line>: a run from the checkout with that revision named, whose copy prints
+# <line> with --command, and its checks: it exits 1, an ::error:: names the service, the revision
+# and the line, and docker is asked nothing.
+printed_other() {
+  at checkout -- c0ffee postgres cybermonklabs/legion "$1"
+  check "exits 1" "$(is "$status" 1)"
+  check "names the service, the revision and the line its copy printed" \
+    "$(contains "$out" "^::error::postgres: $self --command at $at_revision@$1 printed '$2', not postgres and one or more -c <name>=<value>\$")"
+  check "asks docker nothing" "$(is "$calls" "")"
+}
+
+echo "case: a revision whose copy prints a first word other than postgres with --command"
+printed_other "$rev_not_postgres" "postmaster -c fsync=off"
+
+echo "case: a revision whose copy prints a setting name that starts with a digit"
+printed_other "$rev_digit_name" "postgres -c fsync=off -c 1bad=x"
+
+echo "case: a revision whose copy prints a setting name that holds a ;"
+printed_other "$rev_punct_name" "postgres -c a;b=x"
+
+echo "case: a revision whose copy prints a -c without its pair"
+printed_other "$rev_unpaired" "postgres -c fsync=off -c"
+
+echo "case: a revision whose copy prints a word other than -c before a pair"
+printed_other "$rev_not_c" "postgres -c fsync=off -C full_page_writes=off"
+
+echo "case: a revision whose copy prints two lines with --command"
+at checkout -- c0ffee postgres cybermonklabs/legion "$rev_two_lines"
+check "exits 1" "$(is "$status" 1)"
+check "names the service, the revision and both lines its copy printed, and prints nothing else" \
+  "$(is "$out" "::error::postgres: $self --command at $at_revision@$rev_two_lines printed 'postgres -c fsync=off"$'\n'"postgres -c full_page_writes=off', not postgres and one or more -c <name>=<value>")"
+check "asks docker nothing" "$(is "$calls" "")"
+
 echo "case: a malformed sha and an empty repository"
 at checkout -- c0ffee postgres cybermonklabs/legion "${rev_a:0:12}"
 check "a short sha exits 1" "$(is "$status" 1)"
@@ -345,6 +429,31 @@ check "an empty repository exits 1" "$(is "$status" 1)"
 check "saying the step's expression evaluated empty" \
   "$(contains "$out" '^::error::postgres: the workflow repository argument is empty: the step.s ${{ job.workflow_repository }} evaluated empty$')"
 check "asks docker nothing" "$(is "$calls" "")"
+
+echo "case: an empty sha"
+at checkout -- c0ffee postgres cybermonklabs/legion ""
+check "exits 1" "$(is "$status" 1)"
+check "saying the step's expression evaluated empty" \
+  "$(contains "$out" '^::error::postgres: the workflow sha argument is empty: the step.s ${{ job.workflow_sha }} evaluated empty$')"
+check "asks docker nothing" "$(is "$calls" "")"
+
+echo "case: a repository of another shape than <owner>/<repository>"
+for repository in owner a/b/c 'own er/x' 'o$x/y'; do
+  at checkout -- c0ffee postgres "$repository" "$rev_a"
+  check "'$repository' exits 1" "$(is "$status" 1)"
+  check "naming the service, the argument and its value" \
+    "$(contains "$out" "^::error::postgres: the workflow repository argument is '$repository', not <owner>/<repository>\$")"
+  check "and asks docker nothing" "$(is "$calls" "")"
+done
+
+echo "case: a repository whose owner or name is . or .., which the shape lets through"
+for repository in ../other owner/.. ./x owner/.; do
+  at checkout -- c0ffee postgres "$repository" "$rev_a"
+  check "'$repository' exits 1" "$(is "$status" 1)"
+  check "naming the service, the argument, its value and why it is refused" \
+    "$(contains "$out" "^::error::postgres: the workflow repository argument is '$repository', not <owner>/<repository>: a \`.\` or \`..\` segment names no repository, and the value is put into the fetch URL\$")"
+  check "and asks docker nothing" "$(is "$calls" "")"
+done
 
 echo "case: a copy in no git checkout"
 at loose -- c0ffee postgres
