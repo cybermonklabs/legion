@@ -117,7 +117,7 @@ func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing
 	}
 	// A stopped watcher's handle is the one swapSessionBucket swaps (its own comment).
 	rig.harness.sessions.StopWatch()
-	swapSessionBucket(t, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {}}
 	})
 

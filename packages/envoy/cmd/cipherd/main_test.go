@@ -759,9 +759,16 @@ type brokerProcess struct {
 // port only one of them could hold. It comes before options.Env, so a row may name another.
 const metricsListenEnv = "BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0"
 
-// startBroker starts the broker binary with productionEnv, metricsListenEnv and options.Env,
-// waits for its "broker listening" line unless options.NoWaitForListening says not to, and stops
-// it with SIGTERM when t ends, killing it if it has not gone within stopGrace.
+// drainEnv is the drain every broker startBroker starts takes: none, so the broker exits once its
+// shutdown returns, since no row but a drain row leaves a request in flight when it ends, and the
+// default drain of five seconds would be waited out at every broker's stop. It comes before
+// options.Env, so a row that tests the drain names its own (os/exec keeps the last value of a
+// variable): the edge's thirty seconds, and the multiprocess fleet's and solo broker's.
+const drainEnv = "BROKER_DRAIN_SECONDS=0"
+
+// startBroker starts the broker binary with productionEnv, metricsListenEnv, drainEnv and
+// options.Env, waits for its "broker listening" line unless options.NoWaitForListening says not
+// to, and stops it with SIGTERM when t ends, killing it if it has not gone within stopGrace.
 func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	t.Helper()
 	binary := options.Binary
@@ -769,14 +776,14 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 		binary = buildBroker(t)
 	}
 	cmd := exec.Command(binary)
-	cmd.Env = append(append(append(os.Environ(), productionEnv(t, options.Env)...), metricsListenEnv), options.Env...)
+	cmd.Env = append(append(append(os.Environ(), productionEnv(t, options.Env)...), metricsListenEnv, drainEnv), options.Env...)
 	p := &brokerProcess{Process: cmdtest.Start(t, "broker", cmd)}
 	// Cleanups run last-registered-first, so this one — registered after cmdtest.Start's own —
-	// asks the broker to stop and waits its whole stop budget out before cmdtest's cleanup kills
-	// the child. The signal's own error is dropped because a process that has already exited is
-	// nothing for a teardown to fail on. The wait is a plain select rather than the shared wait
-	// because a broker that will not stop is this teardown's to kill, never this row's to fail:
-	// a row about the stop itself asks AwaitExit for it.
+	// asks the broker to stop and waits for it to exit, for at most its whole stop budget, before
+	// cmdtest's cleanup kills the child. The signal's own error is dropped because a process that
+	// has already exited is nothing for a teardown to fail on. The wait is a plain select rather
+	// than the shared wait because a broker that will not stop is this teardown's to kill, never
+	// this row's to fail: a row about the stop itself asks AwaitExit for it.
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
