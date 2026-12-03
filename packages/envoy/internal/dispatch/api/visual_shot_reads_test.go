@@ -671,8 +671,12 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// The planted edit: a person's keystroke in the room is named by the room and its table.
 	statements.watch()
 	page.connect(t)
+	updatesBeforeEdit := storedUpdateCount(t, database, corpus.spec)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
+	// The append can wait for its batch after the socket closes, when the room owes no
+	// settlement yet, so the watch ends only once the edit is stored.
+	awaitStoredUpdates(t, database, corpus.spec, updatesBeforeEdit+1)
 	served.detached.wait()
 	nothingOwed(t, database)
 	edited := statements.stop()
