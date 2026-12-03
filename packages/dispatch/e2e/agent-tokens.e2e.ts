@@ -952,3 +952,52 @@ test("c-c-token-layout: at 390 px with no hover the 103-character card keeps Edi
     "the dialog's title holds the whole name"
   ).toEqual({ cut: false, inside: true, lines: true });
 });
+
+/** The one-time value of the token the New token dialog just made, in its "Copy this token now"
+ *  panel. */
+function shownOnce(page: Page): Locator {
+  return page
+    .getByRole("status")
+    .filter({ hasText: "Copy this token now." })
+    .locator("code")
+    .first();
+}
+
+// A made token's value is shown once, in the "Copy this token now" panel, so that panel must stand
+// in view when the New token dialog closes: a person who sees no change but the new row leaves
+// Settings without the token, and must revoke it and make another. New token stands at the top of
+// the section and the panel at its end, below the token list and the sign-in help, so with seven
+// tokens listed the panel opens below the window's first screen, and nothing moves the page or the
+// focus to it.
+test("the new token's one-time value stands in view once the New token dialog closes, with seven tokens listed", async ({
+  page,
+}) => {
+  for (const n of [1, 2, 3, 4, 5, 6, 7]) await mintAsAlice({ name: `Listed token ${n}` });
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  await expect(tokenRow(page, "Listed token 7")).toBeVisible();
+  await openNewToken(page);
+  const made = await makeToken(page, "Shown once");
+  await expect(shownOnce(page)).toHaveText(made.token);
+  await expect(
+    shownOnce(page),
+    "the token's one-time value, once the dialog closed"
+  ).toBeInViewport();
+});
+
+// The same on a phone, where the cards of three tokens and the sign-in help below them already
+// fill more than the window's first screen.
+test("the new token's one-time value stands in view once the New token dialog closes, on a phone @phone @phone-only", async ({
+  page,
+}) => {
+  for (const n of [1, 2, 3]) await mintAsAlice({ name: `Listed token ${n}` });
+  await page.goto("/settings");
+  await expect(tokenCard(page, "Listed token 3")).toHaveCount(1);
+  await openNewToken(page);
+  const made = await makeToken(page, "Shown once");
+  await expect(shownOnce(page)).toHaveText(made.token);
+  await expect(
+    shownOnce(page),
+    "the token's one-time value, once the dialog closed"
+  ).toBeInViewport();
+});
