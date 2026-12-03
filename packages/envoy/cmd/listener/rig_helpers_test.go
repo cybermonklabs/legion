@@ -60,7 +60,7 @@ func publish(t *testing.T, client *bus.Client, item contracts.Envelope) {
 	if err := client.Publish(item); err != nil {
 		t.Fatalf("publish %s: %v", item.Topic, err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publish of %s: %v", item.Topic, err)
 	}
 }

@@ -76,8 +76,9 @@ func TestAHandoverEndsAtAForwardTheGrantRefuses(t *testing.T) {
 // write. The write takes the refusal from the client's record the moment the client records it
 // (sendStored, which waits on the connection's refusal signal beside the write's own answer), so
 // what the handover meets is the server's refusal. The write's wait for its acknowledgement runs on
-// a clock nothing moves (bus.WithPublishAcknowledgementClock(unmovedClock())), so a write that
-// waited for its acknowledgement instead would never end, and the shared wait fails the row.
+// a fake clock nothing moves (bus.WithPublishAcknowledgementClock with a clocktest.Fake), so a
+// write that waited for its acknowledgement instead would never end, and the shared wait fails the
+// row.
 func TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -85,7 +86,7 @@ func TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed(t *testing.
 		holder = "ses_kept_handover_denied_unresolved"
 	)
 	harness := newListenerDeliveryHarnessOn(t, deniedGrantClientWith(t, []bus.ConnectOption{
-		bus.WithPublishAcknowledgementClock(unmovedClock()),
+		bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))),
 	}, bus.KeptRoleCursorSubject(role)))
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
 	if _, err := keepRoleMessage(harness.config, role, item); err != nil {

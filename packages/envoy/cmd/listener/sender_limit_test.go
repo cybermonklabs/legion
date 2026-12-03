@@ -305,7 +305,7 @@ func newSenderLimitRigOn(t *testing.T, client *bus.Client, url string, stores ..
 	if err != nil {
 		t.Fatalf("subscribe to %s: %v", bus.LegionWakeTopic, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 	rig.wakes = wakes
@@ -1334,18 +1334,21 @@ func TestSenderLimitCost(t *testing.T) {
 		var hold sync.Once
 		plugin := testnats.Connect(t, lost.url)
 		t.Cleanup(plugin.Close)
+		// The probe's handler flushes on the subscription's goroutine, so its context is made here,
+		// on the test's.
+		flushContext := testnats.Context(t)
 		if _, err := plugin.Subscribe(bus.DeliverSubject(target), func(msg *natsgo.Msg) {
 			if msg.Header.Get(bus.ConnectionProbeHeader) == "" {
 				return
 			}
 			hold.Do(func() {
-				flushed := lost.harness.client.Connection().Flush()
+				flushed := lost.harness.client.Connection().FlushWithContext(flushContext)
 				heard <- probeHeard{thaw: server.FreezeReplies(t), flushed: flushed}
 			})
 		}); err != nil {
 			t.Fatalf("subscribe %s's relay subject: %v", target, err)
 		}
-		if err := plugin.Flush(); err != nil {
+		if err := plugin.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the relay subscription: %v", err)
 		}
 		probeEnds := routes.Now().Add(connectionProbeTimeout)

@@ -825,7 +825,7 @@ func subscribeWakes(t *testing.T, conn *nats.Conn) *nats.Subscription {
 		t.Fatalf("subscribe to %s: %v", bus.LegionWakeTopic, err)
 	}
 	t.Cleanup(func() { _ = wakes.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 	return wakes

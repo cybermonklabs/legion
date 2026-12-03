@@ -111,7 +111,7 @@ func agentWakeProbe(t *testing.T, harness listenerDeliveryHarness) *natsgo.Subsc
 		t.Fatalf("subscribe to %s: %v", bus.LegionWakeTopic, err)
 	}
 	t.Cleanup(func() { _ = wakes.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 	return wakes
@@ -351,7 +351,7 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 		t.Fatalf("subscribe the exception probe for %s: %v", subject, err)
 	}
 	t.Cleanup(func() { _ = exceptions.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception probe: %v", err)
 	}
 	if err := publishDeliveryException(harness.client, item, "delivery_failed", ""); err != nil {
@@ -371,7 +371,7 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 		t.Fatalf("subscribe the delivery handler on %s: %v", inbox, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the delivery subscription: %v", err)
 	}
 

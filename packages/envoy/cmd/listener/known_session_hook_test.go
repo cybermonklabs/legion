@@ -82,7 +82,11 @@ func TestTheKnownSessionHookLogsNothingForARunThatIsOver(t *testing.T) {
 			if buffer, reconnects := client.Conn.Opts.ReconnectBufSize, client.Conn.Opts.MaxReconnect; buffer != -1 || reconnects != -1 {
 				t.Fatalf("the connection has ReconnectBufSize %d and MaxReconnect %d, want -1 and -1 as the bus sets them", buffer, reconnects)
 			}
-			known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1), session.WithKnownSessionServeWait(untilGiveUp(t)))
+			// The store's open and its bucket calls wait to the shared give-up too
+			// (WithKnownSessionOpenWait, WithKnownSessionServeWait), in place of 2 s and 10 s: an
+			// open that lapsed would leave the store with no watcher, and the case would fail below.
+			known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
+				session.WithKnownSessionOpenWait(untilGiveUp(t)), session.WithKnownSessionServeWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open the known-session store: %v", err)
 			}

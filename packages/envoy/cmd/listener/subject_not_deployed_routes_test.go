@@ -57,7 +57,7 @@ func newNotDeployedRig(t *testing.T) *notDeployedRig {
 	rig.limit(1, 1)
 	rig.conn = testnats.Connect(t, url)
 	t.Cleanup(rig.conn.Close)
-	if rig.js, err = rig.conn.JetStream(); err != nil {
+	if rig.js, err = rig.conn.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	return rig
@@ -129,7 +129,7 @@ func (rig *notDeployedRig) subscribe(t *testing.T) uint64 {
 		t.Fatalf("subscribe: %v", err)
 	}
 	t.Cleanup(func() { _ = received.Unsubscribe() })
-	if err := rig.conn.Flush(); err != nil {
+	if err := rig.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	rig.received = received

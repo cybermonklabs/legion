@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -259,7 +260,7 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 			t.Fatalf("subscribe the exception probe: %v", err)
 		}
 		t.Cleanup(func() { _ = probe.Unsubscribe() })
-		if err := harness.client.Conn.Flush(); err != nil {
+		if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the exception probe: %v", err)
 		}
 		handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})

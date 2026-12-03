@@ -263,7 +263,7 @@ func watchAcks(t *testing.T, uri string) *ackWatch {
 	}); err != nil {
 		t.Fatalf("read the server's NAK advisories: %v", err)
 	}
-	if err := w.conn.Flush(); err != nil {
+	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the answer readers: %v", err)
 	}
 	return w
@@ -318,7 +318,7 @@ func (w *ackWatch) redeliverNow(t *testing.T, first ackRecord) {
 	if err := w.conn.Publish(first.subject, natsserver.AckNak); err != nil {
 		t.Fatalf("ask for the next delivery of stream sequence %d on %s: %v", first.seq, first.consumer, err)
 	}
-	if err := w.conn.Flush(); err != nil {
+	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the NAK of stream sequence %d on %s: %v", first.seq, first.consumer, err)
 	}
 }
@@ -418,7 +418,7 @@ func (r *processRig) readWakes(t *testing.T) {
 		t.Fatalf("read the wake reports the stream stores: %v", err)
 	}
 	t.Cleanup(func() { _ = wakes.Unsubscribe() })
-	if err := r.publisher.Conn.Flush(); err != nil {
+	if err := r.publisher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wake reader: %v", err)
 	}
 }
@@ -512,7 +512,7 @@ func startAloneRig(t *testing.T) *aloneRig {
 		t.Fatalf("read the exceptions published on the agent subjects' lanes: %v", err)
 	}
 	t.Cleanup(func() { _ = exceptions.Unsubscribe() })
-	if err := rig.publisher.Conn.Flush(); err != nil {
+	if err := rig.publisher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception reader: %v", err)
 	}
 	// The exception reader's control: an exception published on a session's agent subject lane
@@ -779,21 +779,6 @@ func (d *aloneDeliveries) awaitSeen(t *testing.T, n int) {
 	})
 }
 
-// unmovedClock is a clock nothing moves (a clocktest.Fake the test never advances), for the rows
-// whose verdict counts, requires or forbids a wake report. On it the delivery handler's own bounds
-// (listenerDeliveryHandlerConfig.clock: the one attempt of its wake report, wakeReportAttempt in
-// storeAgentWake, and its read of the session's record, deliverySessionReadTimeout), the wake
-// reporter's (wakeReporter.clock: each report's budget, its attempts' bounds and the waits between
-// them, publishWakeReport) and a client's bound on the stream's acknowledgement of a stored publish
-// (bus.WithPublishAcknowledgementClock, the bus's publishBound) never end, so a row reads what the
-// stream stored, and the answer the handler sent, however late the acknowledgement comes. A
-// row that needs one of those bounds to end moves a fake of its own past it, or runs on clock.Real.
-// A row whose own wait must still end at the shared give-up holds its clock on heldToTheGiveUp,
-// which makes one of these and moves it there.
-func unmovedClock() *clocktest.Fake {
-	return clocktest.New(time.Unix(0, 0))
-}
-
 // heldToTheGiveUp is a clock nothing moves before the shared give-up (testwait.GiveUpAt), for a
 // clock of the test's own process whose bounds no verdict of the row reads: none of them ends a
 // call the row needs answered, however slowly the machine runs. Once the give-up
@@ -811,7 +796,7 @@ func unmovedClock() *clocktest.Fake {
 // ended, and it fails the test with Errorf, since it runs off the test goroutine. A run that
 // reaches no give-up never moves it, and under -timeout 0 there is no give-up to move it.
 func heldToTheGiveUp(t testing.TB) *clocktest.Fake {
-	fake := unmovedClock()
+	fake := clocktest.New(time.Unix(0, 0))
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return fake
