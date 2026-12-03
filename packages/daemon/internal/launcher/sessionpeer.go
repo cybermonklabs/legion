@@ -154,8 +154,7 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 // start, whose environment names claudelaunch.SessionVariable (as newClaudeKeeper reads it), has no
 // agent executable and returns "", nil. Any other start must name an absolute path
 // (shimwire.LauncherStart.AgentExecutable) that resolves; otherwise it returns the error that
-// refuses a start with a session writer token (newSessionPeer). agentExecutable calls it for the
-// pod's classifier and answers "" on a Claude start or any error.
+// refuses a start with a session writer token (newSessionPeer).
 func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (string, error) {
 	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		return "", nil

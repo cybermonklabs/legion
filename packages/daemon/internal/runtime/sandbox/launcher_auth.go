@@ -243,11 +243,10 @@ func keptVolumeSince(s *sandbox) time.Time {
 // on until its next launch replaces it, keeps its guard.
 //
 // Every issue pod's launcher is told too that this daemon reads the guard's report of a role's own
-// agent (AgentKills, shimwire.MemoryKillCauseGuardAgent, INFRA-7466 R6), whatever the guard's
-// settings, so a gVisor issue pod's guard may end a role's grown agent where it would give a rise
-// up, and that role is told why; a microVM issue pod's launcher runs no guard and ignores it. The
-// controller's launcher is not told it, so the controller pod's guard, in either form, ends no
-// agent, as INFRA-7466 leaves the controller pod's rules where they were.
+// agent (AgentKills, shimwire.MemoryKillCauseGuardAgent), whatever the guard's settings, so a
+// gVisor issue pod's guard may end a role's grown agent where it would give a rise up, and that
+// role is told why; a microVM issue pod's launcher runs no guard and ignores it. The controller's
+// launcher is not told it, so the controller pod's guard, in either form, ends no agent.
 //
 // An issue pod's launcher whose hello does not say that its guard acts again after a give-up
 // (shimwire.LauncherHello.ActsAfterGiveUp) is handed the same block's settings at the act share

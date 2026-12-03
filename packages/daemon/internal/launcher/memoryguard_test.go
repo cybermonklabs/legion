@@ -1036,7 +1036,7 @@ func memoryGuardAck(act, floor, wait, interval int) shimwire.LauncherHelloAck {
 }
 
 // defaultsAck is an acknowledgement that carries the settings an issue pod's guard starts with,
-// which the daemon sends issue pods by default: an act share of 75 (INFRA-7466 R5).
+// which the daemon sends issue pods by default: an act share of 75.
 func defaultsAck() shimwire.LauncherHelloAck {
 	return memoryGuardAck(shimwire.MemoryGuardIssueActDefault, shimwire.MemoryGuardFloorDefault,
 		shimwire.MemoryGuardWaitDefault, shimwire.MemoryGuardIntervalDefault)
@@ -1063,10 +1063,10 @@ func guardLines(log *lockedBuffer, what string) []string {
 }
 
 // Before any acknowledgement the pod's guard runs at the defaults, an issue pod's: an act share of
-// 75 (INFRA-7466 R5), as an issue pod's guard (memoryguard.Config.IssuePod), so a reading of 74%
-// of the limit ends nothing and one of 76% ends a process; each role's acknowledgement hands it
-// the daemon's settings through the wire's own encoder and decoder, and the newest one is what it
-// runs by, changed in place: one line for each change and no second start line.
+// 75, as an issue pod's guard (memoryguard.Config.IssuePod), so a reading of 74% of the limit ends
+// nothing and one of 76% ends a process; each role's acknowledgement hands it the daemon's settings
+// through the wire's own encoder and decoder, and the newest one is what it runs by, changed in
+// place: one line for each change and no second start line.
 func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (newFleetDialedOf), which parallel
 	// tests read.
@@ -3724,11 +3724,11 @@ func TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.
 }
 
 // Before any acknowledgement the controller pod's guard runs at its own defaults, those of an issue
-// pod's but an act share of 85, where an issue pod's is 75 (INFRA-7466 R5), and a wait of 1 second
-// after a kill (memoryguard.ControllerDefaults), which its start line says. An acknowledgement at
-// 70% with the controller pod's other defaults, through the wire's own encoder and decoder, is
-// taken in place: one settings line and no second start line, and the report of the kill made
-// before it goes on its connection. After the connection drops, the next
+// pod's but an act share of 85, where an issue pod's is 75, and a wait of 1 second after a kill
+// (memoryguard.ControllerDefaults), which its start line says. An acknowledgement at 70% with the
+// controller pod's other defaults, through the wire's own encoder and decoder, is taken in place:
+// one settings line and no second start line, and the report of the kill made before it goes on
+// its connection. After the connection drops, the next
 // acknowledgement's other numbers are taken in place too, with no second start line, and the
 // hour's window keeps the start it took at the guard's first reading.
 func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
@@ -3883,15 +3883,15 @@ func rolesDirController(t *testing.T, token, connect string) (Config, []*manager
 	return cfg, managers, pids, stderr
 }
 
-// INFRA-7466 R5: the controller's pod keeps the start its guard had before an issue pod's default
-// act share moved to 75%, in either of the launcher's forms, since the pod's kind is told by its
-// role and not by the form. Before any hello, the single-role form's guard starts at an act share
-// of 85 and a wait of 1 s (memoryguard.ControllerDefaults), and the guard of the roles-dir form
-// whose one role is the controller, the form under a session writer audience, at an act share of
-// 85 and a wait of 5 s (memoryguard.ControllerRolesDirStart), each with the floor of 10 and the
-// interval of 100 ms, and neither as an issue pod's guard (memoryguard.Config.IssuePod), which
-// their start lines say. A reading of 80% of the limit, above an issue pod's mark and below the
-// controller's, ends nothing in either; one of 86% ends the Python kernel, so the guard does act.
+// The controller's pod starts its guard at the controller pod's act share, not an issue pod's, in
+// either of the launcher's forms, since the pod's kind is told by its role and not by the form.
+// Before any hello, the single-role form's guard starts at an act share of 85 and a wait of 1 s
+// (memoryguard.ControllerDefaults), and the guard of the roles-dir form whose one role is the
+// controller, the form under a session writer audience, at an act share of 85 and a wait of 5 s
+// (memoryguard.ControllerRolesDirStart), each with the floor of 10 and the interval of 100 ms, and
+// neither as an issue pod's guard (memoryguard.Config.IssuePod), which their start lines say. A
+// reading of 80% of the limit, above an issue pod's mark and below the controller's, ends nothing
+// in either; one of 86% ends the Python kernel, so the guard does act.
 func TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.

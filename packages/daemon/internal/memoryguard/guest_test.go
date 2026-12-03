@@ -1900,8 +1900,8 @@ func requireInotify(t *testing.T) {
 // with no scan after the rise: the tester's python3, still in /proc with SIGKILL pending while its
 // memory is freed, has the guard's own line, and the tester one Kill, at the wake's time, with its
 // size at the scan before and the cgroup's memory at the rise. The wake's passes make no read for
-// the kill's processes line (INFRA-7466 R4): the next scan writes it, after the kill's line, from
-// the one read of every process the pod shows that it makes for it, with the usage then.
+// the kill's processes line: the next scan writes it, after the kill's line, from the one read of
+// every process the pod shows that it makes for it, with the usage then.
 func TestGuestWakesAtTheFileModifiedEventOfMemoryEventsAndNamesTheKillWithNoScan(t *testing.T) {
 	requireInotify(t)
 	const python = 920

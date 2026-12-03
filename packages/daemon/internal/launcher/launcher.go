@@ -452,10 +452,10 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	// carries no settings turns it off: that is how a daemon built before the guard answers, and
 	// how a deployment that turned the guard off does. A connection that merely drops keeps the
 	// settings in force. The guard keeps, by role, whether this role's newest acknowledgement
-	// carried AgentKills, and ends this role's agent only where it did (INFRA-7466 R6), so a daemon
-	// built before that cause, which sends no member, loses no agent of its roles. A microVM pod's
-	// launcher, the controller's as an issue pod's, holds no guard (serveMemoryGuard), so the
-	// settings the daemon still sends the controller's reach nothing there.
+	// carried AgentKills, and ends this role's agent only where it did, so a daemon built before
+	// that cause, which sends no member, loses no agent of its roles. A microVM pod's launcher, the
+	// controller's as an issue pod's, holds no guard (serveMemoryGuard), so the settings the daemon
+	// still sends the controller's reach nothing there.
 	if m.memoryGuard != nil {
 		m.memoryGuard.Apply(m.role, ack.MemoryGuard, ack.AgentKills)
 	}
@@ -484,7 +484,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	// a daemon that sends guard settings and no KernelKills, as one from before the controller's
 	// pod ran in a microVM answers the controller, would tell a role of the kernel's kill in the
 	// guard's words. A report of this role's agent goes only where the acknowledgement carried
-	// AgentKills too (sendMemoryKills, INFRA-7466 R6).
+	// AgentKills too (sendMemoryKills).
 	carried := ack.MemoryGuard != nil
 	if m.cfg.runsGuest() {
 		carried = ack.KernelKills
@@ -841,10 +841,10 @@ type child struct {
 	generation uint64
 	pid        int
 	// agent is the generation's agent executable, the start's AgentExecutable with its links
-	// resolved, as a process's exe link reads it (agentExecutable): what the pod's classifier knows
-	// the role's agent by (podClassifier, memoryguard.Class.Agent, INFRA-7466 R6), "" for a Claude
-	// Code start and for a start that names none. It is set once, at the start, and never written
-	// again.
+	// resolved, as a process's exe link reads it (resolveAgentExecutable): what the pod's
+	// classifier knows the role's agent by (podClassifier, memoryguard.Class.Agent), "" for a
+	// Claude Code start and for a start that names none. It is set once, at the start, and never
+	// written again.
 	agent string
 	// process is the generation's own handle, through which the launcher signals it: once its
 	// wait has reaped it, a signal through the handle reaches nothing (Go holds the process's
@@ -970,9 +970,9 @@ type manager struct {
 	// none is up; reportsCarried is whether that connection's acknowledgement says the daemon
 	// behind it knows the report: guard settings for a gVisor pod's launcher, KernelKills for a
 	// microVM pod's (serve, openMemoryReports); reportsAgentKills is whether it carried AgentKills,
-	// which a report of the role's agent needs besides (INFRA-7466 R6). memorySending is the
-	// sequence of the oldest report while it is being written, 0 while none is, since a guard
-	// counts its kills from 1 (sendMemoryKills). All five are guarded by mu.
+	// which a report of the role's agent needs besides. memorySending is the sequence of the oldest
+	// report while it is being written, 0 while none is, since a guard counts its kills from 1
+	// (sendMemoryKills). All five are guarded by mu.
 	memoryKills       []shimwire.LauncherMemoryKill
 	reportWriter      *shimwire.Writer
 	reportsCarried    bool
@@ -1243,7 +1243,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	// The agent's executable, by which the pod's classifier knows the role's agent (child.agent),
 	// resolved here, before the lock the child is started under.
-	agent := agentExecutable(command, env)
+	agent, _ := resolveAgentExecutable(command, env)
 	if m.childStarting != nil {
 		m.childStarting(mark)
 	}

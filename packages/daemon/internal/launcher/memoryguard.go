@@ -85,12 +85,11 @@ const maxWaitingMemoryKills = 32
 // form's: podClassifier, the roles log's lines and the role-init's drain, until the controller's
 // first acknowledgement hands it the controller pod's settings (serve).
 //
-// The pod's kind is told by its role, not by the launcher's form (INFRA-7466 R5): the controller's
-// pod is the single-role form, or the roles-dir form whose one role is the controller
-// (claim.RoleController, Config.Roles), and every other roles-dir launcher is an issue pod's. The
-// guard of the controller's pod runs with memoryguard.Config.IssuePod false, in either form, and an
-// issue pod's with it true, so the rules INFRA-7466 gives an issue pod's guard alone never reach the
-// controller's.
+// The pod's kind is told by its role, not by the launcher's form: the controller's pod is the
+// single-role form, or the roles-dir form whose one role is the controller (claim.RoleController,
+// Config.Roles), and every other roles-dir launcher is an issue pod's. The guard of the
+// controller's pod runs with memoryguard.Config.IssuePod false, in either form, and an issue pod's
+// with it true, so the rules an issue pod's guard alone has never reach the controller's.
 //
 // The watch runs only where the launcher is the container's first process (containerInit). Any
 // other launcher logs one line, through its form's writer, and runs none: no manager then holds a
@@ -99,20 +98,19 @@ const maxWaitingMemoryKills = 32
 // Under gVisor the watch is the memory guard (INFRA-3557), which ends a process before the host
 // kernel ends the whole sandbox. It runs at its pod's defaults from the start, before any role
 // connects, so the pod is guarded while the daemon is away: an issue pod's at memoryguard.Defaults,
-// an act share of 75 (INFRA-7466 R5); the controller pod's at an act share of 85, each what the
-// daemon's configuration sends that kind of pod by default, in the single-role form at
+// an act share of 75; the controller pod's at an act share of 85, each what the daemon's
+// configuration sends that kind of pod by default, in the single-role form at
 // memoryguard.ControllerDefaults, with its wait of 1 second after a kill (INFRA-3531, R4), and in
-// the roles-dir form at memoryguard.ControllerRolesDirStart, with an issue pod's wait of 5, the
-// start each form had before INFRA-7466 moved an issue pod's act share. Each role's acknowledgement
-// then hands it the daemon's settings (serve). In a microVM pod (Config.runsGuest, the pod as
-// built), an issue pod's (INFRA-3729) or the controller's (INFRA-4567), the pod's own kernel stops
-// one process, so the guard is never built and no acknowledgement's settings reach one: the
-// launcher logs one off line, through its form's writer, and runs the guest watch
-// (memoryguard.Guest), which steers that kernel to the processes the guard would end, by its
-// form's classifier, and reports each process it stopped through its form's sink, each report
-// carrying one of the kernel's two causes, which serve sends where the acknowledgement carried
-// KernelKills; the daemon sets it on the controller's acknowledgement as on an issue pod's. The
-// watch's SessionDrain is its form's: guestSessionDrain in the roles-dir form, whose role-init
+// the roles-dir form at memoryguard.ControllerRolesDirStart, with an issue pod's wait of 5. Each
+// role's acknowledgement then hands it the daemon's settings (serve). In a microVM pod
+// (Config.runsGuest, the pod as built), an issue pod's (INFRA-3729) or the controller's
+// (INFRA-4567), the pod's own kernel stops one process, so the guard is never built and no
+// acknowledgement's settings reach one: the launcher logs one off line, through its form's writer,
+// and runs the guest watch (memoryguard.Guest), which steers that kernel to the processes the guard
+// would end, by its form's classifier, and reports each process it stopped through its form's sink,
+// each report carrying one of the kernel's two causes, which serve sends where the acknowledgement
+// carried KernelKills; the daemon sets it on the controller's acknowledgement as on an issue pod's.
+// The watch's SessionDrain is its form's: guestSessionDrain in the roles-dir form, whose role-init
 // drains a role, and controllerSessionDrain in the single-role form, whose launcher drains the one
 // generation itself.
 // A kill of a process in a role is reported to that role's manager, which sends it on that role's
@@ -251,10 +249,10 @@ const (
 // the sign does not show" in docs/kubernetes.md). Nothing below the agent is one: an Oh My Pi
 // helper can end alone.
 //
-// It marks as the agent (memoryguard.Class.Agent, INFRA-7466 R6) one process of each role at most,
-// by the session peer's rule (sessionPeer.findAgent, roleAgent): the oldest direct child of the
-// role's shim that runs the agent executable of the role's running generation (child.agent), the
-// start's AgentExecutable with its links resolved. So a start wrapper that has not exec'd yet runs
+// It marks as the agent (memoryguard.Class.Agent) one process of each role at most, by the session
+// peer's rule (sessionPeer.findAgent, roleAgent): the oldest direct child of the role's shim that
+// runs the agent executable of the role's running generation (child.agent), the start's
+// AgentExecutable with its links resolved. So a start wrapper that has not exec'd yet runs
 // another executable and is no agent, and once it has the agent is that process. A Claude Code
 // start has no agent executable, and so no agent: its shim's child is `legion claude-bridge`, a
 // Legion process, and the `claude` the bridge runs is Claude Code's, not Oh My Pi's. Nothing else
@@ -614,8 +612,7 @@ func roleShim(t *memoryguard.Table, init *memoryguard.Process, exe string) *memo
 
 // roleAgent is the agent of the role whose shim is shim: the oldest direct child of shim whose
 // executable, as its exe link reads it, is exe, the generation's agent executable with its links
-// resolved (agentExecutable). It is the session peer's rule, which sessionPeer.findAgent and the
-// pod's classifier, for the agent it marks (podClassifier.classify), both apply through it. With no
+// resolved (resolveAgentExecutable). It is the one rule for the agent, the session peer's. With no
 // exe, which a Claude Code start and a start that names no agent executable have, no process is the
 // agent, and neither is a process whose exe link did not read.
 func roleAgent(t *memoryguard.Table, shim *memoryguard.Process, exe string) *memoryguard.Process {
@@ -628,21 +625,6 @@ func roleAgent(t *memoryguard.Table, shim *memoryguard.Process, exe string) *mem
 		}
 	}
 	return nil
-}
-
-// agentExecutable is the agent executable of the generation that command starts, whose
-// environment is env, as the pod's classifier knows the role's agent by it (child.agent,
-// INFRA-7466 R6): command's AgentExecutable with its links resolved (filepath.EvalSymlinks), as
-// newSessionPeer resolves it, so it reads as the agent's exe link reads, with or without a session
-// writer proxy. A Claude Code start, whose environment names claudelaunch.SessionVariable, has
-// none, as newSessionPeer gives it none; so does a start that names none, one that names a path
-// that is not absolute, and one whose path does not resolve.
-func agentExecutable(command shimwire.LauncherStart, env []string) string {
-	resolved, err := resolveAgentExecutable(command, env)
-	if err != nil {
-		return ""
-	}
-	return resolved
 }
 
 // isShim is whether p is a role's shim: exe, the launcher's own executable where it could be read,
@@ -733,7 +715,7 @@ func (m *manager) sendMemoryKillsUntil(ctx context.Context) {
 // in the guard's words, so where carried is false every report waiting then, and each made while
 // that connection is up, is dropped with a line rather than sent. agentKills is whether that
 // acknowledgement carried AgentKills, which a report of the role's agent needs besides
-// (sendMemoryKills, INFRA-7466 R6).
+// (sendMemoryKills).
 func (m *manager) openMemoryReports(writer *shimwire.Writer, carried, agentKills bool) {
 	m.mu.Lock()
 	m.reportWriter, m.reportsCarried, m.reportsAgentKills = writer, carried, agentKills
@@ -750,13 +732,13 @@ func (m *manager) openMemoryReports(writer *shimwire.Writer, carried, agentKills
 // connection. memorySend holds one send at a time, so serve's send at a connection's start and the
 // sender's never write one report twice or two out of order.
 //
-// A report of the role's agent (shimwire.MemoryKillCauseGuardAgent, INFRA-7466 R6) goes only on a
-// connection whose own acknowledgement carried AgentKills: a daemon built before that cause
-// refuses it (shimwire.LauncherMemoryKill.Validate) and would tell the role nothing. On any other
-// connection it is dropped, with the line every report dropped for its connection's
-// acknowledgement has, and the reports behind it that the connection carries still go. Each report
-// is checked against the connection that sends it, so one queued across a reconnect goes by the new
-// connection's acknowledgement.
+// A report of the role's agent (shimwire.MemoryKillCauseGuardAgent) goes only on a connection
+// whose own acknowledgement carried AgentKills: a daemon built before that cause refuses it
+// (shimwire.LauncherMemoryKill.Validate) and would tell the role nothing. On any other connection
+// it is dropped, with the line every report dropped for its connection's acknowledgement has, and
+// the reports behind it that the connection carries still go. Each report is checked against the
+// connection that sends it, so one queued across a reconnect goes by the new connection's
+// acknowledgement.
 func (m *manager) sendMemoryKills() {
 	m.memorySend.Lock()
 	defer m.memorySend.Unlock()

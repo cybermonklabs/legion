@@ -13,15 +13,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of INFRA-7466 R7: in an issue pod, a guard that gave a rise up acts again, while the
-// reading stays at or above the mark, at each reading 1% of the limit or more above the lowest
-// reading since the give-up. It ends, in this order, the first of its present order of ends where
-// what it may end holds the floor; else the process it may end that grew the most since the
-// give-up, by 1% of the limit or more (rule=since-stop); else the grown agent of R6; and else it
-// gives the rise up again and measures the next step from that reading (actAfterStop). The pod's
-// limit is stepLimit, whose 1% is a whole number of the kB a meminfo reading gives.
+// The tests of the steps after a give-up: in an issue pod, a guard that gave a rise up acts again,
+// while the reading stays at or above the mark, at each reading 1% of the limit or more above the
+// lowest reading since the give-up. It ends, in this order, the first of its present order of ends
+// where what it may end holds the floor; else the process it may end that grew the most since the
+// give-up, by 1% of the limit or more (rule=since-stop); else a role's grown agent (rule=agent);
+// and else it gives the rise up again and measures the next step from that reading (actAfterStop).
+// The pod's limit is stepLimit, whose 1% is a whole number of the kB a meminfo reading gives.
 
-// stepLimit is the limit the tests of R7 give their pod, 4000 MiB: at harnessStart's settings its
+// stepLimit is the limit these tests give their pod, 4000 MiB: at harnessStart's settings its
 // mark is 3400 MiB, its band starts at 3000 MiB, its floor is 400 MiB and its urgent share is 3700
 // MiB, and 1% of it, the step after a give-up, is oneStep.
 const stepLimit = 4000 * mib
@@ -85,12 +85,11 @@ func requireSinceStopKill(h *harness, i, pid int, size, reading uint64) {
 	requireChosenKill(h, i, pid, "tester", size, reading, ruleSinceStop, shimwire.MemoryKillCauseGuard)
 }
 
-// INFRA-7466 R7, a pod at rest above the mark: after the give-up the reading moves up and down by
-// less than 1% of the limit from the lowest since it, for 30 seconds of readings, and the guard
-// assesses nothing, so it reads no smaps on its loop and ends nothing, though a command has grown
-// by 200 MiB that an assessment would end. The step is measured from the lowest reading: one
-// 1 KiB under 1% above the give-up's, then a dip to 3420 MiB, and then readings up to 1 KiB under
-// 1% above that.
+// A pod at rest above the mark: after the give-up the reading moves up and down by less than 1% of
+// the limit from the lowest since it, for 30 seconds of readings, and the guard assesses nothing,
+// so it reads no smaps on its loop and ends nothing, though a command has grown by 200 MiB that an
+// assessment would end. The step is measured from the lowest reading: one 1 KiB under 1% above the
+// give-up's, then a dip to 3420 MiB, and then readings up to 1 KiB under 1% above that.
 func TestMemoryGuardAfterAGiveUpAssessesNothingWhileTheReadingMovesByLessThanOnePercent(t *testing.T) {
 	pod := newFakePod(t)
 	grower := stepCommand(300, 100*mib)
@@ -115,9 +114,9 @@ func TestMemoryGuardAfterAGiveUpAssessesNothingWhileTheReadingMovesByLessThanOne
 	}
 }
 
-// INFRA-7466 R7: the step is 1% of the limit or more. A reading 1 KiB under 1% above the lowest
-// reading since the give-up assesses nothing, and one exactly 1% above it assesses the pod: the
-// command there grew by exactly 1% of the limit since the give-up, and the guard ends it.
+// The step is 1% of the limit or more. A reading 1 KiB under 1% above the lowest reading since the
+// give-up assesses nothing, and one exactly 1% above it assesses the pod: the command there grew by
+// exactly 1% of the limit since the give-up, and the guard ends it.
 func TestMemoryGuardAfterAGiveUpAssessesAtExactlyOnePercent(t *testing.T) {
 	pod := newFakePod(t)
 	grower := stepCommand(300, 100*mib)
@@ -141,10 +140,10 @@ func TestMemoryGuardAfterAGiveUpAssessesAtExactlyOnePercent(t *testing.T) {
 	requireSinceStopKill(h, 0, 300, 100*mib+oneStep, 3500*mib+oneStep)
 }
 
-// INFRA-7466 R7: the step is measured from the lowest reading since the give-up. After the give-up
-// at 3500 MiB the reading dips to 3450 MiB, which assesses nothing, and a reading 1 KiB under 1%
-// above the dip assesses nothing either; the reading 1% above the dip, 10 MiB under the give-up's,
-// assesses the pod and ends the command that grew by 60 MiB since the give-up.
+// The step is measured from the lowest reading since the give-up. After the give-up at 3500 MiB the
+// reading dips to 3450 MiB, which assesses nothing, and a reading 1 KiB under 1% above the dip
+// assesses nothing either; the reading 1% above the dip, 10 MiB under the give-up's, assesses the
+// pod and ends the command that grew by 60 MiB since the give-up.
 func TestMemoryGuardAfterAGiveUpMeasuresTheStepFromTheLowestReadingSinceIt(t *testing.T) {
 	pod := newFakePod(t)
 	grower := stepCommand(300, 100*mib)
@@ -166,12 +165,12 @@ func TestMemoryGuardAfterAGiveUpMeasuresTheStepFromTheLowestReadingSinceIt(t *te
 	requireSinceStopKill(h, 0, 300, 160*mib, 3450*mib+oneStep)
 }
 
-// INFRA-7466 R7, the first choice: where the processes the guard may end hold the floor at the
-// step, it ends the first of its present order of ends, as at any reading at the mark (act), and
-// not the process that grew the most since the give-up. At the give-up pid 300 held 350 MiB and
-// pid 301 30 MiB, under the floor of 400 MiB; at the step pid 301 has grown by 60 MiB and together
-// they hold 440 MiB. Every process is new to the guard's reads, which the give-up let go of, so the
-// order ends the largest, pid 300, by its tier of the new.
+// The first choice: where the processes the guard may end hold the floor at the step, it ends the
+// first of its present order of ends, as at any reading at the mark (act), and not the process that
+// grew the most since the give-up. At the give-up pid 300 held 350 MiB and pid 301 30 MiB, under the
+// floor of 400 MiB; at the step pid 301 has grown by 60 MiB and together they hold 440 MiB. Every
+// process is new to the guard's reads, which the give-up let go of, so the order ends the largest,
+// pid 300, by its tier of the new.
 func TestMemoryGuardAfterAGiveUpEndsByItsPresentOrderWhereWhatItMayEndHoldsTheFloor(t *testing.T) {
 	pod := newFakePod(t)
 	large, grown := stepCommand(300, 350*mib), stepCommand(301, 30*mib)
@@ -184,13 +183,13 @@ func TestMemoryGuardAfterAGiveUpEndsByItsPresentOrderWhereWhatItMayEndHoldsTheFl
 	requireChosenBy(h, 300, ruleNew, sizesReading)
 }
 
-// INFRA-7466 R7, the second choice: where what the guard may end holds less than the floor at the
-// step, it ends the process it may end that grew the most since the give-up, by 1% of the limit or
-// more, whatever the others hold: pid 301 grew by 60 MiB, pid 300 by 45 MiB to a larger size, and
-// pid 302, the largest, not at all. Its line names rule=since-stop with the reading's sizes, and
-// its scan of every process follows (trigger kill). The wait after a kill follows it: at the next
-// reading, higher still, the killed process has not exited, and the guard ends nothing more and
-// gives nothing up.
+// The second choice: where what the guard may end holds less than the floor at the step, it ends
+// the process it may end that grew the most since the give-up, by 1% of the limit or more, whatever
+// the others hold: pid 301 grew by 60 MiB, pid 300 by 45 MiB to a larger size, and pid 302, the
+// largest, not at all. Its line names rule=since-stop with the reading's sizes, and its scan of
+// every process follows (trigger kill). The wait after a kill follows it: at the next reading,
+// higher still, the killed process has not exited, and the guard ends nothing more and gives
+// nothing up.
 func TestMemoryGuardAfterAGiveUpEndsTheCommandThatGrewOnePercentSinceIt(t *testing.T) {
 	pod := newFakePod(t)
 	less, most, flat := stepCommand(300, 100*mib), stepCommand(301, 20*mib), stepCommand(302, 150*mib)
@@ -214,9 +213,9 @@ func TestMemoryGuardAfterAGiveUpEndsTheCommandThatGrewOnePercentSinceIt(t *testi
 	}
 }
 
-// INFRA-7466 R7: a process that started after the give-up, which the give-up's table did not list,
-// counts its whole size as its growth since the give-up: pid 400, of 50 MiB, grew more than pid 300,
-// which grew by 45 MiB to a larger size, and the guard ends pid 400.
+// A process that started after the give-up, which the give-up's table did not list, counts its
+// whole size as its growth since the give-up: pid 400, of 50 MiB, grew more than pid 300, which
+// grew by 45 MiB to a larger size, and the guard ends pid 400.
 func TestMemoryGuardAfterAGiveUpCountsAProcessStartedSinceItByItsWholeSize(t *testing.T) {
 	pod := newFakePod(t)
 	older := stepCommand(300, 100*mib)
@@ -230,11 +229,10 @@ func TestMemoryGuardAfterAGiveUpCountsAProcessStartedSinceItByItsWholeSize(t *te
 	requireSinceStopKill(h, 0, 400, 50*mib, 3500*mib+oneStep)
 }
 
-// INFRA-7466 R7: the second choice never chooses a process the step's assessment could not read.
-// Pid 300 grew by 200 MiB since the give-up, and its smaps does not read at the step. Beside pid
-// 301, which grew by 45 MiB and reads, the guard ends pid 301; alone, it ends nothing and gives the
-// rise up again, its stopped line, past the minute, naming pid 300 among the processes it could
-// not read.
+// The second choice never chooses a process the step's assessment could not read. Pid 300 grew by
+// 200 MiB since the give-up, and its smaps does not read at the step. Beside pid 301, which grew by
+// 45 MiB and reads, the guard ends pid 301; alone, it ends nothing and gives the rise up again, its
+// stopped line, past the minute, naming pid 300 among the processes it could not read.
 func TestMemoryGuardAfterAGiveUpChoosesNoProcessItCouldNotRead(t *testing.T) {
 	t.Run("beside a readable grower", func(t *testing.T) {
 		pod := newFakePod(t)
@@ -268,12 +266,11 @@ func TestMemoryGuardAfterAGiveUpChoosesNoProcessItCouldNotRead(t *testing.T) {
 	})
 }
 
-// INFRA-7466 R7, by INFRA-7466's architect's rule of the second choice's base
-// (dispatch://INFRA-7466/comment/65ac33dc-25f9-4d81-a48c-7a8743d4db01): a process the give-up's table
-// listed and whose size the give-up did not read has no base, and the second choice does not choose
-// it, rather than count its size from 0. Pid 500, 150 MiB, did not read at the give-up, its smaps
-// or its stat, so no start time; at the step it reads, unchanged and larger than pids 300 and 301,
-// which grew by 45 and 60 MiB, and the guard ends pid 301.
+// The second choice's base: a process the give-up's table listed and whose size the give-up did not
+// read has no base, and the second choice does not choose it, rather than count its size from 0.
+// Pid 500, 150 MiB, did not read at the give-up, its smaps or its stat, so no start time; at the
+// step it reads, unchanged and larger than pids 300 and 301, which grew by 45 and 60 MiB, and the
+// guard ends pid 301.
 func TestMemoryGuardAfterAGiveUpGivesNoBaseToAProcessUnreadAtTheGiveUp(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -303,11 +300,11 @@ func TestMemoryGuardAfterAGiveUpGivesNoBaseToAProcessUnreadAtTheGiveUp(t *testin
 	}
 }
 
-// INFRA-7466 R7, by the same rule: a pid the give-up's table listed with another start time is a
-// process that started after the give-up, of base 0. Pid 500's stat read at the give-up and its
-// smaps did not; at the step that pid is a new process, of another start time, holding 70 MiB, more
-// than pid 300 grew, and the guard ends it. Where the give-up read no stat for pid 500, so no start
-// time, the new process has no base, and the guard ends pid 300.
+// By the same rule: a pid the give-up's table listed with another start time is a process that
+// started after the give-up, of base 0. Pid 500's stat read at the give-up and its smaps did not;
+// at the step that pid is a new process, of another start time, holding 70 MiB, more than pid 300
+// grew, and the guard ends it. Where the give-up read no stat for pid 500, so no start time, the
+// new process has no base, and the guard ends pid 300.
 func TestMemoryGuardAfterAGiveUpCountsAPidUsedAgainFromZero(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -338,10 +335,10 @@ func TestMemoryGuardAfterAGiveUpCountsAPidUsedAgainFromZero(t *testing.T) {
 	}
 }
 
-// INFRA-7466 R7, by the same rule: a process that was protected at the give-up has no base. Pid 600
-// is protected at the give-up and one the guard may end at the step, with the same pid, start time
-// and size, 150 MiB, larger than pids 300 and 301, which grew by 45 and 60 MiB: the guard ends pid
-// 301, and not pid 600, whose becoming one it may end is no growth.
+// By the same rule: a process that was protected at the give-up has no base. Pid 600 is protected
+// at the give-up and one the guard may end at the step, with the same pid, start time and size,
+// 150 MiB, larger than pids 300 and 301, which grew by 45 and 60 MiB: the guard ends pid 301, and
+// not pid 600, whose becoming one it may end is no growth.
 func TestMemoryGuardAfterAGiveUpGivesNoBaseToAProcessThatWasProtectedAtIt(t *testing.T) {
 	var protected atomic.Bool
 	protected.Store(true)
@@ -365,10 +362,10 @@ func TestMemoryGuardAfterAGiveUpGivesNoBaseToAProcessThatWasProtectedAtIt(t *tes
 	requireSinceStopKill(h, 0, 301, 80*mib, 3500*mib+oneStep)
 }
 
-// INFRA-7466 R7, the third choice: where what the guard may end holds less than the floor at the
-// step and no process it may end grew by 1% of the limit since the give-up, it ends the agent of
-// R6, which grew the most since the stay's base scan, by the floor or more: R6's full floor, 400
-// MiB, and not R7's step. The tester's agent grew by the floor and is ended by the agent rule; grown
+// The third choice: where what the guard may end holds less than the floor at the step and no
+// process it may end grew by 1% of the limit since the give-up, it ends a role's agent, the one that
+// grew the most since the stay's base scan, by the floor or more: the agent rule's full floor, 400
+// MiB, and not the step. The tester's agent grew by the floor and is ended by the agent rule; grown
 // by 399 MiB, ten steps and more, it is not, and the guard gives the rise up again, its stopped line
 // past the minute. A command grew by 30 MiB, under the step, in both.
 func TestMemoryGuardAfterAGiveUpEndsTheAgentWhereNoCommandGrewAndNotAnAgentUnderTheFloor(t *testing.T) {
@@ -407,13 +404,12 @@ func TestMemoryGuardAfterAGiveUpEndsTheAgentWhereNoCommandGrewAndNotAnAgentUnder
 	}
 }
 
-// INFRA-7466 R7: a rise in which only spared memory grows gives the rise up again at each step,
-// under the stopped line's present bound, and each step is measured from the last. The give-up
-// writes its stopped line, left_out=0, and its scan's processes line, trigger stopped; the agent,
-// which the guard spares, grows a step at a time, and two steps inside the minute give the rise up
-// with no stopped line and no scan; a reading 1% above the give-up's and under 1% above the first
-// step's assesses nothing; the next step past the minute writes its line with left_out=2, and its
-// scan's line.
+// A rise in which only spared memory grows gives the rise up again at each step, under the stopped
+// line's present bound, and each step is measured from the last. The give-up writes its stopped
+// line, left_out=0, and its scan's processes line, trigger stopped; the agent, which the guard
+// spares, grows a step at a time, and two steps inside the minute give the rise up with no stopped
+// line and no scan; a reading 1% above the give-up's and under 1% above the first step's assesses
+// nothing; the next step past the minute writes its line with left_out=2, and its scan's line.
 func TestMemoryGuardAfterAGiveUpGivesUpAgainWhereOnlySparedMemoryGrew(t *testing.T) {
 	pod := newFakePod(t)
 	spared := agent(3 * gib)
@@ -457,11 +453,11 @@ func TestMemoryGuardAfterAGiveUpGivesUpAgainWhereOnlySparedMemoryGrew(t *testing
 	}
 }
 
-// INFRA-7466 R7: the rise ends when the reading falls below the mark, and the guard lets go of what
-// it kept of the give-up there, the lowest reading since it, its sizes and its table. Back at the
-// mark it is an armed guard, which ends by its present order with the floor: pid 300 grew by 60 MiB
-// since the give-up, and the guard ends nothing and gives the rise up again, measuring from the new
-// give-up, where pid 300 held 160 MiB, so its 30 MiB more at the next step is under the step.
+// The rise ends when the reading falls below the mark, and the guard lets go of what it kept of the
+// give-up there, the lowest reading since it, its sizes and its table. Back at the mark it is an
+// armed guard, which ends by its present order with the floor: pid 300 grew by 60 MiB since the
+// give-up, and the guard ends nothing and gives the rise up again, measuring from the new give-up,
+// where pid 300 held 160 MiB, so its 30 MiB more at the next step is under the step.
 func TestMemoryGuardAfterAGiveUpForgetsItsBasesOnceTheReadingFallsBelowTheMark(t *testing.T) {
 	pod := newFakePod(t)
 	grower := stepCommand(300, 100*mib)
@@ -542,11 +538,12 @@ func TestMemoryGuardAfterAGiveUpKeepsNoSizeOfAStepWhoseKillIsNotSent(t *testing.
 	h.requireKilled(largest.pid)
 }
 
-// INFRA-7466 R7 holds in an issue pod alone: a guard that is no issue pod's (Config.IssuePod false,
-// the controller pod's) acts after a give-up as it did before. The reading rises in steps of more
-// than 1% of the limit to past the urgent share, and a command grows by 400 MiB: the guard reads no
-// smaps on its loop, keeps nothing of the give-up, and ends nothing, until the reading has gone
-// below the mark; at the next reading at the mark it ends the command.
+// The steps after a give-up hold in an issue pod alone: a guard that is no issue pod's
+// (Config.IssuePod false, the controller pod's) acts on nothing after a give-up while the reading
+// stays at or above the mark. The reading rises in steps of more than 1% of the limit to past the
+// urgent share, and a command grows by 400 MiB: the guard reads no smaps on its loop, keeps nothing
+// of the give-up, and ends nothing, until the reading has gone below the mark; at the next reading
+// at the mark it ends the command.
 func TestMemoryGuardThatIsNoIssuePodsActsAsBeforeAfterAGiveUp(t *testing.T) {
 	pod := newFakePod(t)
 	grower := stepCommand(300, 100*mib)

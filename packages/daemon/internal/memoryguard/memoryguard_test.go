@@ -633,10 +633,10 @@ type harness struct {
 }
 
 // harnessStart is what newHarness's guard starts at: an act share of 85, a floor of 10, a wait of
-// 5 s and an interval of 100 ms, the defaults the tests that call it were written for, before
-// INFRA-7466 R5 moved an issue pod's default act share to 75 (Defaults). Their readings sit around
-// 85% of podLimit, so each keeps testing at these settings what it tested; the tests of the
-// defaults themselves start a guard at the zero Start (newHarnessWith).
+// 5 s and an interval of 100 ms, the settings the tests that call it were written for, where an
+// issue pod's default act share is 75 (Defaults). Their readings sit around 85% of podLimit, so
+// each keeps testing at these settings what it tested; the tests of the defaults themselves start
+// a guard at the zero Start (newHarnessWith).
 var harnessStart = Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}
 
 // newHarness is newHarnessWith at harnessStart, its guard no issue pod's.
@@ -931,9 +931,9 @@ func TestMemoryGuardSeesASharedAnonymousMapAndAMemfdAtTheirSize(t *testing.T) {
 // its smaps shows none of them, and its end frees them all. The guard counts the memfd at its
 // size in that process's size, so it ends that process before one with more Anonymous memory, and
 // its kill line, its report and the hourly line all give that size. The kill's scan takes the slot
-// at the reading at the mark, the hour's high, whose band and hour starts find it busy (INFRA-7466
-// R2); the band's scan starts at the reading after it, and the hour's, at the hour's high still, at
-// the one after that, while the killed process has not exited.
+// at the reading at the mark, the hour's high, whose band and hour starts find it busy; the band's
+// scan starts at the reading after it, and the hour's, at the hour's high still, at the one after
+// that, while the killed process has not exited.
 func TestMemoryGuardEndsTheHolderOfAnUnmappedMemfdAtItsSize(t *testing.T) {
 	pod := newFakePod(t)
 	pool := pod.memfd("pool", gib)
@@ -1387,8 +1387,8 @@ func TestMemoryGuardReadsNoSizeWhileARiseIsGivenUp(t *testing.T) {
 // size the band read, and reads pid 300's growth only after the kill, where it counts as growth
 // since the kill. The reading at the mark is a new high of the hour 200 MiB above the high the last
 // hour scan started at, more than 1% of the limit, and the rise's first kill: a scan starts at that
-// reading, the kill's, which goes before the hour's (INFRA-7466 R2), and it reads every process's
-// smaps, the agent's among them, only after the kill. Where a scan runs as the guard opens its
+// reading, the kill's, which goes before the hour's, and it reads every process's smaps, the
+// agent's among them, only after the kill. Where a scan runs as the guard opens its
 // target, the rig lets it finish first, as a pod whose CPU the host throttles may, so a scan started
 // before the kill shows all its reads before it.
 func TestMemoryGuardEndsAtTheFirstReadingAtTheMarkOnTheBandsReadsBeforeItReadsAnySmaps(t *testing.T) {
@@ -6091,7 +6091,7 @@ func TestMemoryGuardTurnsOffAtTheReadingAfterItsScanPanicked(t *testing.T) {
 // the hour, comes 5 seconds later, so it reads the counter after it has taken the finished scans
 // and before it starts the next: there the held scan panics and finishes, and the hour's start
 // that follows finds the slot busy, since a scan that ended keeps it until the loop has taken it
-// (takeScan, INFRA-7466 R2), and starts no second scan to finish before the reading after.
+// (takeScan), and starts no second scan to finish before the reading after.
 func TestMemoryGuardKeepsAScanPanicUntilTheLoopTakesIt(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(fakeProcess{pid: 200, ppid: 1, args: []string{"python3", "grow.py"}, anon: 3000 * mib})
@@ -6418,12 +6418,12 @@ func TestMemoryGuardRefusesSettingsOutsideTheirRanges(t *testing.T) {
 	}
 }
 
-// INFRA-7466 R5: an issue pod's guard starts at an act share of 75% of the limit (Defaults), so its
-// band starts at 65% and its urgent share is 87.5%, with the floor of 10%, the wait of 5 s and the
-// interval of 100 ms it had. The controller pod's stays at 85%: with its own wait of 1 s in the
-// launcher's single-role form (ControllerDefaults), and with an issue pod's 5 s in the roles-dir
-// form (ControllerRolesDirStart), the start that form had before. A guard whose Start is zero runs
-// by Defaults, and its start line says so.
+// An issue pod's guard starts at an act share of 75% of the limit (Defaults), so its band starts at
+// 65% and its urgent share is 87.5%, with the floor of 10%, the wait of 5 s and the interval of
+// 100 ms. The controller pod's acts at 85%: with its own wait of 1 s in the launcher's single-role
+// form (ControllerDefaults), and with an issue pod's 5 s in the roles-dir form
+// (ControllerRolesDirStart). A guard whose Start is zero runs by Defaults, and its start line says
+// so.
 func TestMemoryGuardDefaultsActAtSeventyFivePercentAndTheControllersAtEightyFive(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -6458,8 +6458,8 @@ func TestMemoryGuardDefaultsActAtSeventyFivePercentAndTheControllersAtEightyFive
 	}
 }
 
-// INFRA-7466 R5: a guard whose Start is zero, at the defaults, reads the sizes of what it may end
-// from 65% of the limit and ends a grower at 75%: a reading one byte under the band's start reads
+// A guard whose Start is zero, at the defaults, reads the sizes of what it may end from 65% of the
+// limit and ends a grower at 75%: a reading one byte under the band's start reads
 // no smaps of the grower, one at it reads the grower's, a reading one byte under the mark ends
 // nothing, and one at it ends the grower. AnonPages reads in kB, so the readings stay at whole MiB
 // and the limit moves instead: 2600 MiB and 3000 MiB are 65% and 75% of a limit of 4000 MiB

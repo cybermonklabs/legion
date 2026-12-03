@@ -38,8 +38,8 @@ func loadMemoryGuard(t *testing.T, block string) MemoryGuardConfig {
 // A Kubernetes deployment that says nothing about the memory guard gets it anyway, on for issue
 // pods and for the controller's pod alike, each at the wire's own defaults: the defaults are the
 // shimwire constants themselves, which a launcher's guard runs by before any acknowledgement
-// reaches it, so the two never differ. Issue pods act at 75% of the limit (INFRA-7466 R5) and the
-// controller's pod at 85%, each its own default (shimwire.MemoryGuardIssueActDefault,
+// reaches it, so the two never differ. Issue pods act at 75% of the limit and the controller's pod
+// at 85%, each its own default (shimwire.MemoryGuardIssueActDefault,
 // shimwire.MemoryGuardControllerActDefault); the controller's pod waits 1 second after a kill, its
 // own default (shimwire.MemoryGuardControllerWaitDefault), and issue pods the wire's 5. An issue
 // pod launcher whose hello does not say that it acts again after a give-up is sent 85, the wire's
@@ -197,10 +197,10 @@ func TestMemoryGuardEnabledFalseTurnsTheGuardOff(t *testing.T) {
 
 // Where the file sets no issue_pods act_percent, an issue pod launcher whose hello says that it
 // acts again after a give-up is sent the issue pods' 75 and one whose hello does not the earlier
-// default, 85, whatever else issue_pods or controller_pod sets: a guard that reads nothing after a
-// give-up would, at 75, leave a busy pod resting above its mark unwatched. A file that sets the
-// share sends that value to both, the default's 75 written out included. The controller's pod
-// settles on its own block alone throughout.
+// launchers' default, 85, whatever else issue_pods or controller_pod sets: a guard that reads
+// nothing after a give-up would, at 75, leave a busy pod resting above its mark unwatched. A file
+// that sets the share sends that value to both, the default's 75 written out included. The
+// controller's pod settles on its own block alone throughout.
 func TestMemoryGuardAnIssuePodLauncherThatDoesNotActAfterAGiveUpGets85UnlessTheFileSetsTheShare(t *testing.T) {
 	for _, tc := range []struct {
 		name, block                 string

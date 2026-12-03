@@ -63,13 +63,13 @@ func init() {
 	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv)
 }
 
-// The environment of TestIssuePodMemoryGuardLiveSandbox (INFRA-7466 W7), which runs where
-// memoryGuardLiveEnv is 1, as the controller pod's live test does. issueLiveAgentKillsEnv set to 0
-// has the daemon end answer each hello without agentKills, the head's own control; empty or 1
-// answers with it. issueLiveGrowCapEnv caps the tester's agent's growth at that share of the limit,
-// in percent, where it then holds, so a run whose guard ends no agent writes its verdict; empty, the
-// agent grows until something ends it. TestMain's guard would take both out of the test process,
-// so init has it keep them (guardKeep).
+// The environment of TestIssuePodMemoryGuardLiveSandbox, which runs where memoryGuardLiveEnv is 1,
+// as the controller pod's live test does. issueLiveAgentKillsEnv set to 0 has the daemon end answer
+// each hello without agentKills, the head's own control; empty or 1 answers with it.
+// issueLiveGrowCapEnv caps the tester's agent's growth at that share of the limit, in percent,
+// where it then holds, so a run whose guard ends no agent writes its verdict; empty, the agent
+// grows until something ends it. TestMain's guard would take both out of the test process, so init
+// has it keep them (guardKeep).
 //
 // issueLiveEnv marks the test's two helpers, the test binary run as a role's shim ("shim") and as
 // its agent ("agent"), which TestMain runs (mainHelpers). Role-init, the test binary re-entered
@@ -2818,11 +2818,10 @@ var issueLiveRoles = []string{"tester", "reviewer"}
 
 const (
 	issueLiveGrower = "tester"
-	// issueLiveAgentHold is what each role's agent holds before the tester's grows: 1 GiB, as
-	// Verification v5's v5 has it.
+	// issueLiveAgentHold is what each role's agent holds before the tester's grows: 1 GiB.
 	issueLiveAgentHold = 1 << 30
 	// issueLiveGrowStep is what the tester's agent adds every issueLiveGrowEvery, every page
-	// written, once the test says so: INFRA-3557's grow-64.
+	// written, once the test says so.
 	issueLiveGrowStep  = 64 << 20
 	issueLiveGrowEvery = 250 * time.Millisecond
 	// issueLiveHoldFor is how long the run without agentKills holds the tester's agent at the cap
@@ -2838,9 +2837,9 @@ const (
 	issueLiveCappedFile = "capped"
 	// issueLiveGuardAgentCause is the cause of the report of a role's agent the guard ended, the
 	// head's shimwire.MemoryKillCauseGuardAgent, and issueLiveAgentRule its ended line's rule,
-	// memoryguard's ruleAgent (INFRA-7466 R6). Neither is in main's package, which the negative
-	// control builds this file in, so the file writes both: TestIssuePodLiveWordsAreTheHeadsOwn
-	// holds the cause to the head's, and TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills
+	// memoryguard's ruleAgent. Neither is in main's package, which the negative control builds this
+	// file in, so the file writes both: TestIssuePodLiveWordsAreTheHeadsOwn holds the cause to the
+	// head's, and TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills
 	// reads the rule in the guard's own ended line.
 	issueLiveGuardAgentCause = "guard-agent"
 	issueLiveAgentRule       = "agent"
@@ -2852,13 +2851,13 @@ const (
 )
 
 // TestIssuePodMemoryGuardLiveSandbox runs an issue pod's memory guard for real, in the launcher
-// that is this container's first process, on the container's own /proc and memory cgroup
-// (INFRA-7466 W7, Verification v5's v5). INFRA-7466's builds Jobs run it under gVisor at 8 GiB:
-// their script builds the test binary with `go test -c`, outside every directory a role's namespace
-// covers with its own, and execs it, so the binary is PID 1 and containerInit holds of it as it
-// holds of a deployed launcher. Its negative control runs the head's file in main's package, which
-// is why the file names nothing main's package lacks: the acknowledgement's agentKills is written
-// into the frame's JSON by its name (issueLiveAck), and the new cause and rule by their text.
+// that is this container's first process, on the container's own /proc and memory cgroup. A
+// builds Job runs it under gVisor at 8 GiB: its script builds the test binary with `go test -c`,
+// outside every directory a role's namespace covers with its own, and execs it, so the binary is
+// PID 1 and containerInit holds of it as it holds of a deployed launcher. Its negative control runs
+// the head's file in main's package, which is why the file names nothing main's package lacks: the
+// acknowledgement's agentKills is written into the frame's JSON by its name (issueLiveAck), and the
+// new cause and rule by their text.
 //
 // The test runs launcher.Run's roles-dir form, an issue pod's, with two roles, tester and
 // reviewer, against a daemon end of its own on a TCP listener. Each role-init is the test binary
@@ -3086,8 +3085,7 @@ func (r *issueLiveRun) prepare() string {
 
 // probeRoleNamespaces answers why this machine cannot make a role's namespaces or mount in them,
 // "" where it can, by the probe requireRoleNamespaces runs (TestRoleNamespaceProbeHelper). Here a
-// refusal fails the run rather than skip it, and its text is the refusal INFRA-7466's plan has the
-// implementer send its architect (answer 3).
+// refusal fails the run rather than skip it, and its text says why.
 func (r *issueLiveRun) probeRoleNamespaces() string {
 	if err := helperCopyRefusal(); err != nil {
 		return err.Error()
@@ -3271,7 +3269,7 @@ func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
 // default settings (defaultsAck, memoryguard.Defaults in either build) and, where agentKills is
 // set, the member agentKills, written into the frame's JSON by its name, since main's
 // shimwire.LauncherHelloAck has no such field and the negative control builds this file in main's
-// package. Without it the line is the bytes a daemon from before INFRA-7466 writes; main's
+// package. Without it the line is the bytes a daemon built before agentKills writes; main's
 // launcher ignores the member, as Decode refuses no member it does not know.
 func issueLiveAck(agentKills bool) ([]byte, error) {
 	line, err := json.Marshal(defaultsAck())
@@ -3517,14 +3515,14 @@ type issueLiveCheck struct {
 	detail string
 }
 
-// issueLiveJudge is the verdict, one check for each part Verification v5's v5 names. With
-// agentKills: agent_rule, the guard ended the tester's agent by the agent rule; report_cause, the
-// tester's connection read that agent's report with the guard-agent cause; reviewer_alive, the
-// reviewer's agent lives, and no line or report names it. Without agentKills: stopped_nothing_to_end,
-// the guard gave the rise up with nothing to end; no_agent_ended, no line or report names either
-// agent over a hold of issueLiveHoldFor; agents_alive, both agents live. And pid1_alive, the
-// container did not restart, since the test, its first process, is alive to judge; and guard_on,
-// the guard never turned off, so what it ended or spared was its rules' doing.
+// issueLiveJudge is the verdict, one check for each part the run must show. With agentKills:
+// agent_rule, the guard ended the tester's agent by the agent rule; report_cause, the tester's
+// connection read that agent's report with the guard-agent cause; reviewer_alive, the reviewer's
+// agent lives, and no line or report names it. Without agentKills: stopped_nothing_to_end, the
+// guard gave the rise up with nothing to end; no_agent_ended, no line or report names either agent
+// over a hold of issueLiveHoldFor; agents_alive, both agents live. And pid1_alive, the container
+// did not restart, since the test, its first process, is alive to judge; and guard_on, the guard
+// never turned off, so what it ended or spared was its rules' doing.
 func issueLiveJudge(f issueLiveFacts) []issueLiveCheck {
 	var checks []issueLiveCheck
 	check := func(name string, ok bool, format string, args ...any) {

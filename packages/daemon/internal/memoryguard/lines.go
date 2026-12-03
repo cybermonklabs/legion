@@ -51,12 +51,12 @@ import (
 // read end (endKnown, spec version 43), or a first kill of a reading of the wait where those sets
 // are the one reason to act and the order puts another process first (urgentFirst, spec version
 // 46), or the agent rule for a role's agent, which an issue pod's guard ends where it would
-// otherwise give the rise up (ruleAgent, INFRA-7466 R6), or the since-stop rule for a process an
-// issue pod's guard ended after it gave the rise up, at a reading 1% of the limit or more above the
-// lowest since then, as the process it may end that grew the most since the give-up, by 1% of the
-// limit or more (ruleSinceStop, INFRA-7466 R7), and sizes where the sizes the guard chose it by
-// came from: the decision's for each kill of the reading, the reading's own for an agent's and for
-// one of the since-stop rule. Its less_parent, after sizes, is how much of its size its rank did
+// otherwise give the rise up (ruleAgent), or the since-stop rule for a process an issue pod's guard
+// ended after it gave the rise up, at a reading 1% of the limit or more above the lowest since
+// then, as the process it may end that grew the most since the give-up, by 1% of the limit or more
+// (ruleSinceStop), and sizes where the sizes the guard chose it by came from: the decision's for
+// each kill of the reading, the reading's own for an agent's and for one of the since-stop rule.
+// Its less_parent, after sizes, is how much of its size its rank did
 // not count (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with
 // its parent's arguments, its parent being one the guard has read in this stay, its parent's size
 // at the guard's latest read of the parent, or its own size where that is less, so that size less
@@ -88,10 +88,10 @@ import (
 // a reading's own assessment (act), every kill after a kill of the rise among them, and a process
 // the guest kernel killed.
 //
-// The processesLine (INFRA-7466 R2) is the line of one scan of every process the pod shows,
-// protected ones among them (scanLargest), written at the guard's reading after the scan ended
-// (takeScan), or when Run returns for a scan that ended after its last reading, and one line more
-// for each hour in which no hour scan finished, right after that hour's hourLine (closeWindow).
+// The processesLine is the line of one scan of every process the pod shows, protected ones among
+// them (scanLargest), written at the guard's reading after the scan ended (takeScan), or when Run
+// returns for a scan that ended after its last reading, and one line more for each hour in which no
+// hour scan finished, right after that hour's hourLine (closeWindow).
 // Its fields: trigger, what started the scan (triggerHour and the rest, below); window, the start
 // of the hour the scan started in; at, reading and limit, the reading it started at; named, how
 // many processes its list names; rest_count and rest_bytes, the count and the sum of every other
@@ -114,9 +114,9 @@ import (
 // back as they are. An hourLine's processesLine is the last processesLine before it with its window
 // and trigger hour, whose first process is the hourLine's largest; where no hour scan of that hour
 // finished, it is the one after it, which names no process and gives the hour's high as its reading.
-// The fields after limit are processesTail, which the guest watch's guestProcessesLine (INFRA-7466
-// R4) writes after its own prefix and its own trigger, window, at, reading and limit, from the same
-// fields of its processes (processesFieldsOf), so a reader reads either line by one rule.
+// The fields after limit are processesTail, which the guest watch's guestProcessesLine writes after
+// its own prefix and its own trigger, window, at, reading and limit, from the same fields of its
+// processes (processesFieldsOf), so a reader reads either line by one rule.
 const (
 	linePrefix     = "launcher: memory guard: "
 	startedLine    = linePrefix + "started act_percent=%d floor_percent=%d wait=%s interval=%s limit=%d reading=%d"
@@ -150,11 +150,11 @@ const (
 	triggerStopped = "stopped"
 )
 
-// processesFloor is the least size of a process the processesLine names beside its scan's
-// largest, 16 MiB, and processesMost the most processes it names (INFRA-7466 R2): the processes
-// that hold a pod's resting level are of that size or more, an Oh My Pi daemon broker of about
-// 79 MB and the test Postgres and `legion` of 50 MB to 110 MB each among them, and a small process
-// of a fan-out counts in the rest; six roles of four such processes each are 24.
+// processesFloor is the least size of a process the processesLine names beside its scan's largest,
+// 16 MiB, and processesMost the most processes it names: the processes that hold a pod's resting
+// level are of that size or more, an Oh My Pi daemon broker of about 79 MB and the test Postgres
+// and `legion` of 50 MB to 110 MB each among them, and a small process of a fan-out counts in the
+// rest; six roles of four such processes each are 24.
 const (
 	processesFloor = 16 << 20
 	processesMost  = 64
@@ -293,15 +293,14 @@ const (
 // ended where it would otherwise give the rise up: where the processes it may end held less than
 // the floor, or where the wait after a kill had passed with the reading not fallen. It is the agent
 // that grew the most since the base scan of the stay in the band, by the floor or more, of a role
-// whose newest acknowledgement carried AgentKills, one at a reading (endAgent, INFRA-7466 R6); its
-// sizes are the reading's, and its report's cause is shimwire.MemoryKillCauseGuardAgent.
+// whose newest acknowledgement carried AgentKills, one at a reading (endAgent); its sizes are the
+// reading's, and its report's cause is shimwire.MemoryKillCauseGuardAgent.
 // ruleSinceStop is a process an issue pod's guard ended after it gave the rise up, while the
 // reading stayed at or above the mark, at a reading 1% of the limit or more above the lowest since
 // the give-up, where what it may end held less than the floor: the process it may end that grew the
 // most over its size at the give-up, by 1% of the limit or more, whatever the others hold, a process
 // the give-up's table did not list by its pid and start time counting its whole size, one at a
-// reading (endSinceStop, INFRA-7466 R7); its sizes are the reading's, and its report's cause is the
-// guard's own.
+// reading (endSinceStop); its sizes are the reading's, and its report's cause is the guard's own.
 // ruleKernel is a process the guest kernel killed (Guest), which the kernel chose by rules of its
 // own.
 const (
@@ -352,9 +351,9 @@ const (
 // endedLine gives it (reading, counter, shmem and limit). A process whose score write failed has
 // its guestScoreFailedLine once, with the score the write would have set.
 //
-// The guestProcessesLine (INFRA-7466 R4) is the guard's processesLine with the watch's prefix, its
-// fields in the same order (processesTail, processesFieldsOf), each from one read of every process
-// the pod shows, made as it is written (Guest.writeProcesses). One comes right after each
+// The guestProcessesLine is the guard's processesLine with the watch's prefix, its fields in the
+// same order (processesTail, processesFieldsOf), each from one read of every process the pod
+// shows, made as it is written (Guest.writeProcesses). One comes right after each
 // guestHourLine, trigger hour, and one after each process the guest kernel killed, trigger kill:
 // after the kill's endedLine where the watch named it, and after the guestKilledUnnamedLine where
 // it did not, one for each kill that line counts, all in the order of the kills. The watch's scan

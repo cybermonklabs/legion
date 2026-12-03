@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of INFRA-7466 R6: in an issue pod, where the guard would give a rise up, it ends the
+// The tests of the agent rule: in an issue pod, where the guard would give a rise up, it ends the
 // role's agent that grew the most since the stay's base scan, by the floor or more, one at a
 // reading, and only for a role whose newest acknowledgement carried AgentKills (endAgent). The
 // readings are around harnessStart's: at podLimit its mark is 3481.6 MiB, its band starts at 3072
@@ -112,7 +112,7 @@ func requireGaveUp(h *harness, reason string) {
 	}
 }
 
-// INFRA-7466 R6, at act: where the processes the guard may end hold less than the floor between
+// The agent rule, at act: where the processes the guard may end hold less than the floor between
 // them, it ends the agent that grew the most since the stay's base scan, by the floor or more,
 // though another agent is larger. The tester's agent grew by 450 MiB to 1950 MiB and the
 // reviewer's by 500 MiB to 1100 MiB; the commands hold 200 MiB. The reviewer's agent is ended by
@@ -138,7 +138,7 @@ func TestMemoryGuardEndsTheAgentThatGrewTheMostWhereWhatItMayEndHoldsLessThanThe
 	}
 }
 
-// INFRA-7466 R6, at decideWait: where the wait after a kill has passed and the reading has not
+// The agent rule, at decideWait: where the wait after a kill has passed and the reading has not
 // fallen, the guard ends the agent that grew by the floor or more since the stay's base scan.
 // The first kill ends the one command, which frees nothing; the reading goes on rising, and at the
 // reading the wait passes at, below the urgent share or at an urgent reading of the wait whose
@@ -184,7 +184,7 @@ func TestMemoryGuardEndsTheGrownAgentWhereTheWaitPassedAndTheRiseGoesOn(t *testi
 	}
 }
 
-// INFRA-7466 R6, at decideWait whatever the commands hold: after the first kill, the commands the
+// The agent rule, at decideWait whatever the commands hold: after the first kill, the commands the
 // guard may end hold 600 MiB, more than the floor, and none of them grew since the kill. The wait
 // passes with the reading not fallen, and the guard ends the agent that grew by 500 MiB, not a
 // command, since none of them is chosen there and that is where it would give the rise up.
@@ -217,7 +217,7 @@ func TestMemoryGuardEndsTheGrownAgentWhereTheWaitPassedWhileFlatCommandsHoldTheF
 	}
 }
 
-// INFRA-7466 R6: the guard never ends a protected process that is no agent, whatever it grew: a
+// The agent rule: the guard never ends a protected process that is no agent, whatever it grew: a
 // Legion process such as a Claude Code bridge, the test database, a role-init, a shim and an Oh My
 // Pi helper, each protected and not the agent, grown by twice the floor since the stay's base
 // scan while the commands hold less than the floor and the role's agent stays flat. The guard
@@ -248,7 +248,7 @@ func TestMemoryGuardNeverEndsAProtectedProcessThatIsNoAgentWhateverItGrew(t *tes
 	}
 }
 
-// INFRA-7466 R6: an agent that grew by the floor is ended, and one that grew by one byte less is
+// The agent rule: an agent that grew by the floor is ended, and one that grew by one byte less is
 // not. The agent grows by 400 MiB in both: at a limit of 4000 MiB the floor is 400 MiB, and ten
 // bytes more of limit make it 400 MiB and one byte, one byte more than the growth.
 func TestMemoryGuardEndsAnAgentThatGrewByTheFloorAndNotOneByteLess(t *testing.T) {
@@ -284,7 +284,7 @@ func TestMemoryGuardEndsAnAgentThatGrewByTheFloorAndNotOneByteLess(t *testing.T)
 	}
 }
 
-// INFRA-7466 R6: an agent's size is counted alike at its base and at the decision, as a scan of
+// The agent rule: an agent's size is counted alike at its base and at the decision, as a scan of
 // every process counts it, a memfd it holds by a descriptor and that no process maps among it. The
 // agent holds a 512 MiB memfd it does not map, unchanged, and its anonymous memory grows by 400
 // MiB: at a floor of 400 MiB it is ended, at its size with the memfd, and at a floor one byte
@@ -325,7 +325,7 @@ func TestMemoryGuardCountsAnAgentsHeldMemfdAtItsBaseAndAtTheDecision(t *testing.
 	}
 }
 
-// INFRA-7466 R6: a memfd a helper maps after the stay's base scan counts through the helper's
+// The agent rule: a memfd a helper maps after the stay's base scan counts through the helper's
 // mapping, and not for the agent that holds it by a descriptor alone: the helper maps a new memfd
 // of 500 MiB, more than the floor, which the agent also holds open, and the agent's own memory
 // stays flat. No agent is ended, and the guard gives the rise up.
@@ -346,7 +346,7 @@ func TestMemoryGuardChargesNoAgentForAMemfdAHelperMapsAfterTheBase(t *testing.T)
 	requireGaveUp(h, reasonNothingToEnd)
 }
 
-// INFRA-7466 R6: an agent no scan of the stay read has no base, and the guard never ends it, since
+// The agent rule: an agent no scan of the stay read has no base, and the guard never ends it, since
 // no base is 0, a previous stay's or a later reading's: where the stay's first scan is still
 // running at the reading the guard would give the rise up at, where no scan has started in the
 // stay (the reading crossed the whole band in one interval, and the hour scan of the guard's first
@@ -400,7 +400,7 @@ func TestMemoryGuardEndsNoAgentThatNoScanOfTheStayRead(t *testing.T) {
 	}
 }
 
-// INFRA-7466 R6: the guard ends one agent at a reading and decides again at the next. Both agents
+// The agent rule: the guard ends one agent at a reading and decides again at the next. Both agents
 // grew by more than the floor; the reading ends the tester's, which grew the most, alone. Its end
 // lowers the reading, still at or above the mark, and at the next reading the commands still hold
 // less than the floor, so the guard ends the reviewer's agent there.
@@ -423,7 +423,7 @@ func TestMemoryGuardEndsOneAgentAtAReadingAndDecidesAgainAtTheNext(t *testing.T)
 	requireAgentKill(h, 1, 200, "reviewer", 1500*mib, 3600*mib)
 }
 
-// INFRA-7466 R6: where the processes the guard may end hold the floor, it ends one of them by its
+// The agent rule: where the processes the guard may end hold the floor, it ends one of them by its
 // present order, and not the agent, though the agent grew by more than the floor.
 func TestMemoryGuardEndsACommandAndNoAgentWhereWhatItMayEndHoldsTheFloor(t *testing.T) {
 	pod := newFakePod(t)
@@ -440,7 +440,7 @@ func TestMemoryGuardEndsACommandAndNoAgentWhereWhatItMayEndHoldsTheFloor(t *test
 	}
 }
 
-// INFRA-7466 R6: the guard ends an agent only for a role whose newest acknowledgement carried
+// The agent rule: the guard ends an agent only for a role whose newest acknowledgement carried
 // AgentKills: with no acknowledgement of the role yet, with an earlier one that carried it and a
 // newer one that does not, and with another role's alone carrying it, the tester's agent, grown by
 // 600 MiB, is not ended, and the guard gives the rise up. An acknowledgement that changes only
@@ -478,9 +478,9 @@ func TestMemoryGuardEndsNoAgentWhereTheNewestAcknowledgementLacksAgentKills(t *t
 	}
 }
 
-// INFRA-7466 R6 holds in an issue pod alone: a guard that is no issue pod's (Config.IssuePod
+// The agent rule holds in an issue pod alone: a guard that is no issue pod's (Config.IssuePod
 // false, the controller pod's) ends no agent, though its role's acknowledgement carries AgentKills
-// and the agent grew by 600 MiB, and gives the rise up as it did before.
+// and the agent grew by 600 MiB, and gives the rise up.
 func TestMemoryGuardEndsNoAgentWhereItIsNoIssuePods(t *testing.T) {
 	pod := newFakePod(t)
 	tester := agentProcess(100, 1500*mib)

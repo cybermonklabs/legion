@@ -262,15 +262,15 @@ type LauncherHelloAck struct {
 	KernelKills bool `json:"kernelKills,omitempty"`
 	// AgentKills says the daemon reads a launcher_memory_kill whose cause is
 	// MemoryKillCauseGuardAgent, the memory guard's end of a role's own agent, and tells that role
-	// why its agent stopped (INFRA-7466 R6). The daemon sets it on every issue pod launcher's
-	// acknowledgement and on no controller pod's, whose guard ends no agent; a microVM pod's
-	// launcher runs no guard and ignores it. A gVisor issue pod's guard ends a role's agent only
-	// where that role's own newest acknowledgement carried it, and its launcher sends such a
-	// report only on a connection whose own acknowledgement carried it, so a daemon built before
-	// it, which sends no member and whose LauncherMemoryKill.Validate refuses the cause, is sent
-	// none and its roles lose no agent. It is left out when false, so an acknowledgement without
-	// it is the bytes an older daemon writes, and a launcher built before it ignores the member,
-	// since Decode refuses no member it does not know.
+	// why its agent stopped. The daemon sets it on every issue pod launcher's acknowledgement and
+	// on no controller pod's, whose guard ends no agent; a microVM pod's launcher runs no guard and
+	// ignores it. A gVisor issue pod's guard ends a role's agent only where that role's own newest
+	// acknowledgement carried it, and its launcher sends such a report only on a connection whose
+	// own acknowledgement carried it, so a daemon built before it, which sends no member and whose
+	// LauncherMemoryKill.Validate refuses the cause, is sent none and its roles lose no agent. It is
+	// left out when false, so an acknowledgement without it is the bytes an older daemon writes,
+	// and a launcher built before it ignores the member, since Decode refuses no member it does not
+	// know.
 	AgentKills bool `json:"agentKills,omitempty"`
 }
 
@@ -310,13 +310,12 @@ type LauncherMemoryGuard struct {
 // both. The act share's default is the one a measurement may move. Every minimum is above zero
 // because a guard cannot be armed with a zero interval or wait.
 //
-// MemoryGuardIssueActDefault is an issue pod's act share, 75 (INFRA-7466 R5): the highest share
-// below every kill point that INFRA-7466 R1 read in INFRA's issue pods, five of which bound the kill
-// point from below at 85.24% to 89.65% of the limit, while two pods lived on with AnonPages at 75%
-// or more; its band starts at 65% and its urgent share is 87.5%. MemoryGuardControllerActDefault
-// is the controller pod's, 85, which INFRA-7466 leaves where INFRA-3531 set it: its guard's two
-// starts (memoryguard.ControllerDefaults, memoryguard.ControllerRolesDirStart) and the daemon's
-// default for `runtime.kubernetes.memory_guard.controller_pod`.
+// MemoryGuardIssueActDefault is an issue pod's act share, 75: the highest share below every kill
+// point read in INFRA's issue pods, five of which bound the kill point from below at 85.24% to
+// 89.65% of the limit, while two pods lived on with AnonPages at 75% or more; its band starts at
+// 65% and its urgent share is 87.5%. MemoryGuardControllerActDefault is the controller pod's, 85:
+// its guard's two starts (memoryguard.ControllerDefaults, memoryguard.ControllerRolesDirStart) and
+// the daemon's default for `runtime.kubernetes.memory_guard.controller_pod`.
 //
 // MemoryGuardControllerWaitDefault is the controller pod's wait after a kill in place of
 // MemoryGuardWaitDefault, an issue pod's (INFRA-3531, R4): its single-role guard's start
@@ -404,10 +403,10 @@ type LauncherMemoryKill struct {
 // before the member reports.
 //
 // MemoryKillCauseGuardAgent is a role's own agent, the Oh My Pi process its shim started, that a
-// gVisor issue pod's memory guard ended (INFRA-7466 R6): where it would otherwise give a rise up,
-// the agent that grew the most, by the floor or more, since the first scan of the pod's stay near
-// its limit. Its end ends the role's turn, so the role is told why and the daemon starts the same
-// session again. A launcher sends it only on a connection whose acknowledgement carried
+// gVisor issue pod's memory guard ended: where it would otherwise give a rise up, the agent that
+// grew the most, by the floor or more, since the first scan of the pod's stay near its limit. Its
+// end ends the role's turn, so the role is told why and the daemon starts the same session again.
+// A launcher sends it only on a connection whose acknowledgement carried
 // LauncherHelloAck.AgentKills, and its guard ends a role's agent only where that role's own newest
 // acknowledgement carried it.
 //

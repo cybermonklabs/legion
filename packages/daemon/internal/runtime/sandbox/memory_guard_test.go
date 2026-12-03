@@ -234,10 +234,10 @@ func TestKernelKillsTheResolverTellsEveryLauncher(t *testing.T) {
 	}
 }
 
-// INFRA-7466 R6: the daemon's answer to every issue pod launcher's hello carries agentKills, its
-// word that it reads the guard's report of a role's agent (shimwire.MemoryKillCauseGuardAgent) and
-// tells that role, with the guard's settings and with the guard turned off alike, for each role;
-// the controller's launcher is answered without it, since its guard ends no agent. Both are read
+// The daemon's answer to every issue pod launcher's hello carries agentKills, its word that it
+// reads the guard's report of a role's agent (shimwire.MemoryKillCauseGuardAgent) and tells that
+// role, with the guard's settings and with the guard turned off alike, for each role; the
+// controller's launcher is answered without it, since its guard ends no agent. Both are read
 // through the resolver's own answer (launcherHelloAck). A gVisor project's issue pod is the one
 // whose guard ends an agent; a microVM project's issue pod is answered the member all the same,
 // which its launcher, running no guard, ignores. A refused hello is told nothing.
@@ -528,9 +528,9 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 
 // A report of a process the pod's kernel stopped reaches the daemon's receiver, which applies it
 // as the intake fact, with its cause as the launcher sent it, and so does the guard's report of a
-// role's agent, of cause guard-agent (INFRA-7466 R6), which the receiver filters no more than the
-// frame's own rule does; a report whose cause the frame's own rule does not know is dropped with a
-// warning naming the cause, and the connection stays open.
+// role's agent, of cause guard-agent, which the receiver filters no more than the frame's own rule
+// does; a report whose cause the frame's own rule does not know is dropped with a warning naming
+// the cause, and the connection stays open.
 func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing.T) {
 	t.Parallel()
 	var logs lockedLog

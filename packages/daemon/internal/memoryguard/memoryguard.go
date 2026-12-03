@@ -263,18 +263,18 @@
 // end nothing more for that rise, until the reading has gone below the mark; a stop that repeats is
 // logged at most once a minute (stopRise).
 //
-// An issue pod's guard (Config.IssuePod) has two rules more for such a rise (INFRA-7466 R6 and
-// R7), and the controller pod's keeps the rules above. Where it would give the rise up, for either
-// reason, it first ends the role's agent (Class.Agent) that grew the most since the stay's base
-// scan, by the floor or more, of a role whose own newest acknowledgement carried AgentKills, one at
-// a reading, and gives the rise up only where it finds none (endAgent): a role's Oh My Pi process
-// is protected from the order of ends, and it held the memory of whole-pod kills INFRA-7466 R1
-// read. And once it has given the rise up it acts again, while the reading stays at or above the
-// mark, at each reading 1% of the limit or more above the lowest since the give-up: by the order of
-// ends where what it may end holds the floor, else the process it may end that grew the most since
-// the give-up by 1% of the limit or more, else such an agent; where it finds none of them it gives
-// the rise up again and measures the next step from there (actAfterStop), since at an issue pod's
-// act share of 75 many pods rest above the mark.
+// An issue pod's guard (Config.IssuePod) has two rules more for such a rise, and the controller
+// pod's keeps the rules above. Where it would give the rise up, for either reason, it first ends
+// the role's agent (Class.Agent) that grew the most since the stay's base scan, by the floor or
+// more, of a role whose own newest acknowledgement carried AgentKills, one at a reading, and gives
+// the rise up only where it finds none (endAgent): a role's Oh My Pi process is protected from the
+// order of ends, and in the whole-pod kills read in issue pods it held the memory. And once it has
+// given the rise up it acts again, while the reading stays at or above the mark, at each reading
+// 1% of the limit or more above the lowest since the give-up: by the order of ends where what it
+// may end holds the floor, else the process it may end that grew the most since the give-up by 1%
+// of the limit or more, else such an agent; where it finds none of them it gives the rise up again
+// and measures the next step from there (actAfterStop), since at an issue pod's act share of 75
+// many pods rest above the mark.
 //
 // The order's third tier is growth since the first kill of this stay in the band, measured the same
 // way from the sizes as of that kill (atFirstKill), and not since the previous kill, which decides
@@ -316,9 +316,9 @@
 //
 // After each scan of every process, on a goroutine of its own that no reading or kill waits for,
 // the guard writes a processes line that names each large process with its role, its size and its
-// executable (processesLine, INFRA-7466 R2; lines.go): at the hour's scans, at a stay's first
-// reading at or above the band's start and then once in each bandScanEvery, after a rise's first
-// kill and after each stopped line it writes (startScans, takeScan).
+// executable (processesLine; lines.go): at the hour's scans, at a stay's first reading at or above
+// the band's start and then once in each bandScanEvery, after a rise's first kill and after each
+// stopped line it writes (startScans, takeScan).
 //
 // What it may end is its caller's to say (Classifier): the launcher protects Legion's own
 // processes and the agents', in an issue pod's container and, as process 1 of the controller's
@@ -326,7 +326,7 @@
 // controller's and whose guard it starts at ControllerDefaults, or, where the controller's pod runs
 // the launcher's roles-dir form, at ControllerRolesDirStart. In an issue pod it marks each role's
 // agent too (Class.Agent) and runs the guard as an issue pod's (Config.IssuePod), which it tells by
-// the pod's roles and not by its form (INFRA-7466 R5). The package protects only its own process.
+// the pod's roles and not by its form. The package protects only its own process.
 //
 // In a pod that runs in a GKE Sandbox microVM (INFRA-3729) the launcher runs Guest in place of the
 // guard (guest.go). The microVM's kernel is the pod's own, and its out-of-memory killer stops one
@@ -338,8 +338,8 @@
 // through the guard's own writer (writeKill), with one of the kernel's two causes, the second for
 // a process the Classifier protects; and it logs the cgroup's memory each hour, with the guard's
 // processes line, under its own prefix, after each hour line and after each process the kernel
-// stopped, each process sized by the RssAnon and RssShmem of its status (INFRA-7466 R4). Like the
-// guard, it runs only where its launcher is the container's first process.
+// stopped, each process sized by the RssAnon and RssShmem of its status. Like the guard, it runs
+// only where its launcher is the container's first process.
 package memoryguard
 
 import (
@@ -380,8 +380,8 @@ type Settings struct {
 
 // Defaults are the settings an issue pod's guard runs by before anyone has said otherwise, the
 // shimwire defaults, which the daemon's configuration defaults for issue pods are too: one change
-// moves both. Its act share is shimwire.MemoryGuardIssueActDefault, 75 (INFRA-7466 R5), so its
-// band starts at 65% of the limit and its urgent share is 87.5%.
+// moves both. Its act share is shimwire.MemoryGuardIssueActDefault, 75, so its band starts at 65%
+// of the limit and its urgent share is 87.5%.
 func Defaults() Settings {
 	return SettingsOf(shimwire.LauncherMemoryGuard{
 		ActPercent:           shimwire.MemoryGuardIssueActDefault,
@@ -393,9 +393,8 @@ func Defaults() Settings {
 
 // ControllerDefaults are the settings the controller pod's guard runs by before anyone has said
 // otherwise, in the launcher's single-role form (INFRA-3531, R4): Defaults with the controller
-// pod's own act share, shimwire.MemoryGuardControllerActDefault, 85, which INFRA-7466 R5 leaves
-// where it was when it moved an issue pod's to 75, and its own wait after a kill,
-// shimwire.MemoryGuardControllerWaitDefault, which the daemon's configuration default for
+// pod's own act share, shimwire.MemoryGuardControllerActDefault, 85, and its own wait after a
+// kill, shimwire.MemoryGuardControllerWaitDefault, which the daemon's configuration default for
 // `controller_pod` holds too.
 func ControllerDefaults() Settings {
 	s := Defaults()
@@ -406,10 +405,10 @@ func ControllerDefaults() Settings {
 
 // ControllerRolesDirStart is what the controller pod's guard runs by before the controller's first
 // acknowledgement where its pod runs the launcher's roles-dir form (under a session writer
-// audience): Defaults with the controller pod's act share, shimwire.MemoryGuardControllerActDefault,
-// and an issue pod's wait, the start that form's guard had before INFRA-7466 R5 moved Defaults to an
-// act share of 75, which it keeps, since the pod is still the controller's. Its first
-// acknowledgement then hands it `controller_pod`'s settings, as the single-role form's does.
+// audience): Defaults, an issue pod's wait included, with the controller pod's act share,
+// shimwire.MemoryGuardControllerActDefault, since the pod is the controller's though its form is
+// an issue pod's. Its first acknowledgement then hands it `controller_pod`'s settings, as the
+// single-role form's does.
 func ControllerRolesDirStart() Settings {
 	s := Defaults()
 	s.ActPercent = shimwire.MemoryGuardControllerActDefault
@@ -438,13 +437,13 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 // watch reads it; the guard ignores it.
 //
 // Agent is a role's agent, the Oh My Pi process the role's shim started, one process of each role
-// at most (INFRA-7466 R6): the classifier marks it by the session peer's rule, the oldest direct
-// child of the role's shim that runs the start's agent executable, and marks nothing else, no
-// Legion process, no helper of the agent, no role-init, shim or test database. It is Protected
-// too: the guard never ends it by the order of ends, and in an issue pod (Config.IssuePod) ends it
-// only where it would otherwise give a rise up, the agent that grew the most since the stay's base
-// scan, by the floor or more, of a role whose newest acknowledgement carried AgentKills
-// (endAgent). The guest watch ignores it.
+// at most: the classifier marks it by the session peer's rule, the oldest direct child of the
+// role's shim that runs the start's agent executable, and marks nothing else, no Legion process,
+// no helper of the agent, no role-init, shim or test database. It is Protected too: the guard never
+// ends it by the order of ends, and in an issue pod (Config.IssuePod) ends it only where it would
+// otherwise give a rise up, the agent that grew the most since the stay's base scan, by the floor
+// or more, of a role whose newest acknowledgement carried AgentKills (endAgent). The guest watch
+// ignores it.
 type Class struct {
 	Role      string
 	Protected bool
@@ -479,11 +478,11 @@ func (c Classifier) classes(t *Table) map[int]Class {
 // 43); and the first kill of a reading of the wait where those sets are the one reason to act and
 // the order puts another process first (urgentFirst, spec version 46); or ruleAgent for a role's
 // agent the guard ended where it would otherwise give the rise up, whose report's Cause is
-// shimwire.MemoryKillCauseGuardAgent (endAgent, INFRA-7466 R6); or ruleSinceStop for a process an
-// issue pod's guard ended after it gave the rise up, at a reading 1% of the limit or more above
-// the lowest since the give-up, as the one that grew the most since it, by 1% of the limit or more
-// (endSinceStop, INFRA-7466 R7). Sizes is where the sizes it was chosen by came from (sizesBand,
-// sizesReread, sizesSearch or sizesReading), each ruleKernel and sizesKernel for a process the
+// shimwire.MemoryKillCauseGuardAgent (endAgent); or ruleSinceStop for a process an issue pod's
+// guard ended after it gave the rise up, at a reading 1% of the limit or more above the lowest
+// since the give-up, as the one that grew the most since it, by 1% of the limit or more
+// (endSinceStop). Sizes is where the sizes it was chosen by came from (sizesBand, sizesReread,
+// sizesSearch or sizesReading), each ruleKernel and sizesKernel for a process the
 // guest kernel killed (INFRA-3531 R3 of spec version 31). LessParent is how much of its size its
 // rank did not count, as a fork that runs its parent's program (candidate.lessParent), 0 for every
 // other process and every kill of the guest kernel (INFRA-3531 R1 of spec version 33).
@@ -549,11 +548,10 @@ type Config struct {
 	// ControllerDefaults, or at ControllerRolesDirStart in the roles-dir form.
 	Start Settings
 	// IssuePod says the guard runs in an issue pod: true where the launcher's pod is an issue
-	// pod's, and false in the controller's pod, in either of the launcher's forms (INFRA-7466 R5).
-	// The rules INFRA-7466 adds for an issue pod's guard alone, the end of a role's grown agent
-	// (R6) and acting again after a give-up at each further rise of 1% of the limit (R7), hold
-	// only where it is true, since the controller's pod is no issue pod and its guard keeps the
-	// rules it has.
+	// pod's, and false in the controller's pod, in either of the launcher's forms. The rules of an
+	// issue pod's guard alone, the end of a role's grown agent and acting again after a give-up at
+	// each further rise of 1% of the limit, hold only where it is true, since the controller's pod
+	// is no issue pod and its guard keeps the rules it has.
 	IssuePod bool
 	// Observe, when set, is called with each reading the guard takes, on its loop and before it
 	// acts on the reading: the time its Clock read as it took the reading, AnonPages and the
@@ -580,8 +578,7 @@ const (
 	waiting
 	// stopped has given up on this rise, reads no size and acts on nothing until the reading is
 	// below the mark, but in an issue pod at each reading 1% of the limit or more above the lowest
-	// reading since the give-up, where it assesses the pod and acts again (actAfterStop, INFRA-7466
-	// R7).
+	// reading since the give-up, where it assesses the pod and acts again (actAfterStop).
 	stopped
 )
 
@@ -784,14 +781,14 @@ type scannedProcess struct {
 	executable string
 }
 
-// processScan is one scan of every process the pod shows, protected ones among them (scanLargest,
-// INFRA-7466 R2): what started it (trigger: triggerHour, triggerBand, triggerKill or
-// triggerStopped), the start of the hour window it started in, so a scan that finishes after its
-// hour is over is credited to no window, and the reading it started at, at by the guard's clock,
-// with the limit then. processes are every process it read, the largest first and of equal sizes
-// the lower pid first, so the first is the largest the hour line names (takeScan), and unread
-// counts those it could not read. panicked is the off reason of a scan that panicked, which the
-// loop turns into the guard's end at its next reading (takeScan), and empty for every other scan.
+// processScan is one scan of every process the pod shows, protected ones among them (scanLargest):
+// what started it (trigger: triggerHour, triggerBand, triggerKill or triggerStopped), the start of
+// the hour window it started in, so a scan that finishes after its hour is over is credited to no
+// window, and the reading it started at, at by the guard's clock, with the limit then. processes
+// are every process it read, the largest first and of equal sizes the lower pid first, so the
+// first is the largest the hour line names (takeScan), and unread counts those it could not read.
+// panicked is the off reason of a scan that panicked, which the loop turns into the guard's end at
+// its next reading (takeScan), and empty for every other scan.
 type processScan struct {
 	trigger        string
 	window, at     time.Time
@@ -805,9 +802,9 @@ type processScan struct {
 const counterEvery = 5 * time.Second
 
 // bandScanEvery is the least time between the starts of two band scans of one stay in the band
-// (startScans, INFRA-7466 R2): a stay that ended in a kill did so 4 seconds to more than 3 minutes
-// after its first unread line, so one line in each 10 seconds gives a line before most kills, and
-// an hour in the band writes at most 360.
+// (startScans): a stay that ended in a kill did so 4 seconds to more than 3 minutes after its first
+// unread line, so one line in each 10 seconds gives a line before most kills, and an hour in the
+// band writes at most 360.
 const bandScanEvery = 10 * time.Second
 
 // stoppedEvery is the least time between two stopped lines: a stop that repeats, as a reading
@@ -829,9 +826,9 @@ type Guard struct {
 	clock    Clock
 	signal   Signaler
 	self     int
-	// issuePod is Config.IssuePod: the rules INFRA-7466 gives an issue pod's guard alone, the end
-	// of a role's grown agent (endAgent) and acting again after a give-up (actAfterStop) among
-	// them, hold only where it is true.
+	// issuePod is Config.IssuePod: the rules of an issue pod's guard alone, the end of a role's
+	// grown agent (endAgent) and acting again after a give-up (actAfterStop) among them, hold only
+	// where it is true.
 	issuePod bool
 	// observe is Config.Observe. The issue pod's live test (live_test.go) sets it on the guard
 	// itself, the controller pod's (the launcher's) through Config.
@@ -866,9 +863,9 @@ type Guard struct {
 	settings Settings
 	on       bool
 	// agentKills is, by role, whether that role's newest acknowledgement carried AgentKills
-	// (Apply): the guard ends a role's agent only where it did (endAgent, INFRA-7466 R6), so the
-	// role whose agent it ends has a connection whose daemon reads the report. A role no
-	// acknowledgement has reached yet is absent, which reads false.
+	// (Apply): the guard ends a role's agent only where it did (endAgent), so the role whose agent
+	// it ends has a connection whose daemon reads the report. A role no acknowledgement has reached
+	// yet is absent, which reads false.
 	agentKills map[string]bool
 	// dead is the guard turned off for good: it cannot read the pod or end a process.
 	dead bool
@@ -968,11 +965,11 @@ type Guard struct {
 	lastRead  []candidate
 	lastTable *Table
 
-	// The scan of every process (scanLargest, INFRA-7466 R2) runs one at a time, on a goroutine of
-	// its own, and its slot is busy (scanBusy) from its start (startScan) until the loop has written
-	// its line (takeScan): a scan that ends keeps its result in scanDone and leaves scanBusy set, so
-	// no later scan replaces a finished one before its line is written. Run waits for scans before
-	// it takes the last one.
+	// The scan of every process (scanLargest) runs one at a time, on a goroutine of its own, and
+	// its slot is busy (scanBusy) from its start (startScan) until the loop has written its line
+	// (takeScan): a scan that ends keeps its result in scanDone and leaves scanBusy set, so no later
+	// scan replaces a finished one before its line is written. Run waits for scans before it takes
+	// the last one.
 	scans    sync.WaitGroup
 	scanMu   sync.Mutex
 	scanBusy bool
@@ -994,10 +991,10 @@ type Guard struct {
 	bandScanAt  time.Time
 	bandStayAt  time.Time
 	// agentBases are the sizes of the agents of the stay in the band (Class.Agent), by process,
-	// as its base scan counted them (keepAgentBases, INFRA-7466 R6): the stay's first finished
-	// scan, of any trigger, that started in it (bandStayAt). agentBased is whether the stay has
-	// taken that scan. Both are the loop's own and go where the stay ends (startScans); a give-up
-	// keeps them. An agent the guard ended loses its base, so it is never ended twice.
+	// as its base scan counted them (keepAgentBases): the stay's first finished scan, of any
+	// trigger, that started in it (bandStayAt). agentBased is whether the stay has taken that scan.
+	// Both are the loop's own and go where the stay ends (startScans); a give-up keeps them. An
+	// agent the guard ended loses its base, so it is never ended twice.
 	agentBases map[procKey]uint64
 	agentBased bool
 	// cmdline is the buffer the reading at the mark reads a process's first classifierArgsBytes
@@ -1103,9 +1100,9 @@ func (g *Guard) ID() string { return g.id }
 // nothing. Settings outside shimwire's ranges change nothing, with one line. So the settings are
 // the newest acknowledgement's of any role. agentKills is role's own: it is kept for role alone,
 // whatever the settings are and whether or not they change, so the guard ends a role's agent only
-// where that role's newest acknowledgement carried it (endAgent, INFRA-7466 R6), and one that
-// changes only AgentKills is taken and writes no line. A guard that has turned off for good takes
-// nothing. Apply is safe to call from any goroutine.
+// where that role's newest acknowledgement carried it (endAgent), and one that changes only
+// AgentKills is taken and writes no line. A guard that has turned off for good takes nothing.
+// Apply is safe to call from any goroutine.
 func (g *Guard) Apply(role string, w *shimwire.LauncherMemoryGuard, agentKills bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1143,7 +1140,7 @@ func (g *Guard) endsAgentsOf(role string) bool {
 // that cannot read the pod, or cannot end a process on this system, logs one line instead and
 // waits for ctx without reading again, and so does a guard whose loop panicked (step). It returns
 // once its scans have ended, after the line of a scan that ended after the last reading, written
-// once (takeScan, INFRA-7466 R2), under step's recover as the loop's own work is.
+// once (takeScan), under step's recover as the loop's own work is.
 func (g *Guard) Run(ctx context.Context) {
 	defer func() {
 		g.scans.Wait()
@@ -1313,8 +1310,8 @@ func (g *Guard) decideReading(now time.Time, s Settings, on bool, reading, limit
 // is an armed guard's, and reads and holds the sizes where it is in the band. A guard that has
 // given the rise up decides nothing more for it while the reading stays at or above the mark, but
 // in an issue pod at each reading 1% of the limit or more above the lowest reading since the
-// give-up, where it assesses the pod and acts again (actAfterStop, INFRA-7466 R7); a reading below
-// that lowest becomes it (keepStopped). Below the band, while off and while the rise is given up
+// give-up, where it assesses the pod and acts again (actAfterStop); a reading below that lowest
+// becomes it (keepStopped). Below the band, while off and while the rise is given up
 // but at such a reading, the guard reads no size and keeps none (forgetSizes), and the stay in
 // the band ends there; a reading below the mark that is in the band ends a rise and not the
 // stay, so the sizes as of the stay's first kill (atFirstKill) are kept across it, and each band
@@ -2270,9 +2267,9 @@ func (g *Guard) watch(now time.Time, s Settings, reading, limit, mark uint64) {
 // Where none of these holds it ends nothing and decides again at the next reading, until the wait
 // has passed; then, in an issue pod, it ends the role's agent that grew the most since the stay's
 // base scan, by the floor or more, whatever the processes it may end hold, since none of them is
-// chosen here and this is where it would give the rise up (endAgent, INFRA-7466 R6), and it gives
-// the rise up with reason not fallen where it ends none, whichever failed, since the kill's
-// freeing nothing is why it stops. So a rise that is a protected process's own, which no kill
+// chosen here and this is where it would give the rise up (endAgent), and it gives the rise up
+// with reason not fallen where it ends none, whichever failed, since the kill's freeing nothing
+// is why it stops. So a rise that is a protected process's own, which no kill
 // lowers and in which nothing the guard may end grows, costs at most one kill below the urgent
 // share (INFRA-3531 R1 of spec version 43), and in an issue pod one more where it is an agent's
 // own; at or above it, in a stay with history, it can also cost each process of those sets, which
@@ -2663,7 +2660,7 @@ func (g *Guard) endRest(s Settings, reading, limit uint64, a *assessment, histor
 // finishReadingKills finishes the kills sent at reading from a, this reading's assessment: writes
 // every kill's line and report with the reading's own sizes (reportKills, sizesReading), keeps the
 // sizes as of the kills (keepKillSizes), and keeps a as what the next reading of the wait reads
-// again first (lastRead), in that order. endRest and endChosen share it.
+// again first (lastRead), in that order.
 func (g *Guard) finishReadingKills(reading, limit uint64, a *assessment) {
 	g.reportKills(reading, limit, sizesReading, "")
 	g.keepKillSizes()
@@ -2671,13 +2668,12 @@ func (g *Guard) finishReadingKills(reading, limit uint64, a *assessment) {
 }
 
 // giveUp is what the guard does at the reading taken at now, at or above the mark, where it would
-// give the rise up for reason: in act, where the processes it may end hold less than the floor
-// between them, and in decideWait, where the wait after a kill has passed and the reading has not
-// fallen. a is that reading's assessment. It ends, in this order, the process it may end that grew
-// the most since the give-up the guard keeps, at a step after it (endSinceStop); else a role's
-// grown agent (endAgent); and else it gives the rise up (stopRise). A process chosen ends the
-// order whether or not its kill is sent: where it is not, the guard decides again at the next
-// reading.
+// give the rise up for reason: where the processes it may end hold less than the floor between
+// them, or where the wait after a kill has passed and the reading has not fallen. a is that
+// reading's assessment. It ends, in this order, the process it may end that grew the most since the
+// give-up the guard keeps, at a step after it (endSinceStop); else a role's grown agent (endAgent);
+// and else it gives the rise up (stopRise). A process chosen ends the order whether or not its kill
+// is sent: where it is not, the guard decides again at the next reading.
 func (g *Guard) giveUp(now time.Time, s Settings, reason string, reading, limit uint64, a *assessment) {
 	if g.endSinceStop(now, s, reading, limit, a) || g.endAgent(now, s, reading, limit, a) {
 		return
@@ -2685,13 +2681,12 @@ func (g *Guard) giveUp(now time.Time, s Settings, reason string, reading, limit 
 	g.stopRise(now, reason, reading, limit, a)
 }
 
-// endAgent is the guard's last resort in an issue pod (Config.IssuePod, INFRA-7466 R6), at the
-// reading taken at now, at or above the mark, where the guard would otherwise give the rise up: in
-// act, where the processes it may end hold less than the floor between them; in decideWait, where
-// the wait after a kill has passed and the reading has not fallen, whatever those processes hold,
-// since none of them is chosen there; and at a step after a give-up, as its third choice, where
-// what it may end holds less than the floor and none of it grew by the step (actAfterStop,
-// INFRA-7466 R7). a is that reading's assessment. It sizes every process of a's table, protected
+// endAgent is the guard's last resort in an issue pod (Config.IssuePod), at the reading taken at
+// now, at or above the mark, where the guard would otherwise give the rise up (giveUp): where the
+// processes it may end hold less than the floor between them, or where the wait after a kill has
+// passed and the reading has not fallen, whatever those processes hold, since none of them is
+// chosen there; after a kept give-up it comes after the process that grew the most since it
+// (endSinceStop). a is that reading's assessment. It sizes every process of a's table, protected
 // ones among them, as a scan of every process counts it (sizeEvery), on the loop's own smaps buffer
 // and memfds, which the assessment is done with, never the scan's: so a memfd a helper maps counts
 // through the helper's mapping and not for the agent that holds it by a descriptor alone, and an
@@ -2705,21 +2700,20 @@ func (g *Guard) giveUp(now time.Time, s Settings, reason string, reading, limit 
 // base, where that growth is the floor or more, share(limit, s.FloorPercent): a smaller agent that
 // grew more goes before a larger one that grew less, since the growth is what marks the agent as
 // the place of the rise, and of equal growth the lower pid goes first. An idle agent moves by 2 MB
-// to 70 MB over 25 to 58 hours, and the agents of the kills INFRA-7466 R1 read grew by about 3 GB
-// to 4 GB (INFRA-7466's spec, "The stop of an agent"). One agent at a reading: its kill is the
-// reading's one kill, sent as act sends its first (endChosen), so the wait after a kill follows and
-// the guard decides again at the next reading; its line names ruleAgent with the reading's sizes,
-// and its report carries shimwire.MemoryKillCauseGuardAgent (reportKills). The sizes as of the kill
-// are kept (keepKillSizes), and a is what the next reading of the wait reads again first
-// (lastRead), as after any kill act sends. The agent loses its base, so a process the guard has
-// killed is never ended or reported again, as leaveOut keeps a killed command out of every later
-// decision.
+// to 70 MB over 25 to 58 hours, and the agents of the whole-pod kills read in issue pods grew by
+// about 3 GB to 4 GB. One agent at a reading: its kill is the reading's one kill, sent as act sends
+// its first (endChosen), so the wait after a kill follows and the guard decides again at the next
+// reading; its line names ruleAgent with the reading's sizes, and its report carries
+// shimwire.MemoryKillCauseGuardAgent (reportKills). The sizes as of the kill are kept
+// (keepKillSizes), and a is what the next reading of the wait reads again first (lastRead), as
+// after any kill act sends. The agent loses its base, so a process the guard has killed is never
+// ended or reported again, as leaveOut keeps a killed command out of every later decision.
 //
-// It answers whether it chose an agent; where it did not, the caller gives the rise up as it did
-// before this rule. Where the kill is not sent, the agent having ended, its pid naming another
-// process or the kill failing (signalKill), it sends none and keeps nothing, and the guard decides
-// again at the next reading, as act does. Outside an issue pod, and in a stay with no agent base, it
-// reads nothing, and where no listed process can be chosen it reads no smaps.
+// It answers whether it chose an agent; where it did not, the caller gives the rise up. Where the
+// kill is not sent, the agent having ended, its pid naming another process or the kill failing
+// (signalKill), it sends none and keeps nothing, and the guard decides again at the next reading,
+// as act does. Outside an issue pod, and in a stay with no agent base, it reads nothing, and where
+// no listed process can be chosen it reads no smaps.
 func (g *Guard) endAgent(now time.Time, s Settings, reading, limit uint64, a *assessment) bool {
 	if len(g.agentBases) == 0 {
 		return false
@@ -2861,7 +2855,7 @@ func (g *Guard) endSinceStop(now time.Time, s Settings, reading, limit uint64, a
 
 // grewMost is the candidate of cs whose size grew the most over its base (base, which answers false
 // for a candidate with none or one the caller leaves out), by least or more, and of equal growth the
-// lower pid, or nil where none did. endAgent and endSinceStop both choose by it.
+// lower pid, or nil where none did.
 func grewMost(cs []candidate, least uint64, base func(*candidate) (uint64, bool)) *candidate {
 	var chosen *candidate
 	var most uint64
@@ -3100,7 +3094,7 @@ func (g *Guard) triedHere(c *candidate) bool {
 // behind it and the lines and reports before it would wait for nothing the kill needs. Each report's
 // cause is the guard's own, shimwire.MemoryKillCauseGuard, but a role's agent's, ruleAgent's kill,
 // whose cause is shimwire.MemoryKillCauseGuardAgent, so the daemon tells that role its agent
-// stopped (endAgent, INFRA-7466 R6).
+// stopped (endAgent).
 func (g *Guard) reportKills(reading, limit uint64, sizes, newRead string) {
 	shared := Kill{
 		LauncherMemoryKill: shimwire.LauncherMemoryKill{
@@ -4321,8 +4315,6 @@ func (g *Guard) logUnread(t *Table) {
 // alone needs, the smaps of every process the guard may not end and the list of those it could
 // not read, is read and built only for a line written. The scan a stop is decided on, with the
 // smaps of the processes the guard may end, is read at every rise, since it decides whether to act.
-// In an issue pod, where a stay has agent bases and an eligible agent is listed, the guard also
-// sizes every process at each give-up to find a grown agent (endAgent).
 // Each line written asks for a scan of every process, after the line's own reads (wantScan), so
 // the stopped line does not change; a stop left out asks for none.
 func (g *Guard) stopRise(now time.Time, reason string, reading, limit uint64, a *assessment) {
@@ -4484,8 +4476,8 @@ func (g *Guard) rollWindow(now time.Time) bool {
 // (readCounter sets counterAt), and starts the hour's scan of every process when the reading is a
 // new high of the hour at least 1% of the limit above the high the last hour scan started at. The
 // scan runs on its own goroutine and the reading never waits for it. A start that finds the slot
-// busy starts none, counts in the next processes line's left_out (INFRA-7466 R2), and is tried
-// again at the next reading at the hour's high.
+// busy starts none, counts in the next processes line's left_out, and is tried again at the next
+// reading at the hour's high.
 func (g *Guard) hour(now time.Time, reading, limit uint64) {
 	w := &g.window
 	first := !w.readings
@@ -4520,9 +4512,9 @@ func nextWindow(end, now time.Time) (time.Time, time.Time) {
 // largest process is the first that the window's last hour scan to finish read (takeScan), so the
 // processes line of that scan is the last one of trigger hour and of the window before this line.
 // Where no hour scan of the window finished, the hour line names no process, and one processes line
-// of trigger hour that names none either follows it, so that each hour line has its processes line
-// (INFRA-7466 R2): it gives the hour's high as its reading, at that reading's time and limit, and
-// counts in its left_out the scans left out since the processes line before it.
+// of trigger hour that names none either follows it, so that each hour line has its processes
+// line: it gives the hour's high as its reading, at that reading's time and limit, and counts in
+// its left_out the scans left out since the processes line before it.
 func (g *Guard) closeWindow() {
 	w := g.window
 	if !w.readings {
@@ -4563,9 +4555,9 @@ func (g *Guard) readCounter(now time.Time) uint64 {
 }
 
 // startScans starts, once the reading taken at now is decided on, the scans of every process that
-// the reading asks for before the hour's own (hour), one at a time (startScan), by INFRA-7466 R2:
-// first the one pending start, of the first kill of a rise or of a stopped line (wantScan), then the
-// band's. The band's is due at the first reading of each stay at or above the band's start
+// the reading asks for before the hour's own (hour), one at a time (startScan): first the one
+// pending start, of the first kill of a rise or of a stopped line (wantScan), then the band's.
+// The band's is due at the first reading of each stay at or above the band's start
 // (bandStart), and then at a reading of the stay bandScanEvery or more after the stay's last band
 // scan started, by the guard's clock, whether the guard is on or off. This stay starts at its first
 // reading at or above the band's start and ends at its first reading below it, so neither a dip
@@ -4578,8 +4570,8 @@ func (g *Guard) readCounter(now time.Time) uint64 {
 //
 // It keeps when the stay began (bandStayAt), which tells a scan that started in the stay, the one
 // an agent's base may come from (keepAgentBases), from one that started before it; and the stay's
-// end, at a reading below the band's start, lets the agents' bases go with it (INFRA-7466 R6), so
-// no base is a previous stay's.
+// end, at a reading below the band's start, lets the agents' bases go with it, so no base is a
+// previous stay's.
 func (g *Guard) startScans(now time.Time, s Settings, reading, limit uint64) {
 	if g.pendingScan != "" && g.startScan(g.pendingScan, now, reading, limit) {
 		g.pendingScan = ""
@@ -4665,17 +4657,17 @@ func (g *Guard) takeScan() bool {
 	return true
 }
 
-// keepAgentBases keeps, from sc, the base of each agent of the stay in the band (agentBases,
-// INFRA-7466 R6), where sc is the stay's first finished scan, of any trigger, that started in the
-// stay: one that started at or after the stay's first reading (bandStayAt), so a scan that started
-// before the stay, below the band's start or in a stay that has ended, is no base. Its base is the
-// size of each process sc classified as an agent (Class.Agent), as the scan counted it (sizeEvery:
-// its smaps size and the memfds it holds by a descriptor that no process maps), whatever the
-// processes line's floor and cap leave out of the line, by pid and start time, so a pid another
-// process takes later has none. The stay takes one such scan and no later one: an agent that scan
-// did not read, or that started after it, has no base, and the guard never ends it, since no base
-// is 0, a previous stay's or a later reading's. The bases stay until the stay ends (startScans); a
-// give-up keeps them. Only an issue pod's guard keeps any (Config.IssuePod).
+// keepAgentBases keeps, from sc, the base of each agent of the stay in the band (agentBases), where
+// sc is the stay's first finished scan, of any trigger, that started in the stay: one that started
+// at or after the stay's first reading (bandStayAt), so a scan that started before the stay, below
+// the band's start or in a stay that has ended, is no base. Its base is the size of each process sc
+// classified as an agent (Class.Agent), as the scan counted it (sizeEvery: its smaps size and the
+// memfds it holds by a descriptor that no process maps), whatever the processes line's floor and
+// cap leave out of the line, by pid and start time, so a pid another process takes later has none.
+// The stay takes one such scan and no later one: an agent that scan did not read, or that started
+// after it, has no base, and the guard never ends it, since no base is 0, a previous stay's or a
+// later reading's. The bases stay until the stay ends (startScans); a give-up keeps them. Only an
+// issue pod's guard keeps any (Config.IssuePod).
 func (g *Guard) keepAgentBases(sc *processScan) {
 	if !g.issuePod || g.agentBased || g.bandStayAt.IsZero() || sc.at.Before(g.bandStayAt) {
 		return
@@ -4688,10 +4680,10 @@ func (g *Guard) keepAgentBases(sc *processScan) {
 	}
 }
 
-// writeProcesses writes the processes line of sc (processesLine, INFRA-7466 R2): what started it,
-// its window and the reading it started at, the fields its processes give (processesFieldsOf), how
-// many it could not read, and the hour and band scans not started since the last processes line
-// because the slot was busy, which it then counts from none again.
+// writeProcesses writes the processes line of sc (processesLine): what started it, its window and
+// the reading it started at, the fields its processes give (processesFieldsOf), how many it could
+// not read, and the hour and band scans not started since the last processes line because the slot
+// was busy, which it then counts from none again.
 func (g *Guard) writeProcesses(sc *processScan) {
 	f := processesFieldsOf(sc.processes)
 	g.logf(processesLine, sc.trigger, stamp(sc.window), stamp(sc.at), sc.reading, sc.limit, f.named, f.restCount, f.restBytes,
@@ -4700,17 +4692,17 @@ func (g *Guard) writeProcesses(sc *processScan) {
 }
 
 // scanLargest reads every process the pod shows, protected ones among them, for the processes line
-// (INFRA-7466 R2) and the hourly line's largest: those lines say what holds the memory, whatever
-// the guard may end. found is the scan as startScan started it, and shmem the Shmem of the reading
-// that started it. It sizes the processes as sizeEvery does, on its own smaps buffer and memfds,
-// and keeps each it read with its class and its name, the largest first and of equal sizes the
-// lower pid first, and how many it could not read. A panic here would end the launcher as one on
-// the loop would (step), so the scan finishes with it as its off reason (processScan.panicked), and
-// the loop turns the guard off at its next reading, since the loop's state is the loop's own.
-// However the scan ends, a panic included, it lets go of its smaps buffer once that has grown past
-// maxHeldFile (keepSmaps), and leaves the slot busy (scanBusy) for takeScan to free once the line
-// is written, so no scan starts and takes the buffer over before then, and none replaces a
-// finished one, one that panicked among them.
+// and the hourly line's largest: those lines say what holds the memory, whatever the guard may end.
+// found is the scan as startScan started it, and shmem the Shmem of the reading that started it. It
+// sizes the processes as sizeEvery does, on its own smaps buffer and memfds, and keeps each it read
+// with its class and its name, the largest first and of equal sizes the lower pid first, and how
+// many it could not read. A panic here would end the launcher as one on the loop would (step), so
+// the scan finishes with it as its off reason (processScan.panicked), and the loop turns the guard
+// off at its next reading, since the loop's state is the loop's own. However the scan ends, a panic
+// included, it lets go of its smaps buffer once that has grown past maxHeldFile (keepSmaps), and
+// leaves the slot busy (scanBusy) for takeScan to free once the line is written, so no scan starts
+// and takes the buffer over before then, and none replaces a finished one, one that panicked among
+// them.
 func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	defer g.scans.Done()
 	defer func() {
@@ -4736,12 +4728,12 @@ func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	rankScanned(found.processes)
 }
 
-// sizeEvery is the size of every process of t as a scan of every process counts it (INFRA-7466 R2):
-// the smaps size of each process whose smaps reads (smapsSize), read into *smaps, the buffer it grows
-// and keeps, with each memfd any of them maps shared collected in counted first, which it empties
-// at its start; then each memfd that one of them holds open by a descriptor and none of them maps,
-// once, for the largest of its holders, at shmem at most (addHeldMemfds). So every process it reads
-// is a holder and a mapper of memfds here, the protected ones among them. read is those processes, in
+// sizeEvery is the size of every process of t as a scan of every process counts it: the smaps size
+// of each process whose smaps reads (smapsSize), read into *smaps, the buffer it grows and keeps,
+// with each memfd any of them maps shared collected in counted first, which it empties at its
+// start; then each memfd that one of them holds open by a descriptor and none of them maps, once,
+// for the largest of its holders, at shmem at most (addHeldMemfds). So every process it reads is a
+// holder and a mapper of memfds here, the protected ones among them. read is those processes, in
 // the order addHeldMemfds leaves them, with no role set; unread counts the processes of t whose
 // smaps did not read and that have not ended since t read their stat (endedSince), as assess counts
 // them, and the pids whose stat t could not read (Table.unread), which no smaps read reaches.

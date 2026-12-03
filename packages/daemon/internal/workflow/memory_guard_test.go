@@ -134,16 +134,16 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 	}
 }
 
-// INFRA-7466 R6: a role's agent that the launcher's memory guard stopped (cause guard-agent) is told
-// to the role whose connection reported it, in words of its own: that the guard stopped its agent,
-// with the agent's executable, its size and the pod's reading against its limit; why, in words true
-// at both places the guard does so, where the commands held less than the floor and where the wait
-// after a kill passed while flat commands held more; that its turn and every process of the role
-// ended with the agent; and what the daemon does next, the same session started again with the task
-// the turn was running sent again, as for one of the processes that run the session that a
-// microVM's kernel stopped. It never says the session goes on, and it still says where heavy work
-// runs. One report is of each place, and each is applied twice under its own id, as a report a
-// launcher sends again on its next connection is: the role is told of each once.
+// A role's agent that the launcher's memory guard stopped (cause guard-agent) is told to the role
+// whose connection reported it, in words of its own: that the guard stopped its agent, with the
+// agent's executable, its size and the pod's reading against its limit; why, in words true at both
+// places the guard does so, where the commands held less than the floor and where the wait after a
+// kill passed while flat commands held more; that its turn and every process of the role ended
+// with the agent; and what the daemon does next, the same session started again with the task the
+// turn was running sent again, as for one of the processes that run the session that a microVM's
+// kernel stopped. It never says the session goes on, and it still says where heavy work runs. One
+// report is of each place, and each is applied twice under its own id, as a report a launcher sends
+// again on its next connection is: the role is told of each once.
 func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

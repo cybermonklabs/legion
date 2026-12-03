@@ -159,8 +159,8 @@ import (
 //
 // The processes. Each hour line, and each process the kernel killed, named or not, has a line
 // after it that names each large process of the pod with its role, its size and its executable,
-// the guard's processes line with the watch's prefix (INFRA-7466 R4, guestProcessesLine), each from
-// a read of every process made as it is written. The hour line's comes right after it (closeWindow).
+// the guard's processes line with the watch's prefix (guestProcessesLine), each from a read of
+// every process made as it is written. The hour line's comes right after it (closeWindow).
 // A kill's comes after the kill's own line, named or unnamed: report and unnamed only count each
 // kill as owed one, and the scan writes the lines owed once its own work is done, the kills of its
 // own pass at once and those of a wake at the first scan after it (writeOwed), so a wake's evidence
@@ -1031,16 +1031,16 @@ func (g *Guest) closeWindow(now time.Time) {
 // So a kill the scan's own pass named, or wrote unnamed, has its line at this scan, after the
 // kill's own line, and a kill a wake named or wrote unnamed has it at the first scan after that
 // wake: the wake's evidence passes, which run while the kernel reaps its victim, read nothing for
-// it and do not wait (INFRA-7466 R4).
+// it and do not wait.
 func (g *Guest) writeOwed(now time.Time) {
 	for ; g.owed > 0; g.owed-- {
 		g.writeProcesses(triggerKill, g.window.start, now)
 	}
 }
 
-// writeProcesses writes one processes line (guestProcessesLine, INFRA-7466 R4) of trigger, for
-// the hour that starts at window, from a read made now: the cgroup's usage and limit first, then
-// every process the pod shows, each by its status (sizeAll), which the line names and sums as the
+// writeProcesses writes one processes line (guestProcessesLine) of trigger, for the hour that
+// starts at window, from a read made now: the cgroup's usage and limit first, then every process
+// the pod shows, each by its status (sizeAll), which the line names and sums as the
 // guard's processes line does (processesFieldsOf). Each read is made as its line is written, so no
 // read is left out and left_out is 0. A watch that reads no /proc (watching) reads no process, and
 // a list of /proc that fails here gives none, as the guard's scan does; the watch's next look of
@@ -1099,9 +1099,9 @@ func (g *Guest) readStatus(pid int) ([]byte, error) {
 }
 
 // statusSize is a process's size by its /proc/<pid>/status, as the watch's processes line counts
-// it (INFRA-7466 R4): its RssAnon plus its RssShmem, its resident anonymous memory and its resident
-// shared memory (a memfd's, a shared anonymous map's, tmpfs's), and not its VmRSS, which adds the
-// resident pages of the files it maps, its RssFile (task_mem, fs/proc/task_mmu.c). It is false
+// it: its RssAnon plus its RssShmem, its resident anonymous memory and its resident shared memory
+// (a memfd's, a shared anonymous map's, tmpfs's), and not its VmRSS, which adds the resident pages
+// of the files it maps, its RssFile (task_mem, fs/proc/task_mmu.c). It is false
 // where status lacks either line: Linux writes neither where the thread whose status it is has no
 // memory map, a zombie's main thread and the exited main thread of a live process whose other
 // threads hold the process's memory (proc_pid_status, fs/proc/array.c; exited tells the two

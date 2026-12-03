@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// The tests of INFRA-7466 R4: the guest watch's processes line, the guard's with the watch's
+// The tests of the guest watch's processes line: the guard's processes line with the watch's
 // prefix, right after each of its hour lines and after each process the guest kernel killed, named
 // or not, each process sized by the RssAnon plus the RssShmem of its status. Each reads the line
 // back with encoding/json (parseProcessesLine).
@@ -301,10 +301,10 @@ func TestGuestWritesAProcessesLineForEachUnnamedKill(t *testing.T) {
 
 // A process's size in the guest watch's processes line is the RssAnon plus the RssShmem of its
 // /proc/<pid>/status, in kB times 1,024, read from the captures of a real Linux kernel's status
-// (dispatch://INFRA-7466/artifact/proc-status-fixtures-md, version 2), each checked against the
-// sha256 the artifact gives it. A process of 64 MiB of anonymous memory, a 32 MiB memfd and a
-// 16 MiB shared anonymous map is 117,700 KiB, its RssAnon of 68,548 kB and its RssShmem of
-// 49,152 kB, and not its VmRSS of 120,860 kB; a process of two threads counts once, at 3,328 KiB.
+// (testdata/status), each checked against the sha256 its capture had. A process of 64 MiB of
+// anonymous memory, a 32 MiB memfd and a 16 MiB shared anonymous map is 117,700 KiB, its RssAnon of
+// 68,548 kB and its RssShmem of 49,152 kB, and not its VmRSS of 120,860 kB; a process of two
+// threads counts once, at 3,328 KiB.
 // A status that gives no Rss line is no proof of no memory: a process the scan listed that is a
 // zombie by its status read, and a live process whose main thread exited while its other thread
 // holds 64 MiB (that thread's own status gives it, which the watch does not read), each count

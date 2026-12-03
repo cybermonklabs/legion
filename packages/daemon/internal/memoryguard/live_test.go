@@ -29,7 +29,7 @@ import (
 )
 
 // The live test's environment. TestMemoryGuardLiveSandbox runs only where liveEnv is 1, which the
-// measurement Jobs of INFRA-3557 and the live checks of INFRA-7466 set and CI does not.
+// measurement Jobs of INFRA-3557 and the builds Jobs of the built-in scenarios set and CI does not.
 // liveHolderEnv is the test's own: it makes the copy of the test binary the test starts a holder
 // (holdMemory), the one holder of a scenario liveRunEnv names and a built-in scenario's grower.
 const (
@@ -51,17 +51,18 @@ const (
 	// liveCPUSecondsEnv is how long the guard runs alone before the scenario, for its CPU time.
 	liveCPUSecondsEnv = "LEGION_MEMORY_GUARD_LIVE_CPU_SECONDS"
 	// liveScenarioEnv names a built-in scenario, one whose processes the test starts itself in
-	// place of liveRunEnv's (INFRA-7466 W7): liveV2Scenario or liveV7Scenario. Empty, the test runs
-	// liveRunEnv's scenario, as it did before them. A built-in scenario runs the guard (liveGuardEnv
-	// on), names neither a liveRunEnv nor a liveExpectEnv, since its verdict is its own checks, and
-	// measures no CPU time (liveCPUSecondsEnv).
+	// place of liveRunEnv's: liveV2Scenario or liveV7Scenario. Empty, the test runs liveRunEnv's
+	// scenario. A built-in scenario runs the guard (liveGuardEnv on), names neither a liveRunEnv
+	// nor a liveExpectEnv, since its verdict is its own checks, and measures no CPU time
+	// (liveCPUSecondsEnv).
 	liveScenarioEnv = "LEGION_MEMORY_GUARD_LIVE_SCENARIO"
 	// liveSparedBytesEnv is how many bytes the test's own process, which the guard spares, holds,
 	// every page written, before the scenario (holdSpared); empty for none. liveV7Scenario holds
 	// liveV7SparedPercent of the limit there itself, and refuses it.
 	liveSparedBytesEnv = "LEGION_MEMORY_GUARD_LIVE_SPARED_BYTES"
 	// liveIssuePodEnv set to 1 runs the guard with Config.IssuePod true, the rules of an issue
-	// pod's guard alone (INFRA-7466 R6 and R7); empty or 0 runs it with the field false.
+	// pod's guard alone (the end of a role's grown agent and the steps after a give-up); empty or 0
+	// runs it with the field false.
 	liveIssuePodEnv = "LEGION_MEMORY_GUARD_LIVE_ISSUE_POD"
 	liveHolderEnv   = "LEGION_MEMORY_GUARD_LIVE_HOLDER"
 	// liveHolderBytesEnv is how many bytes a holder holds, liveHolderBytes where it is empty, and
@@ -109,11 +110,11 @@ const (
 	liveGuardOffReason = "the guard turned off for good; its off line says why"
 )
 
-// The built-in scenarios (liveScenarioEnv), each the run one check of INFRA-7466's Verification v5
-// names. liveV2Scenario is v2's, R2's processes line and R5's act share at an issue pod's defaults:
-// the spared process holds liveSparedBytesEnv's bytes (1 GiB in v2), three holders the guard may
-// end hold liveV2HolderBytes, liveSmalls more hold liveSmallBytes each, and then one grower adds
-// liveGrowStep every liveGrowEvery up to the mark (runV2). liveV7Scenario is v7's, R7's step after a
+// The built-in scenarios (liveScenarioEnv), each the run of one live check of the guard.
+// liveV2Scenario is v2's, the processes line and the act share at an issue pod's defaults: the
+// spared process holds liveSparedBytesEnv's bytes (1 GiB in v2), three holders the guard may end
+// hold liveV2HolderBytes, liveSmalls more hold liveSmallBytes each, and then one grower adds
+// liveGrowStep every liveGrowEvery up to the mark (runV2). liveV7Scenario is v7's, the step after a
 // give-up: the spared process holds liveV7SparedPercent of the limit and liveV7Holders holders the
 // guard may end hold liveV7HolderBytes each, so the guard gives the rise up with nothing to end, and
 // once it has said so one grower starts (runV7). Each holder and each small one is a python3 running
@@ -125,8 +126,8 @@ const (
 	// it protects, and each process the scenario starts, which it does not (classify), so each
 	// processes line names the spared process with its role and sums that role.
 	liveRole = "live"
-	// liveIssueActDefault is an issue pod's default act share (INFRA-7466 R5), which v2's verdict
-	// holds the guard's started line and its first kill to where liveSettingsEnv sets no settings.
+	// liveIssueActDefault is an issue pod's default act share, which v2's verdict holds the guard's
+	// started line and its first kill to where liveSettingsEnv sets no settings.
 	// It is the head's shimwire.MemoryGuardIssueActDefault, which this file cannot name: v2's
 	// negative control builds the file in main's package, which has no such constant, and
 	// TestLiveVerdictReadsTheGuardsOwnWords holds the two equal.
@@ -135,8 +136,7 @@ const (
 	liveSmallBytes      = 2 << 20
 	liveGrowStep        = 64 << 20
 	liveGrowEvery       = 250 * time.Millisecond
-	// liveKillSlack is how far above the mark v2 lets the first kill's reading be: 108 MB, as
-	// Verification v5's v2 writes it.
+	// liveKillSlack is how far above the mark v2 lets the first kill's reading be: 108 MB.
 	liveKillSlack = 108_000_000
 	// liveSizePercent is how far, in percent of the bytes a process printed it holds, the size a
 	// processes line gives that process may be from them (v2).
@@ -167,9 +167,9 @@ var liveV2HolderBytes = []int{200 << 20, 400 << 20, 800 << 20}
 // bytes=…`), and sleeps until it is killed. Python's mmap of no file maps shared by default, whose
 // pages are shared memory rather than the AnonPages the guard reads, so it asks for a private map.
 // Each is a python3 and not the test binary again because a copy of the Go test binary holds about
-// 13.5 MiB of anonymous memory of its own: in v2's Job at 86145be8 (infra7466-v2-head-lg9ss,
-// 2026-12-03) the processes line read each 2 MiB one at about 15.5 MiB, some of them past the line's
-// 16 MiB floor, and the 200 MiB holder at 223,854,592 B, 6.7% over its bytes. This script measured
+// 13.5 MiB of anonymous memory of its own: in a v2 run the processes line read each 2 MiB one at
+// about 15.5 MiB, some of them past the line's 16 MiB floor, and the 200 MiB holder at
+// 223,854,592 B, 6.7% over its bytes. This script measured
 // in an issue pod under gVisor reads 7,452 kB of smaps Anonymous holding 2 MiB and 209,880 kB
 // holding 200 MiB, about 5 MiB over its bytes, 2.5% of the smallest holder's.
 const liveHolderScript = `import mmap, sys, time
@@ -185,8 +185,8 @@ while True:
 // TestMemoryGuardLiveSandbox runs the real guard, with the pidfd kill and the wall clock, on this
 // machine's own /proc and memory cgroup, against one scenario: liveRunEnv's, or a built-in one
 // (liveScenarioEnv). INFRA-3557's Jobs run it in gVisor pods of each size, and its lines are the
-// record the act share's default is set from; INFRA-7466's Jobs run the built-in scenarios at the
-// pull request's head and, as their negative controls, in main's package with this file copied in,
+// record the act share's default is set from; builds Jobs run the built-in scenarios at a pull
+// request's head and, as their negative controls, in main's package with this file copied in,
 // which is why the file names nothing main's package lacks (liveSetBool, liveIssueActDefault). In a
 // scenario of liveRunEnv's the guard has no classifier, so it protects the test process alone, as
 // the launcher protects itself; a built-in scenario's classifier protects the test process too, and
@@ -619,10 +619,10 @@ func (r *liveRun) startHelpers() string {
 // startGuard starts the real guard, its lines printed as the test's own, its readings, kills and,
 // in a built-in scenario, lines watched (guardWatch), at the settings the run asks for: the
 // defaults, or liveSettingsEnv's as the guard's Config.Start, which main's package and the head's
-// both take, where the arguments of Apply differ between them (INFRA-7466 R6 gave it the role and
-// agentKills). A built-in scenario's guard has a classifier (classify). The guard runs as an issue
-// pod's where liveIssuePodEnv says so, through Config.IssuePod set by its name (liveSetBool), since
-// main's Config has no such field; the start line says where it has none.
+// both take, where the arguments of Apply differ between them (the head's takes the role and
+// agentKills too). A built-in scenario's guard has a classifier (classify). The guard runs as an
+// issue pod's where liveIssuePodEnv says so, through Config.IssuePod set by its name
+// (liveSetBool), since main's Config has no such field; the start line says where it has none.
 func (r *liveRun) startGuard() {
 	r.watch = &guardWatch{act: r.cfg.settings.ActPercent, notify: make(chan struct{}, 1), keep: r.cfg.scenario != ""}
 	cfg := Config{
@@ -1687,9 +1687,9 @@ type liveParsed struct {
 	line int
 }
 
-// liveJudgeV2 is v2's verdict, one check for each part Verification v5's v2 names, each failing by
-// name with what it read, so a run of main's package, which writes no processes line and kills at
-// its own mark of 85%, fails each part it misses:
+// liveJudgeV2 is v2's verdict, one check for each part of v2, each failing by name with what it
+// read, so a run of main's package, which writes no processes line and kills at its own mark of
+// 85%, fails each part it misses:
 //   - started_act_percent: the guard's started line gives the act share v2 holds it to (75);
 //   - first_kill_reading: the first kill came at a reading from that share of the limit to 108 MB
 //     above it;
@@ -1922,14 +1922,14 @@ type liveV7Run struct {
 	kill     watchedKill
 }
 
-// liveJudgeV7 is v7's verdict, one check for each part Verification v5's v7 names:
+// liveJudgeV7 is v7's verdict, one check for each part of v7:
 //   - gave_up_nothing_to_end: the guard gave the rise up with nothing to end before the grower
 //     started, which the run waited for;
 //   - since_stop_kill: the guard's first kill is the grower's, and its ended line names the
 //     since-stop rule;
 //   - since_stop_reading: it came at a reading no more than 1% of the limit plus one interval's
 //     growth above the lowest reading since the give-up, the last stopped line before the kill's
-//     ended line, whatever its reason, since each give-up starts the lowest again (INFRA-7466 R7);
+//     ended line, whatever its reason, since each give-up starts the lowest again;
 //     one interval's growth is the grower's step, or the largest rise between two of the guard's
 //     readings from the give-up to the kill where that is more;
 //   - no_restart: the container did not restart, since the test is alive to judge.
@@ -2036,8 +2036,8 @@ func liveStoppedNothingToEnd(line string) bool {
 	return strings.HasPrefix(line, linePrefix+"stopped for this rise reason="+reasonNothingToEnd+" reading=")
 }
 
-// liveProcessesLine is one processes line of the guard's (INFRA-7466 R2) as liveParseProcesses
-// reads it back: its trigger, the time and the reading its scan started at, the limit, how many
+// liveProcessesLine is one processes line of the guard's as liveParseProcesses reads it back: its
+// trigger, the time and the reading its scan started at, the limit, how many
 // processes it names, its rest's count and bytes, its unread and left_out, and its three JSON
 // fields.
 type liveProcessesLine struct {

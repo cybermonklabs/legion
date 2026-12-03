@@ -330,8 +330,8 @@ func TestShippedLegionYAMLExampleRefusesAWorkerBackgroundAtTheSilenceBound(t *te
 // operator turning it on uncomments it: `issue_pods` first and `controller_pod` after it, in the
 // file's order, since uncommentExample takes the first commented line that starts with each, and
 // the two blocks carry the same members at the same defaults but the act share, 75 for issue pods
-// and 85 for the controller's pod (INFRA-7466 R5), and the wait after a kill, 5 seconds for issue
-// pods and 1 for the controller's pod.
+// and 85 for the controller's pod, and the wait after a kill, 5 seconds for issue pods and 1 for
+// the controller's pod.
 var memoryGuardExampleLines = []string{
 	"    # memory_guard:",
 	"    #   issue_pods:",

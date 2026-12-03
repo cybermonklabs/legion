@@ -86,11 +86,11 @@ import (
 // read passes them.
 //
 // The model: the guard runs at newHarness's settings (harnessStart: an act share of 85, a floor of
-// 10, a wait of 5 s and an interval of 100 ms, its guard no issue pod's), the defaults the model was
-// written for, before INFRA-7466 R5 moved an issue pod's to an act share of 75, and the model and
-// the checks put the mark, the band and the floor at those same settings: at 75% of podLimit the
-// agent and the latepool block alone hold more than the mark, so the rest below would have no
-// size. The agent, protected, holds 1 GiB; the probe's parent, pid 700, and its three sleeping
+// 10, a wait of 5 s and an interval of 100 ms, its guard no issue pod's), the settings the model
+// was written for, and the model and the checks put the mark, the band and the floor at those same
+// settings: at 75% of podLimit the agent and the latepool block alone hold more than the mark, so
+// the rest below would have no size. The agent, protected, holds 1 GiB; the probe's parent, pid
+// 700, and its three sleeping
 // forks hold the latepool block and never grow, the block in the reading once while any of them
 // lives; and the rest of the pod holds what puts the reading 5 to 60 MiB below the mark, as in r40,
 // where one grower of 69 MiB held the reading above the mark after the others ended. Six growers

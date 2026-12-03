@@ -1245,14 +1245,14 @@ func TestMemoryKillValidateRefusesACauseItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// guardAgentKillLine is a launcher's report of a role's agent its memory guard ended (INFRA-7466
-// R6), as it crosses the wire: the guard's report with the cause last.
+// guardAgentKillLine is a launcher's report of a role's agent its memory guard ended, as it crosses
+// the wire: the guard's report with the cause last.
 const guardAgentKillLine = `{"type":"launcher_memory_kill","guard":"3f2a9c1d5e7b8a60","sequence":1,"pid":4242,"executable":"python3",` +
 	`"sizeBytes":1048576000,"readingBytes":3774873600,"counterBytes":4089446400,"limitBytes":4294967296,"at":"2026-11-14T03:00:00Z","cause":"guard-agent"}`
 
-// INFRA-7466 R6: the report of a role's agent that the guard ended carries a cause of its own,
-// guard-agent, which the frame's own rule takes, and it crosses the wire whole, through the writer
-// and the reader a launcher and the daemon speak, with that cause.
+// The report of a role's agent that the guard ended carries a cause of its own, guard-agent, which
+// the frame's own rule takes, and it crosses the wire whole, through the writer and the reader a
+// launcher and the daemon speak, with that cause.
 func TestMemoryKillValidateTakesTheGuardAgentCause(t *testing.T) {
 	kill := memoryKill()
 	kill.Cause = MemoryKillCauseGuardAgent
@@ -1282,11 +1282,10 @@ func TestMemoryKillValidateTakesTheGuardAgentCause(t *testing.T) {
 	}
 }
 
-// INFRA-7466 R6: an acknowledgement carries agentKills, the daemon's word that it reads a
-// guard-agent report, after every member before it; one whose AgentKills is false carries no such
-// member, so it is byte for byte the acknowledgement a daemon built before the member writes, and
-// such an acknowledgement, with settings and kernelKills or with neither, decodes with AgentKills
-// false.
+// An acknowledgement carries agentKills, the daemon's word that it reads a guard-agent report,
+// after every member before it; one whose AgentKills is false carries no such member, so it is
+// byte for byte the acknowledgement a daemon built before the member writes, and such an
+// acknowledgement, with settings and kernelKills or with neither, decodes with AgentKills false.
 func TestLauncherHelloAckCarriesAgentKillsAndAnAckWithoutItDecodes(t *testing.T) {
 	settings := &LauncherMemoryGuard{ActPercent: 75, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
 	const withAgentKills = `{"type":"launcher_hello_ack","memoryGuard":{"actPercent":75,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100},"kernelKills":true,"agentKills":true}`
@@ -1353,7 +1352,7 @@ func TestLauncherHelloCarriesActsAfterGiveUpAndAHelloWithoutItDecodes(t *testing
 	}
 }
 
-// olderLauncherHelloAck is the acknowledgement as a launcher built before INFRA-7466 R6 models it:
+// olderLauncherHelloAck is the acknowledgement as a launcher built before agentKills models it:
 // every member but agentKills.
 type olderLauncherHelloAck struct {
 	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
@@ -1363,11 +1362,10 @@ type olderLauncherHelloAck struct {
 
 func (olderLauncherHelloAck) FrameType() string { return TypeLauncherHelloAck }
 
-// INFRA-7466 R6, the releases meet: a launcher built before agentKills decodes an acknowledgement
-// that carries it through the decode it has always run (decodeInto, which Decode calls for every
-// modelled frame and which refuses no member it does not know), reads every member it knows and
-// ignores agentKills, so a daemon of this release answers an older launcher as it answered it
-// before.
+// The releases meet: a launcher built before agentKills decodes an acknowledgement that carries it
+// through the decode it has always run (decodeInto, which Decode calls for every modelled frame and
+// which refuses no member it does not know), reads every member it knows and ignores agentKills,
+// so a daemon of this release answers an older launcher as it answered it before.
 func TestAnOlderLaunchersAckDecodesAnAckWithAgentKills(t *testing.T) {
 	settings := &LauncherMemoryGuard{ActPercent: 75, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
 	trim := &LauncherVolumeTrim{HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60}

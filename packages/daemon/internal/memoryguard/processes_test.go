@@ -17,13 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The tests of INFRA-7466 R2: the guard's processes line, written after each scan of every process
-// the pod shows, at each hour scan, at the first reading of each stay at or above the band's start
-// and then at most once in each 10 seconds, at the first kill of each rise, and with each stopped
-// line it writes. Each reads the line back with encoding/json (parseProcessesLine).
+// The tests of the guard's processes line, written after each scan of every process the pod
+// shows, at each hour scan, at the first reading of each stay at or above the band's start and
+// then at most once in each 10 seconds, at the first kill of each rise, and with each stopped line
+// it writes. Each reads the line back with encoding/json (parseProcessesLine).
 
 // newIssueHarness is newHarnessWith for an issue pod's guard (IssuePod) at harnessStart, as the
-// tests of INFRA-7466 R2 run it: the fake pod's readings sit around harnessStart's 85% of podLimit.
+// tests of the processes line run it: the fake pod's readings sit around harnessStart's 85% of
+// podLimit.
 func newIssueHarness(t *testing.T, pod *fakePod, classify Classifier) *harness {
 	t.Helper()
 	return newHarnessWith(t, pod, classify, Config{Start: harnessStart, IssuePod: true})
@@ -216,8 +217,8 @@ func logIndex(h *harness, what string) int {
 
 // scanHold holds one scan of a guard's at its first smaps read (scanSmapsRead): the first scan to
 // read a smaps once the test has armed the hold waits there until the test lets it go, so the scan
-// slot stays busy for as many readings as the test takes (INFRA-7466 R2). holdScan sets it on the
-// guard, before the guard runs.
+// slot stays busy for as many readings as the test takes. holdScan sets it on the guard, before the
+// guard runs.
 type scanHold struct {
 	armed   atomic.Bool
 	held    chan struct{}
@@ -264,9 +265,9 @@ func (s *scanHold) free(h *harness) {
 // pod's guard whose first reading, 4000 MiB, came while it was off, its second, 2000 MiB, below the
 // band's start, and which is on again. That first reading is the hour's high, so no later reading
 // of the hour starts an hour scan, and the guard's next reading at or above the band's start is a
-// new stay's first, whose band scan starts while no other scan runs (INFRA-7466 R2). The first
-// reading's band scan has its line, written at the second, with the hour's start it left out. before
-// has the harness set up before the guard runs; the hold holds a later scan.
+// new stay's first, whose band scan starts while no other scan runs. The first reading's band
+// scan has its line, written at the second, with the hour's start it left out. before has the
+// harness set up before the guard runs; the hold holds a later scan.
 func quietStay(t *testing.T, anon uint64, before func(h *harness)) (*fakePod, *harness, *scanHold, *fakeProcess) {
 	t.Helper()
 	pod := newFakePod(t)
@@ -289,11 +290,11 @@ func quietStay(t *testing.T, anon uint64, before func(h *harness)) (*fakePod, *h
 	return pod, h, hold, other
 }
 
-// INFRA-7466 R2: the guard writes a processes line after each hour scan, as it writes the line of
-// every scan, at the reading after the scan ends, with the reading the scan started at. In one hour
-// two highs each start a scan, the agent the largest at the first and python, grown to 1500 MiB,
-// at the second: two lines of trigger hour, each naming first the largest its scan read, and the
-// hour line names the second's first process, the last line of the hour's hour scans before it.
+// The guard writes a processes line after each hour scan, as it writes the line of every scan, at
+// the reading after the scan ends, with the reading the scan started at. In one hour two highs each
+// start a scan, the agent the largest at the first and python, grown to 1500 MiB, at the second:
+// two lines of trigger hour, each naming first the largest its scan read, and the hour line names
+// the second's first process, the last line of the hour's hour scans before it.
 func TestMemoryGuardWritesAProcessesLineAfterEachHourScanAndTheHourLineNamesTheLastOnesFirst(t *testing.T) {
 	pod := newFakePod(t)
 	python := fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "-c", "work()"}, anon: 500 * mib}
@@ -806,8 +807,8 @@ func TestMemoryGuardStartsAKillScanThatFoundTheSlotBusyAtTheFirstReadingAfterThe
 // while the scan is held. A kill start then a stopped start: the rise's first kill, and the stopped
 // line of the wait that passed with the reading not fallen. A stopped start then a kill start: a
 // give-up, a dip below the mark inside the band, and the first kill of the next rise; and, in an
-// issue pod's guard by INFRA-7466 R7, a give-up and then the first kill of the next step, at a
-// reading 1% of the limit above the give-up's, of the process that grew by 1% of the limit since it
+// issue pod's guard, a give-up and then the first kill of the next step, at a reading 1% of the
+// limit above the give-up's, of the process that grew by 1% of the limit since it
 // (rule=since-stop), with the reading never below the mark.
 func TestMemoryGuardKeepsOnlyTheNewestPendingKillOrStoppedScan(t *testing.T) {
 	// requireOnePending fails unless the processes lines after h's first before are the held band
@@ -927,10 +928,10 @@ func TestMemoryGuardWritesTheLineOfAScanThatEndsAfterTheGuardIsCancelled(t *test
 // busy and counts in the first scan's line, which the reading after writes with its own start
 // reading before it starts the next band scan. Two scans of two start readings, two lines.
 //
-// The stay's first agent base is the first scan's that started in the stay (INFRA-7466 R6,
-// keepAgentBases): the held scan started in the stay that the dip below the band ended, so the new
-// stay's base is the agent's size its next scan read, 2148 MiB, and not the 2048 MiB the held one
-// read, and a later band scan of the same stay does not move it.
+// The stay's first agent base is the first scan's that started in the stay (keepAgentBases): the
+// held scan started in the stay that the dip below the band ended, so the new stay's base is the
+// agent's size its next scan read, 2148 MiB, and not the 2048 MiB the held one read, and a later
+// band scan of the same stay does not move it.
 func TestMemoryGuardKeepsAFinishedScanUntilTakeScanWritesItsLine(t *testing.T) {
 	var endScan atomic.Bool
 	var hold *scanHold
@@ -1316,8 +1317,7 @@ func TestMemoryGuardProcessesLineHoldsNoArgument(t *testing.T) {
 
 // A reader that counts each ended line as one stopped process, as agent-infra's
 // infraPodGuardLogFilter does by `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, counts no
-// processes line, and still counts the guard's ended line, an agent's among them (INFRA-7466 R6,
-// ruleAgent).
+// processes line, and still counts the guard's ended line, an agent's among them (ruleAgent).
 func TestMemoryGuardProcessesLineIsNoEndedLineAndAnAgentEndedLineIs(t *testing.T) {
 	filter := regexp.MustCompile(`^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `)
 	pod := newFakePod(t)

@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of the pure parts of TestIssuePodMemoryGuardLiveSandbox (INFRA-7466 W7), which runs in
-// a builds Job and not in CI: the daemon end's acknowledgement, each role's start, and the verdict.
+// The tests of the pure parts of TestIssuePodMemoryGuardLiveSandbox, which runs in a builds Job
+// and not in CI: the daemon end's acknowledgement, each role's start, and the verdict.
 // This file names what main's package lacks, and so stays out of the negative control, which copies
 // memoryguard_live_test.go alone into main's package.
 
@@ -31,8 +31,8 @@ func TestIssuePodLiveWordsAreTheHeadsOwn(t *testing.T) {
 }
 
 // The daemon end's acknowledgement is the issue pods' default settings, with agentKills where the
-// run asks for it, as the head's launcher decodes it; without it, it is the bytes a daemon from
-// before INFRA-7466 writes.
+// run asks for it, as the head's launcher decodes it; without it, it is the bytes a daemon built
+// before agentKills writes.
 func TestIssuePodLiveAckIsTheIssuePodsDefaultsWithAgentKillsAsTheHeadDecodesIt(t *testing.T) {
 	t.Parallel()
 	for _, agentKills := range []bool{true, false} {

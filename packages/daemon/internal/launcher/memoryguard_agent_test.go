@@ -17,9 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The launcher's part of INFRA-7466 R6: which process is each role's agent (podClassifier,
-// memoryguard.Class.Agent), how each role's acknowledgement reaches the guard (Guard.Apply), and
-// which connection a report of an agent the guard ended goes on (sendMemoryKills).
+// The launcher's part of the guard's end of a role's grown agent: which process is each role's
+// agent (podClassifier, memoryguard.Class.Agent), how each role's acknowledgement reaches the guard
+// (Guard.Apply), and which connection a report of an agent the guard ended goes on
+// (sendMemoryKills).
 
 // The pids of TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse's pod, besides the launcher,
 // which is the test process.
@@ -57,20 +58,20 @@ const (
 // planner role.
 const plannerNamespace = "pid:[4026532300]"
 
-// INFRA-7466 R6: the pod's classifier marks as the agent one process of each role, by the session
-// peer's rule, the oldest direct child of the role's shim that runs the agent executable of the
-// role's running generation, the start's AgentExecutable with its links resolved, and nothing
-// else. The table is every kind of process the classifier classifies, each with whether it is
-// protected and whether it is the agent: the launcher, a process it holds and that process's
-// child, the test database and a backend, the tester's role-init and shim, its agent once its start
-// wrapper has exec'd it, the planner's start wrapper that has not exec'd yet, the reviewer's Claude
-// Code bridge, its claude and its MCP server, each protected as before and none the agent, and a
-// lookalike of that MCP server under a command, neither; both forms of the CodeGraph warm-up, the
-// secrets renewer, the working copy's adoption, an Oh My Pi helper and the daemon broker, the
-// JavaScript eval kernel, a command, a command that runs the agent's executable but is no child of
-// the shim, and an orphan the role-init adopted that runs it too. The tester's start names its agent
-// by a link, which the manager resolves at the start (agentExecutable), and the Claude Code start
-// names one too, the launcher's own binary that the bridge runs, which the manager takes for none.
+// The pod's classifier marks as the agent one process of each role, by the session peer's rule,
+// the oldest direct child of the role's shim that runs the agent executable of the role's running
+// generation, the start's AgentExecutable with its links resolved, and nothing else. The table is
+// every kind of process the classifier classifies, each with whether it is protected and whether
+// it is the agent: the launcher, a process it holds and that process's child, the test database
+// and a backend, the tester's role-init and shim, its agent once its start wrapper has exec'd it,
+// the planner's start wrapper that has not exec'd yet, the reviewer's Claude Code bridge, its
+// claude and its MCP server, each protected and none the agent, and a lookalike of that MCP server
+// under a command, neither; both forms of the CodeGraph warm-up, the secrets renewer, the working
+// copy's adoption, an Oh My Pi helper and the daemon broker, the JavaScript eval kernel, a command,
+// a command that runs the agent's executable but is no child of the shim, and an orphan the
+// role-init adopted that runs it too. The tester's start names its agent by a link, which the
+// manager resolves at the start (resolveAgentExecutable), and the Claude Code start names one too,
+// the launcher's own binary that the bridge runs, which the manager takes for none.
 func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
@@ -85,18 +86,22 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	ompStart := shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", `exec "$@"`, "legion-start", link}, AgentExecutable: link}
-	agent := agentExecutable(ompStart, ompStart.Env)
+	agent, err := resolveAgentExecutable(ompStart, ompStart.Env)
+	if err != nil {
+		t.Fatalf("the Oh My Pi start's agent executable does not resolve: %v", err)
+	}
 	if resolved, err := filepath.EvalSymlinks(link); err != nil || agent != resolved || agent == link {
 		t.Fatalf("the Oh My Pi start's agent executable is %q, want %q, its link %s resolved (%v)", agent, resolved, link, err)
 	}
 	claudeStart := shimwire.LauncherStart{ID: "start-2", Generation: 1, Argv: []string{exe, claudeBridgeArgument}, AgentExecutable: exe,
 		Env: []string{claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID()}}
-	if got := agentExecutable(claudeStart, claudeStart.Env); got != "" {
-		t.Fatalf("the Claude Code start's agent executable is %q, want none", got)
+	claudeAgent, err := resolveAgentExecutable(claudeStart, claudeStart.Env)
+	if err != nil || claudeAgent != "" {
+		t.Fatalf("the Claude Code start's agent executable is %q (%v), want none and no error", claudeAgent, err)
 	}
 	for _, start := range []shimwire.LauncherStart{{Generation: 1}, {Generation: 1, AgentExecutable: "omp"}, {Generation: 1, AgentExecutable: filepath.Join(bin, "gone")}} {
-		if got := agentExecutable(start, nil); got != "" {
-			t.Fatalf("a start naming the agent executable %q has the agent executable %q, want none", start.AgentExecutable, got)
+		if got, err := resolveAgentExecutable(start, nil); err == nil || got != "" {
+			t.Fatalf("a start naming the agent executable %q has the agent executable %q and the error %v, want none and an error", start.AgentExecutable, got, err)
 		}
 	}
 
@@ -140,8 +145,8 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	)
 	managers := []*manager{
 		{role: "tester", child: &child{pid: inventoryTesterInit, agent: agent}},
-		{role: "planner", child: &child{pid: inventoryPlannerInit, agent: agentExecutable(ompStart, ompStart.Env)}},
-		{role: "reviewer", child: &child{pid: inventoryReviewerInit, agent: agentExecutable(claudeStart, claudeStart.Env)}},
+		{role: "planner", child: &child{pid: inventoryPlannerInit, agent: agent}},
+		{role: "reviewer", child: &child{pid: inventoryReviewerInit, agent: claudeAgent}},
 	}
 	classes := newPodClassifier(rolesDir, managers, &pidGuard{pids: map[int]bool{inventoryHeldScript: true}}).classify(scanTable(t, pod))
 	for _, tc := range []struct {
@@ -191,9 +196,9 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	}
 }
 
-// INFRA-7466 R6 holds in an issue pod alone: the controller pod's classifier marks no process as
-// the agent, though its manager's generation names the controller's Oh My Pi as its agent
-// executable, and Oh My Pi stays protected.
+// The end of a role's agent holds in an issue pod alone: the controller pod's classifier marks no
+// process as the agent, though its manager's generation names the controller's Oh My Pi as its
+// agent executable, and Oh My Pi stays protected.
 func TestControllerClassifierMarksNoAgent(t *testing.T) {
 	t.Parallel()
 	pod := controllerTree(t, nil)
@@ -230,10 +235,10 @@ func agentKillsAck(agentKills bool) shimwire.LauncherHelloAck {
 	return ack
 }
 
-// INFRA-7466 R6: a report of a role's agent goes only on a connection whose own acknowledgement
-// carried agentKills. On one that did not, it is dropped with the line every report dropped for its
-// connection's acknowledgement has, and the guard's report of a command behind it is still sent.
-// A report queued across a reconnect is checked against the connection that sends it: one queued
+// A report of a role's agent goes only on a connection whose own acknowledgement carried
+// agentKills. On one that did not, it is dropped with the line every report dropped for its
+// connection's acknowledgement has, and the guard's report of a command behind it is still sent. A
+// report queued across a reconnect is checked against the connection that sends it: one queued
 // after a connection without agentKills goes on a next one with it, and one queued after a
 // connection with it is dropped on a next one without.
 func TestMemoryGuardSendsAnAgentKillReportOnlyOnAConnectionWhoseAcknowledgementCarriesAgentKills(t *testing.T) {
@@ -378,12 +383,12 @@ func (r *guardRig) baseStay() {
 	}
 }
 
-// INFRA-7466 R6: the guard ends a role's agent only where that role's own newest acknowledgement
-// carried agentKills. The tester's acknowledgement lacks it and the reviewer's later one carries
-// it; the tester's agent grew the most, by 1 GiB, and the commands hold less than the floor. Where
-// the reviewer's agent grew by the floor or more, 500 MiB, the guard ends it and its report goes on
-// the reviewer's connection with the guard-agent cause; where it grew by less, 300 MiB, the guard
-// ends none and gives the rise up. It never ends the tester's.
+// The guard ends a role's agent only where that role's own newest acknowledgement carried
+// agentKills. The tester's acknowledgement lacks it and the reviewer's later one carries it; the
+// tester's agent grew the most, by 1 GiB, and the commands hold less than the floor. Where the
+// reviewer's agent grew by the floor or more, 500 MiB, the guard ends it and its report goes on the
+// reviewer's connection with the guard-agent cause; where it grew by less, 300 MiB, the guard ends
+// none and gives the rise up. It never ends the tester's.
 func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
@@ -434,13 +439,12 @@ func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKi
 	}
 }
 
-// INFRA-7466 R6, the releases meet: a launcher of this release that meets a daemon of the release
-// before it, whose acknowledgement carries the guard's settings and no agentKills, the bytes that
-// daemon writes, ends no agent, and its other kills go on. The tester's command, above the floor,
-// is ended at the mark and its report goes on the tester's connection with the guard's own cause;
-// the kill frees nothing, and once the wait has passed with the reading not fallen the guard gives
-// the rise up, though the tester's agent grew by 1 GiB since the stay's base scan, and drops no
-// report.
+// The releases meet: a launcher of this release that meets a daemon of the release before it,
+// whose acknowledgement carries the guard's settings and no agentKills, the bytes that daemon
+// writes, ends no agent, and its other kills go on. The tester's command, above the floor, is ended
+// at the mark and its report goes on the tester's connection with the guard's own cause; the kill
+// frees nothing, and once the wait has passed with the reading not fallen the guard gives the rise
+// up, though the tester's agent grew by 1 GiB since the stay's base scan, and drops no report.
 func TestANewLauncherMeetingAnOlderDaemonEndsNoAgentAndKeepsItsOtherKills(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.

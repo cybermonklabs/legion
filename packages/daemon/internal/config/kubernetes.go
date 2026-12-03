@@ -276,24 +276,20 @@ type MemoryGuardPodConfig struct {
 
 // DefaultMemoryGuard is the memory guard's settled configuration when the file sets none: on for
 // issue pods and for the controller's pod alike, each at the wire's own defaults rather than copies
-// of them. Issue pods act at shimwire.MemoryGuardIssueActDefault, 75% of the limit (INFRA-7466 R5),
-// and the controller's pod at shimwire.MemoryGuardControllerActDefault, 85%, with its own wait
-// after a kill, shimwire.MemoryGuardControllerWaitDefault (R4 of INFRA-3531); the floor and the
-// interval of both, and the wait of issue pods, are the wire's other defaults. The two act shares
-// differ because 75 is the highest share below every kill point INFRA-7466 R1 read in INFRA's
-// gVisor issue pods: five kills bound the kill point from below at 85.24% to 89.65% of the limit,
-// and in two more the pod lived with AnonPages at 75% or more before its kill. At 8 GiB the mark
-// at 75% is 6.44 GB; over INFRA's issue pods' hour lines of 2026-11-25 to 2026-12-02 AnonPages
-// reached 75% in 2,839 of 34,947 pod-hours and 85% in 1,144, so more commands stop, but a stopped
-// command costs one command and a whole-pod kill every role's turn. R1 read issue pods alone, and
-// the controller's pod keeps its 85. A deployment that sets `issue_pods.act_percent` keeps its own
-// value, as a project whose pods have a larger limit, and lose more room at 75% than they need,
-// may. Those are also what each kind's launcher's guard runs by before any acknowledgement reaches
-// it (memoryguard.Defaults, memoryguard.ControllerDefaults and, for the controller's pod in the
-// launcher's roles-dir form, memoryguard.ControllerRolesDirStart, an issue pod's wait with the
-// controller's act share), so the one change a measurement may make to a default moves both the
-// launcher's start and every deployment's setting. An issue pod launcher whose hello does not say
-// that its guard acts again after a give-up is sent shimwire.MemoryGuardIssueEarlierActDefault, 85
+// of them. Issue pods act at shimwire.MemoryGuardIssueActDefault, 75% of the limit, and the
+// controller's pod at shimwire.MemoryGuardControllerActDefault, 85%, with its own wait after a
+// kill, shimwire.MemoryGuardControllerWaitDefault (R4 of INFRA-3531); the floor and the interval of
+// both, and the wait of issue pods, are the wire's other defaults. Issue pods act lower because the
+// readings of gVisor issue pods put every kill point above 75% of the limit, and a stopped command
+// costs one command where a whole-pod kill costs every role's turn. A deployment that sets
+// `issue_pods.act_percent` keeps its own value, as a project whose pods have a larger limit, and
+// lose more room at 75% than they need, may. Those are also what each kind's launcher's guard runs
+// by before any acknowledgement reaches it (memoryguard.Defaults, memoryguard.ControllerDefaults
+// and, for the controller's pod in the launcher's roles-dir form,
+// memoryguard.ControllerRolesDirStart, an issue pod's wait with the controller's act share), so the
+// one change a measurement may make to a default moves both the launcher's start and every
+// deployment's setting. An issue pod launcher whose hello does not say that its guard acts again
+// after a give-up is sent shimwire.MemoryGuardIssueEarlierActDefault, 85
 // (IssuePodsEarlierActPercent), which is no launcher's start.
 func DefaultMemoryGuard() MemoryGuardConfig {
 	issue := MemoryGuardPodConfig{
