@@ -628,6 +628,14 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
+	if ask.Answer != nil {
+		login := ownAnswerOrReplyLogin(actor, true, transition.EventType == "ask.answered")
+		if login != "" && login == model.CanonicalLogin(ask.Answer.User) {
+			if err := queueExec(ledger, ownReplyDismissal, login, ask.ID, ask.Answer.At); err != nil {
+				return model.Ask{}, nil, err
+			}
+		}
+	}
 	// A transition writes no question text, but it holds the ask's parts alone: an answer is a
 	// part of the ask, so both transitions index the parts here, where the row write they queued
 	// comes before the index, and the parts' step reconciles the question's references after them

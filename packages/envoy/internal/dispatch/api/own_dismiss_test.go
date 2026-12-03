@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -22,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,6 +51,29 @@ func TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem(t *testing.T) {
 				requireNoOwnDismissal(t, f, written)
 			})
 		}
+	})
+	t.Run("own reply after another raised the version", func(t *testing.T) {
+		root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "When do we cut the branch?"}, "alice")
+		createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Thursday.", "reply_to": root.ID}, "bob")
+		before := threadRowWrites(t, f.database, "alice", root.ID)
+		if before.version != 1 {
+			t.Fatalf("alice's version after bob's reply = %d, want 1", before.version)
+		}
+		reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Thursday it is.", "reply_to": root.ID}, "alice")
+		requireOwnDismissal(t, f, ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt})
+		if after := threadRowWrites(t, f.database, "alice", root.ID); after.version != before.version {
+			t.Errorf("alice's own reply moved her version from %d to %d", before.version, after.version)
+		}
+	})
+	t.Run("own reply under an Agent thread reads its replies read, as a Dismiss press does", func(t *testing.T) {
+		requireOwnAgentReplyReadMarks(t, f)
+	})
+	t.Run("the next write by somebody else brings each thread back, and touches that thread alone", func(t *testing.T) {
+		requireOwnDismissalClears(t)
+	})
+	t.Run("the mark and the write commit in one transaction", requireOwnDismissalTransaction)
+	t.Run("the census reads zero differences", func(t *testing.T) {
+		requireStoreCensusZero(t, f.database, "after own answers and replies")
 	})
 }
 
@@ -617,4 +642,248 @@ func threadWritesAt(node ast.Node) []string {
 		}
 	}
 	return nil
+}
+
+func requireOwnAgentReplyReadMarks(t *testing.T, f *ownDismissFixture) {
+	t.Helper()
+	root, first := agentThread(t, f.handler, "btw", "Can you check the release?", "Checking now.")
+	followed := replyTo(t, f.handler, root.ID, "The release is green.")
+	requireOwnWriteStatus(t, followed, http.StatusCreated)
+	second := decodeBody[model.Message](t, followed)
+	otherRoot, otherReply := agentThread(t, f.handler, "btw", "Can you check the canary too?", "Still checking.")
+	state := func() userAgentState {
+		response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/agents/state", nil, "alice")
+		requireOwnWriteStatus(t, response, http.StatusOK)
+		return decodeBody[map[string]userAgentState](t, response)["s1"]
+	}
+	before := state()
+	if before.ReadThrough != nil || before.UnreadReplies < 3 {
+		t.Fatalf("before alice's reply s1 has state %#v, want both threads unread and no session read mark", before)
+	}
+	inbox := getMyReplies(t, f.handler, "alice", "?kind=agent&state=inbox")
+	if row := replyRow(t, inbox, root.ID); row.UnreadCount != 2 || !row.Unread {
+		t.Fatalf("before alice's reply her Agent row is %#v, want two unread replies", row)
+	}
+
+	reply := ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", first.ID, "Thanks for both updates.", "")
+	requireOwnDismissal(t, f, ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt, agent: true})
+	var marked []string
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select array_agg(reply_id::text order by reply_id) from user_agent_reply_read
+		where login = 'alice' and session_id = 's1' and reply_id = any($1::uuid[])
+	`, []string{first.ID, second.ID, otherReply.ID, reply.ID}).Scan(&marked); err != nil {
+		t.Fatalf("read the per-reply marks: %v", err)
+	}
+	want := []string{first.ID, second.ID}
+	slices.Sort(want)
+	if !slices.Equal(marked, want) {
+		t.Errorf("per-reply marks = %v, want %v (both session replies under %s)", marked, want, root.ID)
+	}
+	if after := state(); after.ReadThrough != nil || after.UnreadReplies != before.UnreadReplies-2 {
+		t.Errorf("s1's state after the reply is %#v, want %d unread and no session read mark", after, before.UnreadReplies-2)
+	}
+	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice")
+	requireOwnWriteStatus(t, response, http.StatusOK)
+	window := decodeBody[[]messageRead](t, response)
+	for _, check := range []struct {
+		root   string
+		unread bool
+	}{{root.ID, false}, {otherRoot.ID, true}} {
+		index := slices.IndexFunc(window, func(row messageRead) bool { return row.Message.ID == check.root })
+		if index < 0 || window[index].Unread != check.unread {
+			t.Errorf("Agents page does not show thread %s with unread=%t", check.root, check.unread)
+		}
+	}
+}
+
+func requireOwnDismissalClears(t *testing.T) {
+	t.Helper()
+	// The bulk seed writes marks without graph rows. Keep it out of the census fixture.
+	f := newOwnDismissFixture(t)
+	root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Do we keep the flag?"}, "alice")
+	createThreadComment(t, f.handler, f.issue, map[string]any{"body": "One release more.", "reply_to": root.ID}, "carol")
+	reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Agreed.", "reply_to": root.ID}, "alice")
+	requireOwnDismissal(t, f, ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt})
+	if changed := dismissRows(t, f.handler, f.database, "carol", inboxDismissReplyPrefix+root.ID); changed != 1 {
+		t.Fatalf("carol's dismissal changed %d threads, want 1", changed)
+	}
+	agent := f.agentReply("v1", "")(t)
+	requireOwnDismissal(t, f, agent)
+
+	const otherThreads = 1000
+	shape := &dismissedScaleShape{handler: f.handler, database: f.database, issue: f.issue}
+	dismissedScaleCommentPairs(t, shape, dismissedScalePileLabel, otherThreads, dismissedScalePileAge)
+	markDismissedScaleThreads(t, shape, otherThreads)
+	readOtherDismissals := func() []string {
+		return dismissedScaleStrings(t, shape, `
+			select concat(login, ':', id, ':', dismissed_at, ':', written_by) from (
+				select login, thread_id as id, dismissed_at, xmin::text as written_by from user_threads
+				where dismissed_at is not null and thread_id <> $1
+				union all
+				select login, message_id, dismissed_at, xmin::text from user_agent_thread_dismissed
+				where message_id <> $2
+			) marks order by login, id
+		`, root.ID, agent.rootID)
+	}
+	otherBefore := readOtherDismissals()
+	if len(otherBefore) != otherThreads {
+		t.Fatalf("the seed marked %d other threads, want %d", len(otherBefore), otherThreads)
+	}
+	aliceVersion := threadRowWrites(t, f.database, "alice", root.ID).version
+	carolVersion := threadRowWrites(t, f.database, "carol", root.ID).version
+	sessionComment(t, f.handler, "/api/v1/issues/"+f.issue+"/comments",
+		map[string]any{"body": "The flag stays one release.", "reply_to": root.ID})
+	for _, check := range []struct {
+		login   string
+		version int64
+	}{{"alice", aliceVersion}, {"carol", carolVersion}} {
+		requireOwnDismissalCleared(t, f, ownWrite{person: check.login, rootID: root.ID})
+		if version := threadRowWrites(t, f.database, check.login, root.ID).version; version != check.version+1 {
+			t.Errorf("%s's version after the session's reply = %d, want %d", check.login, version, check.version+1)
+		}
+	}
+	if mark := projectedDismissal(t, f.database, agent); mark == nil || !mark.Equal(agent.at) {
+		t.Errorf("the session's comment moved the unrelated Agent mark from %s to %v", agent.at, mark)
+	}
+	requireOwnWriteStatus(t, replyTo(t, f.handler, agent.rootID, "Still green."), http.StatusCreated)
+	requireOwnDismissalCleared(t, f, agent)
+	if after := readOtherDismissals(); !slices.Equal(after, otherBefore) {
+		t.Errorf("the other dismissals changed after both returns (before %d, after %d)", len(otherBefore), len(after))
+	}
+}
+
+func requireOwnDismissalCleared(t *testing.T, f *ownDismissFixture, written ownWrite) {
+	t.Helper()
+	requireNoOwnDismissal(t, f, written)
+	inbox := getMyReplies(t, f.handler, written.person, "?kind=reply,agent&state=inbox")
+	if row := replyRow(t, inbox, written.rootID); !row.Unread || row.UnreadCount != 1 {
+		t.Errorf("%s's returned thread %s = unread %v, unread_count %d, want one unread reply",
+			written.person, written.rootID, row.Unread, row.UnreadCount)
+	}
+	if !slices.Contains(unreadThreads(t, f.handler, written.person), written.rootID) {
+		t.Errorf("%s's unread Inbox does not list %s after somebody else wrote", written.person, written.rootID)
+	}
+}
+
+func requireOwnDismissalTransaction(t *testing.T) {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: connectionWatch{}})
+	issue := createInteractionIssue(t, handler, "OWNX", "Reply and mark together", "A spec")
+	path := "/api/v1/issues/" + issue.Key + "/comments"
+	for _, finish := range []string{"commit", "rollback"} {
+		t.Run(finish, func(t *testing.T) {
+			root := seedUnreadThread(t, handler, path, "Should the flag stay?")
+			var refusedID string
+			if finish == "rollback" {
+				served.beforeCommentCommit = func(_ context.Context, events []model.Event) error {
+					_, refusedID = heldCommentCreated(t, events)
+					return errorf(apicode.DatabaseUnavailable, "refused after writing the comment and its mark")
+				}
+				t.Cleanup(func() { served.beforeCommentCommit = nil })
+			}
+			trace := &watchedWrite{}
+			request := newDispatchRequest(t, http.MethodPost, path, map[string]any{"body": "It should stay.", "reply_to": root}, "alice")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request.WithContext(context.WithValue(t.Context(), watchedWriteKey{}, trace)))
+			if finish == "commit" {
+				requireOwnWriteStatus(t, response, http.StatusCreated)
+				reply := decodeBody[model.Comment](t, response)
+				requireOwnDismissal(t, &ownDismissFixture{handler: handler, database: database},
+					ownWrite{person: "alice", rootID: root, at: reply.CreatedAt})
+			} else {
+				requireOwnWriteStatus(t, response, http.StatusServiceUnavailable)
+				if refusedID == "" {
+					t.Fatal("the refusal did not reach the write phase")
+				}
+				var saved bool
+				if err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from comments where id = $1)`, refusedID).Scan(&saved); err != nil || saved {
+					t.Fatalf("refused comment %s exists = %t (err %v), want rolled back", refusedID, saved, err)
+				}
+				if mark := projectedDismissal(t, database, ownWrite{person: "alice", rootID: root}); mark != nil {
+					t.Errorf("a refused reply left alice's dismissal at %s", mark)
+				}
+				if !slices.Contains(threadsInState(t, handler, "alice", myRepliesStateInbox), root) {
+					t.Errorf("the refused reply removed %s from alice's Inbox", root)
+				}
+			}
+			requireOwnDismissalTrace(t, trace, finish)
+		})
+	}
+}
+
+func requireOwnDismissalTrace(t *testing.T, trace *watchedWrite, finish string) {
+	t.Helper()
+	statements := trace.all()
+	insert, mark := trace.index("insert into comments (id,"), trace.index("update user_threads set dismissed_at")
+	if insert < 0 || mark <= insert || statements[insert].pid != statements[mark].pid {
+		t.Fatalf("the comment insert and dismissal did not run in that order on one connection: %v", statements)
+	}
+	pid := statements[insert].pid
+	begin, end := -1, ""
+	for index, statement := range statements {
+		if statement.pid != pid {
+			continue
+		}
+		sql := strings.ToLower(statement.sql)
+		switch {
+		case index < insert && strings.HasPrefix(sql, "begin"):
+			begin = index
+		case index < insert && (sql == "commit" || sql == "rollback"):
+			begin = -1
+		case index > insert && (strings.HasPrefix(sql, "begin") || sql == "commit" || sql == "rollback"):
+			if index <= mark {
+				t.Fatalf("transaction boundary at statement %d between the insert (%d) and mark (%d): %v", index, insert, mark, statements)
+			}
+			end = sql
+		}
+		if end != "" {
+			break
+		}
+	}
+	// Ledger.commitReading rolls back with a detached context, so the request's
+	// recorder may not see that statement. The refused case reads both rows back.
+	committed := end == "commit"
+	if begin < 0 || committed != (finish == "commit") {
+		t.Errorf("backend %d: begin at %d, insert at %d, mark at %d, then %q; want one transaction, committed=%t",
+			pid, begin, insert, mark, end, finish == "commit")
+	}
+}
+
+func TestAnOwnWriteOnAThreadTheInboxDoesNotListWritesNoDismissal(t *testing.T) {
+	f := newOwnDismissFixture(t)
+	path := "/api/v1/issues/" + f.issue + "/comments"
+	for _, test := range []struct {
+		name string
+		own  func(*testing.T) (rootID, commentsPath, replyField string)
+	}{
+		{"answer", func(t *testing.T) (string, string, string) {
+			ask := f.createAsk(t, "bob", "v1")
+			answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
+			return ask.ID, path, "ask_id"
+		}},
+		{"approval review", func(t *testing.T) (string, string, string) {
+			issue := createInteractionIssue(t, f.handler, "OWNH", "An approval without replies", "A spec")
+			assignIssue(t, f.handler, issue.Key, "bob")
+			ask := requestApproval(t, f.handler, issue.PrimaryArtifactID)
+			reviewDocument(t, f.handler, issue.PrimaryArtifactID, "alice", "approved", "")
+			f.answeredWrite(t, ask.ID)
+			return ask.ID, "/api/v1/issues/" + issue.Key + "/comments", "ask_id"
+		}},
+		{"first reply to someone else's comment", func(t *testing.T) (string, string, string) {
+			root := ownDismissComment(t, f.handler, path, map[string]any{"body": "Can it ship?"}, "bob")
+			ownDismissComment(t, f.handler, path, map[string]any{"body": "It can.", "reply_to": root.ID}, "alice")
+			return root.ID, path, "reply_to"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, comments, replyField := test.own(t)
+			written := ownWrite{person: "alice", rootID: root}
+			requireNoOwnDismissal(t, f, written)
+			if slices.Contains(threadsInState(t, f.handler, "alice", myRepliesStateInbox), root) {
+				t.Errorf("alice's Inbox lists %s before someone else replied", root)
+			}
+			ownDismissComment(t, f.handler, comments, map[string]any{"body": "Thanks.", replyField: root}, "bob")
+			requireOwnDismissalCleared(t, f, written)
+		})
+	}
 }
