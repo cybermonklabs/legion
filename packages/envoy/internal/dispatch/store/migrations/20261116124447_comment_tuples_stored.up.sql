@@ -1,0 +1,75 @@
+-- 20261116124447_comment_tuples_stored.up.sql
+--
+-- Whether the store holds what each comment answers, and whether this release recorded the comment
+-- in its thread:
+--   comment_tuples_stored   one row for each comment a write of this release made or marked, under
+--                           the comment's id, written by every comment writer of this release
+--                           (api's createCommentFor and its reply to a mention, the seed) right
+--                           before its insert into comments, and by the backfill for a comment an
+--                           older build wrote. A comment an older build wrote has no row here
+--                           until the backfill writes one.
+--     tuples_stored      true for a comment whose writer stated its pointers in the node and tuple
+--                        store, in the transaction that wrote the comment: replies_to the comment
+--                        reply_to names and the ask ask_id names, answers the comment answers
+--                        names, replies_to the block replies_to_block names, and the one part_of to
+--                        the node it answers (graphstore.CommentPointerFacts, api's
+--                        commentStoreWrite, the seed); and true of an older build's comment once
+--                        the backfill's pointer pass states them (graphcensus's
+--                        writeCommentPointers).
+--     threads_recorded   true for every comment this release writes, which recorded the comment's
+--                        participation, deliveries and user_threads rows in the transaction that
+--                        wrote it (inboxwrite.Record), or, for a comment whose pointers are no
+--                        tuples, its user_threads rows alone, as the trigger body would have
+--                        (inboxwrite's Write.Unstored); and true of a comment an older build wrote
+--                        past the store's bound once the backfill marks it, the trigger having
+--                        recorded its rows when that build wrote it (graphcensus's
+--                        pastBoundRowsPass).
+--
+-- tuples_stored is the comment's marker for those relations, and the edge view reads it (migration
+-- 20261126045005): the store's arms answer the pointers of a comment whose row here holds true,
+-- and the five old arms over comments the pointers of every other. comments.node_kind cannot be
+-- that marker. The node store's build names the node on rows whose pointers are no tuples - every
+-- comment that build and its backfill write - so a test on node_kind would answer an older reply
+-- from neither arm.
+--
+-- The trigger user_threads_comment passes a comment whose row here holds either marker (migration
+-- 20261116160001), and the root's drop of that trigger reads the same test: a comment past the
+-- store's address bound never holds tuples_stored, and without threads_recorded would stand
+-- unmarked for good. Nothing else reads threads_recorded, so the root drops it with the trigger. A
+-- comment a build of the release before inserts has no row here, and the trigger records it, as it
+-- does today.
+--
+-- A table of its own, and not two columns of comments: adding a column takes ACCESS EXCLUSIVE on
+-- the table, which holds off every reader of it too, and comments is one of the tables that long
+-- reads hold, so no migration takes that lock on it.
+--
+-- The foreign key is deferrable and initially deferred, so it is checked when the transaction that
+-- writes the row commits, not when the row is written. That is what lets a writer write its row
+-- here before it inserts the comment: user_threads_comment runs after each insert into comments
+-- and reads this table, so the row must stand when the comment's insert fires it, or the trigger
+-- would take the comment for an older build's and write its user_threads rows itself, beside the
+-- ones inboxwrite.Record writes in Go. That order needs neither the trigger moved to fire later,
+-- which would drop it and create it again, and a drop takes ACCESS EXCLUSIVE on comments, nor a
+-- session setting the trigger reads, which a test's connection that writes a comment as an older
+-- build does would carry too. The key cascades a deleted comment's row with it.
+--
+-- The table is new and holds no row, and no existing comment has a row here, which is true of
+-- each, since no writer before this one stated a comment's pointers or recorded its thread. The
+-- foreign key takes SHARE ROW EXCLUSIVE on comments for its catalogue write and holds it until the
+-- migration commits, at once, since no statement after it waits on anything: the lock waits only
+-- for the writers of comments, and for no reader, and holds off each writer queued behind it for
+-- that write alone. No statement takes ACCESS EXCLUSIVE on comments, and none takes a lock of
+-- another table but the new one, so the migration closes no cycle with a comment write of the
+-- release still serving. Half a second bounds the wait, as 20261116140001 bounds its own: past it
+-- the migration fails with 55P03 having applied nothing, the writes go on, and the runner applies
+-- it again (pgmigrate.LockTimeoutAttempts). The release before this one never reads or writes the
+-- table, so the two roll side by side; rolling back past this migration is an image rollback
+-- alone, and the table left behind is read by nothing of that release.
+set local lock_timeout = '500ms';
+
+create table comment_tuples_stored (
+  comment_id uuid primary key references comments (id) on delete cascade deferrable initially deferred,
+  tuples_stored boolean not null default false,
+  -- kept for one release: user-threads-triggers
+  threads_recorded boolean not null default false
+);

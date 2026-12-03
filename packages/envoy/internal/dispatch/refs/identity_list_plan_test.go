@@ -155,8 +155,12 @@ func seedAMailedPerson(t *testing.T, database *store.Store) []string {
 		t.Fatalf("write the mentions of %s: %v", listedPerson, err)
 	}
 	execFixture(t, tx, "mark the mentioning comments", `
-		update comments set node_kind = 'comment', node_address = id::text, tuples_stored = true
+		update comments set node_kind = 'comment', node_address = id::text
 		where id = any($1::uuid[])
+	`, mentioning)
+	execFixture(t, tx, "mark the mentioning comments' tuples stored", `
+		insert into comment_tuples_stored (comment_id, tuples_stored)
+		select id, true from unnest($1::uuid[]) as id
 	`, mentioning)
 	execFixture(t, tx, "deliver the person's mail", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)

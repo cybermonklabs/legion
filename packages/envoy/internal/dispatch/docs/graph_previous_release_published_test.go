@@ -185,11 +185,11 @@ func TestASessionsCommentThePreviousReleaseWritesWithItsNodeAfterTheBackfillReac
 	answering := writeCommentWithItsNodeAsTheStoresRelease(t, previous, "A session's answer to a block past the bound.", "", pastBound)
 	owed := []inboxClass{{
 		name: "the comment_pointers row of the session's comment",
-		owed: `select count(*) from comments where id = $1::uuid and not tuples_stored`,
+		owed: `select count(*) from comments c left join comment_tuples_stored cts on cts.comment_id = c.id where c.id = $1::uuid and not coalesce(cts.tuples_stored, false)`,
 		args: []any{plain},
 	}, {
 		name: "the session's comment past the store's bound the old trigger still writes for",
-		owed: `select count(*) from comments where id = $1::uuid and not tuples_stored and not threads_recorded`,
+		owed: `select count(*) from comments c left join comment_tuples_stored cts on cts.comment_id = c.id where c.id = $1::uuid and not coalesce(cts.tuples_stored, false) and not coalesce(cts.threads_recorded, false)`,
 		args: []any{answering},
 	}}
 	requireInboxClassesOwed(t, database, owed, true, "after the previous release wrote the session's comments, before this build's tick")

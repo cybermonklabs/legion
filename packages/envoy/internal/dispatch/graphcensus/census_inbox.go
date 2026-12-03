@@ -202,13 +202,14 @@ var messageProjection = func() projection {
 
 var commentPointerProjection = projection{
 	name: "comment_pointers", nodeKind: graphstore.KindComment, table: "comments.reply_to, comments.ask_id, comments.answers, comments.replies_to_block",
-	note: "the three comment pointers and the block one: the row side is every comments row whose tuples_stored is set," +
+	note: "the three comment pointers and the block one: the row side is every comments row whose row of comment_tuples_stored holds tuples_stored," +
 		" as the triples of its node and replies_to the comment reply_to names, replies_to the ask ask_id names," +
 		" answers the comment answers names, replies_to the block replies_to_block names, and part_of what it" +
 		" answers (graphstore.CommentPointerFacts), against those relations every live comment node states now",
 	rows: `
 		select 'comment ' || c.id::text, c.node_kind, c.node_address, stated.kind, stated.to_kind, stated.to_id
 		from comments c
+		join comment_tuples_stored cts on cts.comment_id = c.id
 		cross join lateral (values
 			('` + graphstore.TupleRepliesTo + `', '` + graphstore.KindComment + `', c.reply_to::text),
 			('` + graphstore.TupleRepliesTo + `', '` + graphstore.KindAsk + `', c.ask_id::text),
@@ -218,7 +219,7 @@ var commentPointerProjection = projection{
 			                       when c.ask_id is not null then '` + graphstore.KindAsk + `' end,
 			         coalesce(c.answers, c.reply_to, c.ask_id)::text)
 		) stated (kind, to_kind, to_id)
-		where c.tuples_stored and stated.to_id is not null`,
+		where cts.tuples_stored and stated.to_id is not null`,
 	tuples: liveHeld(`n.kind = '`+graphstore.KindComment+`'`,
 		`t.kind in ('`+graphstore.TupleRepliesTo+`', '`+graphstore.TupleAnswers+`', '`+graphstore.TuplePartOf+`')`, `held.to_id`, ""),
 	// A comment left out of the store - an anchor or an owner past the bound - and one whose
@@ -228,8 +229,9 @@ var commentPointerProjection = projection{
 		where not (` + refs.CommentInTheStore + `) or not ` + graphstore.AddressFitsSQL(`coalesce(c.replies_to_block, '')`),
 	unmarked: `
 		select count(*) from comments c` + refs.CommentStoreJoins + `
-		where not c.tuples_stored and ` + refs.CommentInTheStore + ` and ` + graphstore.AddressFitsSQL(`coalesce(c.replies_to_block, '')`),
-	populations: createdPopulations(`comments c`, `c.created_at`, `c.tuples_stored`),
+		left join comment_tuples_stored cts on cts.comment_id = c.id
+		where not coalesce(cts.tuples_stored, false) and ` + refs.CommentInTheStore + ` and ` + graphstore.AddressFitsSQL(`coalesce(c.replies_to_block, '')`),
+	populations: createdPopulations(`comments c join comment_tuples_stored cts on cts.comment_id = c.id`, `c.created_at`, `cts.tuples_stored`),
 	emptyAgrees: true,
 }
 

@@ -21,7 +21,7 @@
 -- identity the text no longer names. A build before this release writes the issue's, the ask's,
 -- the project's, the comment's or the message's row and nothing of the store, and none of those
 -- rows' markers moves: ask_tuples_stored.tuples_stored_at is the moment of the ask's create and
--- answer the store holds, comments.tuples_stored marks a comment's pointers and
+-- answer the store holds, comment_tuples_stored.tuples_stored marks a comment's pointers and
 -- message_nodes.node_kind a message's, and no edit or delete moves either. So no pass over a
 -- marker reads such a write again, and a mention of a person is no row at all (refs.TargetOf). The trigger below queues the
 -- write's event instead, in the statement that appends it. The backfill and the block-index tick's

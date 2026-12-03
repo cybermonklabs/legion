@@ -127,7 +127,8 @@ func owedBesideComments(t *testing.T, database *store.Store, comments []string) 
 	}
 	var unrecorded, unstated int64
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from comments where id = any($1::uuid[]) and not (tuples_stored or threads_recorded)),
+		select (select count(*) from comments c left join comment_tuples_stored cts on cts.comment_id = c.id
+		        where c.id = any($1::uuid[]) and not (coalesce(cts.tuples_stored, false) or coalesce(cts.threads_recorded, false))),
 		       (select count(*) from refs where from_kind = 'comment' and from_id = any($1::text[]) and not tuples_stored)
 	`, comments).Scan(&unrecorded, &unstated); err != nil {
 		t.Fatalf("read the comments rows and citations the store does not hold: %v", err)

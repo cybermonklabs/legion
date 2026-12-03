@@ -20,7 +20,9 @@ import (
 func triggersStillWriteFor(t *testing.T, database *store.Store) (comments, messages int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from comments where not (tuples_stored or threads_recorded)),
+		select (select count(*) from comments c
+		        left join comment_tuples_stored cts on cts.comment_id = c.id
+		        where not (coalesce(cts.tuples_stored, false) or coalesce(cts.threads_recorded, false))),
 		       (select count(*) from messages m
 		        left join message_nodes mn on mn.message_id = m.id
 		        where not ((mn.node_kind is not null and mn.node_address is not null) or coalesce(mn.threads_recorded, false)))

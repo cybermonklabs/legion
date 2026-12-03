@@ -43,8 +43,8 @@ import (
 //     thread, and its edit and its delete retract each mention the text no longer names (api's
 //     editComment, editMessage, deleteComment and deleteMessage, refs' unnamedMentions); that
 //     build stores no row for such a mention (refs.TargetOf) and retracts none; a comment's marker
-//     (comments.tuples_stored) marks its pointers and a message's (message_nodes.node_kind) its
-//     node and pointers, which neither moves.
+//     (comment_tuples_stored.tuples_stored) marks its pointers and a message's
+//     (message_nodes.node_kind) its node and pointers, which neither moves.
 //
 // The trigger of migration 20261122100123 queues the event of each such write in
 // events_inbox_owed as that build appends it, gated on the store's marker writer setting as the
@@ -155,12 +155,13 @@ const queuedEventsRead = `
 // taken a second time states nothing.
 //
 // An edit or a delete is stated only for an item whose node the store holds and whose marker says
-// the store holds its pointers: a comment whose tuples_stored is set, and a message whose row
-// names its node (olderEditedItems). The comment pointer pass and the messages pass state an item
-// that build wrote from the text it holds when that pass runs, the edits and the delete before it
-// among it. The text it names is the one the edit's event carries, the item's own where the event
-// carried only the first part of it, and the empty text of a delete; the text it retracts the
-// mentions of is the one the item holds when the batch runs (writeOlderEdit).
+// the store holds its pointers: a comment whose row of comment_tuples_stored holds tuples_stored,
+// and a message whose row names its node (olderEditedItems). The comment pointer pass and the
+// messages pass state an item that build wrote from the text it holds when that pass runs, the
+// edits and the delete before it among it. The text it names is the one the edit's event carries,
+// the item's own where the event carried only the first part of it, and the empty text of a
+// delete; the text it retracts the mentions of is the one the item holds when the batch runs
+// (writeOlderEdit).
 //
 // It answers the rows it took off the queue and, of the tuples it handed the store, the edits' and
 // the deletes' alone: a move's tuples go in through a statement whose count nothing reads back
@@ -373,18 +374,18 @@ type olderEdited struct {
 
 // olderEditedItems is olderEdited by the type of the event: a comment's edit or delete
 // (comment.edited, comment.deleted), of a comment whose pointers the store holds
-// (comments.tuples_stored), and an issue message's (message.edited, message.deleted), of a message
-// whose message_nodes row names its node (message_nodes.node_kind), which the messages pass names
-// once it has stated the message's pointers. The read joins the node the row names, so an item the
-// store holds no node of is read as no row.
+// (comment_tuples_stored.tuples_stored), and an issue message's (message.edited, message.deleted),
+// of a message whose message_nodes row names its node (message_nodes.node_kind), which the
+// messages pass names once it has stated the message's pointers. The read joins the node the row
+// names, so an item the store holds no node of is read as no row.
 //
 // kept for one release: events-inbox-owed
 var olderEditedItems = func() map[string]olderEdited {
 	comment := olderEdited{
 		item:     refs.ItemComment,
-		from:     "comments x",
+		from:     "comments x join comment_tuples_stored cts on cts.comment_id = x.id",
 		nodeJoin: "join graph_nodes n on n.kind = x.node_kind and n.id = x.node_address",
-		marked:   "x.tuples_stored",
+		marked:   "cts.tuples_stored",
 		routes:   refs.CommentRoutesRead(`x.id`),
 	}
 	message := olderEdited{

@@ -134,11 +134,18 @@ func postOverBoundComment(t *testing.T, handler http.Handler, path string, input
 func requireOverBoundRow(t *testing.T, database *store.Store, table, id string) {
 	t.Helper()
 	var namesNode, recorded bool
-	query := `select node_kind is not null, threads_recorded from ` + table + ` where id = $1::uuid`
-	if table == "messages" {
+	var query string
+	switch table {
+	case "comments":
+		query = `select c.node_kind is not null, coalesce(cts.threads_recorded, false)
+			from comments c left join comment_tuples_stored cts on cts.comment_id = c.id
+			where c.id = $1::uuid`
+	case "messages":
 		query = `select mn.node_kind is not null, coalesce(mn.threads_recorded, false)
 			from messages m left join message_nodes mn on mn.message_id = m.id
 			where m.id = $1::uuid`
+	default:
+		t.Fatalf("unexpected over-bound table %q", table)
 	}
 	if err := database.Pool.QueryRow(context.Background(), query, id).Scan(&namesNode, &recorded); err != nil {
 		t.Fatalf("read %s %s: %v", table, id, err)

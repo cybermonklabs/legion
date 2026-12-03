@@ -1497,7 +1497,7 @@ func (s *server) planCommentReply(
 		return plan, err
 	}
 	// What the reply answers is stated beside its node, as the comment route states a reply's
-	// (statePointers), and its row says so in its own insert (tuples_stored).
+	// (statePointers), and its row of comment_tuples_stored says so (tuples_stored).
 	plan.stored.statePointers(plan.thread.pointers())
 	plan.changes, plan.write, plan.indexed, err = s.planPendingItem(ctx, tx, who, refs.ItemComment, plan.id, body, refs.PendingSource{
 		IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, ReplyTo: plan.thread.ReplyTo, AskID: plan.thread.AskID,
@@ -1788,9 +1788,9 @@ func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 	// could be planned for them with nothing held; both are written explicitly here, as the
 	// comments route writes them (comment_create.go). The reply's node goes in before the row,
 	// whose foreign key names it, in the one batch that writes the row (commentStoreWrite), a
-	// reply left out of the store writes none, and the row says in its own insert whether its
-	// pointers are stated (tuples_stored) and that this release records it in its thread
-	// (threads_recorded).
+	// reply left out of the store writes none, and its row of comment_tuples_stored, written right
+	// before the comments row, says whether its pointers are stated (tuples_stored) and that this
+	// release records it in its thread (threads_recorded).
 	var reply model.Comment
 	nodeKind, nodeAddress := plan.stored.rowNode()
 	quote, occurrence := replyQuote(plan.replyBlock)
@@ -1798,14 +1798,21 @@ func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 		if !plan.stored.unprojected {
 			graphstore.QueueNodes(b, plan.stored.written)
 		}
+		// The reply's row of comment_tuples_stored goes in right before the comments row (its
+		// foreign key is deferrable and initially deferred, migration 20261116124447), so
+		// user_threads_comment sees the marker when the insert below fires it.
 		// kept for one release: user-threads-triggers
 		b.Queue("", `
+			insert into comment_tuples_stored (comment_id, tuples_stored, threads_recorded)
+			values ($1, $2, true)
+		`, plan.id, plan.stored.pointersStored)
+		b.Queue("", `
 			insert into comments (id, issue_key, artifact_id, author, body, reply_to, ask_id, turn, replies_to_block,
-			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, tuples_stored, threads_recorded, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true, $16)
+			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			returning `+commentColumns+`
 		`, plan.id, comment.IssueKey, comment.ArtifactID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
-			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.stored.pointersStored, plan.createdAt).QueryRow(func(row pgx.Row) error {
+			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = scanComment(row)
 			return err
@@ -1852,9 +1859,9 @@ func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, err)
 		return
 	}
-	// The reply's threads_recorded passes it by the trigger user_threads_comment, so the event
-	// names the row its writer's record is about to keep beside the rows already there
-	// (planCommentReply).
+	// The reply's threads_recorded, in its row of comment_tuples_stored, passes it by the trigger
+	// user_threads_comment, so the event names the row its writer's record is about to keep beside
+	// the rows already there (planCommentReply).
 	payload.ThreadLogins = plan.inbox.ThreadLogins(payload.ThreadLogins)
 	event, err := s.appendEvent(r.Context(), tx, ownerOf(reply.IssueKey, reply.ArtifactID).event(
 		"comment.answered", actor, payload,

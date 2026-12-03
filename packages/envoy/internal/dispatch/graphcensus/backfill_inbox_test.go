@@ -307,8 +307,10 @@ func TestTheBackfillStatesAnOlderBuildsMessagesAndCommentPointers(t *testing.T) 
 	if err := writes.database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from messages m left join message_nodes mn on mn.message_id = m.id
 		        where mn.node_kind is null or mn.node_address <> m.id::text),
-		       (select count(*) from comments where not tuples_stored)
+		       (select count(*) from comments c left join comment_tuples_stored cts on cts.comment_id = c.id
+		        where not coalesce(cts.tuples_stored, false))
 	`).Scan(&unmarkedMessages, &unmarkedComments); err != nil {
+		t.Fatalf("count the unmarked rows: %v", err)
 	}
 	if unmarkedMessages != 0 || unmarkedComments != 0 {
 		t.Errorf("%d messages and %d comments are left unmarked, want none", unmarkedMessages, unmarkedComments)
@@ -1084,12 +1086,11 @@ func TestTheThreadPassTakesTheIssueOfADocumentsCommentThread(t *testing.T) {
 
 // The thread pass's catch-up reads the comments of a batch's threads the pointer pass still owes
 // through the comments' indexes - the key, comments_reply_to and comments_ask_id, one for each
-// column a comment's thread is read from, or comments_tuples_unstored (migration 20261122100121),
-// which holds the comments whose tuples_stored is false alone, the only rows the catch-up can owe -
-// and never the whole table, which it would read once a batch of 200 rows. The statement explained
-// is the one the batch sends (writeUserThreads, recorded), over a comments table of 2,000 rows this
-// release stated and analysed, as a deployment's is: every row names its node, so naming a node
-// narrows nothing, and only the thread's own columns, or the marker, pick the few rows a batch owes.
+// column a comment's thread is read from - and never the whole table, which it would read once a
+// batch of 200 rows. The statement explained is the one the batch sends (writeUserThreads,
+// recorded), over a comments table of 2,000 rows this release stated and analysed, as a
+// deployment's is: every row names its node, so naming a node narrows nothing, and only the
+// thread's own columns pick the few rows a batch owes.
 func TestTheThreadCatchUpReadsCommentsThroughTheirIndexes(t *testing.T) {
 	writes := newAddressingWrites(t)
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
@@ -1114,15 +1115,21 @@ func TestTheThreadCatchUpReadsCommentsThroughTheirIndexes(t *testing.T) {
 		t.Fatalf("write the comments' nodes: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, node_kind, node_address, tuples_stored)
-		select id::uuid, 'CENS-1', $2, 'Stated.', 'comment', id, true from unnest($1::text[]) as id
+		insert into comment_tuples_stored (comment_id, tuples_stored, threads_recorded)
+		select id::uuid, true, true from unnest($1::text[]) as id
+	`, ids); err != nil {
+		t.Fatalf("mark the comments' rows: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into comments (id, issue_key, author, body, node_kind, node_address)
+		select id::uuid, 'CENS-1', $2, 'Stated.', 'comment', id from unnest($1::text[]) as id
 	`, ids, actorJSON(t, alice)); err != nil {
 		t.Fatalf("write the comments' rows: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the comments: %v", err)
 	}
-	if _, err := writes.database.Pool.Exec(ctx, `analyze comments`); err != nil {
+	if _, err := writes.database.Pool.Exec(ctx, `analyze comments, comment_tuples_stored`); err != nil {
 		t.Fatalf("analyse comments: %v", err)
 	}
 
@@ -1138,7 +1145,7 @@ func TestTheThreadCatchUpReadsCommentsThroughTheirIndexes(t *testing.T) {
 	}
 	var catchUp string
 	for _, statement := range recorder.Statements() {
-		if strings.Contains(statement, "from comments c") && strings.Contains(statement, "not c.tuples_stored") {
+		if strings.Contains(statement, "from comments c") && strings.Contains(statement, "not coalesce(cts.tuples_stored, false)") {
 			catchUp = statement
 		}
 	}
@@ -1151,16 +1158,13 @@ func TestTheThreadCatchUpReadsCommentsThroughTheirIndexes(t *testing.T) {
 	}
 	read := map[string]bool{}
 	for _, scan := range explaintest.IndexScans(t, plan) {
-		if scan.Index == "comments_tuples_unstored" || strings.HasPrefix(scan.Index, "comments") && strings.Contains(scan.Cond, "ANY") {
+		if strings.HasPrefix(scan.Index, "comments") && strings.Contains(scan.Cond, "ANY") {
 			read[scan.Index] = true
 		}
 	}
-	if read["comments_tuples_unstored"] {
-		return
-	}
 	for _, index := range []string{"comments_pkey", "comments_reply_to", "comments_ask_id"} {
 		if !read[index] {
-			t.Errorf("the catch-up reads comments through no keyed scan of %s and not through comments_tuples_unstored (it reads %v): %s", index, read, plan)
+			t.Errorf("the catch-up reads comments through no keyed scan of %s (it reads %v): %s", index, read, plan)
 		}
 	}
 }

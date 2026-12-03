@@ -331,12 +331,14 @@ func blockRepliesArm(owner ItemKind) string {
 }
 
 // keyedReplyTupleArm is the view's store arm of the replies to a block of an item of kind owner
-// (migration 20261126045005): the replies whose pointers the store holds (repliesStored), read by
-// the block they name through the replies' partial index on replies_to_block as blockRepliesArm
-// reads the rest. Such a row is the projection of the replies_to tuple its node states to the
-// block's node, of kind block, which the view renders under owner's block kind, and the view
-// answers the edge while the newest tuple of the relation asserts (newestTuple) and the node is
-// not gone (storeNodeStands), at that tuple's time and sequence.
+// (migration 20261126045005): the replies whose pointers the store holds - a message whose row of
+// message_nodes names its node, a comment naming its node whose row of comment_tuples_stored holds
+// tuples_stored - read by the block they name through the replies' partial index on
+// replies_to_block as blockRepliesArm reads the rest. Such a row is the projection of the
+// replies_to tuple its node states to the block's node, of kind block, which the view renders
+// under owner's block kind, and the view answers the edge while the newest tuple of the relation
+// asserts (newestTuple) and the node is not gone (storeNodeStands), at that tuple's time and
+// sequence.
 func keyedReplyTupleArm(owner ItemKind) string {
 	replies := repliesFrom(owner)
 	tables, _ := replies.tables()
@@ -350,8 +352,9 @@ func keyedReplyTupleArm(owner ItemKind) string {
 	}
 	return `select '` + string(replies) + `', x.node_address, '` + graphstore.TupleRepliesTo + `', '` + owner.BlockKind() + `', x.replies_to_block, newest.at, newest.legacy_source_seq
 				from ` + tables.items + ` x
+				join comment_tuples_stored cts on cts.comment_id = x.id
 				` + newestTuple(`x.node_kind`, `x.node_address`, `'`+graphstore.TupleRepliesTo+`'`, `'`+BlockNodeKind+`'`, `x.replies_to_block`) + `
-				where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and ` + repliesStored(replies, "x") + ` and newest.asserted
+				where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and x.node_kind = '` + string(replies) + `' and cts.tuples_stored and newest.asserted
 				and ` + storeNodeStands(`x.node_kind`, `x.node_address`)
 }
 
@@ -368,24 +371,16 @@ func repliesPrefix(owner ItemKind) string {
 	return ""
 }
 
-// repliesNotStored and repliesStored are the markers the view's arms over the replies of kind
-// replies test, on the row aliased alias: a comment's pointers are the store's while the row holds
-// tuples_stored (pointersNotStored), and the store's arm reads them from the comment's node; a
-// message's replies are the store's from the moment its message_nodes row names its node
-// (messageHasNoNode).
+// repliesNotStored is the marker the view's arms over the replies of kind replies test, on the
+// row aliased alias, of the rows they answer: a comment's pointers are the store's while its row
+// of comment_tuples_stored holds tuples_stored (pointersNotStored), and the store's arm reads them
+// from the comment's node; a message's replies are the store's from the moment its message_nodes
+// row names its node (messageHasNoNode).
 func repliesNotStored(replies ItemKind, alias string) string {
 	if replies == ItemComment {
 		return pointersNotStored(alias)
 	}
 	return messageHasNoNode(alias)
-}
-
-func repliesStored(replies ItemKind, alias string) string {
-	stored := alias + `.node_kind = '` + string(replies) + `'`
-	if replies == ItemComment {
-		stored += ` and ` + alias + `.tuples_stored`
-	}
-	return stored
 }
 
 // repliesToABlockOf is true of a graph_edges row alias that is the replies_to edge of a reply of

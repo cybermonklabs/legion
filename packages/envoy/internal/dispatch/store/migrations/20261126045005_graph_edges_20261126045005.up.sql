@@ -53,14 +53,15 @@
 -- A comment's pointers. The five arms over what a comment answers - its `replies_to` the comment
 -- reply_to names, its `answers` the comment answers names, its `replies_to` the ask ask_id names,
 -- and its `replies_to` the comment block or the ask part replies_to_block names - each answer only
--- the rows of comments whose `tuples_stored` is false, and the store answers those relations only
--- while the comments row of the comment that states them names its node and holds `tuples_stored`
--- true: the split of a message's replies, made over the comments row with a marker of the
--- comment's own (migration 20261116124447). The marker is no node column. The node store names the
--- node on every comment its writers and its backfill write, pointers or none, so a test on
--- node_kind would answer an older reply from neither arm. Every writer of this release names the
--- node and sets tuples_stored in the insert that writes the row, and states the comment's pointers
--- in the same transaction, under the event that stored it (api's commentStoreWrite,
+-- the rows of comments with no row of comment_tuples_stored holding `tuples_stored` true, and the
+-- store answers those relations only while the comments row of the comment that states them names
+-- its node and its row of comment_tuples_stored holds `tuples_stored` true: the split of a
+-- message's replies, made with a marker of the comment's own (migration 20261116124447). The
+-- marker is no node column. The node store names the node on every comment its writers and its
+-- backfill write, pointers or none, so a test on node_kind would answer an older reply from
+-- neither arm. Every writer of this release names the node in the insert that writes the comments
+-- row, writes its comment_tuples_stored row right before that insert, and states the comment's
+-- pointers in the same transaction, under the event that stored it (api's commentStoreWrite,
 -- graphstore.CommentPointerFacts, and the seed), so the rows go to the arms as a message's do. A
 -- comment whose pointer is past the store's address bound states none of them and keeps
 -- tuples_stored false (graphstore.CommentPointerFacts), so its old arms answer it for good.
@@ -171,7 +172,8 @@
 -- other kind drops the arm from its plan, as it drops the reply arms, its kind being a constant.
 -- The arm answers a tuple while its source carries the marker this release's writer of that source
 -- sets:
---   a comment         its row naming the node and holding tuples_stored (20261116124447);
+--   a comment         its row naming the node and its comment_tuples_stored row holding
+--                     tuples_stored (20261116124447);
 --   a message         its row naming the node (20261116114515);
 --   a document block  its document_blocks row naming the node (20261109022248).
 -- An ask states no mention of an identity (its parts name none), and the arm answers none out of
@@ -303,9 +305,9 @@
 -- Every `exists` ends in `offset 0`, for the reason 20261109215947 gives: PostgreSQL would otherwise
 -- be free to plan the correlated probe as a read of the whole of its table. Each probes its table's
 -- (node_kind, node_address) index once for each edge its arm would answer: message_nodes'
--- (migration 20261116114515), comments' (20261111043200), which reads tuples_stored off the row it finds, and
--- the six item block tables' (20261116140002 to 20261116140007), the two of the item kind an
--- address's prefix names.
+-- (migration 20261116114515), comments' (20261111043200), which then reads tuples_stored off the
+-- comment's row of comment_tuples_stored by its primary key, and the six item block tables'
+-- (20261116140002 to 20261116140007), the two of the item kind an address's prefix names.
 --
 -- It is numbered after the migrations of the asks' nodes (20261125163550 to 20261125163554), and
 -- not beside the migrations of the messages', the comments' and the item blocks' nodes it follows:
@@ -346,14 +348,17 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
   from comments c join artifacts a on a.id = c.artifact_id
   where c.node_kind is null
   union all
-  select 'comment', id::text, 'replies_to', 'comment', reply_to::text, created_at, null
-  from comments where reply_to is not null and not tuples_stored
+  select 'comment', c.id::text, 'replies_to', 'comment', c.reply_to::text, c.created_at, null
+  from comments c where c.reply_to is not null
+    and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
   union all
-  select 'comment', id::text, 'answers', 'comment', answers::text, created_at, null
-  from comments where answers is not null and not tuples_stored
+  select 'comment', c.id::text, 'answers', 'comment', c.answers::text, c.created_at, null
+  from comments c where c.answers is not null
+    and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
   union all
-  select 'comment', id::text, 'replies_to', 'ask', ask_id::text, created_at, null
-  from comments where ask_id is not null and not tuples_stored
+  select 'comment', c.id::text, 'replies_to', 'ask', c.ask_id::text, c.created_at, null
+  from comments c where c.ask_id is not null
+    and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
   union all
   select 'message', m.id::text, 'replies_to', 'message', m.in_reply_to::text, m.created_at, null
   from messages m where m.in_reply_to is not null
@@ -409,10 +414,12 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
   where b.position is not null and r.node_kind is null
   union all
   select 'comment', c.id::text, 'replies_to', 'comment_block', c.replies_to_block, c.created_at, null
-  from comments c where c.replies_to_block is not null and c.replies_to_block not like 'ask/%' and not c.tuples_stored
+  from comments c where c.replies_to_block is not null and c.replies_to_block not like 'ask/%'
+    and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
   union all
   select 'comment', c.id::text, 'replies_to', 'ask_block', c.replies_to_block, c.created_at, null
-  from comments c where c.replies_to_block is not null and c.replies_to_block like 'ask/%' and not c.tuples_stored
+  from comments c where c.replies_to_block is not null and c.replies_to_block like 'ask/%'
+    and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
   union all
   select 'message', m.id::text, 'replies_to', 'message_block', m.replies_to_block, m.created_at, null
   from messages m where m.replies_to_block is not null
@@ -485,8 +492,9 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
             offset 0)
           when 'comment_pointer' then exists (
             select 1 from comments projected
+            join comment_tuples_stored cts on cts.comment_id = projected.id
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
-              and projected.tuples_stored
+              and cts.tuples_stored
             offset 0)
           when 'ask' then exists (
             select 1 from asks projected
@@ -528,8 +536,9 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
     and case edge.from_kind
           when 'comment' then exists (
             select 1 from comments projected
+            join comment_tuples_stored cts on cts.comment_id = projected.id
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
-              and projected.tuples_stored
+              and cts.tuples_stored
             offset 0)
           when 'message' then exists (
             select 1 from message_nodes projected
@@ -579,8 +588,9 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
   where edge.asserted and node.state <> 'gone'
     and exists (
       select 1 from comments projected
+      join comment_tuples_stored cts on cts.comment_id = projected.id
       where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
-        and projected.tuples_stored
+        and cts.tuples_stored
       offset 0)
   union all
   select edge.from_kind, edge.from_id, 'replies_to'::text, 'ask_block'::text, edge.to_id, edge.created_at, edge.source_seq
@@ -601,8 +611,9 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
   where edge.asserted and node.state <> 'gone'
     and exists (
       select 1 from comments projected
+      join comment_tuples_stored cts on cts.comment_id = projected.id
       where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
-        and projected.tuples_stored
+        and cts.tuples_stored
       offset 0)
   union all
   select edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq

@@ -8,17 +8,18 @@
 -- this release marked, the marker set in the very insert or update the trigger fires on, and keeps
 -- today's behaviour for any other. The backfill gives an older build's write its tuples once.
 --
---   user_threads_comment   comments.tuples_stored (20261116124447): true for a comment whose
---                          writer stated its pointers in the store, which is every comment this
---                          release writes but one past the store's address bound; or
---                          comments.threads_recorded (the same migration): true for every comment
---                          this release writes, the one past the bound included, whose
---                          user_threads rows inboxwrite writes in Go as this body would have
---                          (Write.Unstored), and for an older build's comment past the bound once
---                          the backfill marks it.
+--   user_threads_comment   the comment's row of comment_tuples_stored (20261116124447), which
+--                          every writer of this release writes right before its insert into
+--                          comments: its tuples_stored, true for a comment whose writer stated its
+--                          pointers in the store, which is every comment this release writes but
+--                          one past the store's address bound; or its threads_recorded, true for
+--                          every comment this release writes, the one past the bound included,
+--                          whose user_threads rows inboxwrite writes in Go as this body would
+--                          have (Write.Unstored), and for an older build's comment past the bound
+--                          once the backfill marks it.
 --   user_threads_message   the message's row of message_nodes (20261116114515), which names its
 --                          node pair exactly where its writer stated it in the store, or holds
---                          threads_recorded, as comments.threads_recorded is for a comment.
+--                          threads_recorded, as comment_tuples_stored's is for a comment.
 --   user_threads_ask       the ask's row of ask_tuples_stored (20261116140001): on an insert, the
 --                          row stands, which every ask this release creates writes right before
 --                          its insert into asks; on an answer, the answer passes only where the
@@ -41,16 +42,21 @@
 --
 -- Its own migration, as 20261105093501's replacement of user_threads_record is: `create or replace
 -- function` takes ACCESS EXCLUSIVE on each function's own catalogue row and no lock at all on
--- comments, messages, asks, ask_tuples_stored, user_threads or user_agent_thread_dismissed, so the
--- window is four catalogue writes, and the triggers that call them pick up the new bodies on their
--- next statement.
+-- comments, comment_tuples_stored, messages, asks, ask_tuples_stored, user_threads or
+-- user_agent_thread_dismissed, so the window is four catalogue writes, and the triggers that call
+-- them pick up the new bodies on their next statement.
 -- No row is read or rewritten and the census answers 0.
 -- kept for one release: user-threads-triggers
 create or replace function user_threads_comment() returns trigger language plpgsql as $$
 begin
   -- A comment whose pointers its writer stated, or which this release recorded in its thread, is
-  -- a write whose thread inboxwrite recorded in Go.
-  if new.tuples_stored or new.threads_recorded then
+  -- a write whose thread inboxwrite recorded in Go. Its marker row, which this release's writers
+  -- write right before the insert that fires this, is named by its schema, so no writer's
+  -- search_path reads another table.
+  if exists (
+    select 1 from public.comment_tuples_stored
+    where comment_id = new.id and (tuples_stored or threads_recorded)
+  ) then
     return null;
   end if;
   perform user_threads_record(

@@ -19,13 +19,14 @@ import (
 // through those indexes, which hold the owed rows alone in the order each pass walks them: the
 // user_threads rows whose marked_seq is null, the citations of an item whose tuples_stored is
 // false, the rows of the five other read-state tables whose tuples_stored_at is null, the
-// comment_mentions rows and the comments whose tuples_stored is false, and the documents whose
-// identities_stated is false; and the published-delivery pass and the pass over an older build's
-// events read their queues (events_published_owed, events_inbox_owed) through their keys. Without them,
-// each tick that owes the catch-up read each of those tables whole (CatchUpOwedRows). The plan is
-// taken with sequential scans off, since a fixture's few rows are read fastest whole however the
-// statement is written; the index a plan then reads by is the one its predicate and its order let
-// it read by.
+// comment_mentions rows whose tuples_stored is false, and the documents whose identities_stated
+// is false; and the published-delivery pass, the pass over an older build's events and the two
+// passes over the comments an older build wrote read their queues (events_published_owed,
+// events_inbox_owed, comments_tuples_owed) through their keys. Without them, each tick that owes
+// the catch-up read each of those tables whole (CatchUpOwedRows). The plan is taken with
+// sequential scans off, since a fixture's few rows are read fastest whole however the statement
+// is written; the index a plan then reads by is the one its predicate and its order let it read
+// by.
 func TestTheRollPassesReadTheirOwedRowsThroughThePartialIndexes(t *testing.T) {
 	database := storetest.Open(t)
 	readsBy := map[string]string{
@@ -39,8 +40,8 @@ func TestTheRollPassesReadTheirOwedRowsThroughThePartialIndexes(t *testing.T) {
 		"user_agent_thread_dismissed": "user_agent_thread_dismissed_unmarked",
 		"user_ask_snooze":             "user_ask_snooze_unmarked",
 		"comment_mentions":            "comment_mentions_tuples_unstored",
-		"comment_pointers":            "comments_tuples_unstored",
-		"comments_past_bound":         "comments_tuples_unstored",
+		"comment_pointers":            "comments_tuples_owed_pkey",
+		"comments_past_bound":         "comments_tuples_owed_pkey",
 		"published_destinations":      "events_published_owed_pkey",
 		"inbox_events":                "events_inbox_owed_pkey",
 		"block_identities":            "document_block_versions_identities_unstated",

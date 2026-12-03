@@ -181,9 +181,10 @@ func (w Write) StartsThread() Write {
 // writer keeps a row of their own, also unmarked, and a session's reply to a message ends its
 // root's Agent dismissals, as the trigger user_agent_thread_dismissed_clear did. Each row it
 // leaves unmarked is the backfill's thread pass's, which marks it under the thread's lock. Its
-// row carries threads_recorded (migrations 20261116124447 and 20261116114515), which the triggers
-// pass it by (20261116160001), so the triggers write nothing of it while they stand and the
-// root's drop of them finds no row of this release they would still write for.
+// row of comment_tuples_stored or of message_nodes carries threads_recorded (migrations
+// 20261116124447 and 20261116114515), which the triggers pass it by (20261116160001), so the
+// triggers write nothing of it while they stand and the root's drop of them finds no row of this
+// release they would still write for.
 func (w Write) Unstored() Write {
 	w.unstored = true
 	return w

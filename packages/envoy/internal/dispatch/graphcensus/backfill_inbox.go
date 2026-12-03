@@ -225,13 +225,13 @@ func inboxPasses() []inboxPass {
 
 // inboxTables is every table the inbox backfill's passes read or write: the rows each pass walks,
 // with its item and block tables, the store's two tables, the log each row's event is read from,
-// the queues of the events an older build's outbox published (events_published_owed) and of the
-// events of its writes no row's marker records (events_inbox_owed), the owner rows a batch takes
-// and an ask's waiting person is read under, and a document's block index the block identity pass
-// reads.
+// the queues of the events an older build's outbox published (events_published_owed), of the
+// events of its writes no row's marker records (events_inbox_owed) and of the comments it wrote
+// (comments_tuples_owed), the owner rows a batch takes and an ask's waiting person is read under,
+// and a document's block index the block identity pass reads.
 func inboxTables() []string {
-	tables := []string{"messages", "message_nodes", "comments", "comment_mentions", "asks", "ask_tuples_stored", "refs", "user_threads", "graph_nodes", "graph_tuples",
-		"events", "events_published_owed", "events_inbox_owed", "issues", "artifacts", "projects",
+	tables := []string{"messages", "message_nodes", "comments", "comment_tuples_stored", "comments_tuples_owed", "comment_mentions", "asks", "ask_tuples_stored",
+		"refs", "user_threads", "graph_nodes", "graph_tuples", "events", "events_published_owed", "events_inbox_owed", "issues", "artifacts", "projects",
 		"document_block_versions", "document_blocks", "document_block_texts"}
 	for _, kind := range inboxItemKinds {
 		tables = append(tables, kind.blocks, kind.links, kind.state)
@@ -576,13 +576,19 @@ func writeMessages(ctx context.Context, tx pgx.Tx, ids []string) (inboxWrote, er
 
 // --- the comment pointers ---------------------------------------------------------------------
 
-// commentPointersOwed is the comments rows the pointer pass owes: each whose tuples_stored is false
-// (migration 20261116124447), whose node the store holds (the comment pass, which runs
-// first), and whose replies_to_block the store can key (graphstore.CommentPointerFacts leaves a
-// row past the bound whole to its old arms, as its writer does).
+// commentPointersOwed is the comments rows the pointer pass owes: each whose row of
+// comment_tuples_stored, where it has one, holds tuples_stored false (migration 20261116124447),
+// whose node the store holds (the comment pass, which runs first), and whose replies_to_block the
+// store can key (graphstore.CommentPointerFacts leaves a row past the bound whole to its old arms,
+// as its writer does).
 var commentPointersOwed = `
-	from comments c
-	where not c.tuples_stored and c.node_kind is not null
+	from comments c` + commentPointersOwedRows
+
+// commentPointersOwedRows is commentPointersOwed after the comments row it reads, c: the read of
+// its row of comment_tuples_stored and the test the pointer pass owes it by.
+var commentPointersOwedRows = `
+	left join comment_tuples_stored cts on cts.comment_id = c.id
+	where not coalesce(cts.tuples_stored, false) and c.node_kind is not null
 	  and octet_length(coalesce(c.replies_to_block, '')) <= ` + addressBound
 
 // commentPointersKind is the comment pointer pass's kind, the census kind it marks
@@ -603,6 +609,27 @@ func commentPointersPass() inboxPass {
 		},
 		remaining: commentPointersOwed,
 	}
+}
+
+// commentsQueued is the comments the trigger of migration 20261122100121 queued as a build before
+// this one inserted them (comments_tuples_owed), each joined to its comments row, c, and read by
+// rows, the rest of a comment pass's owed rows after `from comments c` (commentPointersOwedRows,
+// pastBoundCommentsRows): the rows the block-index tick's catch-up reads in place of comments
+// whole (rollPasses). Every comment this release writes holds its row of comment_tuples_stored
+// from before its insert, so the comments those passes owe after the backfill are an older
+// build's, and each is queued.
+// kept for one release: inbox-roll-catch-up
+func commentsQueued(rows string) string {
+	return `
+	from comments_tuples_owed owed
+	join comments c on c.id = owed.comment_id` + rows
+}
+
+// commentsQueuedBatch is the read of one batch of the comments commentsQueued holds, in the order
+// of the queue's key.
+// kept for one release: inbox-roll-catch-up
+func commentsQueuedBatch(rows string) string {
+	return `select c.id::text ` + commentsQueued(rows) + ` and owed.comment_id > $1::uuid order by owed.comment_id limit $2`
 }
 
 // writeOwnedCommentPointers takes the owner rows of ids, then states the comments of ids still
@@ -790,15 +817,18 @@ type RollRows struct {
 // same writes while it reads them (CatchUpComments); but a build that writes a comment's node
 // itself, as the store's own release does, writes a comment whose row names its node, which that
 // catch-up passes by, so only these passes reach it and the rows written with it; the event that
-// stores such a comment makes the tick owe them (rollOwedByEvents). The published-delivery pass
-// reads here the queue the trigger of migration 20261122100122 fills (publishedDeliveriesQueued)
-// rather than the log: an older build's outbox adds the topics an event reached to its
-// published_destinations after the event commits, appending no event, so no read of the log after
-// the tick's cursor finds a publish that lands after the tick has read its event. The pass over the
-// queue of an older build's events (inboxEventsPass) reads the queue migration 20261122100123
-// fills, here as in the backfill: an ask assignment change or a comment or issue message edit or
-// delete does not change a row's marker. The queue keeps each event until the backfill or tick
-// records what the event owes and deletes its queue entry.
+// stores such a comment makes the tick owe them (rollOwedByEvents). The comment pointer pass and
+// the pass over the comments past the store's bound read here the queue the trigger of migration
+// 20261122100121 fills as such a build inserts a comment (commentsQueued) rather than comments
+// whole: no index of comments holds the comments those passes owe, whose marker is a row of
+// comment_tuples_stored they lack. The published-delivery pass reads here the queue the trigger of
+// migration 20261122100122 fills (publishedDeliveriesQueued) rather than the log: an older build's
+// outbox adds the topics an event reached to its published_destinations after the event commits,
+// appending no event, so no read of the log after the tick's cursor finds a publish that lands
+// after the tick has read its event. The pass over the queue of an older build's events
+// (inboxEventsPass) reads the queue migration 20261122100123 fills, here as in the backfill: an ask
+// assignment change or a comment or issue message edit or delete does not change a row's marker.
+// Each queue keeps its row until the backfill or tick records what the row owes and deletes it.
 // Each pass reads its rows through the index that holds the rows it owes
 // (TestTheRollPassesReadTheirOwedRowsThroughThePartialIndexes), but two: the asks pass reads asks
 // whole, as the object pass does, since its marker test reads an answer's moment through a cast no
@@ -818,6 +848,10 @@ func rollPasses() []inboxPass {
 		case publishedDeliveriesKind:
 			// kept for one release: events-published-owed
 			pass.batch, pass.remaining = publishedDeliveriesQueuedBatch, publishedDeliveriesQueued
+		case commentPointersKind:
+			pass.batch, pass.remaining = commentsQueuedBatch(commentPointersOwedRows), commentsQueued(commentPointersOwedRows)
+		case pastBoundComments.kind:
+			pass.batch, pass.remaining = commentsQueuedBatch(pastBoundCommentsRows), commentsQueued(pastBoundCommentsRows)
 		}
 		passes = append(passes, pass)
 	}
@@ -1076,9 +1110,18 @@ func writeCommentPointers(ctx context.Context, tx pgx.Tx, ids []string, causes [
 		wrote.tuples += int64(owed)
 	}
 	if _, err := tx.Exec(ctx, `
-		update comments set tuples_stored = true where id = any($1::uuid[]) and not tuples_stored
+		insert into comment_tuples_stored (comment_id, tuples_stored)
+		select id, true from unnest($1::uuid[]) as id
+		on conflict (comment_id) do update set tuples_stored = true
+		where not comment_tuples_stored.tuples_stored
 	`, marked); err != nil {
 		return inboxWrote{}, fmt.Errorf("mark a batch of comments' pointers stored: %w", err)
+	}
+	// The comments this batch stated, off the queue the block-index tick's catch-up reads
+	// (commentsQueued), after their comments rows, which the read above took.
+	// kept for one release: inbox-roll-catch-up
+	if _, err := tx.Exec(ctx, `delete from comments_tuples_owed where comment_id = any($1::uuid[])`, marked); err != nil {
+		return inboxWrote{}, fmt.Errorf("take a batch of comments off the queue of what an older build wrote: %w", err)
 	}
 	return wrote, nil
 }
@@ -1089,32 +1132,46 @@ func writeCommentPointers(ctx context.Context, tx pgx.Tx, ids []string, causes [
 // past-bound pass marks: the kind it reports, its table, the read of the owner of each of its rows
 // (lockOwnersOf), the rows it owes, `from` the table under the alias the batch's key names, and the
 // statement that marks a batch of them, by id ($1), which takes the rows still owed `for no key
-// update` in ascending id, as every writer of these rows takes them after their owners.
+// update` in ascending id, as every writer of these rows takes them after their owners; and the
+// statement that takes a batch, by id ($1), off the queue the block-index tick's catch-up reads the
+// table's owed rows through, "" for a table that catch-up reads by its marker.
 // kept for one release: user-threads-triggers
 type pastBoundTable struct {
 	kind, table, alias, owners, owed, mark string
+	// kept for one release: inbox-roll-catch-up
+	dequeue string
 }
 
 // pastBoundComments are the comments rows an older build wrote that no pointer pass takes and
 // this release's writer would not have stated either: a comment left whole out of the store
 // (refs.CommentInTheStore), and one whose replies_to_block the store cannot key, which the pointer
-// pass leaves to its old arms as the writer does.
+// pass leaves to its old arms as the writer does. The mark writes the comment's row of
+// comment_tuples_stored, which an older build's comment holds none of until a pass writes it.
 // kept for one release: user-threads-triggers
 var pastBoundComments = pastBoundTable{
 	kind: "comments_past_bound", table: "comments", alias: "c", owners: commentOwners,
 	mark: `
 	with held as (
 		select c.id from comments c
-		where c.id = any($1::uuid[]) and not c.threads_recorded
+		left join comment_tuples_stored cts on cts.comment_id = c.id
+		where c.id = any($1::uuid[]) and not coalesce(cts.threads_recorded, false)
 		order by c.id
 		for no key update of c
 	)
-	update comments set threads_recorded = true from held where comments.id = held.id`,
-	owed: `
-	from comments c` + refs.CommentStoreJoins + `
-	where not c.tuples_stored and not c.threads_recorded
-	  and (not (` + refs.CommentInTheStore + `) or octet_length(coalesce(c.replies_to_block, '')) > ` + addressBound + `)`,
+	insert into comment_tuples_stored (comment_id, threads_recorded)
+	select id, true from held
+	on conflict (comment_id) do update set threads_recorded = true`,
+	owed:    `from comments c` + pastBoundCommentsRows,
+	dequeue: `delete from comments_tuples_owed where comment_id = any($1::uuid[])`,
 }
+
+// pastBoundCommentsRows is pastBoundComments.owed after the comments row it reads, c: the
+// artifacts it names, its row of comment_tuples_stored, and the test the pass owes it by.
+// kept for one release: user-threads-triggers
+var pastBoundCommentsRows = refs.CommentStoreJoins + `
+	left join comment_tuples_stored cts on cts.comment_id = c.id
+	where not coalesce(cts.tuples_stored, false) and not coalesce(cts.threads_recorded, false)
+	  and (not (` + refs.CommentInTheStore + `) or octet_length(coalesce(c.replies_to_block, '')) > ` + addressBound + `)`
 
 // pastBoundMessages are the messages rows an older build wrote whose replies_to end the store
 // cannot key (graphstore.MessageFacts), which the messages pass leaves to their old arms, as the
@@ -1141,13 +1198,14 @@ var pastBoundMessages = pastBoundTable{
 }
 
 // pastBoundRowsPass sets threads_recorded on each row of table an older build wrote past the
-// store's bound (migrations 20261116124447 and 20261116114515), after the owner rows of its batch,
-// and states nothing: no tuple of such a row can be stated, as this release's writer states none
-// of one (inboxwrite's Write.Unstored), and the trigger that fired on its insert wrote its
-// user_threads rows then, each moved row unmarked by its depth test (migration 20261116160000),
-// which the thread pass marks. The mark is what passes the row by the triggers' marker test, which
-// the release that drops those triggers reads: without it such a row would stand unmarked for
-// good, the one row no pass takes, and the triggers would never go.
+// store's bound (the row of comment_tuples_stored or of message_nodes, migrations 20261116124447
+// and 20261116114515), after the owner rows of its batch, and states nothing: no tuple of such a
+// row can be stated, as this release's writer states none of one (inboxwrite's Write.Unstored),
+// and the trigger that fired on its insert wrote its user_threads rows then, each moved row
+// unmarked by its depth test (migration 20261116160000), which the thread pass marks. The mark is
+// what passes the row by the triggers' marker test, which the release that drops those triggers
+// reads: without it such a row would stand unmarked for good, the one row no pass takes, and the
+// triggers would never go.
 // kept for one release: user-threads-triggers
 func pastBoundRowsPass(table pastBoundTable) inboxPass {
 	return inboxPass{
@@ -1160,7 +1218,7 @@ func pastBoundRowsPass(table pastBoundTable) inboxPass {
 }
 
 // markRecorded takes the owner rows of the rows of table the keys name, then marks those of them
-// still owed recorded (pastBoundRowsPass).
+// still owed recorded (pastBoundRowsPass), and takes them off the table's queue, where it has one.
 func (table pastBoundTable) markRecorded(ctx context.Context, tx pgx.Tx, keys [][]string) (inboxWrote, error) {
 	ids := column(keys, 0)
 	if err := lockOwnersOf(ctx, tx, table.owners, ids); err != nil {
@@ -1169,6 +1227,12 @@ func (table pastBoundTable) markRecorded(ctx context.Context, tx pgx.Tx, keys []
 	tag, err := tx.Exec(ctx, table.mark, ids)
 	if err != nil {
 		return inboxWrote{}, fmt.Errorf("mark a batch of %s past the store's bound recorded: %w", table.table, err)
+	}
+	// kept for one release: inbox-roll-catch-up
+	if table.dequeue != "" {
+		if _, err := tx.Exec(ctx, table.dequeue, ids); err != nil {
+			return inboxWrote{}, fmt.Errorf("take a batch of %s past the store's bound off the queue of what an older build wrote: %w", table.table, err)
+		}
 	}
 	return inboxWrote{rows: tag.RowsAffected()}, nil
 }

@@ -1019,16 +1019,15 @@ func requireEveryWriteIsOnTheStorePath(t *testing.T, sources *projectionSources)
 // column of it a tuple projects, by the file each is in and the function that issues the
 // statement, as the scan names a write: the comment create's row, which the comment route and the
 // comment an issue write leaves both queue (queueCommentRow), the comment reply, the seed's
-// batches of comments, each beside the nodes the batch's rows project, the comment write of the
-// backfill and of the block-index tick (c-projection-write, Verification v108), and the backfill
-// of the pointers of a comment an older build wrote, which states them beside the row's
-// tuples_stored (graphcensus's writeCommentPointers).
+// batches of comments, each beside the nodes the batch's rows project, and the comment write of
+// the backfill and of the block-index tick (c-projection-write, Verification v108). The backfill
+// of the pointers of a comment an older build wrote writes the comment's row of
+// comment_tuples_stored and no column of comments (graphcensus's writeCommentPointers).
 var commentsRowWriters = []string{
 	"packages/envoy/internal/dispatch/api/comment_create.go#api.queueCommentRow",
 	"packages/envoy/internal/dispatch/api/comment_delivery.go#api.*server.replyComment",
 	"packages/envoy/cmd/dispatch-seed/write_items.go#main.*seedRun.writeComments",
 	"packages/envoy/internal/dispatch/refs/comment_nodes.go#refs.CommentWrite.Queue",
-	"packages/envoy/internal/dispatch/graphcensus/backfill_inbox.go#graphcensus.writeCommentPointers",
 }
 
 // reachedByAStoreWrite answers every function a store write reaches, with the function each was
@@ -1121,8 +1120,8 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 // migrationsBeforeTheirColumnWasStated are the migrations that set a comments column the store
 // states, each run before the store stated it: 0043 and 0044 moved a reply's reply_to and ask_id,
 // which are its replies_to and part_of tuples only from migration 20261116124447
-// (comments.tuples_stored) on. A row they set holds tuples_stored false, as every row an older
-// build wrote does, and the backfill states its pointers (graphcensus's writeCommentPointers).
+// (comment_tuples_stored) on. A comment they set has no row there, as every comment an older
+// build wrote has none, and the backfill states its pointers (graphcensus's writeCommentPointers).
 var migrationsBeforeTheirColumnWasStated = map[string]string{
 	"0043_comment_reply_ask_id.up.sql":      "before 20261116124447 made its pointers tuples, and the backfill states them",
 	"0044_comment_reply_ask_id_redo.up.sql": "before 20261116124447 made its pointers tuples, and the backfill states them",
@@ -1316,14 +1315,14 @@ var markerTestedProjectionWriters = []string{"user_agent_thread_dismissed_clear"
 // lowered and its white space folded (normalizedSQLBody). A test that ends `end if;` is a guard
 // that returns before the write; any other is the condition of the `if` the write sits inside.
 //
-// A comment names its writer's stated pointers (comments.tuples_stored) or that this release
-// recorded it in its thread (comments.threads_recorded), a message its row of message_nodes naming
-// its node pair or holding threads_recorded, and an ask the moment of the writes the store holds
-// (ask_tuples_stored.tuples_stored_at, read into v_tuples_stored_at): on its insert, any marker at
-// all, and on an answer the answer's own moment, so an older build's answer to an ask this release
-// created is still projected.
+// A comment names its writer's stated pointers or that this release recorded it in its thread in
+// its row of comment_tuples_stored (tuples_stored, threads_recorded), a message its row of
+// message_nodes naming its node pair or holding threads_recorded, and an ask the moment of the
+// writes the store holds (ask_tuples_stored.tuples_stored_at, read into v_tuples_stored_at): on its
+// insert, any marker at all, and on an answer the answer's own moment, so an older build's answer
+// to an ask this release created is still projected.
 var markerTests = map[string][]string{
-	"user_threads_comment": {"if new.tuples_stored or new.threads_recorded then return null; end if;"},
+	"user_threads_comment": {"if exists ( select 1 from public.comment_tuples_stored where comment_id = new.id and (tuples_stored or threads_recorded) ) then return null; end if;"},
 	"user_threads_message": {"if exists ( select 1 from public.message_nodes where message_id = new.id and ((node_kind is not null and node_address is not null) or threads_recorded) ) then return null; end if;"},
 	"user_threads_ask": {
 		"if tg_op = 'insert' and v_tuples_stored_at is not null then return null; end if;",

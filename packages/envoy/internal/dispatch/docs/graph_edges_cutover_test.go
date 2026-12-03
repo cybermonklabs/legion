@@ -394,6 +394,11 @@ func movedArms(t *testing.T, read []graphEdgesArm, deletedBy, movedBy string, wa
 // not stored, as the catalogue prints it.
 var notTuplesStored = regexp.MustCompile(`\bNOT (?:[a-z_]+\.)?tuples_stored\b`)
 
+// notCommentPointersStored matches the test that keeps a comments arm over what a comment answers
+// to the comments with no row of comment_tuples_stored holding tuples_stored, as the catalogue
+// prints it.
+var notCommentPointersStored = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 FROM comment_tuples_stored [a-z_]+ WHERE [a-z_]+\.comment_id = [a-z_]+\.id AND [a-z_]+\.tuples_stored\)\)?`)
+
 // notMessageNode matches the test that keeps a messages arm to the rows with no node in
 // message_nodes, as the catalogue prints it.
 var notMessageNode = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 FROM message_nodes [a-z_]+ WHERE [a-z_]+\.message_id = [a-z_]+\.id AND [a-z_]+\.node_kind IS NOT NULL\)\)?`)
@@ -405,7 +410,7 @@ var notMessageNode = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 FROM messag
 // messages row whose node sits in message_nodes (migration 20261116114515), and an item's refs row
 // whose citation is no tuple.
 var statedRowTests = map[string]*regexp.Regexp{
-	"comment_pointer": notTuplesStored,
+	"comment_pointer": notCommentPointersStored,
 	"citation":        notTuplesStored,
 	"message":         notMessageNode,
 }
@@ -445,8 +450,8 @@ var tupleJoins = map[string]*regexp.Regexp{
 	"block_refs": regexp.MustCompile(`FROM block_refs (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
 		` AND (\w+)\.kind = edge\.stated AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id`),
 	"comments": regexp.MustCompile(`FROM comments (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
-	"comment_pointers": regexp.MustCompile(`FROM comments (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
-		` AND (\w+)\.tuples_stored\b`),
+	"comment_pointers": regexp.MustCompile(`FROM comments (\w+) JOIN comment_tuples_stored (\w+) ON (\w+)\.comment_id = (\w+)\.id` +
+		` WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id AND (\w+)\.tuples_stored\b`),
 	"messages": regexp.MustCompile(`FROM message_nodes (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"citations": regexp.MustCompile(`FROM refs (\w+) WHERE (\w+)\.from_kind = edge\.from_kind AND (\w+)\.from_id = edge\.from_id` +
 		` AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id AND (\w+)\.kind = edge\.stated AND (\w+)\.tuples_stored\b`),
@@ -706,7 +711,7 @@ func carriesItsNode(t *testing.T, database *store.Store, projection string, row 
 	case "comment":
 		statement = `select node_kind is not null from comments where id = $1::uuid`
 	case "comment_pointer":
-		statement = `select node_kind is not null and tuples_stored from comments where id = $1::uuid`
+		statement = `select c.node_kind is not null and coalesce(cts.tuples_stored, false) from comments c left join comment_tuples_stored cts on cts.comment_id = c.id where c.id = $1::uuid`
 	case "message":
 		statement = `select exists (select 1 from message_nodes where message_id = $1::uuid and node_kind is not null)`
 	case "citation":
@@ -1739,9 +1744,15 @@ func writeCommentAsThisBuild(t *testing.T, database *store.Store, pointers graph
 		return &value
 	}
 	if _, err := tx.Exec(ctx, `
+		insert into comment_tuples_stored (comment_id, tuples_stored, threads_recorded)
+		values ($1::uuid, true, true)
+	`, id); err != nil {
+		t.Fatalf("mark the comment %q: %v", body, err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into comments (id, issue_key, author, body, reply_to, ask_id, answers, replies_to_block,
-		                      node_kind, node_address, tuples_stored, created_at)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, $4::uuid, $5::uuid, $6::uuid, $7, $8, $1, true, $9)
+		                      node_kind, node_address, created_at)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, $4::uuid, $5::uuid, $6::uuid, $7, $8, $1, $9)
 	`, id, issueKey, body, column(pointers.ReplyTo), column(pointers.AskID), column(pointers.Answers), column(pointers.RepliesToBlock),
 		graphstore.KindComment, at); err != nil {
 		t.Fatalf("write the comment %q: %v", body, err)

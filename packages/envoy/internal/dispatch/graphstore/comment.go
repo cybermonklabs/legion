@@ -55,8 +55,9 @@ type CommentPointers struct {
 //     names, else the ask. A comment that answers nothing states no part_of here.
 //
 // stored is false, and nothing is appended, where an end is past the store's address bound: the
-// writer then leaves the row's tuples_stored false, so the old arms of graph_edges answer every
-// pointer of that row, rather than the store answering it short the pointer the bound dropped.
+// writer then leaves the comment's row of comment_tuples_stored holding tuples_stored false, so
+// the old arms of graph_edges answer every pointer of that comment, rather than the store
+// answering it short the pointer the bound dropped.
 //
 // It is the one statement of these facts, which every request path that writes a comment (api's
 // commentStoreWrite) and the seed write.

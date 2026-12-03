@@ -57,12 +57,12 @@ var ProjectedColumns = map[string]map[string]string{
 		// A comment's pointers are tuples out of its node (graphstore.CommentPointerFacts): reply_to
 		// states replies_to the comment, ask_id replies_to the ask, answers states answers, and
 		// replies_to_block states replies_to the block's node, with one part_of under what the
-		// comment answers. tuples_stored marks the rows whose pointers the store states.
+		// comment answers. Whether the store states them is the comment's row of
+		// comment_tuples_stored (migration 20261116124447), a table of its own.
 		"reply_to":         "the comment's replies_to tuple, and its part_of",
 		"ask_id":           "the comment's replies_to tuple, and its part_of",
 		"answers":          "the comment's answers tuple, and its part_of",
 		"replies_to_block": "the comment's replies_to tuple",
-		"tuples_stored":    "the comment's pointer tuples, as whether the store states them",
 	},
 	"document_blocks": {
 		"node_kind":    "the row's node",

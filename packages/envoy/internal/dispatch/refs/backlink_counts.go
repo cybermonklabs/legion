@@ -277,40 +277,56 @@ func messageHasNoNode(alias string) string {
 
 // A comment's pointers - what it replies to, what it answers, the block it names - are told
 // apart the same way by a marker of the comment's own rather than by its node, because a comment
-// names its node whether its pointers are tuples or not (migration 20261116124447):
+// names its node whether its pointers are tuples or not (migration 20261116124447): its row of
+// comment_tuples_stored, which holds tuples_stored where the store holds its pointers.
 // pointersNotStored is the arm's own test that the comments row at alias is one whose pointers the
 // store does not hold, which the table's arm answers, and pointersStored what the store's reading
-// adds to its probe of that row (projectionCarries), so a tuple counts only while the row holds
-// tuples_stored. The edge view carries both tests the same way (migration 20261126045005).
-func pointersNotStored(alias string) string { return `not ` + alias + `.tuples_stored` }
+// adds to its probe of that row (projectionCarries), so a tuple counts only while the comment's
+// row of comment_tuples_stored holds tuples_stored. The edge view carries both tests the same way
+// (migration 20261126045005).
+func pointersNotStored(alias string) string {
+	return `not exists (select 1 from comment_tuples_stored cts where cts.comment_id = ` + alias + `.id and cts.tuples_stored)`
+}
 
-const pointersStored = `projected.tuples_stored`
+var pointersStored = projectionTest{
+	join:  ` join comment_tuples_stored cts on cts.comment_id = projected.id`,
+	where: `cts.tuples_stored`,
+}
+
+// projectionTest is what the store's reading of a moved kind requires of the projection row its
+// probe finds beside its naming the tuple's node (projectionCarries): where, a test over that row,
+// written over the alias `projected`, and join, the row of another table the test reads beside
+// it, joined to it under an alias of its own (pointersStored). The zero value requires nothing
+// more than the node.
+type projectionTest struct {
+	join, where string
+}
 
 // projectionCarries is the join the store's reading of a moved kind makes to its projection row:
 // the tuple at alias counts only while a row of table names the node it comes from, fromKind as
 // a literal so the probe reads that table's (node_kind, node_address) index, and while that row
-// meets carried as well, where carried is not empty: a test over the row the probe finds, written
-// over the alias `projected` (pointersStored). An ask holds a follower row per session, so the
-// follower row that carries a followed_by is the one of the session the tuple reaches. A build of
-// the release before this one deletes a row and appends no retraction, so the tuple outlives the
-// row, and only the row can say the edge still stands; that build may also write the row again
-// with no node, which its table's arm then answers alone. graph_edges' tuple arm makes the same
-// join (migrations 20261109215947 and 20261125163553).
+// meets carried as well (projectionTest), where carried requires anything. An ask holds a
+// follower row per session, so the follower row that carries a followed_by is the one of the
+// session the tuple reaches. A build of the release before this one deletes a row and appends no
+// retraction, so the tuple outlives the row, and only the row can say the edge still stands; that
+// build may also write the row again with no node, which its table's arm then answers alone.
+// graph_edges' tuple arm makes the same join (migrations 20261109215947 and 20261125163553).
 //
 // The probe ends in `offset 0`, as each of graph_edges' does, which keeps it one probe of that
 // index per tuple the arm counts: without it PostgreSQL may pull it up into a semi-join it hashes
 // from a read of the whole projection table, and offset 0 is the fence that stops the pull-up
 // (simplify_EXISTS_query) while skipping no row.
-func projectionCarries(table, fromKind, alias, carried string) string {
-	if carried != "" {
-		carried = ` and ` + carried
+func projectionCarries(table, fromKind, alias string, carried projectionTest) string {
+	where := ""
+	if carried.where != "" {
+		where = ` and ` + carried.where
 	}
 	// kept for one release: asks-arms
 	if table == "ask_followers" {
-		carried += ` and projected.session_id = ` + alias + `.to_id`
+		where += ` and projected.session_id = ` + alias + `.to_id`
 	}
-	return `exists (select 1 from ` + table + ` projected
-		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + carried + `
+	return `exists (select 1 from ` + table + ` projected` + carried.join + `
+		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + where + `
 		offset 0)`
 }
 
@@ -417,12 +433,13 @@ type backlinkArm struct {
 	// projected and tupleKind are how the arm reads an edge the node and tuple store now
 	// writes: projected is the arm's own test that its row is one the store does not answer,
 	// which the arm answers alone - its node_kind column null (rowNamesNoNode), or for a
-	// comment's pointers its tuples_stored false (pointersNotStored) - and tupleKind the kind the
-	// store states the edge under, which is the view's kind except for a block's membership of
-	// its document, stated as in_document and rendered as part_of. tupleToKind is the kind the
-	// store names the far end by where it is not the target's own: a reply to a block of a
-	// message, a comment or an ask points at that block's node, of kind block, which the view
-	// renders as the item's block address form (migration 20261126045005).
+	// comment's pointers no row of comment_tuples_stored holding tuples_stored
+	// (pointersNotStored) - and tupleKind the kind the store states the edge under, which is the
+	// view's kind except for a block's membership of its document, stated as in_document and
+	// rendered as part_of. tupleToKind is the kind the store names the far end by where it is
+	// not the target's own: a reply to a block of a message, a comment or an ask points at that
+	// block's node, of kind block, which the view renders as the item's block address form
+	// (migration 20261126045005).
 	// tupleFromKind is the kind the store names the near end by where it is not the view's: an
 	// item's block is a `block` node, which the view renders as the item's block address form
 	// (migration 20261126045005), so the store's reading keys and probes the tuple under `block`
@@ -430,15 +447,15 @@ type backlinkArm struct {
 	// form's, the one the list of those edges binds (blockNodeVisibleAs).
 	// projectedIn is the table that row is in, which the store's reading joins
 	// (projectionCarries), and carried what that join requires of the row beside its naming the
-	// tuple's node (pointersStored, currentBlockRow), empty where naming it is the whole test. An
-	// arm that names none of them reads its own table alone, as every arm did before the store
-	// existed.
+	// tuple's node (pointersStored, currentBlockRow), the zero projectionTest where naming it is
+	// the whole test. An arm that names none of them reads its own table alone, as every arm did
+	// before the store existed.
 	projected     string
 	tupleKind     string
 	tupleToKind   string
 	tupleFromKind string
 	projectedIn   string
-	carried       string
+	carried       projectionTest
 }
 
 // sql is the arm as the count reads it for target, keyed on the addresses bound as $1 and
@@ -516,7 +533,7 @@ func blockNodeVisibleAs(viewKind, address string) string {
 // currentBlockRow is what the store's reading of an item block's part_of requires of the block's
 // row beside its naming the block's node: that it stands at a position, the old arm's own filter,
 // so a removed block's part_of, which the store keeps, is counted by neither.
-const currentBlockRow = `projected.position is not null`
+var currentBlockRow = projectionTest{where: `projected.position is not null`}
 
 // backlinkArms is, for each node kind nodeRegistry resolves, every arm of graph_edges whose edge
 // kind is a literal and whose target is a node of that kind. BacklinkCounts refuses a kind that
@@ -574,7 +591,8 @@ var backlinkArms = map[string][]backlinkArm{
 	},
 	"ask": {
 		// comments_ask_id_text; the store states the same fact as the reply's replies_to the ask,
-		// answered while the reply's row holds tuples_stored (migration 20261126045005).
+		// answered while the reply's row of comment_tuples_stored holds tuples_stored (migration
+		// 20261126045005).
 		{kind: "replies_to", from: `comments c`, where: `c.ask_id is not null`, toID: `c.ask_id::text`,
 			fromKind: "comment", fromID: `c.id::text`,
 			projected: pointersNotStored("c"), tupleKind: graphstore.TupleRepliesTo, projectedIn: "comments", carried: pointersStored},
@@ -661,8 +679,8 @@ var backlinkArms = map[string][]backlinkArm{
 	// own arm carries. Both read comments_replies_to_block, partial on replies_to_block is not
 	// null, and neither carries a position filter, as the view's arms do not. The store states
 	// the reply's replies_to to the block's own node, of kind block, which the view renders as
-	// these two address forms by the same prefix while the reply's row holds tuples_stored
-	// (migration 20261126045005).
+	// these two address forms by the same prefix while the reply's row of comment_tuples_stored
+	// holds tuples_stored (migration 20261126045005).
 	"comment_block": {
 		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: ` not like 'ask/%'`, toID: `c.replies_to_block`,
 			fromKind: "comment", fromID: `c.id::text`,
@@ -687,21 +705,21 @@ var backlinkArms = map[string][]backlinkArm{
 // role (R5): a `mentions` tuple out of a comment, an issue message or a document block, which the
 // store alone holds - no refs or block_refs row names a party (TargetOf), so no table's arm answers
 // one - and the view's identity arm answers while the row of its source carries this release's marker
-// (migration 20261126045005): a comment's row naming its node and holding tuples_stored, a
-// message's or a document block's row naming its node. The count reads each as its tupleSQL alone
-// (mentionBacklinkArms), through graph_tuples_as_of_in keyed by the far end and the kind, and counts
-// a tuple while it is current, the row of its source carries it, and that source is live and
-// visible to the acting credential (liveVisibleNode), so the count beside an identity's list is the
-// rows the list holds.
+// (migration 20261126045005): a comment's row naming its node and its row of comment_tuples_stored
+// holding tuples_stored, a message's or a document block's row naming its node. The count reads
+// each as its tupleSQL alone (mentionBacklinkArms), through graph_tuples_as_of_in keyed by the far
+// end and the kind, and counts a tuple while it is current, the row of its source carries it, and
+// that source is live and visible to the acting credential (liveVisibleNode), so the count beside
+// an identity's list is the rows the list holds.
 func identityMentionArms() []backlinkArm {
-	arm := func(fromKind, table, carried string) backlinkArm {
+	arm := func(fromKind, table string, carried projectionTest) backlinkArm {
 		return backlinkArm{kind: graphstore.TupleMentions, fromKind: fromKind,
 			tupleKind: graphstore.TupleMentions, projectedIn: table, carried: carried}
 	}
 	return []backlinkArm{
 		arm(graphstore.KindComment, "comments", pointersStored),
-		arm(graphstore.KindMessage, "message_nodes", ""),
-		arm(BlockNodeKind, "document_blocks", ""),
+		arm(graphstore.KindMessage, "message_nodes", projectionTest{}),
+		arm(BlockNodeKind, "document_blocks", projectionTest{}),
 	}
 }
 

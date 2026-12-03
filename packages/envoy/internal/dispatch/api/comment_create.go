@@ -1450,9 +1450,9 @@ func queueCommentRow(
 	// answers - all of which wait for the event that stores it. The node write appends nothing
 	// (graphstore.QueueNodes): every fact of this write, the base attributes it states among them,
 	// is appended under that event, which is appended after the row. A comment left out of the
-	// store (unprojected) has no node to write. The row says in its own insert whether its
-	// pointers are stated (tuples_stored), which is what the trigger on that insert and
-	// graph_edges read.
+	// store (unprojected) has no node to write. The comment's row of comment_tuples_stored says
+	// whether its pointers are stated (tuples_stored), which is what the trigger on the comment's
+	// insert and graph_edges read.
 	project, parties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
 	if err != nil {
 		return commentRowWrite{}, err
@@ -1482,13 +1482,22 @@ func queueCommentRow(
 	}
 	nodeKind, nodeAddress := row.rowNode()
 	quote, occurrence := replyQuote(comment.ReplyBlock)
+	// The comment's row of comment_tuples_stored goes in right before the comments row (its foreign
+	// key is deferrable and initially deferred, migration 20261116124447), so user_threads_comment
+	// sees the marker when the insert below fires it.
 	// kept for one release: user-threads-triggers
 	if err := queueExec(ledger, `
+		insert into comment_tuples_stored (comment_id, tuples_stored, threads_recorded)
+		values ($1, $2, true)
+	`, comment.ID, row.pointersStored); err != nil {
+		return commentRowWrite{}, err
+	}
+	if err := queueExec(ledger, `
 		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
-		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, tuples_stored, threads_recorded, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true, $18)
+		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
-		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, row.pointersStored, comment.CreatedAt); err != nil {
+		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
 		return commentRowWrite{}, err
 	}
 	return row, nil
@@ -1540,10 +1549,10 @@ func (s *server) queueCommentCreated(
 		indexed = commentMentionFacts(indexed, comment.ID, resolved.mentions, comment.Author, comment.CreatedAt)
 	}
 	// The comment's thread in the Inbox, planned below and queued once its event is in
-	// (inboxwrite.PlanRecord): the row's threads_recorded passes it by the trigger
-	// user_threads_comment, so its thread_logins, which its event's insert reads after the
-	// comment's own insert, name the row its writer is about to hold beside the ones the thread
-	// holds. Its record names the node its head pointer names, whose tuple is queued and not
+	// (inboxwrite.PlanRecord): its threads_recorded, in its row of comment_tuples_stored, passes
+	// it by the trigger user_threads_comment, so its thread_logins, which its event's insert reads
+	// after the comment's own insert, name the row its writer is about to hold beside the ones the
+	// thread holds. Its record names the node its head pointer names, whose tuple is queued and not
 	// written, and reaches each person its text newly mentions; a comment whose pointers are no
 	// tuples is recorded as the trigger body would have recorded it, its thread's rows moved and
 	// left to the backfill and no tuple stated (commentStoreWrite.inbox).
@@ -1649,9 +1658,9 @@ type commentStoreWrite struct {
 	// the edge the bound would drop (R22).
 	unprojected bool
 	// pointersStored is whether the write states the comment's pointers (statePointers), which
-	// is what the row's tuples_stored holds from its insert: the edge view answers the pointers of
-	// a row that holds true from the tuples, and of any other row from the old arms over comments
-	// (migration 20261126045005).
+	// is what the comment's row of comment_tuples_stored holds as its tuples_stored, written right
+	// before its insert: the edge view answers the pointers of a comment whose row holds true from
+	// the tuples, and of any other from the old arms over comments (migration 20261126045005).
 	pointersStored bool
 }
 
@@ -1720,8 +1729,8 @@ func (w commentStoreWrite) rowNode() (nodeKind, nodeAddress *string) {
 // records whether they are stated (pointersStored). It runs before the node write is queued
 // (graphstore.QueueNodes), which holds those facts for the event, and plans the write again with
 // them (graphstore.PlanUncaused). A comment left out of the store states none, and nor does one
-// whose pointer the store's address bound cannot key, so its row's tuples_stored stays false and
-// the old arms of graph_edges answer its pointers.
+// whose pointer the store's address bound cannot key, so its row of comment_tuples_stored holds
+// tuples_stored false and the old arms of graph_edges answer its pointers.
 func (w *commentStoreWrite) statePointers(pointers graphstore.CommentPointers) {
 	if w.unprojected {
 		return

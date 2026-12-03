@@ -245,7 +245,9 @@ func requireCommentWrite(t *testing.T, database *store.Store, id, eventType, wha
 	var stored bool
 	var createdAt time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		select node_kind, node_address, tuples_stored, created_at from comments where id = $1::uuid
+		select c.node_kind, c.node_address, coalesce(cts.tuples_stored, false), c.created_at
+		from comments c left join comment_tuples_stored cts on cts.comment_id = c.id
+		where c.id = $1::uuid
 	`, id).Scan(&nodeKind, &nodeAddress, &stored, &createdAt); err != nil {
 		t.Fatalf("%s: read the row of comment %s: %v", what, id, err)
 	}
@@ -284,7 +286,7 @@ func insertOlderComment(t *testing.T, database *store.Store, statement string, a
 		t.Fatalf("write a comment as the release before writes one: %v", err)
 	}
 	var stored bool
-	if err := database.Pool.QueryRow(ctx, `select tuples_stored from comments where id = $1::uuid`, id).Scan(&stored); err != nil || stored {
+	if err := database.Pool.QueryRow(ctx, `select coalesce((select tuples_stored from comment_tuples_stored where comment_id = $1::uuid), false)`, id).Scan(&stored); err != nil || stored {
 		t.Fatalf("the older build's comment %s holds tuples_stored %t (err %v), want false", id, stored, err)
 	}
 	if held, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindComment, id, nil); err != nil || len(held) != 0 {
@@ -353,7 +355,8 @@ func retractCommentPointer(t *testing.T, database *store.Store, id, kind, toKind
 // R4: a person a comment's edit newly mentions takes part in the comment's thread from it
 // (editMentionParticipation), and a reply's thread is the head it replies to (inboxwrite's
 // threadOf). A reply a build of the release before wrote states none of its pointers as tuples
-// (comments.tuples_stored false) until the backfill takes it, so its row's reply_to is the one
+// (no row of comment_tuples_stored holding tuples_stored) until the backfill takes it, so its
+// row's reply_to is the one
 // record of that head.
 //
 // alice writes a comment through this build, and bob a reply to it as the release before writes
@@ -393,7 +396,7 @@ func TestAnEditOfAnOlderBuildsReplyMakesWhomItNamesTakePartInItsHeadsThread(t *t
 		t.Fatalf("commit the older build's reply: %v", err)
 	}
 	var stored bool
-	if err := database.Pool.QueryRow(ctx, `select tuples_stored from comments where id = $1::uuid`, reply).Scan(&stored); err != nil || stored {
+	if err := database.Pool.QueryRow(ctx, `select coalesce((select tuples_stored from comment_tuples_stored where comment_id = $1::uuid), false)`, reply).Scan(&stored); err != nil || stored {
 		t.Fatalf("the older build's reply %s holds tuples_stored %t (err %v), want false: this test proves nothing", reply, stored, err)
 	}
 	if held, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindComment, reply, commentPointerKinds); err != nil || len(held) != 0 {

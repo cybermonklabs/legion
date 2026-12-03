@@ -247,10 +247,10 @@ func lockReachedAndReadCleared(ctx context.Context, tx pgx.Tx, thread thread, at
 //   - an ask: who asked it, through the authored_by of its node, or its own row while its marker
 //     is null; each earlier answer, through its ask.answered event; and each comment on it,
 //     through the authored_by of each comment whose replies_to names the ask, or a comments row
-//     naming it whose tuples_stored is false;
+//     naming it with no row of comment_tuples_stored holding tuples_stored;
 //   - a comment's thread: its root's authored_by and the authored_by of each comment whose
-//     replies_to names the root and none an ask, or a comments row of the thread whose
-//     tuples_stored is false;
+//     replies_to names the root and none an ask, or a comments row of the thread with no row of
+//     comment_tuples_stored holding tuples_stored;
 //   - a message's thread: the authored_by of each message whose replies_to chain reaches the
 //     root, or a messages row on the way that names no node, read by its author and in_reply_to,
 //     down at most MaxThreadDepth steps.
@@ -286,7 +286,9 @@ func reachedBefore(ctx context.Context, tx pgx.Tx, thread thread, at time.Time, 
 			union all
 			select user_threads_login(c.author->>'id')
 			from comments c
-			where c.ask_id = $1::uuid and not c.tuples_stored and c.author->>'kind' = 'user' and c.created_at < $2
+			where c.ask_id = $1::uuid
+			  and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
+			  and c.author->>'kind' = 'user' and c.created_at < $2
 			union all
 			select user_threads_login(e.payload->'answer'->>'user')
 			from events e
@@ -314,12 +316,14 @@ func reachedBefore(ctx context.Context, tx pgx.Tx, thread thread, at time.Time, 
 			union all
 			select user_threads_login(c.author->>'id')
 			from comments c
-			where c.id = $1::uuid and c.ask_id is null and not c.tuples_stored
+			where c.id = $1::uuid and c.ask_id is null
+			  and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
 			  and c.author->>'kind' = 'user' and c.created_at < $2
 			union all
 			select user_threads_login(c.author->>'id')
 			from comments c
-			where c.reply_to::text = $1 and c.ask_id is null and not c.tuples_stored
+			where c.reply_to::text = $1 and c.ask_id is null
+			  and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
 			  and c.author->>'kind' = 'user' and c.created_at < $2`
 	case graphstore.KindMessage:
 		// Every read here is a probe by key, each made for one row of the walk. The walk reads each

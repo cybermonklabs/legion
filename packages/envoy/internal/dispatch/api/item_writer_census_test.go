@@ -187,8 +187,6 @@ var itemRowWriters = map[string]map[string]string{
 		"writeBlocks": "the owner lock of each item of the batch, taken first in the transaction " +
 			"the pass opens, before the item rows and their block state rows (lockItems, lockOwnersOf, " +
 			"events.LockOwnerRows); it writes the item's block table, which this scan cannot read",
-		"writeCommentPointers": "the owner lock of each comment of the batch, taken first in the " +
-			"transaction the pass opens, before the comments rows (lockOwnersOf, events.LockOwnerRows)",
 		"writeLinks": "the owner lock of each item of the batch, taken first in the transaction " +
 			"the pass opens, before the item rows and their block state rows (lockItems, lockOwnersOf, " +
 			"events.LockOwnerRows); it writes the item's block-ref table, which this scan cannot read",
@@ -464,10 +462,9 @@ var itemRowLockNoRow = map[string]map[string]string{
 			"TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows)",
 	},
 	"internal/dispatch/graphcensus/backfill_inbox.go": {
-		"writeAttempts":        itemRowNoOwnerLock,
-		"writeBlocks":          inboxPassLockSteps,
-		"writeCommentPointers": inboxPassLockSteps,
-		"writeLinks":           inboxPassLockSteps,
+		"writeAttempts": itemRowNoOwnerLock,
+		"writeBlocks":   inboxPassLockSteps,
+		"writeLinks":    inboxPassLockSteps,
 	},
 	"internal/dispatch/graphcensus/backfill_inbox_threads.go": {
 		"writeMarks": itemRowNoOwnerLock,

@@ -28,14 +28,14 @@ const MaxThreadDepth = 64
 // takes it (coalesce(ask_id, reply_to, id)): the ask its replies_to names, else the comment its
 // replies_to names, which is the root of its thread (api's threadHeadOf stores every reply against
 // its head), else the comment itself. comments.reply_to carries no acyclicity constraint, so the
-// step is never repeated. A comment whose pointers the store does not hold (comments.tuples_stored
-// false) - an older build's, which states no tuple - takes that step by its row's ask_id and
-// reply_to, as user_threads_comment does, which is the old arm answering a row the marker test
-// passes until the backfill gives it its tuples: read by its tuples alone, such a reply would be
-// the root of its own thread. A message's replies_to names the message it answers, and the walk
-// climbs those to the root its in_reply_to chain reaches within MaxThreadDepth steps, as
-// user_threads_message walks it. A message on the way whose row names no node - an older build's,
-// which states no tuple - is climbed by its in_reply_to, the same old arm.
+// step is never repeated. A comment whose pointers the store does not hold (no row of
+// comment_tuples_stored holding tuples_stored) - an older build's, which states no tuple - takes
+// that step by its row's ask_id and reply_to, as user_threads_comment does, which is the old arm
+// answering a row the marker test passes until the backfill gives it its tuples: read by its
+// tuples alone, such a reply would be the root of its own thread. A message's replies_to names the
+// message it answers, and the walk climbs those to the root its in_reply_to chain reaches within
+// MaxThreadDepth steps, as user_threads_message walks it. A message on the way whose row names no
+// node - an older build's, which states no tuple - is climbed by its in_reply_to, the same old arm.
 //
 // A write that plans its record before its own write phase has run (PlanRecord) has queued its
 // head pointer tuples and not written them, so no read finds them: it names the node they point
@@ -68,7 +68,8 @@ func threadOf(ctx context.Context, tx pgx.Tx, w Write) (thread, error) {
 			left join lateral (
 				select case when c.ask_id is not null then $5 else $1 end as to_kind, coalesce(c.ask_id, c.reply_to)::text as to_id
 				from comments c
-				where c.id = `+store.CastableUUID(`$2`)+` and not c.tuples_stored and coalesce(c.ask_id, c.reply_to) is not null
+				where c.id = `+store.CastableUUID(`$2`)+` and coalesce(c.ask_id, c.reply_to) is not null
+				  and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
 			) older on true
 		`, w.NodeKind, w.NodeID, graphstore.TupleRepliesTo, []string{graphstore.KindAsk, graphstore.KindComment},
 			graphstore.KindAsk).Scan(&kind, &id); err != nil {

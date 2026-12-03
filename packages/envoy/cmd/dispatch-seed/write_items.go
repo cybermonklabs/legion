@@ -350,8 +350,8 @@ func (r *seedRun) askAnswer(ask askPlan, options []model.AskOption) model.AskAns
 // (api/reply_blocks.go): a block of the comment it replies to, or the part of the ask it answers,
 // whose node id starts `ask/`. The view reads the two as edges to a comment_block and to an
 // ask_block, telling them apart by that prefix. What a comment answers is stated in the store as
-// the server's comment write states it (graphstore.CommentPointerFacts), and its row says so in
-// tuples_stored, so the view answers those edges from the tuples.
+// the server's comment write states it (graphstore.CommentPointerFacts), and its row of
+// comment_tuples_stored says so in tuples_stored, so the view answers those edges from the tuples.
 //
 // Who wrote a comment is written as the server's comment write writes it (api/comment_create.go).
 // The row holds the author as the model encodes it, which is the value the comment's node holds
@@ -377,12 +377,9 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		parameters += fmt.Sprintf(", $%d", next)
 		next++
 	}
-	// The address of the comment's own node, which the batch writes before its first row, whether
-	// the batch stated its pointers there, and that the seed records the comment in its thread, as
-	// the server's comment write says of each comment it writes (threads_recorded).
-	// kept for one release: user-threads-triggers
-	columns += ", node_kind, node_address, tuples_stored, threads_recorded"
-	parameters += fmt.Sprintf(", $%d, $%d, $%d, true", next, next+1, next+2)
+	// The address of the comment's own node, which the batch writes before its first row.
+	columns += ", node_kind, node_address"
+	parameters += fmt.Sprintf(", $%d, $%d", next, next+1)
 	insert := "insert into comments (" + columns + ") values (" + parameters + ")"
 	author, err := json.Marshal(seedAuthor)
 	if err != nil {
@@ -399,8 +396,8 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		// states, written before any row names one: the composite foreign key on
 		// (node_kind, node_address) is checked inside the statement that writes the row, so a
 		// node written after it would be too late. The seed appends no event of its own, so
-		// all of it takes the sentinel. Each row then says in its own insert whether its
-		// pointers are stated (tuples_stored), as the server's comment write does.
+		// all of it takes the sentinel. Each comment's row of comment_tuples_stored then says
+		// whether its pointers are stated (tuples_stored), as the server's comment write does.
 		nodes, tuples, pointersOf, pointersStored := r.commentStoreWrite(from, to, hasAnswers)
 		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 			return fmt.Errorf("write the comment nodes of %d to %d: %w", from, to, err)
@@ -439,7 +436,20 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if hasAnswers {
 				arguments = append(arguments, textOrNull(pointers.Answers))
 			}
-			arguments = append(arguments, graphstore.KindComment, comment.ID, pointersStored[index-from])
+			arguments = append(arguments, graphstore.KindComment, comment.ID)
+			// The comment's row of comment_tuples_stored goes in right before the comments row
+			// (its foreign key is deferrable and initially deferred, migration 20261116124447),
+			// so user_threads_comment sees the marker when the insert below fires it: whether
+			// the batch stated its pointers, and that the seed records the comment in its
+			// thread, as the server's comment write says of each comment it writes
+			// (threads_recorded).
+			// kept for one release: user-threads-triggers
+			if _, err := tx.Exec(ctx, `
+				insert into comment_tuples_stored (comment_id, tuples_stored, threads_recorded)
+				values ($1, $2, true)
+			`, comment.ID, pointersStored[index-from]); err != nil {
+				return fmt.Errorf("comment %s: mark its tuples stored: %w", comment.ID, err)
+			}
 			if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
 				return fmt.Errorf("comment %s: %w", comment.ID, err)
 			}
@@ -473,11 +483,11 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			}
 			// Who wrote it takes part in its thread and keeps the thread's row, and the comment
 			// reaches everyone else in that thread, as the server's comment write records it
-			// (inboxwrite.Record): the row holds threads_recorded from its insert, so the trigger
-			// user_threads_comment passes it by. A comment whose pointers the batch could not state
-			// is recorded as the server records one, its thread's rows alone
-			// (inboxwrite.Write.Unstored), naming the head no pointer tuple names. The seed appends
-			// no event of its own.
+			// (inboxwrite.Record): its row of comment_tuples_stored holds threads_recorded from
+			// before its insert, so the trigger user_threads_comment passes it by. A comment whose
+			// pointers the batch could not state is recorded as the server records one, its
+			// thread's rows alone (inboxwrite.Write.Unstored), naming the head no pointer tuple
+			// names. The seed appends no event of its own.
 			written := inboxwrite.Comment(comment.ID, seedAuthor, comment.CreatedAt, issueKey, artifactID,
 				r.itemProject(comment.Issue, comment.Document))
 			if !pointersStored[index-from] {
@@ -510,7 +520,8 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 // wrote the comment. The node write states the two base attributes every node carries
 // (graphstore.Write). All of it is drawn from the plan alone, so the batch can state it before it
 // writes a row. pointers are, for each comment from from on, the pointers its row holds, and
-// pointersStored whether they are stated, which is what its row's tuples_stored holds.
+// pointersStored whether they are stated, which is what its row of comment_tuples_stored holds as
+// tuples_stored.
 //
 // Who wrote a comment is what graphstore.AuthorFacts states of it, which is what
 // graphstore.QueueAuthored writes for a comment of the server's: the comment's authored_by tuple
