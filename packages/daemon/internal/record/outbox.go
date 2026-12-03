@@ -1706,12 +1706,18 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It is the one reading of a row's claim. project is the project's token.
+// (SuperviseClaimNamed). It is the one reading of a row's claim and the one check of its project:
+// project is the daemon's own, which the record cannot know at the enqueue, so a named claim of
+// another project is refused here, before any executor path acts on it. project is the project's
+// token.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
-	if r.Claim != "" {
-		return r.Claim, nil
+	if r.Claim == "" {
+		return claim.NewToken(project, issue, r.Role)
 	}
-	return claim.NewToken(project, issue, r.Role)
+	if p, ok := r.Claim.Project(); !ok || p != project {
+		return "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", r.Claim, project)
+	}
+	return r.Claim, nil
 }
 
 // GateSeed records the design document version that starts a gate, and the step whose row it
@@ -3679,7 +3685,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
 		if value.Op == "start" && value.Tree == "" {
@@ -3687,13 +3693,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
-		}
-		if value.Claim != "" {
-			project, _ := value.Claim.Project()
-			_, agent, ok := value.Claim.Cut()
-			if want, err := claim.AgentToken(project, issue, agent); !ok || err != nil || want != value.Claim {
-				return fmt.Errorf("a supervise %s keyed by %q names the claim %q, which is not of that issue", value.Op, issue, value.Claim)
-			}
 		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")
@@ -4397,14 +4396,21 @@ func controllerOnlyNoticeKind(kind NoticeKind) bool {
 	}
 }
 
-// namedClaim refuses a claim a row names that is no agent's claim token on an issue
-// (claim.Token.Cut), so such a row is never written. A row that names none passes.
-func namedClaim(named claim.Token) error {
+// namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)
+// or is a claim of another issue, so such a row is never written. A row that names none passes. The
+// claim's project is the executor's to check (SuperviseRequest.ClaimOf), since the record cannot
+// know the daemon's project.
+func namedClaim(named claim.Token, issue string) error {
 	if named == "" {
 		return nil
 	}
-	if _, _, ok := named.Cut(); !ok {
+	project, _ := named.Project()
+	_, agent, ok := named.Cut()
+	if !ok {
 		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
+	}
+	if want, err := claim.AgentToken(project, issue, agent); err != nil || want != named {
+		return fmt.Errorf("a supervise row keyed by %q names the claim %q, which is not of that issue", issue, named)
 	}
 	return nil
 }
