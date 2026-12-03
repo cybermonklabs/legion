@@ -115,10 +115,12 @@
 #   kept        c-kept: the refusals that stay. First the OpenAPI comparison, the base's documents
 #               (git show 51af16d8 in WRITER_REFUSALS_HEAD_TREE, default this repository) against the
 #               documents committed there, x-oauth-scopes and each x-authorities rule's scopes of
-#               every operation in both; each difference is printed as a DIFF: line:
+#               every operation in both; an operation only at the base is taken where main's
+#               documents at the merge base of HEAD and WRITER_REFUSALS_MAIN_REF (default
+#               origin/main) lack it too; each difference is printed as a DIFF: line:
 #                 openapi-compare                       exactly R4's and R13's units lose their
 #                                                       scopes (R6's document delete may), none gains
-#                                                       one, and no base operation is gone
+#                                                       one, and no operation main still has is gone
 #                 kept-openapi-more                     control: a head that also takes the scopes
 #                                                       off POST /api/v1/asks/{id}/answer fails it
 #                 kept-openapi-fewer                    control: a head that keeps the person scope
@@ -295,6 +297,9 @@ repo_root="$(cd -- "$script_dir/../../../.." && pwd)"
 readonly repo_root
 readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
 readonly head_tree="${WRITER_REFUSALS_HEAD_TREE:-$repo_root}"
+# The ref of main whose merge base with HEAD in $head_tree holds the OpenAPI operations main still
+# has, which the kept section reads with git show.
+readonly main_ref="${WRITER_REFUSALS_MAIN_REF:-origin/main}"
 # The commit this change starts from: the base whose files the spec-inventory, kept and text
 # sections read with git show in $head_tree.
 readonly base_commit=51af16d8
@@ -2321,18 +2326,21 @@ readonly openapi_units_filter='[.paths | to_entries[] | .key as $path | .value |
 
 # openapi_compare_filter: compares the units of the base's documents ($base, one array a document)
 # with the head's ($head), and answers one line per difference, "FAIL<TAB>text" where the
-# comparison refuses it and "ok<TAB>text" where it takes it: an operation only at the base (FAIL),
-# or only at the head (ok: listed, not compared); for each operation of both, each unit's scopes
-# lost (ok for one of $expected or $optional, FAIL for any other) and gained (FAIL); and each unit
-# of $expected that lost none (FAIL).
+# comparison refuses it and "ok<TAB>text" where it takes it: an operation only at the base (FAIL
+# where main's documents ($main, one array a document, at commit $main_at) still have it; ok, not
+# compared, where they lack it too), or only at the head (ok: listed, not compared); for each
+# operation of both, each unit's scopes lost (ok for one of $expected or $optional, FAIL for any
+# other) and gained (FAIL); and each unit of $expected that lost none (FAIL).
 readonly openapi_compare_filter='
   def byunit: map({key: .unit, value: .scopes}) | from_entries;
   def ops: map({key: .op, value: true}) | from_entries;
   def set: map({key: ., value: true}) | from_entries;
-  ($base | add) as $b | ($head | add) as $h
+  ($base | add) as $b | ($head | add) as $h | ($main | add | ops) as $mo
   | ($b | byunit) as $bu | ($h | byunit) as $hu | ($b | ops) as $bo | ($h | ops) as $ho
   | ($expected | set) as $want | ($optional | set) as $may
-  | [($bo | keys[] | select($ho[.] | not) | {fail: true, text: "only at the base: \(.)"}),
+  | [($bo | keys[] | select($ho[.] | not)
+       | if $mo[.] then {fail: true, text: "only at the base: \(.)"}
+         else {fail: false, text: "gone on main at \($main_at), not compared: \(.)"} end),
      ($ho | keys[] | select($bo[.] | not) | {fail: false, text: "only at the head, not compared: \(.)"}),
      ($b[] | select($ho[.op]) | . as $u | ($u.scopes - ($hu[$u.unit] // [])) as $lost | select($lost != [])
        | {lost: $u.unit, fail: (($want[$u.unit] // $may[$u.unit] // false) | not),
@@ -2343,6 +2351,10 @@ readonly openapi_compare_filter='
   | ($differences | map(.lost // empty) | set) as $lost
   | $differences + [$expected[] | select($lost[.] | not) | {fail: true, text: "kept its scopes at \(.): an expected loser"}]
   | .[] | "\(if .fail then "FAIL" else "ok" end)\t\(.text)"'
+
+# The merge base of HEAD and $main_ref in $head_tree, its first 8 hex digits, whose documents'
+# units kept_openapi writes to $work/openapi-main.units before any comparison.
+openapi_main_commit=""
 
 # openapi_units OUT DOCUMENT...: the scope units of each OpenAPI document named
 # (openapi_units_filter), one array a line, into OUT.
@@ -2357,10 +2369,12 @@ openapi_units() {
 }
 
 # openapi_compare NAME HEAD_UNITS: compares the base's units ($work/openapi-base.units) with
-# HEAD_UNITS (openapi_compare_filter), each difference a line of $work/openapi-NAME.diff. Succeeds
-# when no difference fails.
+# HEAD_UNITS (openapi_compare_filter), main's units at $openapi_main_commit
+# ($work/openapi-main.units) naming the operations main still has; each difference a line of
+# $work/openapi-NAME.diff. Succeeds when no difference fails.
 openapi_compare() {
   jq -nr --slurpfile base "$work/openapi-base.units" --slurpfile head "$2" \
+    --slurpfile main "$work/openapi-main.units" --arg main_at "$openapi_main_commit" \
     --argjson expected "$(jq -cn '$ARGS.positional' --args "${openapi_expected_losers[@]}")" \
     --argjson optional "$(jq -cn '$ARGS.positional' --args "${openapi_optional_losers[@]}")" \
     "$openapi_compare_filter" >"$work/openapi-$1.diff" 2>"$work/jq" ||
@@ -2390,19 +2404,31 @@ openapi_control() {
 }
 
 # kept_openapi: the row openapi-compare, the base's documents (git show 51af16d8 in $head_tree)
-# against the documents committed in $head_tree, each difference printed as a DIFF: line before
-# the row's own; then its two controls, each a head document changed by one scope.
+# against the documents committed in $head_tree, main's documents at the merge base of HEAD and
+# $main_ref (git show there) naming the operations main still has, each difference printed as a
+# DIFF: line before the row's own; then its two controls, each a head document changed by one
+# scope.
 kept_openapi() {
-  local document verdict text
-  local -a base_documents=() head_documents=()
+  local document verdict text main_commit
+  local -a base_documents=() head_documents=() main_documents=()
+  # Where $head_tree stands at the base commit, an ancestor of main, the merge base is the base
+  # commit itself and main still has every base operation.
+  main_commit="$(git -C "$head_tree" merge-base HEAD "$main_ref" 2>"$work/git")" ||
+    fixture_fail "read the merge base of HEAD and ${main_ref} in ${head_tree} (WRITER_REFUSALS_MAIN_REF sets the ref)" \
+      "$(<"$work/git")"
+  openapi_main_commit="${main_commit:0:8}"
   for document in "${openapi_documents[@]}"; do
     git -C "$head_tree" show "${base_commit}:${document}" >"$work/base-${document##*/}" 2>"$work/git" ||
       fixture_fail "read ${document} at ${base_commit} in ${head_tree}" "$(<"$work/git")"
     base_documents+=("$work/base-${document##*/}")
+    git -C "$head_tree" show "${main_commit}:${document}" >"$work/main-${document##*/}" 2>"$work/git" ||
+      fixture_fail "read ${document} at ${openapi_main_commit} in ${head_tree}" "$(<"$work/git")"
+    main_documents+=("$work/main-${document##*/}")
     [[ -s "$head_tree/$document" ]] || fixture_fail "read ${document} in ${head_tree}" "no such file"
     head_documents+=("$head_tree/$document")
   done
   openapi_units "$work/openapi-base.units" "${base_documents[@]}"
+  openapi_units "$work/openapi-main.units" "${main_documents[@]}"
   openapi_units "$work/openapi-head.units" "${head_documents[@]}"
 
   local row="openapi-compare" compared=0
