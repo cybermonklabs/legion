@@ -258,8 +258,10 @@ class Scanner {
         const text = ansiText(source.slice(body, this.#at));
         value += text;
         if (this.#at < source.length) this.#at++;
-        if (script !== undefined)
-          (this.#ansiSpans ??= []).push({ start: open, end: this.#at, text });
+        if (script !== undefined) {
+          this.#ansiSpans ??= [];
+          this.#ansiSpans.push({ start: open, end: this.#at, text });
+        }
       } else if (readExpansions && (process || (char === "$" && next === "("))) {
         this.#at++;
         substitute(")", process ? (char === ">" ? "output" : "input") : undefined);

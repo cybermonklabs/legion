@@ -1066,7 +1066,10 @@ function* scriptVerdicts(
           checkRaw &&= verdict.own;
           yield verdict;
         }
-        if (checkRaw) (rawWords ??= new Set()).add(word);
+        if (checkRaw) {
+          rawWords ??= new Set();
+          rawWords.add(word);
+        }
       }
       if (command.group !== undefined)
         yield* scriptVerdicts(command.group, depth + 1, opaqueInput, flow.outputData);
