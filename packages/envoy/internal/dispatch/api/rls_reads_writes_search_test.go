@@ -319,8 +319,9 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	// its issues' items and its document versions are held to those of the projects it sees,
 	// counted from their rows as the owner: alice, who sees every project, reads HUSH's and VEIL's;
 	// bob, who sees OPEN and LIST, reads none of them; lena, a limited member HUSH's list names
-	// through her group, reads HUSH's alone. The two open viewers also read the items of no project
-	// ('').
+	// through her group, reads HUSH's alone. Alice alone also reads the items of no project (''),
+	// since while a project is private they reach only a viewer who sees every project
+	// (dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa).
 	t.Run("search_coverage_totals_count_only_the_projects_the_viewer_sees", func(t *testing.T) {
 		ctx := context.Background()
 		fillCoverageCounts(t, w.database)
@@ -331,7 +332,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			projects []string
 		}{
 			{rlsOwner, []string{rlsOpen, rlsHush, rlsVeil, rlsList, ""}},
-			{rlsMember, []string{rlsOpen, rlsList, ""}},
+			{rlsMember, []string{rlsOpen, rlsList}},
 			{rlsGrouped, []string{rlsHush}},
 		} {
 			var issues, windows, versions int64
@@ -359,18 +360,20 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				totals[rlsOwner], totals[rlsMember], totals[rlsGrouped])
 		}
 	})
-	// An item of no project counts under project_key '', whose rows pass an open viewer and not a
-	// limited member's credential (the architect's answer, comment 13cf7988, question 1): while HUSH
-	// and VEIL are private, the window of a message on no issue, written as its writer writes one
-	// (embeddings_enqueue_window), moves bob's message blocks by one and lena's by none.
-	t.Run("search_coverage_totals_count_an_item_of_no_project_for_an_open_viewer_only", func(t *testing.T) {
+	// An item of no project counts under project_key '', whose rows pass, while a project is
+	// private, only a viewer who sees every project (dispatch_viewer_sees_every_project,
+	// dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa), never bob, an open viewer
+	// who does not see HUSH, nor a limited member's credential: while HUSH and VEIL are private, the
+	// window of a message on no issue, written as its writer writes one (embeddings_enqueue_window),
+	// moves alice's message blocks by one and bob's and lena's by none.
+	t.Run("search_coverage_totals_count_an_item_of_no_project_for_a_reader_of_every_project_only", func(t *testing.T) {
 		ctx := context.Background()
 		fillCoverageCounts(t, w.database)
 		messageBlocks := func(login string) int64 {
 			t.Helper()
 			return decodeBody[model.SearchCoverage](t, w.asOK(t, login, http.MethodGet, "/api/v1/search/coverage", nil, http.StatusOK)).Kinds.MessageBlock.Items
 		}
-		bobsBefore, lenasBefore := messageBlocks(rlsMember), messageBlocks(rlsGrouped)
+		alicesBefore, bobsBefore, lenasBefore := messageBlocks(rlsOwner), messageBlocks(rlsMember), messageBlocks(rlsGrouped)
 		var message string
 		if err := w.database.Pool.QueryRow(ctx, `
 			insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A message on no issue', 'session:ses_lone0001')
@@ -390,9 +393,9 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if err := w.database.Pool.QueryRow(ctx, `select project_key from embeddings where kind = 'message_block' and id = $1`, window).Scan(&project); err != nil || project != nil {
 			t.Fatalf("the window of the message on no issue holds project %v (%v), want none, or the row proves nothing", deref(project), err)
 		}
-		if bobs, lenas := messageBlocks(rlsMember), messageBlocks(rlsGrouped); bobs != bobsBefore+1 || lenas != lenasBefore {
-			t.Errorf("the window of a message on no issue moved bob's message blocks from %d to %d and lena's from %d to %d, want bob's by one and lena's by none",
-				bobsBefore, bobs, lenasBefore, lenas)
+		if alices, bobs, lenas := messageBlocks(rlsOwner), messageBlocks(rlsMember), messageBlocks(rlsGrouped); alices != alicesBefore+1 || bobs != bobsBefore || lenas != lenasBefore {
+			t.Errorf("the window of a message on no issue moved alice's message blocks from %d to %d, bob's from %d to %d and lena's from %d to %d, want alice's by one and bob's and lena's by none",
+				alicesBefore, alices, bobsBefore, bobs, lenasBefore, lenas)
 		}
 	})
 	t.Run("keyword_search_holds_no_hidden_match", func(t *testing.T) {

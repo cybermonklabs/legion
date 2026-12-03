@@ -236,6 +236,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_search_record_made_by_viewer": invoker,
 	"dispatch_search_record_visible":        definer("search_records' policy: a key a record's filters name is held to the projects the viewer sees, and a record whose search named more projects than it kept to every project of the deployment, which it reads as the owner, so a private project the viewer does not see is not read as a key no project holds"),
 	"dispatch_search_record_id_visible":     definer("search_opened_hits' policy: reads the search record by id as the owner and asks dispatch_search_record_visible, the rule search_records' own policy asks, keeping the child policy from expanding the parent's"),
+	"dispatch_viewer_sees_every_project":    definer("the search coverage counts' policies: reads every project as the owner, since under row security a private project the viewer does not see would not be read, and the viewer would pass as one that sees every project"),
 
 	// The strict maker match of a search record that names no project (20261202081226): the
 	// viewer's session or person, never a caller that names no viewer; it reads the viewer's

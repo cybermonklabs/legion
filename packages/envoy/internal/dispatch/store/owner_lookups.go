@@ -49,6 +49,7 @@ var RowSecurityRules = []SecurityDefiner{
 	{"dispatch_session_content_visible", "the session content rule (access.SessionContentClause), which dispatch_event_row_visible and dispatch_party_visible call"},
 	{"dispatch_session_visible", "the session rule (access.SessionClause) of the policies of the tables keyed by a session (session_owners, session_projects, user_agent_state and their kin)"},
 	{"dispatch_tuple_end_visible", "graph_tuples' policy: the node each end names, through dispatch_node_visible"},
+	{"dispatch_viewer_sees_every_project", "the search coverage counts' policies (search_coverage_project_counts, search_coverage_project_deltas): whether the viewer sees every project, for their row of no project"},
 	{"dispatch_workflow_node_visible", "workflow_nodes' policy: the issue the node is part of"},
 	{"dispatch_workflow_tuple_visible", "workflow_tuples' policy: its from node, through dispatch_workflow_node_visible"},
 	{"session_clause_visible", "access.SessionClause's body, which dispatch_session_visible calls"},
