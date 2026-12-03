@@ -124,7 +124,11 @@ func runJudgeInput(args []string) error {
 // assembleJudgeInput reads the step's files into a judgeInputJSON. A file it needs but cannot read
 // is an error naming it.
 func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
-	ws, we, _, err := readStepWindow(step)
+	meta, err := readStepMeta(step)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	ws, we, err := stepWindow(meta)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -149,10 +153,6 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	meta, err := readStepMeta(step)
-	if err != nil {
-		return judgeInputJSON{}, err
-	}
 
 	stmts, partial, lockWaits, err := readStepStatements(step)
 	if err != nil {
@@ -163,6 +163,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		return judgeInputJSON{}, err
 	}
 	probe, err := readStepProbe(step)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	effects, err := readStepEffects(step)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -184,6 +188,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		PodRestarts:           restarts,
 		Probe:                 probe,
 		Statements:            stmts,
+		Effects:               effects,
 		StatementsPartial:     partial,
 		OutboxOldestUnsentMax: outboxOldestUnsentMax(procs),
 		LockWaits:             lockWaits,
@@ -358,21 +363,39 @@ func readStepMeta(step string) (metaFile, error) {
 	return meta, nil
 }
 
+// stepWindow is the measured window of meta, refused when meta names none.
+func stepWindow(meta metaFile) (ws, we time.Time, err error) {
+	if meta.WindowStart.IsZero() || !meta.WindowEnd.After(meta.WindowStart) {
+		return ws, we, fmt.Errorf("meta.json has no window: window_start %s, window_end %s",
+			meta.WindowStart.UTC().Format(time.RFC3339), meta.WindowEnd.UTC().Format(time.RFC3339))
+	}
+	return meta.WindowStart, meta.WindowEnd, nil
+}
+
+// readStepFile reads path into T. optional makes a missing file no error, with found false; a read
+// error names the run's readNoun and a decode error the path and parseNoun, each caller's wording
+// exactly. It is the one reader the step's optional JSON files share.
+func readStepFile[T any](path, readNoun, parseNoun string, optional bool) (v T, found bool, err error) {
+	b, err := os.ReadFile(path)
+	if optional && errors.Is(err, os.ErrNotExist) {
+		return v, false, nil
+	}
+	if err != nil {
+		return v, false, fmt.Errorf("the run's %s: %w", readNoun, err)
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return v, false, fmt.Errorf("%s is not %s: %w", path, parseNoun, err)
+	}
+	return v, true, nil
+}
+
 // readStepStatements reads pg-statements.json's ranked statements, its statements_partial flag and
 // the count of lock waits it saw. An absent file is no statements and no lock waits: on a Cloud SQL
 // clone the step may take none (the judge marks the statements unmeasured).
 func readStepStatements(step string) ([]rankedStatement, bool, int, error) {
-	path := filepath.Join(step, pgStatementsFileName)
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, 0, nil
-	}
+	f, _, err := readStepFile[pgStatementsOut](filepath.Join(step, pgStatementsFileName), "statements", "a statements file", true)
 	if err != nil {
-		return nil, false, 0, fmt.Errorf("the run's statements: %w", err)
-	}
-	var f pgStatementsOut
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, false, 0, fmt.Errorf("%s is not a statements file: %w", path, err)
+		return nil, false, 0, err
 	}
 	return f.Statements, f.StatementsPartial, len(f.LockWaits), nil
 }
@@ -380,17 +403,9 @@ func readStepStatements(step string) ([]rankedStatement, bool, int, error) {
 // readStepRestarts reads pod-restarts.json's count. An absent file is no restart record, which
 // reads as 0: the plan's run records it, and a run that recorded none passes the restarts measure.
 func readStepRestarts(step string) (int, error) {
-	path := filepath.Join(step, podRestartsFile)
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
+	f, _, err := readStepFile[podRestartsFileJSON](filepath.Join(step, podRestartsFile), "pod restarts", "a pod-restarts file", true)
 	if err != nil {
-		return 0, fmt.Errorf("the run's pod restarts: %w", err)
-	}
-	var f podRestartsFileJSON
-	if err := json.Unmarshal(b, &f); err != nil {
-		return 0, fmt.Errorf("%s is not a pod-restarts file: %w", path, err)
+		return 0, err
 	}
 	return f.Restarts, nil
 }
@@ -398,35 +413,26 @@ func readStepRestarts(step string) (int, error) {
 // readStepProbe reads probe.json's gated measures. An absent file is a run without -probe, which
 // has no probe line.
 func readStepProbe(step string) ([]measure, error) {
-	path := filepath.Join(step, probeFile)
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	probe, _, err := readStepFile[[]measure](filepath.Join(step, probeFile), "probe lines", "a probe-line array", true)
+	return probe, err
+}
+
+// readStepEffects reads effects.json's record (effectsInput) and returns Part D's six effects
+// measures (evaluateEffects). An absent file is a run that drove no mix, which has no effects line.
+func readStepEffects(step string) ([]measure, error) {
+	input, found, err := readStepFile[effectsInput](filepath.Join(step, effectsInputFile), "effects", "an effects record", true)
+	if err != nil || !found {
+		return nil, err
 	}
-	if err != nil {
-		return nil, fmt.Errorf("the run's probe lines: %w", err)
-	}
-	var probe []measure
-	if err := json.Unmarshal(b, &probe); err != nil {
-		return nil, fmt.Errorf("%s is not a probe-line array: %w", path, err)
-	}
-	return probe, nil
+	return evaluateEffects(input), nil
 }
 
 // readStepFleet reads fleet.json's fleet.peers (loadgen fleet-peers) as the report's reportFleet.
 // An absent file is a run with no fleet section: the report carries none.
 func readStepFleet(step string) (*reportFleet, error) {
-	path := filepath.Join(step, fleetFile)
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("the run's fleet peers: %w", err)
-	}
-	var fleet reportFleet
-	if err := json.Unmarshal(b, &fleet); err != nil {
-		return nil, fmt.Errorf("%s is not a fleet record: %w", path, err)
+	fleet, found, err := readStepFile[reportFleet](filepath.Join(step, fleetFile), "fleet peers", "a fleet record", true)
+	if err != nil || !found {
+		return nil, err
 	}
 	return &fleet, nil
 }

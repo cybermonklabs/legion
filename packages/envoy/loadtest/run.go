@@ -1743,7 +1743,11 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		sum.Replay = st.replay.record(ss, durS)
 	}
 	if st.mix != nil {
-		sum.Mix = st.mix.record(reqs, commits, frames, mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()})
+		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
+		sum.Mix = st.mix.record(reqs, commits, frames, live)
+		// effects.json: the run's own record of what it wrote and the counts it read back, so the
+		// Job's judge-input and loadgen effects judge Part D's six effects measures.
+		writeJSONFile(filepath.Join(cfg.out, effectsInputFile), st.mix.effects(st.nonce, commits, sum.Mix.Frames), 0o644, st.lg)
 	}
 	return sum
 }

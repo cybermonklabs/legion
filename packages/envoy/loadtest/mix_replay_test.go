@@ -923,3 +923,169 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 		}
 	}
 }
+
+// effectsMeasuresByID reads the effects.json a run's effects record writes into a step directory
+// back through the judge's reader (readStepEffects), the path loadgen judge takes, and returns its
+// measures by id.
+func effectsMeasuresByID(t *testing.T, eff effectsInput) map[string]measure {
+	t.Helper()
+	dir := t.TempDir()
+	writeJSONFile(filepath.Join(dir, effectsInputFile), eff, 0o644, newLogger("test", io.Discard))
+	measures, err := readStepEffects(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]measure{}
+	for _, m := range measures {
+		by[m.ID] = m
+	}
+	return by
+}
+
+// wantEffect fails unless the measure id is a gated measure in the given state at the given value.
+func wantEffect(t *testing.T, by map[string]measure, id string, state measureState, value float64) {
+	t.Helper()
+	m, ok := by[id]
+	if !ok || !m.Gated || m.State != state || m.Value == nil || *m.Value != value {
+		t.Errorf("%s = %+v, want a gated %s at %g", id, m, state, value)
+	}
+}
+
+// TestAMixRunsLostAndDoubledWritesReachTheJudge: a mix run records its acknowledged in-window
+// writes, reads back how many commit rows the database holds of each marker, and writes effects.json
+// (effects), which the judge reads (readStepEffects) into Part D's gated measures. A write the
+// database lost is effects.lost; one it committed twice is effects.doubled; a write committed once
+// is neither. Seen failing first: before this change the run wrote no effects.json, effects() and
+// readStepEffects did not exist, and the run's effects reached no report.
+func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, commitTriggerSQL); err != nil {
+		t.Fatal(err)
+	}
+	const nonce = 7159
+	url := isolatedTestDatabaseURL(t, ctx, database)
+	// Three acknowledged in-window writes: marker 1 committed once (held), marker 2 never
+	// committed (lost), marker 3 committed twice (doubled).
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	for _, m := range []int64{1, 2, 3} {
+		mr.writes.add(mixWrite{marker: m, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true, project: "ACME", eventType: evCommentCreated})
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into public.loadtest_event_commits (event_id, type, marker) values
+		(201, 'comment.created', $1), (203, 'comment.created', $2), (204, 'comment.created', $2)`,
+		markerTag(nonce, 1), markerTag(nonce, 3)); err != nil {
+		t.Fatal(err)
+	}
+	commits, err := readCommits(ctx, url, nonce, mr.markers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := effectsMeasuresByID(t, mr.effects(nonce, commits, mixFrames{}))
+	wantEffect(t, by, measureEffectsLost, measureFail, 1)
+	wantEffect(t, by, measureEffectsDoubled, measureFail, 1)
+	// This run drove only writes, so the measures with no evidence are unmeasured, not a false pass.
+	wantEffectState(t, by, measureEffectsGaps, measureUnmeasured)
+	wantEffectState(t, by, measureEffectsCycles, measureUnmeasured)
+	wantEffectState(t, by, measureEffectsOrder, measureUnmeasured)
+	wantEffectState(t, by, measureEffectsMissed, measureUnmeasured)
+}
+
+// TestAMixRunsFramesReachTheEffectsMeasures: a run re-expresses its live-frame tally (mixFrames) as
+// effects.json's subscribers, which the judge reads back into effects.missed_frames and
+// effects.out_of_order. A run owed frames that missed and reordered none passes them. Seen failing
+// first: before this change the run wrote no effects.json and effects() did not exist.
+func TestAMixRunsFramesReachTheEffectsMeasures(t *testing.T) {
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	// One held write, so lost and doubled stay 0 whatever the frames.
+	mr.writes.add(mixWrite{marker: 1, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true, eventType: evCommentCreated})
+	commits := []commitRow{{EventID: 10, Type: "comment.created", Marker: 1}}
+
+	missed := effectsMeasuresByID(t, mr.effects(42, commits, mixFrames{Events: 1, Expected: 2, Got: 1, Missed: 1}))
+	wantEffect(t, missed, measureEffectsMissed, measureFail, 1)
+	wantEffect(t, missed, measureEffectsOrder, measurePass, 0)
+	wantEffect(t, missed, measureEffectsLost, measurePass, 0)
+
+	reordered := effectsMeasuresByID(t, mr.effects(42, commits, mixFrames{Events: 1, Expected: 2, Got: 2, OutOfOrder: 1}))
+	wantEffect(t, reordered, measureEffectsOrder, measureFail, 1)
+	wantEffect(t, reordered, measureEffectsMissed, measurePass, 0)
+
+	clean := effectsMeasuresByID(t, mr.effects(42, commits, mixFrames{Events: 1, Expected: 2, Got: 2}))
+	// The write and the frames are judged; the run drove no issue or link, so gaps and cycles are
+	// unmeasured (TestEffectsWithNoEvidenceAreUnmeasured covers that).
+	for _, id := range []string{measureEffectsLost, measureEffectsDoubled, measureEffectsOrder, measureEffectsMissed} {
+		wantEffect(t, clean, id, measurePass, 0)
+	}
+}
+
+// TestCreatedIssueReadsTheProjectAndNumber reads the project and issue number of a created key.
+func TestCreatedIssueReadsTheProjectAndNumber(t *testing.T) {
+	if p, n, ok := createdIssue([]byte(`{"key":"ACME-11","title":"x"}`)); !ok || p != "ACME" || n != 11 {
+		t.Errorf("createdIssue = %q, %d, %t; want ACME, 11, true", p, n, ok)
+	}
+	for _, body := range []string{`{"key":""}`, `{"key":"ACME-"}`, `{"key":"ACME"}`, `{"key":"ACME-x"}`, `not json`} {
+		if p, n, ok := createdIssue([]byte(body)); ok {
+			t.Errorf("createdIssue(%s) = %q, %d, true; want no key", body, p, n)
+		}
+	}
+}
+
+// wantEffectState fails unless the measure id is a gated measure in the given state; an unmeasured
+// measure's value may be absent.
+func wantEffectState(t *testing.T, by map[string]measure, id string, state measureState) {
+	t.Helper()
+	m, ok := by[id]
+	if !ok || !m.Gated || m.State != state {
+		t.Errorf("%s = %+v, want a gated %s", id, m, state)
+	}
+}
+
+// TestEffectsCountsOnlyTheWritesOwnPrimaryEvent: one write can append several events that all carry
+// its marker (an issue create's issue.created and its spec artifact event), so effects() counts only
+// the commit rows of the write's own primary event type. An issue create with an issue.created row
+// and an artifact.created row of one marker is neither lost nor doubled; two issue.created rows of
+// one marker are doubled. A write whose route appends no marker-carrying event (a claim) is left
+// out of lost and doubled. Seen failing first: effects() counted every row of the marker, so the
+// ordinary issue create read as doubled.
+func TestEffectsCountsOnlyTheWritesOwnPrimaryEvent(t *testing.T) {
+	const nonce = 7159
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	mr.writes.add(mixWrite{marker: 1, entry: "POST /api/v1/issues", status: 201, inWindow: true, eventType: evIssueCreated})
+	mr.writes.add(mixWrite{marker: 2, entry: "POST /api/v1/issues", status: 201, inWindow: true, eventType: evIssueCreated})
+	mr.writes.add(mixWrite{marker: 3, entry: "POST /api/v1/issues/{key}/claim", status: 200, inWindow: true})
+	commits := []commitRow{
+		{EventID: 10, Type: evIssueCreated, Marker: 1},
+		{EventID: 11, Type: evArtifactCreated, Marker: 1}, // the spec artifact of the same create
+		{EventID: 20, Type: evIssueCreated, Marker: 2},
+		{EventID: 21, Type: evIssueCreated, Marker: 2}, // the create committed twice
+	}
+	eff := mr.effects(nonce, commits, mixFrames{})
+	if len(eff.Writes) != 2 {
+		t.Errorf("effects.writes holds %d writes, want 2 (the claim is left out: it appends no marker-carrying event)", len(eff.Writes))
+	}
+	db := map[string]int{}
+	for _, w := range eff.Writes {
+		db[w.Ref] = w.DBCount
+	}
+	if db[markerTag(nonce, 1)] != 1 {
+		t.Errorf("the ordinary create holds %d rows, want 1 (only its issue.created)", db[markerTag(nonce, 1)])
+	}
+	if db[markerTag(nonce, 2)] != 2 {
+		t.Errorf("the doubled create holds %d rows, want 2 issue.created rows", db[markerTag(nonce, 2)])
+	}
+	m := effectsMeasuresByID(t, eff)
+	wantEffect(t, m, measureEffectsLost, measurePass, 0)
+	wantEffect(t, m, measureEffectsDoubled, measureFail, 1)
+}
+
+// TestEveryMixWriteRouteHasAnEventTypeEntry: every write route the replay's body generators serve
+// (mixBodyGens) has an entry in mixWriteEventType (an event type, or "" for a route that appends no
+// marker-carrying event), so a route added to mixBodyGens later without one fails here rather than
+// being silently left out of effects.lost and effects.doubled. Seen failing first against the partial
+// map, which named only eight of the thirty routes.
+func TestEveryMixWriteRouteHasAnEventTypeEntry(t *testing.T) {
+	for route := range mixBodyGens {
+		if _, ok := mixWriteEventType[route]; !ok {
+			t.Errorf("mix write route %q has no mixWriteEventType entry; map it to its primary event, or to %q with the reason it appends none", route, "")
+		}
+	}
+}

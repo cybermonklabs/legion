@@ -2,12 +2,17 @@ package main
 
 import "testing"
 
-// effectsState is the state of the measure id in evaluateEffects(input), and its value.
+// effectsState is the state of the measure id in evaluateEffects(input), and its value (0 for an
+// unmeasured measure, which carries none).
 func effectsState(t *testing.T, input effectsInput, id string) (measureState, float64) {
 	t.Helper()
 	for _, m := range evaluateEffects(input) {
 		if m.ID == id {
-			return m.State, *m.Value
+			v := 0.0
+			if m.Value != nil {
+				v = *m.Value
+			}
+			return m.State, v
 		}
 	}
 	t.Fatalf("no measure %s in the effects report", id)
@@ -108,5 +113,36 @@ func TestEffectsFindAMissedFrame(t *testing.T) {
 	input.Subscribers[0].Got["ACME"] = []int64{1, 3} // seq 2 was owed and not got
 	if state, v := effectsState(t, input, measureEffectsMissed); state != measureFail || v != 1 {
 		t.Errorf("effects.missed_frames is %s at %g, want a fail at 1", state, v)
+	}
+}
+
+// A gated measure the run has no evidence to judge is unmeasured, not a pass: a check that cannot
+// fail is no check. Seen failing first: today each of these gives a pass at 0.
+func TestEffectsWithNoEvidenceAreUnmeasured(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		id    string
+		strip func(*effectsInput)
+	}{
+		{"no issue created", measureEffectsGaps, func(in *effectsInput) { in.Numbers = nil }},
+		{"no blocked_by link", measureEffectsCycles, func(in *effectsInput) { in.Links = nil }},
+		{"no frame owed (out of order)", measureEffectsOrder, func(in *effectsInput) { in.Subscribers = nil }},
+		{"no frame owed (missed)", measureEffectsMissed, func(in *effectsInput) { in.Subscribers = nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			input := cleanEffects()
+			c.strip(&input)
+			if state, _ := effectsState(t, input, c.id); state != measureUnmeasured {
+				t.Errorf("%s with %s is %s, want unmeasured", c.id, c.name, state)
+			}
+		})
+	}
+	// lost and doubled are still judged from the acknowledged writes a clean run holds.
+	input := cleanEffects()
+	input.Numbers, input.Links, input.Subscribers = nil, nil, nil
+	for _, id := range []string{measureEffectsLost, measureEffectsDoubled} {
+		if state, v := effectsState(t, input, id); state != measurePass || v != 0 {
+			t.Errorf("%s is %s at %g, want a pass at 0 from the clean writes", id, state, v)
+		}
 	}
 }

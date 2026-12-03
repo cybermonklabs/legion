@@ -12,15 +12,16 @@ import (
 )
 
 // loadgen effects -step <dir> reads what a run did and judges the six effects the replay must have
-// no fault of (Part D of dispatch://INFRA-7159's plan): every acknowledged write the run logged is
-// in the database exactly once (effects.lost, effects.doubled); the issue numbers it created are
-// dense and unique per project (effects.number_gaps); no blocked_by cycle crosses projects
-// (effects.cross_project_cycles); and each live subscriber got each owner's events, in owner order
-// (effects.missed_frames, effects.out_of_order). Each is a gated measure of the report, 0 to pass.
+// no fault of (the recovery limits of dispatch://INFRA-6722): every acknowledged write the run
+// logged is in the database exactly once (effects.lost, effects.doubled); the issue numbers it
+// created are dense and unique per project (effects.number_gaps); no blocked_by cycle crosses
+// projects (effects.cross_project_cycles); and each live subscriber got each owner's events, in
+// owner order (effects.missed_frames, effects.out_of_order). Each is a gated measure of the report,
+// 0 to pass, and unmeasured where the run holds nothing to judge it on.
 
 // effectsInputFile is the file loadgen run writes into a step directory for the judge and
-// loadgen effects to read: the run's own record of what it did, with the database counts the run
-// (or loadgen effects) read back for each acknowledged write.
+// loadgen effects to read: the run's own record of what it did, with the count of its rows the
+// database holds of each acknowledged write, which the run read back.
 const effectsInputFile = "effects.json"
 
 // effectsInput is a run's record of what the judge checks: its acknowledged writes with how many
@@ -33,10 +34,11 @@ type effectsInput struct {
 	Subscribers []effectsSubscriber `json:"subscribers"`
 }
 
-// effectsWrite is one acknowledged write the run logged: its kind and the identity the database
-// holds it by (the created id, the version id, or the request key), and DBCount, how many rows the
-// database holds of that identity. A write the database holds no row of is lost; one it holds more
-// than one row of is doubled.
+// effectsWrite is one acknowledged write the run logged: its kind and Ref, the run's marker the
+// commit trigger copied into public.loadtest_event_commits, with its project, and DBCount, how
+// many of that table's rows hold the marker and the write's own primary event type
+// (mixWriteEventType). A write the table holds no such row of is lost; one it holds more than one
+// such row of is doubled.
 type effectsWrite struct {
 	Kind    string `json:"kind"`
 	Ref     string `json:"ref"`
@@ -71,7 +73,9 @@ type effectsSubscriber struct {
 	Got  map[string][]int64 `json:"got"`
 }
 
-// evaluateEffects is the six gated effects measures of input.
+// evaluateEffects is the six gated effects measures of input. A gated measure the run has no
+// evidence to judge is unmeasured with its reason, not a false pass: a gated measure that cannot
+// fail is no check.
 func evaluateEffects(input effectsInput) []measure {
 	lost, doubled := 0, 0
 	for _, w := range input.Writes {
@@ -82,25 +86,31 @@ func evaluateEffects(input effectsInput) []measure {
 			doubled += w.DBCount - 1
 		}
 	}
+	owed := 0
+	for _, s := range input.Subscribers {
+		for _, seqs := range s.Owed {
+			owed += len(seqs)
+		}
+	}
 	return []measure{
-		effectsMeasure(measureEffectsLost, lost),
-		effectsMeasure(measureEffectsDoubled, doubled),
-		effectsMeasure(measureEffectsGaps, numberGaps(input.Numbers)),
-		effectsMeasure(measureEffectsCycles, crossProjectCycles(input.Links)),
-		effectsMeasure(measureEffectsOrder, outOfOrderOwners(input.Subscribers)),
-		effectsMeasure(measureEffectsMissed, missedFrames(input.Subscribers)),
+		atMostMeasure(measureEffectsLost, float64(lost), 0, unitCount),
+		atMostMeasure(measureEffectsDoubled, float64(doubled), 0, unitCount),
+		effectMeasure(measureEffectsGaps, len(input.Numbers) > 0, numberGaps(input.Numbers), "the replay created no issue"),
+		effectMeasure(measureEffectsCycles, len(input.Links) > 0, crossProjectCycles(input.Links), "the replay created no blocked_by link"),
+		effectMeasure(measureEffectsOrder, owed > 0, outOfOrderOwners(input.Subscribers), "no live subscriber was owed a frame"),
+		effectMeasure(measureEffectsMissed, owed > 0, missedFrames(input.Subscribers), "no live subscriber was owed a frame"),
 	}
 }
 
-// effectsMeasure is one effects measure: a gated count held at 0, a pass at 0 and a fail above.
-func effectsMeasure(id string, count int) measure {
-	value := float64(count)
-	limit := 0.0
-	state := measurePass
-	if count > 0 {
-		state = measureFail
+// effectMeasure is one gated effects measure: when the run holds no evidence to judge it
+// (hasEvidence false) it is unmeasured with reason, since a gated measure that cannot fail is no
+// check; otherwise it is a count held at most 0.
+func effectMeasure(id string, hasEvidence bool, count int, reason string) measure {
+	if !hasEvidence {
+		limit := 0.0
+		return measure{ID: id, Unit: unitCount, Limit: &limit, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}
 	}
-	return measure{ID: id, Value: &value, Unit: unitCount, Limit: &limit, Comparison: compareAtMost, Gated: true, State: state}
+	return atMostMeasure(id, float64(count), 0, unitCount)
 }
 
 // numberGaps is how many issue numbers a project's created numbers skip or repeat: per project,
@@ -183,19 +193,14 @@ func crossProjectCycles(links []effectsLink) int {
 					break
 				}
 			}
-			// A component is a cycle when it has more than one node, or one node with an edge to
-			// itself. It is cross-project when its nodes are of more than one project.
-			selfLoop := false
-			for _, w := range adj[v] {
-				if w == v {
-					selfLoop = true
-				}
-			}
+			// A component of more than one node is a cycle; it is cross-project when its nodes are
+			// of more than one project. A lone node holds one project, so a self-loop on it is
+			// never cross-project and needs no check.
 			projects := map[string]bool{}
 			for _, n := range component {
 				projects[n.project] = true
 			}
-			if (len(component) > 1 || selfLoop) && len(projects) > 1 {
+			if len(component) > 1 && len(projects) > 1 {
 				cycles++
 			}
 		}
@@ -208,8 +213,9 @@ func crossProjectCycles(links []effectsLink) int {
 	return cycles
 }
 
-// The gap, cycle and frame checks are pure so the six tests judge them without a database; loadgen
-// effects fills effectsInput from the step and the server.
+// The gap, cycle and frame checks are pure functions of effectsInput, so the tests judge them with
+// no database; the run fills effectsInput (mix_replay_run.go) and loadgen effects reads it back
+// from the step's effects.json alone.
 
 // outOfOrderOwners is how many (subscriber, owner) pairs received their owner's events out of the
 // owner's order: the seqs the subscriber got of an owner are not in increasing order.

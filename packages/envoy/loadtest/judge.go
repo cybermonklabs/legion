@@ -76,6 +76,10 @@ type judgeInput struct {
 	CPUMinutesExpected int
 	PodRestarts        int
 	Probe              []measure
+	// Effects are Part D's six effects measures (effects.lost, effects.doubled,
+	// effects.number_gaps, effects.cross_project_cycles, effects.out_of_order,
+	// effects.missed_frames), from the step's effects.json; empty for a run that drove no mix.
+	Effects []measure
 	// Diagnostics (ungated).
 	Statements            []rankedStatement
 	StatementsPartial     bool
@@ -199,6 +203,10 @@ func runJudgeMeasures(in judgeInput) []measure {
 		restartState = measureFail
 	}
 	measures = append(measures, measure{ID: measurePodsRestarts, Value: &restarts, Unit: unitCount, Limit: &restartLimit, Comparison: compareAtMost, Gated: true, State: restartState})
+
+	// Part D's six effects measures, gated at most 0 (effects.json, via judge-input); a run that
+	// drove no mix carries none.
+	measures = append(measures, in.Effects...)
 
 	// The ungated diagnostics R3 asks for beside the gated verdicts.
 	measures = append(measures, judgeDiagnostics(in)...)
@@ -592,12 +600,12 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlCPUFileName), cpu); err != nil {
 			return err
 		}
-		if err := writeDiskOpsIntoJudgeInput(ctx, *monitoringAPI, tokens, *project, *instance, *step, run2.Window.From, run2.Window.To); err != nil {
+		in.CPU = &cpu
+		readOps, writeOps, err := writeDiskOpsIntoJudgeInput(ctx, *monitoringAPI, tokens, *project, *instance, *step, run2.Window.From, run2.Window.To)
+		if err != nil {
 			return err
 		}
-		if in, run2, err = readJudgeInput(*step); err != nil {
-			return err
-		}
+		in.DiskReadOps, in.DiskWriteOps = &readOps, &writeOps
 	}
 	measures := runJudgeMeasures(in)
 	rep := report{Schema: reportSchema, Run: run2, Measures: measures, Fleet: in.Fleet}
@@ -641,31 +649,34 @@ const (
 )
 
 // writeDiskOpsIntoJudgeInput reads the instance's disk read and write operations over [ws, we)
-// from Cloud Monitoring (cloudsqlcpu.go's reader), sums each series over the window, and writes the
-// two sums into judge-input.json's disk_read_ops and disk_write_ops, so the judge's R3 diagnostics
-// hold them. It runs before the judge judges.
-func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance, step string, ws, we time.Time) error {
+// from Cloud Monitoring (cloudsqlcpu.go's reader), sums each series over the window, writes the two
+// sums into judge-input.json's disk_read_ops and disk_write_ops so the file's R3 diagnostics hold
+// them, and returns them so the judge need not decode the file again. It runs before the judge judges.
+func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance, step string, ws, we time.Time) (float64, float64, error) {
 	databaseID := cloudsqlDatabaseID(project, instance)
 	readPts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskReadOpsMetric, databaseID, ws, we)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	writePts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskWriteOpsMetric, databaseID, ws, we)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	path := filepath.Join(step, judgeInputFile)
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("the run's judge input: %w", err)
+		return 0, 0, fmt.Errorf("the run's judge input: %w", err)
 	}
 	var j judgeInputJSON
 	if err := json.Unmarshal(b, &j); err != nil {
-		return fmt.Errorf("%s is not %s: %w", path, judgeInputFile, err)
+		return 0, 0, fmt.Errorf("%s is not %s: %w", path, judgeInputFile, err)
 	}
 	readOps, writeOps := sumCloudSQLPoints(readPts), sumCloudSQLPoints(writePts)
 	j.DiskReadOps, j.DiskWriteOps = &readOps, &writeOps
-	return writeIndentedJSON(path, j)
+	if err := writeIndentedJSON(path, j); err != nil {
+		return 0, 0, err
+	}
+	return readOps, writeOps, nil
 }
 
 // sumCloudSQLPoints is the sum of the aligned points' values: each disk-ops point is a window-
@@ -685,13 +696,16 @@ const judgeInputFile = "judge-input.json"
 
 // judgeInputJSON is judgeInputFile on disk, with the report's run identity.
 type judgeInputJSON struct {
-	Run                   reportRun           `json:"run"`
-	Window                windowSeries        `json:"window"`
-	Families              []routeClass        `json:"families"`
-	RouteDaily            map[string]int64    `json:"route_daily"`
-	CPUMinutesExpected    int                 `json:"cpu_minutes_expected"`
-	PodRestarts           int                 `json:"pod_restarts"`
-	Probe                 []measure           `json:"probe"`
+	Run                reportRun        `json:"run"`
+	Window             windowSeries     `json:"window"`
+	Families           []routeClass     `json:"families"`
+	RouteDaily         map[string]int64 `json:"route_daily"`
+	CPUMinutesExpected int              `json:"cpu_minutes_expected"`
+	PodRestarts        int              `json:"pod_restarts"`
+	Probe              []measure        `json:"probe"`
+	// Effects are Part D's six effects measures, which judge-input reads from effects.json
+	// (evaluateEffects); absent for a run that drove no mix.
+	Effects               []measure           `json:"effects,omitempty"`
 	Statements            []rankedStatement   `json:"statements"`
 	StatementsPartial     bool                `json:"statements_partial"`
 	OutboxOldestUnsentMax *float64            `json:"outbox_oldest_unsent_max"`
@@ -726,6 +740,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		CPUMinutesExpected:    j.CPUMinutesExpected,
 		PodRestarts:           j.PodRestarts,
 		Probe:                 j.Probe,
+		Effects:               j.Effects,
 		Statements:            j.Statements,
 		StatementsPartial:     j.StatementsPartial,
 		OutboxOldestUnsentMax: j.OutboxOldestUnsentMax,

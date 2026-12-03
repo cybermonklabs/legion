@@ -66,7 +66,7 @@ commands:
                    process (build, schema, owner-lock protocol, file store, embedder, heartbeats, image
                    digest from -images); runs in the Job before judge-input
   judge-input      assemble a step's files (per-process scrapes and final metrics logs, summary.json,
-                   the mix, pg-statements.json, restarts, probe lines) into judge-input.json; runs in the Job
+                   the mix, pg-statements.json, restarts, probe lines, effects.json) into judge-input.json; runs in the Job
   job-files        write named step files to stdout as framed lines Cloud Logging keeps whole
                    (loadtest-file <run> <name> begin/<i>/<n>/end); runs in the Job
   job-files-fetch  read a Job pod's framed file lines back from Cloud Logging and reassemble each file,
