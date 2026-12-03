@@ -908,10 +908,10 @@ more for the references (2,232 s for the whole seed on 2026-10-29). It does thes
    (`document_block_versions` with a null version and `block_grammar_owed` both empty, at most
    900 s; a build older than migration 0121 has neither table and skips this wait). A seed that
    still owed the backfill would give every step about 100 s of it in its window: Dispatch indexes
-   20 documents every 2 s. Then it deletes the idempotency keys of the reference writes
+   20 documents every 2 s. Then it deletes the idempotency keys of the seed's and the reference writes
    (`request_keys`, a build older than migration 0137 has none), which protect retries during the
    seed only, and checks that none is left. Left in the template, Dispatch's sweep of keys older
-   than a day would delete about 19,800 rows inside the window of every step on a seed older than
+   than a day would delete about 28,800 rows inside the window of every step on a seed older than
    that. Then it runs `vacuum analyze` and installs the commit-time trigger (`commit-trigger.sql`,
    which `loadgen trigger-sql` prints). `cluster.sh seed` runs the same command.
 5. It stops Dispatch.

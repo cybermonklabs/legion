@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	crand "crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"flag"
@@ -75,10 +76,27 @@ func readSeed(path string) (seedFile, error) {
 	return sf, nil
 }
 
-var seedProjects = []struct {
+// seedProject is one project a seed creates, and how many issues it creates in it.
+type seedProject struct {
 	key    string
 	issues int
-}{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
+}
+
+var seedProjects = []seedProject{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
+
+// seedKey is the idempotency key of one write of a seed run: the run's id (seedRun) and the
+// write's own path, the same on every repeat of that write, so Dispatch runs the write once and
+// answers a repeat from the key (api.go callRetryKeyed). callRetry repeats a 5xx, and a write sent
+// with no key that is repeated after it committed is stored twice: Dispatch can refuse a request
+// 503 SERVICE_BUSY in a later transaction after an earlier one has committed. The run id is fresh
+// for each run, so a second seed against the same Dispatch makes writes of its own rather than
+// being answered from the first run's keys. The parts are joined with '.' and never '/', which
+// contracts.IdempotencyKeyPattern does not hold; the longest key, a comment's, is about 50 bytes,
+// well under IdempotencyKeyMax.
+func seedKey(run, path string) string { return run + "." + path }
+
+// seedRun is a fresh id for one seed run, the first part of each of its keys (seedKey).
+func seedRun() string { return "seed." + crand.Text() }
 
 func runSeed(args []string) error {
 	fs := flag.NewFlagSet("seed", flag.ExitOnError)
@@ -107,7 +125,7 @@ func runSeed(args []string) error {
 	if err := checkStack(ctx, ep); err != nil {
 		return err
 	}
-	sf, err := seed(ctx, newAPI(ep.dispatch, ep.token, 64), *comments, *workers)
+	sf, err := seed(ctx, newAPI(ep.dispatch, ep.token, 64), seedProjects, *comments, *workers)
 	if err != nil {
 		return err
 	}
@@ -118,16 +136,19 @@ func runSeed(args []string) error {
 	return os.WriteFile(*out, b, 0o644)
 }
 
-// seed creates the projects, issues and comments, then routes issue i (in key order) to session
-// i. Content is deterministic: each issue's generator is seeded by its project and number, never
-// the clock, so which worker writes it does not change it.
+// seed creates projects (loadgen seed's are seedProjects), their issues and the issues' comments,
+// then routes issue i (in key order) to session i. Content is deterministic: each issue's
+// generator is seeded by its project and number, never the clock, so which worker writes it does
+// not change it. Each create is sent under a key of its own (seedKey), under an id fresh for this
+// call, so a create repeated after an outage is run once.
 //
 // The projects are created as seedPerson, who each of them then names as its default assignee;
 // everything else is written as a session, as it has always been.
-func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) {
+func seed(ctx context.Context, a *api, projects []seedProject, comments, workers int) (seedFile, error) {
 	var sf seedFile
-	for _, p := range seedProjects {
-		res := a.callRetry(ctx, "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key})
+	run := seedRun()
+	for _, p := range projects {
+		res := a.callRetryKeyed(ctx, "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key}, seedKey(run, "project."+p.key))
 		if !res.ok() && res.status != 409 {
 			return sf, fmt.Errorf("create project %s: %d %s %v", p.key, res.status, trunc(res.body), res.err)
 		}
@@ -146,7 +167,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 		g.Go(func() error {
 			sess := fmt.Sprintf("ses-seed-%d", w)
 			for j := range jobs {
-				is, err := seedIssueWith(gctx, a, sess, seedProjects[j.project].key, j.project, j.n, comments)
+				is, err := seedIssueWith(gctx, a, run, sess, projects[j.project].key, j.project, j.n, comments)
 				if err != nil {
 					return err
 				}
@@ -162,7 +183,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	}
 	g.Go(func() error {
 		defer close(jobs)
-		for pi, p := range seedProjects {
+		for pi, p := range projects {
 			for n := range p.issues {
 				select {
 				case jobs <- job{pi, n}:
@@ -201,7 +222,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	return sf, nil
 }
 
-func seedIssueWith(ctx context.Context, a *api, sess, project string, projectIndex, n, comments int) (seedIssue, error) {
+func seedIssueWith(ctx context.Context, a *api, run, sess, project string, projectIndex, n, comments int) (seedIssue, error) {
 	r := rand.New(rand.NewPCG(uint64(projectIndex)<<32|uint64(n), 42))
 	big := n%5 == 0 // 20%: 40-50 KB table-heavy specs
 	size := 4000 + r.IntN(8000)
@@ -210,10 +231,10 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 	}
 	placeholder := fmt.Sprintf("%s-%d", project, n)
 	spec, quotes := specMarkdown(r, placeholder, size, big)
-	res := a.callRetry(ctx, "POST", "/api/v1/issues", who{}, map[string]any{
+	res := a.callRetryKeyed(ctx, "POST", "/api/v1/issues", who{}, map[string]any{
 		"project": project, "title": fmt.Sprintf("Load issue %s %s", placeholder, sentence(r, 5)),
 		"spec": spec, "force": true, "actor": sessionActor(sess),
-	})
+	}, seedKey(run, "issue."+placeholder))
 	if !res.ok() {
 		return seedIssue{}, fmt.Errorf("create issue %s: %d %s %v", placeholder, res.status, trunc(res.body), res.err)
 	}
@@ -231,7 +252,7 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 		if anchored {
 			payload["anchor"] = map[string]any{"artifact": "spec", "quote": quotes[r.IntN(len(quotes))]}
 		}
-		res := a.callRetry(ctx, "POST", "/api/v1/issues/"+is.Key+"/comments", who{}, payload)
+		res := a.callRetryKeyed(ctx, "POST", "/api/v1/issues/"+is.Key+"/comments", who{}, payload, seedKey(run, fmt.Sprintf("comment.%s.%d", placeholder, c)))
 		var comment struct {
 			ID string `json:"id"`
 		}
