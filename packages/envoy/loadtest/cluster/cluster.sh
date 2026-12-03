@@ -495,6 +495,18 @@
 # names the run instead. up reads POD_UID and LEGION_ISSUE to identify the lock holder; a Legion
 # pod sets both. run-job passes LEGION_ISSUE to the printed Job, which reads POD_UID from Kubernetes.
 #
+# Namespace rights (check with `kubectl -n <ns> auth can-i <verb> <resource>`):
+#   configmaps, secrets, services: create, get, list, watch, patch, delete
+#   deployments.apps, statefulsets.apps: create, get, list, watch, patch, delete
+#   deployments.apps/scale: patch
+#   pods: create, get, list, watch, delete
+#   pods/exec: create
+#   pods/log: get
+#   persistentvolumeclaims, jobs.batch: get, list, delete
+#   replicasets.apps: get, list
+# down names these kinds one by one (never `kubectl get all`, which requires listing kinds such as
+# replicationcontrollers and daemonsets that the load-test Role may not hold).
+#
 # Operator tools: kubectl, jq, curl, gh, go, setsid, timeout, tar, gzip, base64, sha256sum,
 # uv (collect), git (up) and dispatch (collect --upload-issue). For replay-prepare downloads,
 # set DISPATCH_URL and DISPATCH_TOKEN_FILE. Set LOADTEST_REPLAY_ISSUE even with --from-dir, since
