@@ -1768,6 +1768,7 @@ function messageAttempt(over: Partial<MessageDelivery>): MessageDelivery {
     requested_by: null,
     session_id: "",
     state: "sent",
+    withdrawn_at: null,
     ...over,
   };
 }

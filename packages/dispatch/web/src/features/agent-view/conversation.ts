@@ -6,10 +6,12 @@ import type {
   AgentStreamSettings,
   AgentStreamSettingsReported,
   AgentStreamToolResult,
+  AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  isAgentStreamTurnFrame,
   isTypableCommandName,
 } from "@legion/contracts/agent-stream";
 import {
@@ -48,9 +50,10 @@ export interface AgentConversation {
    *  of zero, sends `context-cleared` instead (INFRA-4325), which takes the figures away, and the
    *  view then draws no ring and no figure. */
   readonly context?: AgentStreamContextFrame;
-  /** The highest `seq` already applied per message id, per tool call id, to the command list, to
-   *  the settings and to the context figures, a `context` frame and a `context-cleared` frame
-   *  sharing that one slot. */
+  /** The session's newest report of whether a turn runs and can be stopped. */
+  readonly turn?: AgentStreamTurnFrame;
+  /** The highest `seq` applied per message id, per tool call id, and to each of the command,
+   *  settings and context slots. `context` and `context-cleared` share one slot. */
   readonly applied: Readonly<Record<string, number>>;
 }
 
@@ -142,6 +145,7 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   // Read as the frame it claims to be; every field below is checked before anything trusts it.
   const frame = value as AgentStreamFrame;
   if (frame.v !== 1 || typeof frame.seq !== "number") return false;
+  if (frame.kind === "turn") return isAgentStreamTurnFrame(frame);
   if (frame.kind === "tool-result") {
     const { result } = frame;
     return (
@@ -238,6 +242,10 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
       applied: { ...state.applied, [key]: frame.seq },
       settings: frame,
     };
+  }
+  if (frame.kind === "turn") {
+    if (state.turn !== undefined && state.turn.seq >= frame.seq) return state;
+    return { ...state, turn: frame };
   }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
     // One slot per session, last-writer-wins by `seq` as the settings and the list are: a reading

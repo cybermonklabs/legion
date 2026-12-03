@@ -9,10 +9,11 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo } from "react";
 
 import type { Message, MessageRead } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
-import { AgentThread } from "./AgentThread";
+import { AgentThread, type SendAgainControl, type StopControl } from "./AgentThread";
 import {
   type AgentConversation,
   type DispatchTurn,
@@ -91,8 +92,12 @@ export function AgentRuntimeThread({
   placeholder,
   replayCount,
   resetKey,
+  sendAgain,
   sendDisabled,
   sessionId,
+  stop,
+  stopOutcome,
+  stopUnavailable,
   stored,
   viewer,
 }: {
@@ -123,9 +128,13 @@ export function AgentRuntimeThread({
    *  (`useAgentStream`'s `replays`). */
   replayCount: number;
   resetKey: string;
+  sendAgain: SendAgainControl;
   /** Holds the composer's Send while a model or thinking switch awaits the session. */
   sendDisabled: boolean;
   sessionId: string;
+  stop: StopControl | undefined;
+  stopOutcome: string | undefined;
+  stopUnavailable: string | undefined;
   stored: readonly MessageRead[];
   /** The signed-in human's login: their own messages read as theirs, every other one names its
    *  author. */
@@ -155,6 +164,8 @@ export function AgentRuntimeThread({
     // this frame, and the reply on Dispatch every message to a session gets - so the stored
     // reply to one of these is the same text again, and the view draws it nowhere.
     const reported = new Set<string>();
+    const withdrawnBody = (message: Message): string | undefined =>
+      withdrawnFromSession(message.deliveries, sessionId) ? message.body : undefined;
     const streamed = toThreadMessages(conversation).map((message) => {
       const turn = turns.get(message.id ?? "");
       const source = byID.get(turn?.dispatchMessageId ?? "");
@@ -174,6 +185,7 @@ export function AgentRuntimeThread({
         metadata: dispatchMetadata({
           author: otherAuthor(source, viewer),
           turn: dispatchId(source.id),
+          withdrawnBody: withdrawnBody(source),
         }),
       };
     });
@@ -218,7 +230,11 @@ export function AgentRuntimeThread({
           content,
           createdAt,
           id,
-          metadata: dispatchMetadata({ ...corrected, author: otherAuthor(message, viewer) }),
+          metadata: dispatchMetadata({
+            ...corrected,
+            author: otherAuthor(message, viewer),
+            withdrawnBody: withdrawnBody(message),
+          }),
           role: "user" as const,
         };
       });
@@ -312,8 +328,12 @@ export function AgentRuntimeThread({
         placeholder={placeholder}
         replayCount={replayCount}
         resetKey={resetKey}
+        sendAgain={sendAgain}
         sends={sends}
         sessionId={sessionId}
+        stop={stop}
+        stopOutcome={stopOutcome}
+        stopUnavailable={stopUnavailable}
       />
     </AssistantRuntimeProvider>
   );

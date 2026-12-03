@@ -338,6 +338,7 @@ function renderAgents({
     requested_by: null,
     session_id: "planner-session",
     state: "sent",
+    withdrawn_at: null,
   });
   // Dispatch's store of the viewer's agent state: a read answers it as it stands, and a write
   // changes it, so a read asked after a write - the one a write's answer asks again for a read it

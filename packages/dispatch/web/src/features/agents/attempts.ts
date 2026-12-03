@@ -3,6 +3,18 @@ import { deliveryMode, deliveryOutcomeState, rowAnsweredWithError } from "../con
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
+/** The mark is on the attempt Dispatch sent to this session, not on the message itself. */
+export function withdrawnFromSession(
+  deliveries: readonly MessageDelivery[] | null | undefined,
+  sessionId: string
+): boolean {
+  return (
+    deliveries?.some(
+      (attempt) => attempt.session_id === sessionId && attempt.withdrawn_at != null
+    ) ?? false
+  );
+}
+
 /** A message's delivery attempts as `TargetedMessageCard` shows them. Each names the session it
  *  reached (an agent part, drawn by `AgentName`), so an earlier attempt keeps naming that session
  *  after a role hands off; an attempt that recorded none names `targetName`. Shared by an agent
@@ -29,5 +41,6 @@ export function deliveryAttempts(
       attempt.session_id === ""
         ? targetName
         : { sessionId: attempt.session_id, storedTitle: undefined },
+    withdrawnAt: attempt.withdrawn_at,
   }));
 }

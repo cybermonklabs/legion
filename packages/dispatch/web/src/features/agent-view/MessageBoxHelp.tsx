@@ -24,9 +24,8 @@ export interface MessageBoxHelpProps {
 
 /**
  * The one question mark under the message box, and the panel it opens (INFRA-812, R6): what `!`
- * does, where a command runs, and what this view keeps of the conversation. The page carries no
- * rule text of its own, so this panel is where a person reads all three; the message box keeps
- * only its own hint and its own refusal, which are a control's words about the next press.
+ * does, where a command runs, when Stop appears, and what this view keeps of the conversation.
+ * The message box itself shows only a hint or a reason it cannot send the next message.
  *
  * The host owns `open`, as the context ring's is owned, so one panel of the row stands open at a
  * time. Escape closes the panel wherever the focus is and puts it back on the question mark, and
@@ -76,6 +75,14 @@ export function MessageBoxHelp({ onOpenChange, open }: MessageBoxHelpProps): Rea
             <li>
               Live from the session: its turns are relayed while this page is open and are not
               stored. Messages sent to it through Dispatch, and its Dispatch replies, are kept.
+            </li>
+            <li>
+              Stop ends the running turn without closing the session. It appears only when the
+              session reports a turn it can stop. You can still send messages while Stop waits.
+            </li>
+            <li>
+              Not run means a stop removed a queued message before it ran. Send again sends a new
+              message in the mode selected under the message box.
             </li>
           </ul>
         </div>
