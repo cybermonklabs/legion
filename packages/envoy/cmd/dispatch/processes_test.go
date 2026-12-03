@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── the pair ─────────────────────────────────────────────────────────────
@@ -299,13 +300,13 @@ func asReaderOfAsks(login string) http.Header {
 
 // ───── the notification stream ──────────────────────────────────────────────
 
-// waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at.
-// A row whose payload says `pending` is a subscription command the outbox never publishes, so it
-// is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL).
-func waitForEveryEventPublished(t *testing.T, database *store.Store, within time.Duration) {
+// waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at,
+// through testwait with no bound of its own. A row whose payload says `pending` is a subscription
+// command the outbox never publishes, so it is not waited for; the predicate is spelled as the
+// outbox's own (outbox.readBatchSQL).
+func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	testwait.Until(t, "every event the outbox publishes to carry published_at", func() (string, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from events
@@ -313,14 +314,8 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store, within time
 		`).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events: %v", err)
 		}
-		if unpublished == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d events were still unpublished after %v", unpublished, within)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
+	})
 }
 
 // streamHead is the last sequence the notification stream holds when a row begins, read before
