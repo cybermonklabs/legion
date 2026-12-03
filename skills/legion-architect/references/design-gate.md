@@ -1,12 +1,11 @@
 # The root spec and the design gate
 
-Use only result, plan or spec versions that pass gap review. Readers report only decision-, plan- or delivery-changing faults. Return them; await author fix/evidence. Review other-family work yourself; else fresh `task` with text, rule `skill://legion-worker/references/results.md#what-a-result-is`, explicit other-family `model`. Outage/unavailability only: another model of author's family. Post verbatim verdict, refusals, fallback model/reason on issue.
-
-Read for root spec drafts, approved spec edits, `design-approved` or `design-changes-requested`. No child gate.
+Read this before you write a root spec, before any edit to an approved one, and on
+`design-approved` or `design-changes-requested`. A child's own architect runs no gate.
 
 ## Writing the root spec
 
-- Refuse `unknown` without why data stays missing. Report the omitted reason first.
+- Refuse `unknown` if the document omits why its data stays missing, and report that omission first. See `skill://legion-worker/references/results.md#what-a-result-is`.
 - Write it as `skill://dispatch-writing-specs` says, extending the issue's primary document in
   place with `dispatch doc-edit`. Never post a second spec artifact: `dispatch artifact --force`
   replaces a whole document. Each point the person decides is a decision block.
