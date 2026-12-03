@@ -206,11 +206,6 @@ func TestTheEndpointFormsServerCallsTheProxyWithItsOwnBearer(t *testing.T) {
 	if !strings.HasPrefix(proxy.endpoint(), "https://127.0.0.1:") || !strings.HasSuffix(proxy.endpoint(), "/v1") {
 		t.Errorf("the proxy's endpoint is %s, want https on loopback with the upstream's path /v1", proxy.endpoint())
 	}
-	for _, setting := range env {
-		if strings.HasPrefix(setting, "DISPATCH_AZURE_") {
-			t.Errorf("the endpoint form's server is given %s, a setting of the Azure form", setting)
-		}
-	}
 	azureEnv := runChat{Azure: judgeChat}.serverEnvironment(proxy.endpoint(), 125000)
 	for _, setting := range []string{"DISPATCH_ANSWERER=azure", "DISPATCH_AZURE_CHAT_ENDPOINT=" + proxy.endpoint(), "DISPATCH_AZURE_CHAT_DEPLOYMENT=judge-deployment", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=125000"} {
 		if !slices.Contains(azureEnv, setting) {

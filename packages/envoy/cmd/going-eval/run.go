@@ -34,8 +34,9 @@ import (
 // evalPerson is the person every try acts as, who is none of the seed's people.
 const evalPerson = "going-eval@example.com"
 
-// tokenLimit is the most chat tokens the eval spends in a minute: half of the 1,000,000 of the
-// chat model's deployment (R13's Design).
+// tokenLimit is the most chat tokens the eval spends in a minute: R13's design bounds the eval to
+// 500,000 tokens a minute of the chat model. The judge's calls reserve from the same limiter as
+// the servers' chat calls.
 const tokenLimit = 500_000
 
 // runOptions are the run subcommand's flags.
@@ -134,8 +135,10 @@ func azureChatFromEnvironment(deployment string) (chatSettings, []string) {
 // the Azure deployment (chatFromEnvironment), whose endpoint is the proxy's upstream, and a
 // DISPATCH_CHAT_* setting set beside it is refused, naming each one. Each missing setting is
 // refused by name, and so are DISPATCH_AZURE_CHAT_ENDPOINT that is no https URL and
-// DISPATCH_CHAT_ENDPOINT that is neither an https URL nor an http URL on a cluster-local host
-// (embed.ClusterLocalHost), as the server takes it.
+// DISPATCH_CHAT_ENDPOINT that is neither an https URL with a host nor an http URL on a
+// cluster-local host (embed.ClusterLocalHost). That is the eval's whole rule for
+// DISPATCH_CHAT_ENDPOINT: the server's own refusals of a user name, a password, a query or a
+// fragment do not run here, since the servers are given the proxy's endpoint and never this URL.
 func runChatFromEnvironment(judgeDeployment string) (runChat, *url.URL, error) {
 	var chat runChat
 	switch answerer := strings.TrimSpace(os.Getenv("DISPATCH_ANSWERER")); answerer {
@@ -1108,7 +1111,7 @@ func writeReport(w io.Writer, in reportInput) bool {
 	if !tokensOK {
 		missed = append(missed, fmt.Sprintf("the highest minute spent %d chat tokens, over %d", in.highest, tokenLimit))
 	}
-	fmt.Fprintf(w, "The most chat tokens spent within any 60 seconds: %d, over %d calls of the run; the limit is %d: %s.\n\n", in.highest, in.calls, tokenLimit, meets(tokensOK))
+	fmt.Fprintf(w, "The most chat tokens spent within any 60 seconds, the servers' chat calls and the judge's together: %d, over %d calls of the run; the limit is %d: %s.\n\n", in.highest, in.calls, tokenLimit, meets(tokensOK))
 
 	writeLevelCalls(w, in.tasks, byTask)
 	writeChecks(w, in.tasks, byTask)

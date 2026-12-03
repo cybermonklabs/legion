@@ -1144,11 +1144,9 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 		}
 		return azure, nil
 	}
-	if args.AzureEmbedTokensPerMinute == nil {
-		return dispatchAzure{}, core.InputErrorf("azureEmbedTokensPerMinute", "azureEmbedTokensPerMinute is required when azureEmbedEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its embedding by")
-	}
-	if *args.AzureEmbedTokensPerMinute <= 0 {
-		return dispatchAzure{}, core.InputErrorf("azureEmbedTokensPerMinute", "azureEmbedTokensPerMinute %d must be a positive integer", *args.AzureEmbedTokensPerMinute)
+	tokensPerMinute, err := requiredQuota("azureEmbedTokensPerMinute", "azureEmbedEndpoint", "the deployment's tokens-per-minute quota, which Dispatch paces its embedding by", args.AzureEmbedTokensPerMinute)
+	if err != nil {
+		return dispatchAzure{}, err
 	}
 	if args.AzureEmbedKeySecret != nil && keyless {
 		return dispatchAzure{}, core.InputErrorf("azureEmbedKeySecret", "azureEmbedKeySecret is set with azureTenantId or azureClientId: the key and keyless credential forms are exclusive, so set exactly one")
@@ -1157,8 +1155,21 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 		return dispatchAzure{}, core.InputErrorf("azureEmbedEndpoint", "azureEmbedEndpoint needs one credential: azureEmbedKeySecret, or azureTenantId with azureClientId")
 	}
 	azure.key = !keyless
-	azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
+	azure.tokensPerMinute = tokensPerMinute
 	return azure, nil
+}
+
+// requiredQuota is the tokens-per-minute quota the input name holds, which endpoint's form
+// requires: refused when it is unset, saying what the quota is, and when it is not a positive
+// integer. The embedder's quota and each answerer's are read through it.
+func requiredQuota(name, endpoint, what string, value *int) (int, error) {
+	if value == nil {
+		return 0, core.InputErrorf(name, "%s is required when %s is set: %s", name, endpoint, what)
+	}
+	if *value <= 0 {
+		return 0, core.InputErrorf(name, "%s %d must be a positive integer", name, *value)
+	}
+	return *value, nil
 }
 
 // dispatchAnswerer is where Dispatch's server generates text, as newDispatchAnswerer checked it:
@@ -1219,13 +1230,11 @@ func newDispatchAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, er
 // shared keyless credential, since the Azure chat form takes no API key.
 func newDispatchAzureAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, error) {
 	answerer := dispatchAnswerer{place: dispatchAnswererAzure}
-	if args.AzureChatTokensPerMinute == nil {
-		return dispatchAnswerer{}, core.InputErrorf("azureChatTokensPerMinute", "azureChatTokensPerMinute is required when azureChatEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its answers by")
+	tokensPerMinute, err := requiredQuota("azureChatTokensPerMinute", "azureChatEndpoint", "the deployment's tokens-per-minute quota, which Dispatch paces its answers by", args.AzureChatTokensPerMinute)
+	if err != nil {
+		return dispatchAnswerer{}, err
 	}
-	if *args.AzureChatTokensPerMinute <= 0 {
-		return dispatchAnswerer{}, core.InputErrorf("azureChatTokensPerMinute", "azureChatTokensPerMinute %d must be a positive integer", *args.AzureChatTokensPerMinute)
-	}
-	answerer.tokensPerMinute = *args.AzureChatTokensPerMinute
+	answerer.tokensPerMinute = tokensPerMinute
 	if args.AzureChatDeployment == nil {
 		return dispatchAnswerer{}, core.InputErrorf("azureChatDeployment", "azureChatDeployment is required when azureChatEndpoint is set: the chat deployment's name, which each request sends as its model")
 	}
@@ -1262,13 +1271,11 @@ func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 		return dispatchAnswerer{}, core.InputErrorf("chatModel", "chatModel is empty; it is the model each request names")
 	}
 	answerer.model = *args.ChatModel
-	if args.ChatTokensPerMinute == nil {
-		return dispatchAnswerer{}, core.InputErrorf("chatTokensPerMinute", "chatTokensPerMinute is required when chatEndpoint is set: the chat model's tokens-per-minute quota, which Dispatch paces its answers by")
+	tokensPerMinute, err := requiredQuota("chatTokensPerMinute", "chatEndpoint", "the chat model's tokens-per-minute quota, which Dispatch paces its answers by", args.ChatTokensPerMinute)
+	if err != nil {
+		return dispatchAnswerer{}, err
 	}
-	if *args.ChatTokensPerMinute <= 0 {
-		return dispatchAnswerer{}, core.InputErrorf("chatTokensPerMinute", "chatTokensPerMinute %d must be a positive integer", *args.ChatTokensPerMinute)
-	}
-	answerer.tokensPerMinute = *args.ChatTokensPerMinute
+	answerer.tokensPerMinute = tokensPerMinute
 	return answerer, nil
 }
 

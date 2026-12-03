@@ -89,18 +89,15 @@ func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, e
 }
 
 // chatEndpoint is the base URL /chat/completions is appended to, as the row name names it: it is
-// required, and an absolute https URL with a host and no query or fragment, since the client
-// builds the route and the query itself. DISPATCH_CHAT_ENDPOINT, the endpoint form's, also takes
-// an http URL on a cluster-local host (clusterHTTPBaseURL), as a model gateway that answers plain
-// HTTP inside the cluster alone needs.
-func chatEndpoint(env settingValues, name, place string) (string, error) {
+// required, and refuse is the shape its caller takes: httpsBaseURL, an absolute https URL with a
+// host and no query or fragment, since the client builds the route and the query itself, for the
+// Azure form; clusterHTTPBaseURL, which also takes an http URL on a cluster-local host, as a model
+// gateway that answers plain HTTP inside the cluster alone needs, for the endpoint form's
+// DISPATCH_CHAT_ENDPOINT.
+func chatEndpoint(env settingValues, name, place string, refuse func(name, endpoint, route string) error) (string, error) {
 	endpoint := strings.TrimSpace(env.get(name))
 	if endpoint == "" {
 		return "", fmt.Errorf("%s is required when DISPATCH_ANSWERER is %s", name, place)
-	}
-	refuse := httpsBaseURL
-	if place == placeAnswererEndpoint {
-		refuse = clusterHTTPBaseURL
 	}
 	if err := refuse(name, endpoint, "chat completions route"); err != nil {
 		return "", err
@@ -166,7 +163,7 @@ func chatQuota(env settingValues, name, place, what string) (int, error) {
 // one credential, the federated sign-in: there is no chat API key.
 func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 	cfg := answererConfig{Place: placeAnswererAzure}
-	endpoint, err := chatEndpoint(env, "DISPATCH_AZURE_CHAT_ENDPOINT", placeAnswererAzure)
+	endpoint, err := chatEndpoint(env, "DISPATCH_AZURE_CHAT_ENDPOINT", placeAnswererAzure, httpsBaseURL)
 	if err != nil {
 		return answererConfig{}, err
 	}
@@ -197,7 +194,7 @@ func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 // quota, DISPATCH_CHAT_TOKENS_PER_MINUTE, is required, as the Azure form's is.
 func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 	cfg := answererConfig{Place: placeAnswererEndpoint}
-	endpoint, err := chatEndpoint(env, "DISPATCH_CHAT_ENDPOINT", placeAnswererEndpoint)
+	endpoint, err := chatEndpoint(env, "DISPATCH_CHAT_ENDPOINT", placeAnswererEndpoint, clusterHTTPBaseURL)
 	if err != nil {
 		return answererConfig{}, err
 	}

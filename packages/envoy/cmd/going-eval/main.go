@@ -57,10 +57,10 @@
 // The proxy writes chat-calls.log into the work dir, a line for each call, and keeps the request
 // body of each call the deployment's content filter refused as refused/<n>.json beside it, which
 // that call's line names (refused_body=): the server logs no request body.
-// The judge stays on the Azure deployment in either form: --judge-deployment (by default
+// The judge runs on the Azure deployment in either form: --judge-deployment (by default
 // DISPATCH_AZURE_CHAT_DEPLOYMENT) at DISPATCH_AZURE_CHAT_ENDPOINT, with the api-version and the
-// scope where set, on the keyless Azure sign-in. With the endpoint form run still requires those
-// settings, for the judge alone, each missing one refused by name, and gives none to the servers.
+// scope where set, on the keyless Azure sign-in. With the endpoint form run requires those
+// settings for the judge alone, refuses each missing one by name, and gives none to the servers.
 // The decision model is the one DISPATCH_DECISION_MODEL, DISPATCH_DECISION_MODEL_ENDPOINT and
 // DISPATCH_DECISION_MODEL_TOKEN_FILE name in run's environment, which each server is given as they
 // are (decisionSettings): its agent asks it what each turn's words ask, and the no-plan guard
