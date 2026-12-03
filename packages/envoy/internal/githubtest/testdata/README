@@ -11,6 +11,7 @@ link-pages-2.txt: The same `gh api -i` command with `&page=2`.
 check-suites-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/check-suites?per_page=100'`.
 statuses-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/status'`; no statuses were posted to this commit.
 statuses-example.json: Scrubbed `combined-commit-status` from the same GitHub OpenAPI description; it contains two statuses.
+github-names.json: Repository spellings and verdicts written from refs.ParseGitHubRepo and GitHub's documented name limits; not a captured answer.
 
 These constructed responses use headers from `gh api -i /rate_limit`. None is a capture of a live rate limit.
 rate-limit-primary-403.txt: GitHub's documented exhausted-budget response with status 403 and a reset.

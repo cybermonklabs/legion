@@ -59,6 +59,19 @@ type restAnswer struct {
 func (a *restAnswer) Bytes() []byte { return a.body }
 func (*restAnswer) Close() error    { return nil }
 
+// ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
+// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
+type ResponseReadError struct {
+	Status int
+	err    error
+}
+
+func (e *ResponseReadError) Error() string {
+	return fmt.Sprintf("GitHub answered %d: %v", e.Status, e.err)
+}
+
+func (e *ResponseReadError) Unwrap() error { return e.err }
+
 // restStatus stops go-github's own status handling. The REST transport has already
 // read the answer and classified it, and raw readers need the complete body even on errors.
 var restStatus = errors.New("Dispatch handled the GitHub REST status")
@@ -215,6 +228,9 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	response.Body = answer
 	if err != nil {
 		call.readErr = err
+		if status/100 != 2 {
+			call.readErr = &ResponseReadError{Status: status, err: err}
+		}
 		return
 	}
 	call.answer = answer
@@ -392,7 +408,10 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		method, target := call.request.Method, ShownBody(call.request.URL.String())
 		var tooLarge *ResponseTooLargeError
 		var readErr *restReadError
+		var incomplete *ResponseReadError
 		switch {
+		case errors.As(err, &incomplete):
+			err = fmt.Errorf("read %s %s response: %w", method, target, ShownErr(incomplete))
 		case errors.As(err, &tooLarge):
 			err = fmt.Errorf("%s %s: %w", method, target, tooLarge)
 		case errors.As(err, &readErr):

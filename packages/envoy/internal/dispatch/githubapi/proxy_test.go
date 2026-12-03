@@ -339,8 +339,8 @@ func TestProxyRefusesAPathTheWebAppDoesNotRead(t *testing.T) {
 func TestProxyWithoutTheAppIsUnavailable(t *testing.T) {
 	client, _ := newProxyRig(t)
 	response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/elsewhere/pulls/1")
-	if response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "GITHUB_TOKEN_UNAVAILABLE" {
-		t.Fatalf("uninstalled repository: status %d body %s, want 503 GITHUB_TOKEN_UNAVAILABLE", response.Code, response.Body.String())
+	if response.Code != http.StatusNotFound || errorCode(t, response) != "GITHUB_APP_NOT_INSTALLED" {
+		t.Fatalf("uninstalled repository: status %d body %s, want 404 GITHUB_APP_NOT_INSTALLED", response.Code, response.Body.String())
 	}
 	response = proxy(nil, http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1")
 	if response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "GITHUB_TOKEN_UNAVAILABLE" {
@@ -525,7 +525,7 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	}
 }
 
-// A repository the App is not installed on is answered 503 GITHUB_TOKEN_UNAVAILABLE without a
+// A repository the App is not installed on is answered 404 GITHUB_APP_NOT_INSTALLED without a
 // second installation lookup for proxyAbsentWindow, however often it is read, and is looked up
 // again once the window has passed, so an installation a person adds shows within it. A
 // repository the App is installed on is read as before.
@@ -535,8 +535,8 @@ func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	cache := clockedCache(&now)
 	absent := func(read string) {
 		t.Helper()
-		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusServiceUnavailable || errorCode(t, got) != codeTokenUnavailable {
-			t.Fatalf("%s: status %d body %s, want 503 %s", read, got.Code, got.Body.String(), codeTokenUnavailable)
+		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusNotFound || errorCode(t, got) != codeAppNotInstalled {
+			t.Fatalf("%s: status %d body %s, want 404 %s", read, got.Code, got.Body.String(), codeAppNotInstalled)
 		}
 	}
 	absent("first read")

@@ -897,10 +897,10 @@ test("a mounted GitHub card refreshes changed content on its own visible interva
     }
   }));
 
-// A repository Dispatch holds no App installation for answers 503 GITHUB_TOKEN_UNAVAILABLE until a
-// person installs the App, so a shown card asks it once: not in a retry, and not on its interval.
-// Any other failure, a GitHub outage, is retried and asked again on the interval.
+// Without an installation or an App key, a shown card asks once: no retry and no interval read.
+// A transient GitHub outage is retried and asked again on the interval.
 for (const [code, status, asksAgain] of [
+  ["GITHUB_APP_NOT_INSTALLED", 404, false],
   ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
   ["GITHUB_UPSTREAM", 502, true],
 ] as const) {

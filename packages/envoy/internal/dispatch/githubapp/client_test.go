@@ -498,6 +498,45 @@ func TestReadRejectsAResponseLargerThanTheLimit(t *testing.T) {
 	}
 }
 
+func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
+	const wantStatus = http.StatusGatewayTimeout
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"past the bound", responseLimit + 1},
+		{"cut off", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.size == 1 {
+					w.Header().Set("Content-Length", "2")
+				}
+				w.WriteHeader(wantStatus)
+				fmt.Fprint(w, strings.Repeat("x", tc.size))
+			})
+			body, status, header, err := client.Read(context.Background(), "installation-token", "/repos/acme/web/pulls/7")
+			if body != nil || status != 0 || header != nil {
+				t.Errorf("Read: body=%d status=%d header=%v, want no partial response", len(body), status, header)
+			}
+			var response *ResponseReadError
+			if !errors.As(err, &response) || response.Status != wantStatus {
+				t.Errorf("Read error = %v, want GitHub's status %d", err, wantStatus)
+			}
+			if tc.size == 1 {
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("Read error = %v, want io.ErrUnexpectedEOF", err)
+				}
+			} else {
+				var tooLarge *ResponseTooLargeError
+				if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit {
+					t.Errorf("Read error = %v, want *ResponseTooLargeError at %d", err, responseLimit)
+				}
+			}
+		})
+	}
+}
+
 func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {
 	want := strings.Repeat("x", responseLimit)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

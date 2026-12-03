@@ -15,6 +15,8 @@ const (
 	// Fifteen seconds absorbs repeated reads from open pages without hiding a changed pull or
 	// check result for long. Older entries are validated rather than trusted indefinitely.
 	proxyFreshWindow = 15 * time.Second
+	// Once due for validation, a kept answer can cover a short GitHub failure or rate limit.
+	proxyStaleIfError = 10 * time.Minute
 	// The cache keeps at most 256 answers, each at most 256 KiB as forwarded, and at most 16 MiB
 	// of bodies together. A larger answer is forwarded but not kept, so it cannot displace many
 	// small ones. The common answers are far smaller: on cybermonklabs/legion a pull request read
@@ -32,14 +34,9 @@ const (
 	// request deadline, and lies past the client's own bound on the GitHub call
 	// (githubapp.RequestTimeout).
 	proxySharedReadTimeout = 30 * time.Second
-	// A repository whose installation lookup found no installation is answered 503
-	// GITHUB_TOKEN_UNAVAILABLE for this long without a lookup. The lookup is signed with the App's
-	// key, so each one spends the App's own rate limit, which every installation's lookups and
-	// token mints share, and the client keeps only an installation it found
-	// (githubapp's installationsCacheTTL, ten minutes), so without this every read of such a
-	// repository, by any reader, would look again. A minute caps those lookups at 60 an hour per
-	// repository and process however many people read it, and is short beside the time a person
-	// takes to install the App and look again.
+	// A repository whose installation lookup found none is answered 404 GITHUB_APP_NOT_INSTALLED
+	// for this long without a lookup. Each lookup spends the App's own rate limit, which
+	// every installation's lookups and mints share. The client caches only a found installation.
 	proxyAbsentWindow = time.Minute
 	// The absent set keeps at most this many repositories. An entry is a repository's name and a
 	// time, about a hundred bytes, so the set stays under 30 KB. A link names a repository without
@@ -65,10 +62,20 @@ type proxyResponse struct {
 	etag        string
 }
 
+// proxyRead holds a response and, if validation failed but the cache served it anyway,
+// the answer's age and the cause of the failed validation.
+type proxyRead struct {
+	proxyResponse
+	keptAge      time.Duration
+	failedStatus int
+	limited      *githubapp.RateLimitError
+}
+
 type cachedResponse struct {
 	key       responseKey
 	answer    proxyResponse
 	validated time.Time
+	stale     bool // A related answer changed; validate without losing the last validation time.
 }
 
 // A pendingResponse is one shared fetch in flight. stale is set when a changed answer of another
@@ -76,7 +83,7 @@ type cachedResponse struct {
 // is kept already due for validation rather than fresh for proxyFreshWindow.
 type pendingResponse struct {
 	done   chan struct{}
-	answer proxyResponse
+	answer proxyRead
 	err    error
 	stale  bool
 }
@@ -117,19 +124,20 @@ func newResponseCache() *responseCache {
 // included, stops waiting when its own ctx ends, with ctx's error; the fetch still serves the
 // others and the cache. stales, when set, names by path the entries of the same client that a
 // changed 200 for key makes stale (fetchResponse).
-func (c *responseCache) read(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyResponse, error) {
+func (c *responseCache) read(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
 	c.mu.Lock()
 	if element := c.entries[key]; element != nil {
 		entry := element.Value.(*cachedResponse)
 		c.lru.MoveToFront(element)
-		if c.clock().Sub(entry.validated) < proxyFreshWindow {
+		if !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow {
+			answer := entry.answer
 			c.mu.Unlock()
-			return entry.answer, nil
+			return proxyRead{proxyResponse: answer}, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		return proxyResponse{}, err
+		return proxyRead{}, err
 	}
 	pending := c.pending[key]
 	if pending == nil {
@@ -140,7 +148,7 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 	c.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return proxyResponse{}, ctx.Err()
+		return proxyRead{}, ctx.Err()
 	case <-pending.done:
 		return pending.answer, pending.err
 	}
@@ -151,6 +159,7 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 // for key when it starts: its ETag goes as If-None-Match, and a 304 renews its answer. A 200 whose
 // body is not that entry's makes stale every entry, and every fetch in flight, that stales names,
 // so the next read of each asks GitHub with its ETag rather than answering from before the change.
+// A GitHub 5xx or rate limit leaves the entry in place and can serve it without renewing its age.
 func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pending *pendingResponse, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) {
 	ctx, cancel := context.WithTimeout(ctx, c.readTimeout)
 	defer cancel()
@@ -181,7 +190,7 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 	if err == nil && answer.status == http.StatusOK && stales != nil && (held == nil || !bytes.Equal(held.body, answer.body)) {
 		for _, element := range c.entries {
 			if entry := element.Value.(*cachedResponse); entry.key.client == key.client && stales(entry.key.path) {
-				entry.validated = time.Time{}
+				entry.stale = true
 			}
 		}
 		for other, fetching := range c.pending {
@@ -190,19 +199,17 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 			}
 		}
 	}
-	validated := c.clock()
-	if pending.stale {
-		validated = time.Time{}
-	}
+	now := c.clock()
+	result := proxyRead{proxyResponse: answer}
 	element := c.entries[key]
 	if err == nil && answer.status == http.StatusOK && len(answer.body) <= proxyCacheBodyLimit {
 		if element != nil {
 			entry := element.Value.(*cachedResponse)
 			c.bytes += len(answer.body) - len(entry.answer.body)
-			entry.answer, entry.validated = answer, validated
+			entry.answer, entry.validated, entry.stale = answer, now, pending.stale
 			c.lru.MoveToFront(element)
 		} else {
-			c.entries[key] = c.lru.PushFront(&cachedResponse{key: key, answer: answer, validated: validated})
+			c.entries[key] = c.lru.PushFront(&cachedResponse{key: key, answer: answer, validated: now, stale: pending.stale})
 			c.bytes += len(answer.body)
 		}
 		// The answer just kept, at the front, never leaves here: alone it is at most
@@ -211,9 +218,19 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 			c.remove(c.lru.Back())
 		}
 	} else if element != nil {
-		c.remove(element)
+		upstreamFailure := answer.status/100 == 5
+		limited, rateLimited := githubapp.AsRateLimit(err)
+		if !upstreamFailure && !rateLimited {
+			c.remove(element)
+		} else {
+			entry := element.Value.(*cachedResponse)
+			if age := now.Sub(entry.validated); age <= proxyStaleIfError {
+				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, limited: limited}
+				err = nil
+			}
+		}
 	}
-	pending.answer, pending.err = answer, err
+	pending.answer, pending.err = result, err
 	delete(c.pending, key)
 	close(pending.done)
 }

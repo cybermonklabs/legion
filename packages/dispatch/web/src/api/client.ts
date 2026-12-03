@@ -525,14 +525,14 @@ export function isSearchTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "SEARCH_TIMEOUT";
 }
 
-// A GitHub read of a repository Dispatch holds no GitHub App installation for (`503
-// GITHUB_TOKEN_UNAVAILABLE`): no read changes it until a person installs the App, and each one
-// costs the server an installation lookup on the App's own rate limit. It gets no automatic retry
-// (`isRetryableQueryError`), and a GitHub query asks it no more on its interval (`GITHUB` in
-// `api/queries.ts`).
-export function isGitHubTokenUnavailable(error: unknown): boolean {
+// No retry or interval read can install the App on a repository (404 GITHUB_APP_NOT_INSTALLED)
+// or configure the deployment's key (503 GITHUB_TOKEN_UNAVAILABLE). A missing pull request or
+// issue is a plain GitHub 404, not either of these proxy answers.
+export function isFinalGitHubProxyError(error: unknown): boolean {
   return (
-    error instanceof ApiError && error.status === 503 && error.code === "GITHUB_TOKEN_UNAVAILABLE"
+    error instanceof ApiError &&
+    ((error.status === 404 && error.code === "GITHUB_APP_NOT_INSTALLED") ||
+      (error.status === 503 && error.code === "GITHUB_TOKEN_UNAVAILABLE"))
   );
 }
 
@@ -605,7 +605,7 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
-    !isGitHubTokenUnavailable(error)
+    !isFinalGitHubProxyError(error)
   );
 }
 
