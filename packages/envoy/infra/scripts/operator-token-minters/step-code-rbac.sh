@@ -39,7 +39,7 @@ else
     cr_prog="$(<"$LIB/code-rbac.jq")"
     cr_prog="${cr_prog//include \"rec\";/}"
     cr_prog="${cr_prog//include \"broker-fence\";/}"
-    if { renders_merged "$WORK/renders-merged.err" -r -n -L "$LIB" \
+    if { renders_jq "$WORK/renders-merged.err" -r -n -L "$LIB" \
       --argjson fence_guarded "$FENCE_GUARDED" --argjson contract "$FENCE_CONTRACT" --argjson direct "$FENCE_DIRECT" \
       --slurpfile bases "$WORK/code-bases.json" \
       'include "rec"; include "broker-fence";

@@ -145,12 +145,6 @@ else
    | {verb: ., group: "admissionregistration.k8s.io", resource: $res, sub: "", ns: "", name: "", why: "which removes the broker'"'"'s pod fence",
       label: "\(.) \($res).admissionregistration.k8s.io cluster-wide, which removes the broker'"'"'s pod fence"}
    | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' "$LIB/broker-fence.json" >"$WORK/broker-fence.lines"
-  {
-    IFS= read -r FENCE_CONTRACT
-    IFS=$'\t' read -r FENCE_NS FENCE_ACCOUNT FENCE_PREFIX
-    IFS= read -r FENCE_POLICIES
-    IFS= read -r FENCE_WRITE_RIGHTS
-  } <"$WORK/broker-fence.lines"
   # The contract reads: the merged jq failed in the rights alone, as an environment that kills a
   # process does it. Stop with its error and status, before any step prints.
   cat "$WORK/broker-fence.err" >&2

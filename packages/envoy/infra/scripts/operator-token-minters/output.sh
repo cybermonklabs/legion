@@ -100,13 +100,6 @@ renders_jq() {
   shift
   if [ "${#RBAC_RENDERS[@]}" -eq 1 ]; then jq "$@" <"${RBAC_RENDERS[0]}" 2>"$err"; else cat -- "${RBAC_RENDERS[@]}" | jq "$@" 2>"$err"; fi
 }
-# renders_merged ERR ARGS...: renders_jq for the code step's one jq (step-code-rbac.sh), a copy so
-# that a site named by its line (a trace, a fault) tells it from renders_jq's, run when it fails.
-renders_merged() {
-  local err="$1"
-  shift
-  if [ "${#RBAC_RENDERS[@]}" -eq 1 ]; then jq "$@" <"${RBAC_RENDERS[0]}" 2>"$err"; else cat -- "${RBAC_RENDERS[@]}" | jq "$@" 2>"$err"; fi
-}
 # The unit separator joins a record's fields; rec.jq says why. JQ_REC, prepended to a small inline
 # jq program, defines rec there as `include "rec";` does in the .jq files.
 US=$'\x1f'

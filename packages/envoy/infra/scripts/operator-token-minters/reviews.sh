@@ -581,7 +581,7 @@ live_named() {
     unknown "$2" "the API server refused the roles' list (it needs list on roles and clusterroles, container.roles.list and container.clusterRoles.list on GKE), so a right a role limits by name is not read: $(first_line "$WORK/roles.err")"
     return 0
   fi
-  # One jq holds the list to is_list (IS_LIST_JQ) and reads both witnesses (#5685): "true true" when
+  # One jq holds the list to is_list (IS_LIST_JQ) and reads both witnesses: "true true" when
   # the list holds both. Each reads false where jq cannot read an item, as each read alone does, and
   # a jq that fails reads neither. When it did not run whole, is_list and the witnesses' jq run alone.
   witnesses_jq='[(try any(.items[]; .kind == "ClusterRole" and .metadata.name == "cluster-admin"
@@ -651,7 +651,7 @@ bound_subjects() {
     return 1
   fi
   # One jq holds the list to is_list (IS_LIST_JQ) and writes, first, a record of whether the list
-  # holds each witness (#5685), and then the subjects; when it did not run whole, is_list and that
+  # holds each witness, and then the subjects; when it did not run whole, is_list and that
   # jq run alone. A witness reads false where jq cannot read an item, and is read again alone below,
   # so jq's own error on that item reaches stderr.
   # shellcheck disable=SC2016 # a jq program, whose $bns is jq's
