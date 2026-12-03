@@ -1077,22 +1077,28 @@ for issue in "$large" "$small"; do
 done
 pass "$section" "the server's log holds the step's deferred line for $large and for $small"
 # The step deferred both issues on a tick at or before the moment both lines stood. Its next tick
-# runs one interval later (issue_room_cutover_step_interval) and takes each deferred issue again:
-# the leases stay held across that tick, and both issues still read converted: false after it, so
-# the step probes a deferred issue's index on every tick and not only on the one that deferred it.
+# starts one interval (issue_room_cutover_step_interval) after that tick ends, and takes each
+# deferred issue again: the leases stay held across that tick, and both issues still read
+# converted: false after it, so the step probes a deferred issue's index on every tick and not only
+# on the one that deferred it. One read at a fixed moment can come before that tick, or before a
+# conversion it runs commits, and then proves nothing; so the driver reads both issues again until
+# three intervals have passed since both lines stood (the tick that wrote them ends within one, the
+# next starts one later, and a conversion it ran commits within the third) and fails at the first
+# read that answers converted: true.
 deferred_seen=$SECONDS
+next_tick_window=$((deferred_seen + 3 * issue_room_cutover_step_interval))
 for read in first after-the-next-tick; do
-  if [[ "$read" == after-the-next-tick ]]; then
-    next_tick_read=$((deferred_seen + issue_room_cutover_step_interval + 5))
-    ((SECONDS >= next_tick_read)) || sleep "$((next_tick_read - SECONDS))"
-  fi
-  for issue in "$large" "$small"; do
-    tree_converted "$section" "$issue"
-    if [[ "$converted" != false ]]; then
-      issue_room_cutover_owed "$issue"
-      fail "$section" "$issue reads converted: false while the leases are held" \
-        "it reads converted: $converted ($read read) while ${owed:-no document} of it owes its block index"
-    fi
+  while true; do
+    for issue in "$large" "$small"; do
+      tree_converted "$section" "$issue"
+      if [[ "$converted" != false ]]; then
+        issue_room_cutover_owed "$issue"
+        fail "$section" "$issue reads converted: false while the leases are held" \
+          "it reads converted: $converted ($read read) while ${owed:-no document} of it owes its block index"
+      fi
+    done
+    [[ "$read" == after-the-next-tick ]] && ((SECONDS < next_tick_window)) || break
+    sleep "$tree_poll_seconds"
   done
   pass "$section" "$large and $small read converted: false while the leases are held ($read read)"
   issue_room_cutover_both_owe "$section" "$read read"
