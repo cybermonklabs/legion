@@ -25,7 +25,8 @@ import (
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
 // hold), the task keeps its place and becomes stopped with why (record.Store.StopTask), and the
 // issue is held from the phase that place derives for the stopped task (record.HoldTaskStopped), as
-// a failed claim's hold is written (claimFailed). The hold keeps the task's place (moveTask) and the
+// a failed claim's hold is written (claimFailed), with the moment its hold began where the issue
+// was not held already (holdBegan). The hold keeps the task's place (moveTask) and the
 // slot of the phase it is from (record.KeepsSlot reads record.StandsAt), and it writes no Dispatch
 // status, since held has none (PhaseStatus). The process of the step's role is stopped with its
 // session kept (the op step_stop, whose source is the daemon's, said as its reason), except for
@@ -54,6 +55,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	if err := e.store.StopTask(ctx, tx, issue.Key, issue.Generation, w.Task, why); err != nil {
 		return nil, err
 	}
+	left := issue.Phase
 	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: from, Reason: record.HoldTaskStopped}
 	if err := e.WriteIssue(ctx, tx, issue); err != nil {
 		return nil, err
@@ -61,6 +63,12 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	// The stop takes the issue into held, which is a phase change and so a movement (the rule in
 	// dispatchIssue), as a failed claim's hold is.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
+		return nil, err
+	}
+	// The stop is one of the three moves into held, so its hold begins now (holdBegan), unless the
+	// issue stood held already, as one a failed claim holds does: its hold keeps the moment it
+	// began.
+	if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
 		return nil, err
 	}
 	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why)
@@ -341,7 +349,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	issue.Hold, issue.Status = nil, status
 	told := func(at Standing) string { return task(issue, at, record.PhaseRow{}, pr, move) }
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, issue, w)
+		at, err := e.standingPart(ctx, tx, issue, w, nil)
 		if err != nil {
 			return err
 		}
@@ -362,7 +370,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	e.logOnCommit(ctx, "workflow: a stopped task starts again at its first step", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
 		"act", "task_restarted", "from", from, "to", first, "reason", reason)
 	role := phase.RoleFor(first)
-	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
+	if _, err := e.clearHandoff(ctx, tx, issue, w, role); err != nil {
 		return err
 	}
 	if err := e.start(ctx, tx, issue, w, role, told, phase.Held, true); err != nil {

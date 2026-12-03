@@ -1722,16 +1722,16 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
-	addressed, err := e.addressRoles(root.Project, recipients,
+	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients,
 		e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
-			"tree", root.Tree, "step", string(step), "version", version, "open", open))
+			"tree", root.Tree, "step", string(step), "version", version, "open", open), nil)
 	if err != nil {
 		return err
 	}
 	if !open {
 		moved := gateMovedOn(root.Tree, stepRef(owner, step), step, document, version, version, false)
 		for _, to := range addressed {
-			if err := e.roleMessage(ctx, tx, to.issue, to.token, moved, texts.UrgencyOf(texts.GateMoved, to.role, texts.Variant{})); err != nil {
+			if err := e.roleMessage(ctx, tx, to.issue, to.token, moved, to.urgency(texts.GateMoved, nil)); err != nil {
 				return err
 			}
 		}
@@ -1754,7 +1754,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	messages, byNews := 0, 0
 	for _, to := range addressed {
 		audience := record.AudienceHolder
-		if slot, _ := to.token.Slot(); slot == claim.Agent(claim.RoleArchitect) {
+		if to.role == claim.RoleArchitect {
 			audience = record.AudienceArchitect
 		}
 		way := openingDelivery(owed, facts.Told, to.issue, audience, to.agent, opened, step, approved)
@@ -1765,7 +1765,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 			byNews++
 			continue
 		}
-		if err := e.roleMessage(ctx, tx, to.issue, to.token, way.message, texts.UrgencyOf(texts.GateMoved, to.role, texts.Variant{})); err != nil {
+		if err := e.roleMessage(ctx, tx, to.issue, to.token, way.message, to.urgency(texts.GateMoved, nil)); err != nil {
 			return err
 		}
 		messages++

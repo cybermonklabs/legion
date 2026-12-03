@@ -101,6 +101,15 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	b.notice(r, "look", arch, look, goldenWant("issue", r.key(101), "role", claim.RoleTester, "look", 3+r.n))
 	b.notice(r, "working", arch, workflow.WorkerDiedNotWorking(issue.Key, claim.RoleImplementer, phase.Reviewing, phase.Reviewing, failure),
 		goldenWant("issue", issue.Key, "role", claim.RoleImplementer, "phase", phase.Reviewing, "working", phase.Reviewing))
+	ownPhase := []phase.Phase{phase.Planning, phase.Testing}[r.n-1]
+	ownWorker := []claim.Role{claim.RolePlanner, claim.RoleTester}[r.n-1]
+	ownMerge := workflow.WorkerDiedNotWorking(issue.Key, claim.RoleImplementer, ownPhase, ownPhase, failure)
+	ownMerge.OwedMergeBase = "main-" + r.words("died/own-base", 4)
+	ownMerge.OwedMergeHead = r.sha("died/own-head")
+	ownMerge.MergeForwardOwn = ownWorker
+	b.notice(r, "merge-forward-own", arch, ownMerge,
+		goldenWant("issue", issue.Key, "role", claim.RoleImplementer, "phase", ownPhase, "working", ownPhase,
+			"owed_merge_base", ownMerge.OwedMergeBase, "owed_merge_head", ownMerge.OwedMergeHead, "merge_forward_own", ownWorker))
 
 	// A claim of an issue's own architect that failed while the issue stands at its acceptance, which
 	// the daemon starts again at once or finds a start of queued already: a child's, told to the
@@ -223,31 +232,33 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	intoWant := func(issue record.Issue, extra ...any) map[string]string {
 		return goldenWant(append([]any{"issue", issue.Key, "pull_request", intoRef, "base", intoPR.Base, "default_branch", issue.DefaultBranch}, extra...)...)
 	}
-	b.notice(r, "reached", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachReached, carrierRef, "", true),
-		intoWant(into, "reaches", texts.ReachReached, "through", carrierRef, "production_check", true))
-	b.notice(r, "later", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachLater, "", intoPR.Base, false),
+	carrierBase := "release-" + r.words("merged-into-base/carrier-base", 5)
+	b.notice(r, "reached", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachReached, carrierRef, carrierBase, "", true),
+		intoWant(into, "reaches", texts.ReachReached, "through", carrierRef, "through_base", carrierBase, "production_check", true))
+	b.notice(r, "later", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachLater, "", "", intoPR.Base, false),
 		intoWant(into, "reaches", texts.ReachLater, "waits_for", intoPR.Base))
-	b.notice(r, "later-checked", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachLater, "", intoPR.Base, true),
+	b.notice(r, "later-checked", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachLater, "", "", intoPR.Base, true),
 		intoWant(into, "reaches", texts.ReachLater, "waits_for", intoPR.Base, "production_check", true))
-	b.notice(r, "older", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachOlder, "", intoPR.Base, true),
+	b.notice(r, "older", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachOlder, "", "", intoPR.Base, true),
 		intoWant(into, "reaches", texts.ReachOlder, "waits_for", intoPR.Base, "production_check", true))
-	b.notice(r, "unordered", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachUnordered, "", intoPR.Base, true),
+	b.notice(r, "unordered", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachUnordered, "", "", intoPR.Base, true),
 		intoWant(into, "reaches", texts.ReachUnordered, "waits_for", intoPR.Base, "production_check", true))
-	b.notice(r, "unconfirmed", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachUnconfirmed, "", "", false),
+	b.notice(r, "unconfirmed", arch, workflow.PRMergedIntoBaseNotice(into, intoPR, texts.ReachUnconfirmed, "", "", "", false),
 		intoWant(into, "reaches", texts.ReachUnconfirmed))
 	done := into
 	done.Phase = phase.Done
-	b.notice(r, "already-done", arch, workflow.PRMergedIntoBaseNotice(done, intoPR, "", "", "", false), intoWant(done, "already_done", true))
+	b.notice(r, "already-done", arch, workflow.PRMergedIntoBaseNotice(done, intoPR, "", "", "", "", false), intoWant(done, "already_done", true))
 	rootInto := record.Issue{Key: r.key(99), Tree: r.key(99), DefaultBranch: into.DefaultBranch, Phase: phase.Merging}
 	rootPR := intoPR
 	rootPR.Issue = rootInto.Key
-	b.notice(r, "root", arch, workflow.PRMergedIntoBaseNotice(rootInto, rootPR, texts.ReachUnconfirmed, "", "", false),
+	b.notice(r, "root", arch, workflow.PRMergedIntoBaseNotice(rootInto, rootPR, texts.ReachUnconfirmed, "", "", "", false),
 		intoWant(rootInto, "reaches", texts.ReachUnconfirmed, "root_issue", true))
 	b.notice(r, "closed", arch, workflow.PRClosedUnmergedNotice(issue.Key, pr, phase.Reviewing),
 		goldenWant("issue", issue.Key, "pull_request", ref, "phase", phase.Reviewing))
 	commit := r.sha("missing/commit")
-	b.notice(r, "missing", arch, workflow.PullRequestMissingNotice(issue.Key, commit, r.repo, claim.IssueBranch(issue.Key)),
-		goldenWant("issue", issue.Key, "handoff_commit", commit, "repo", r.repo, "branch", claim.IssueBranch(issue.Key)))
+	implementerTopic := "notifications.role." + string(r.token(t, issue.Key, claim.RoleImplementer))
+	b.notice(r, "missing", arch, workflow.PullRequestMissingNotice(issue.Key, commit, r.repo, claim.IssueBranch(issue.Key), implementerTopic),
+		goldenWant("issue", issue.Key, "handoff_commit", commit, "repo", r.repo, "branch", claim.IssueBranch(issue.Key), "topic", implementerTopic))
 
 	// message-refused: a worker's backward move whose reason went as a message of its own (the
 	// move wrote no status), a status write whose reason Dispatch refused beside it, of a close and
@@ -673,9 +684,25 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 	{
 		held, blocked, silent := goldenTickLists(r)
 		project := r.prefix
-		b.notice(r, "tick", ctl, admit.TickNotice(project, held, blocked, silent),
+		workingAt, personAt, issueAt, idleAt := r.at(71), r.at(72), r.at(73), r.at(74)
+		waitSlotAt, noSlotAt := r.at(75), r.at(76)
+		slots := &record.SlotsReading{
+			InUse: 4 + r.n, Cap: 3 + r.n, P0: r.n,
+			Working:            record.StateCount{Count: r.n, Oldest: &workingAt},
+			Stopped:            record.StateCount{Count: 1},
+			Person:             record.StateCount{Count: 1, Oldest: &personAt},
+			Issue:              record.StateCount{Count: 1, Oldest: &issueAt},
+			Idle:               record.StateCount{Count: 1, Oldest: &idleAt},
+			WaitOnlyForSlot:    record.StateCount{Count: r.n, Oldest: &waitSlotAt},
+			StartedWithoutSlot: record.StateCount{Count: 1 + r.n, Oldest: &noSlotAt},
+			BelowFirstWaiting:  record.BelowFirstWaiting{Count: 2 + r.n, First: r.key(205)},
+		}
+		b.notice(r, "tick", ctl, admit.TickNotice(project, held, blocked, silent, slots),
 			goldenWant("issue", project, "held#", len(held), "blocked#", len(blocked), "silent#", len(silent),
-				"held[0].issue", held[0].Issue, "blocked[0].issue", blocked[0].Issue, "silent[0].issue", silent[0].Issue))
+				"held[0].issue", held[0].Issue, "blocked[0].issue", blocked[0].Issue, "silent[0].issue", silent[0].Issue,
+				"slots.inUse", slots.InUse, "slots.cap", slots.Cap, "slots.p0", slots.P0,
+				"slots.working.count", slots.Working.Count, "slots.working.oldest", workingAt,
+				"slots.belowFirstWaiting.count", slots.BelowFirstWaiting.Count, "slots.belowFirstWaiting.first", slots.BelowFirstWaiting.First))
 	}
 
 	// parked-decision: an ask's answer, a changes request with its reason, and a person's approval

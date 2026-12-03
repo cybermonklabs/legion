@@ -38,7 +38,7 @@ func TestATaskAnEarlierReleaseQueuedGoesBehindTheNotesAsThatReleaseWroteIt(t *te
 		{name: "behind the relaunch's note", ended: EndedWork{Cause: "the daemon restarted", Turn: true, TaskTurn: true},
 			note: partText(RelaunchNote(issue, EndedWork{Cause: "the daemon restarted", Turn: true, TaskTurn: true}, true))},
 		{name: "behind the cut-turn note", ended: EndedWork{Cause: "the daemon restarted", Told: true},
-			note: partText(CutTurnNote(issue, "the daemon restarted"))},
+			note: partText(CutTurnNote(issue, EndedWork{Cause: "the daemon restarted"}))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := Delivery{ID: "outbox:7", Task: task, Generation: 1, Interrupted: true}

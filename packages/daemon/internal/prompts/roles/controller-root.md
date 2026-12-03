@@ -68,6 +68,11 @@ A `relaunch-note` names why your process ended (`cause`).
 With `in_turn: true`, `in_flight_tool_calls: never_answered` says that your tool calls in flight were never answered, and `turn_background_work: gone` says that the subagents and background jobs of that turn are gone, whether or not the daemon holds that report.
 `process_background_work: gone` says that every subagent and background job that you started in that process is gone: the daemon holds no report of your process's last turn (no `reported`), and you were in no turn, or the note names no work that stopped (no `stopped` and no `background`).
 A `cut-turn-note` says that a turn on this task was cut short.
+Where the daemon names the death of your process in plain words, `cause` opens with that sentence and its numbers, and `death` names its kind (`memory_limit`, `memory_request`, `disk_request` or `disk_limit`), which a `cut-turn-note` names too.
+With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.
+With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends.
+With `death: disk_limit` or `death: disk_request`, `large_files: under_tmpdir_on_issue_volume` asks you to keep large files under $TMPDIR, on the issue's volume.
+A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands.
 A `provider-error-note` says that a provider error stopped your turn, and your work did not cause it.
 It names the HTTP status that the provider answered (`http_status`), where it answered one.
 The task that follows it is the one that turn was on, which the daemon sends you again.

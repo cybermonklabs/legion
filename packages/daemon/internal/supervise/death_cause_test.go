@@ -43,7 +43,7 @@ func TestADeadWorkerIsRestartedInItsSessionAndToldWhyItDied(t *testing.T) {
 	if want := h.relaunchNote(h.claim().EndedWork, true) + "\n\n" + "implement the plan"; prompt != want {
 		t.Errorf("the restarted worker's first prompt is %q, want the relaunch note and the task behind it, %q", prompt, want)
 	}
-	wantSays(t, prompt, saysCause(endDied(string(runtime.Gone)+": "+detail)), saysTurnCut, saysTaskTurn)
+	wantSays(t, prompt, saysCause(endDied(runtime.Observation{Kind: runtime.Gone, Detail: detail})), saysTurnCut, saysTaskTurn)
 	if got := h.claim().LastReady; !got.Equal(h.clock.Now()) {
 		t.Errorf("the relaunched claim's ready time is %s, want the moment its new agent said it was ready, %s", got, h.clock.Now())
 	}

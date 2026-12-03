@@ -27,6 +27,7 @@ const (
 	AbandonedSessionNote Kind = "abandoned-session-note"
 	OutOfMemoryNote      Kind = "out-of-memory-note"
 	ProviderErrorNote    Kind = "provider-error-note"
+	SentAgainNote        Kind = "sent-again-note"
 )
 
 // The notices to the architect that owns an issue.
@@ -131,6 +132,7 @@ var list = []Entry{
 	{Kind: AbandonedSessionNote, Form: Task, Record: AbandonedSessionNoteRecord{}, Readers: toEveryRole},
 	{Kind: OutOfMemoryNote, Form: Task, Record: OutOfMemoryNoteRecord{}, Readers: toPodRoles},
 	{Kind: ProviderErrorNote, Form: Task, Record: ProviderErrorNoteRecord{}, Readers: toEveryRole},
+	{Kind: SentAgainNote, Form: Task, Record: SentAgainNoteRecord{}, Readers: toEveryRole},
 
 	{Kind: PhaseFinished, Form: Notice, Record: PhaseFinishedRecord{}, Readers: toArchitect, Urgency: phaseFinishedUrgency},
 	{Kind: WorkerDied, Form: Notice, Record: WorkerDiedRecord{}, Readers: toArchitectAndController},

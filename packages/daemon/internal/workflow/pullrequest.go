@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/texts"
@@ -308,7 +309,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
+	row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
 	if err != nil || !row.Completed() {
 		return intake.Result{}, err
 	}
@@ -393,7 +394,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, texts.StuckByPush)
 	case phase.Implementing:
-		row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
+		row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
 		if err != nil || !row.Completed() {
 			return intake.Result{}, err
 		}
@@ -466,7 +467,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if issue.Phase != phase.Reviewing {
 		return nil
 	}
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := phaseRowNow(ctx, e.store, tx, issue, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
@@ -478,13 +479,13 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // closes an issue that awaits its merge (awaitsMerge; closeMerged): one in merging, where the
 // merger merges and the merge is what ends that phase, and one held from merging, by a failed
 // merger's claim, an escalation, its owner's stop of its task at its merge or the upgrade's data
-// move, since the merge is the one fact GitHub never sends again and it puts the work on main. A
-// merge before merging is the architect's to act on, as the shipped daemon routes it: it is told,
-// and the merge closes the issue once it reaches merging (transition). A merge into a known
-// base that is not the default branch records the merge and tells the owning architect once
-// (mergedIntoOtherBase). It closes no issue, moves no phase and settles no review round.
+// move, since the merge is the one fact GitHub never sends again. A merge before merging is the
+// architect's to act on, as the shipped daemon routes it: it is told, and the merge closes the
+// issue once it reaches merging (transition). A merge into the branch of another issue's pull
+// request records the merge and tells the owning architect once (otherIssueBaseReason). It
+// closes no issue, moves no phase and settles no review round.
 // In either case, a merge advances production checks waiting for its branch:
-// they open when the change reaches the default branch.
+// they open when a later merge reaches the default branch or a base that is not another issue's branch.
 // A redelivered merge changes nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
@@ -531,20 +532,25 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if fact.Base != "" {
 		pr.Base = fact.Base
 	}
+	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || issue == nil {
+		return intake.Result{}, err
+	}
+	base, err := e.otherIssueBase(ctx, tx, issue.DefaultBranch, pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	pr.MergedIntoIssueBase = base != nil
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
-	}
-	if mergedIntoNonDefaultBase(*issue, pr) {
+	if pr.MergedIntoIssueBase {
 		var path stackedCheckPath
 		if issue.Phase != phase.Done {
-			path, err = e.stackedMergePath(ctx, tx, *issue, pr)
+			path, err = e.stackedMergePath(ctx, tx, pr, base)
 			if err != nil {
 				return intake.Result{}, err
 			}
@@ -569,10 +575,18 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 }
 
-// mergedIntoNonDefaultBase reports whether a recorded merge reached a known non-default branch.
-// An unknown base or default branch does not prevent the workflow from taking the merge.
-func mergedIntoNonDefaultBase(issue record.Issue, pr *record.PullRequest) bool {
-	return pr.Base != "" && issue.DefaultBranch != "" && pr.Base != issue.DefaultBranch
+// otherIssueBase returns the recorded pull request whose head is pr's non-default base and
+// whose issue differs from pr's in the same repository, regardless of pull request state.
+// It returns nil if either branch name is unknown or no such pull request is recorded.
+func (e *Engine) otherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest) (*record.PullRequest, error) {
+	if pr.Base == "" || defaultBranch == "" || pr.Base == defaultBranch {
+		return nil, nil
+	}
+	base, err := e.pullRequestRowByBranch(ctx, tx, pr.Repo, pr.Base)
+	if err != nil || base == nil || base.Issue == pr.Issue {
+		return nil, err
+	}
+	return base, nil
 }
 
 type stackedCheckPath struct {
@@ -583,18 +597,25 @@ type stackedCheckPath struct {
 	unordered bool
 }
 
-// stackedMergePath follows consecutive, later merges until one reaches the default branch or
-// a branch still needs to merge. Strictly increasing merge times also stop a cycle.
+// stackedMergePath follows consecutive, later merges until one reaches a base that is not
+// another issue's branch, or a branch still needs to merge. Strictly increasing merge times
+// also stop a cycle.
 // If the recorded merge is older or its time cannot order it after this merge, the change waits
 // for that branch to merge again.
-func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (stackedCheckPath, error) {
+// If firstBase is non-nil, the first step uses that row instead of reading it again.
+func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr, firstBase *record.PullRequest) (stackedCheckPath, error) {
 	for pr.Base != "" && !pr.MergedAt.IsZero() {
-		if pr.Base == issue.DefaultBranch {
+		if !pr.MergedIntoIssueBase {
 			return stackedCheckPath{carrier: pr}, nil
 		}
-		next, err := e.pullRequestRowByBranch(ctx, tx, pr.Repo, pr.Base)
-		if err != nil {
-			return stackedCheckPath{}, err
+		next := firstBase
+		firstBase = nil
+		if next == nil {
+			var err error
+			next, err = e.pullRequestRowByBranch(ctx, tx, pr.Repo, pr.Base)
+			if err != nil {
+				return stackedCheckPath{}, err
+			}
 		}
 		if next == nil || next.State != record.PullRequestMerged {
 			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt}, nil
@@ -611,9 +632,9 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // openStackedChecks advances only closes waiting for the branch that merged. An intermediate
-// merge can move the wait to another branch; a merge into the default branch spends it. Each wait
-// is moved or spent on the row that holds it (StackedCheckWait.Branch), the issue's merged pull
-// request, and on no other task's.
+// merge can move the wait to another branch; a merge with no other issue's branch as its base
+// spends it. Each wait is moved or spent on the row that holds it (StackedCheckWait.Branch),
+// the issue's merged pull request, and on no other task's.
 func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
 	if merged.Branch == "" || merged.Base == "" || merged.MergedAt.IsZero() {
 		return nil
@@ -638,10 +659,10 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 			return err
 		}
 		if issue == nil || issue.Project != project || issue.Phase != phase.Done || issue.Status != record.DoneStatus ||
-			issue.DefaultBranch == "" || !e.sameRepository(issue.GitHubRepo, merged.Repo) {
+			!e.sameRepository(issue.GitHubRepo, merged.Repo) {
 			continue
 		}
-		path, err := e.stackedMergePath(ctx, tx, *issue, merged)
+		path, err := e.stackedMergePath(ctx, tx, merged, nil)
 		if err != nil {
 			return err
 		}
@@ -712,11 +733,11 @@ func BaseMergedNotice(merged, stacked record.PullRequest) texts.BaseMergedRecord
 // mergedIntoOtherBase tells the architect what the merge means for the default branch and
 // how the issue leaves the workflow. A child's departure does not depend on the base merging.
 func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) texts.PRMergedIntoBaseRecord {
-	var through string
+	var through, throughBase string
 	if path.carrier != nil {
-		through = pullRequestRef(*path.carrier)
+		through, throughBase = pullRequestRef(*path.carrier), path.carrier.Base
 	}
-	return PRMergedIntoBaseNotice(issue, *pr, path.reaches(), through, path.waitFor, checksProduction)
+	return PRMergedIntoBaseNotice(issue, *pr, path.reaches(), through, throughBase, path.waitFor, checksProduction)
 }
 
 // reaches is the Reach word of how path takes the change to the default branch
@@ -736,22 +757,23 @@ func (path stackedCheckPath) reaches() string {
 }
 
 // PRMergedIntoBaseNotice is the pr-merged-into-base notice of issue whose pull request pr merged
-// into its base, a branch that is not the default branch (texts.PRMergedIntoBaseRecord): the pull
-// request, the base and the default branch. An issue that stood at done carries those and
-// AlreadyDone alone. Any other carries how the change reaches the default branch (reaches, a
-// texts.Reach word, with the pull request through that carried it there or the branch waitsFor that
-// has to merge later) and whether the production check follows that path (checksProduction); a
-// root's notice then names the issue a root (RootIssue), and a child's carries
-// record.StatusNotTakenYet and record.EndChildRule word for word (StatusNotTakenYet, EndChildRule).
-// The architect's prompt says what each means and how the issue leaves the workflow.
-func PRMergedIntoBaseNotice(issue record.Issue, pr record.PullRequest, reaches, through, waitsFor string, checksProduction bool) texts.PRMergedIntoBaseRecord {
+// into its base, a non-default branch recorded as the head of another issue's pull request
+// (texts.PRMergedIntoBaseRecord): the pull request, the base and the default branch. An issue that
+// stood at done carries those and AlreadyDone alone. Any other carries how the change reaches the
+// default branch (reaches, a texts.Reach word, with the pull request through that carried it to
+// the branch throughBase, or the branch waitsFor that has to merge later) and whether the
+// production check follows that path (checksProduction); a root's notice then names the issue a
+// root (RootIssue), and a child's carries record.StatusNotTakenYet and record.EndChildRule word for
+// word (StatusNotTakenYet, EndChildRule). The architect's prompt says what each means and how the
+// issue leaves the workflow.
+func PRMergedIntoBaseNotice(issue record.Issue, pr record.PullRequest, reaches, through, throughBase, waitsFor string, checksProduction bool) texts.PRMergedIntoBaseRecord {
 	notice := texts.PRMergedIntoBaseRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRMergedIntoBase, Issue: issue.Key},
 		PullRequest: pullRequestRef(pr), Base: pr.Base, DefaultBranch: issue.DefaultBranch}
 	if issue.Phase == phase.Done {
 		notice.AlreadyDone = true
 		return notice
 	}
-	notice.Reaches, notice.Through, notice.WaitsFor, notice.ProductionCheck = reaches, through, waitsFor, checksProduction
+	notice.Reaches, notice.Through, notice.ThroughBase, notice.WaitsFor, notice.ProductionCheck = reaches, through, throughBase, waitsFor, checksProduction
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		notice.RootIssue = true
 		return notice
@@ -805,7 +827,6 @@ func PRMergedNotice(issue string, pr record.PullRequest, at phase.Phase, waiting
 // opens the check, whose first look is a wake, since the linger suspended that role. It retires
 // nobody and suspends nothing: the linger's own rows already did, and the tree's close retires
 // every member's claims. The boot's sweep closes a migrated issue the same way (booted).
-// A merge into a known non-default base never closes the issue.
 //
 // A merged issue's close waits for the issues beneath it, on the one set both acceptance rules
 // read (OpenBeneath): for a tree root that is every other member of the tree still in the
@@ -823,7 +844,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	// An issue held from merging is awaiting its merge still (awaitsMerge, the one
 	// predicate written over that wait), and the close goes on from the phase itself, so every
 	// row below reads one shape.
-	if !awaitsMerge(issue) || mergedIntoNonDefaultBase(issue, pr) {
+	if !awaitsMerge(issue) {
 		return nil, nil
 	}
 	// Only the copy in hand leaves the hold here: the task keeps its place, its merge, which a hold
@@ -1053,16 +1074,18 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, num
 // GitHub): the issue waits in implementing for a pull request record (implementationReady), and
 // nothing else tells anybody it is missing - the implementer's completion was applied with GitHub
 // unread, or the pull request it read was closed without merging since. The notice names the
-// handoff commit, the repository and the branch. It tells nothing when the issue has left
-// implementing, its implementer's handoff is another commit, or an open or merged pull request is
-// recorded: the read asked GitHub before the record changed, or the merge told the architect
-// (merged) and a completion moves the issue on it.
+// handoff commit, the repository, the branch, and the topic of the implementer to tell: the claim
+// that works the implementer's step (record.WorkerClaim over the implementer's row, read here), not
+// a topic spelled from the role. It tells nothing when the issue has left implementing, its
+// implementer's handoff is another commit, or an open or merged pull request is recorded: the read
+// asked GitHub before the record changed, or the merge told the architect (merged) and a completion
+// moves the issue on it.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Phase != phase.Implementing {
 		return intake.Result{}, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
+	row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
 	if err != nil || row.HandoffCommit != fact.HandoffCommit {
 		return intake.Result{}, err
 	}
@@ -1070,15 +1093,24 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, PullRequestMissingNotice(issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch))
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	worker, err := record.WorkerClaim(project, issue.Key, claim.RoleImplementer, []record.PhaseRow{row})
+	if err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, PullRequestMissingNotice(issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch,
+		notify.RoleTopicPrefix+string(worker)))
 }
 
 // PullRequestMissingNotice is the pull-request-missing notice of issue, whose implementer completed
-// on commit with no open pull request on branch of repo. What the architect does on it - tell the
-// implementer to open the pull request from the branch, which the daemon records and then moves
-// the issue to the next step of its task, or decide the phase as for a pull request closed without
-// merging - is the architect's prompt's.
-func PullRequestMissingNotice(issue, commit, repo, branch string) texts.PullRequestMissingRecord {
+// on commit with no open pull request on branch of repo, and whose implementer is told on topic.
+// What the architect does on it - tell the implementer to open the pull request from the branch,
+// which the daemon records and then moves the issue to the next step of its task, or decide the
+// phase as for a pull request closed without merging - is the architect's prompt's.
+func PullRequestMissingNotice(issue, commit, repo, branch, topic string) texts.PullRequestMissingRecord {
 	return texts.PullRequestMissingRecord{NoticeHead: texts.NoticeHead{Kind: texts.PullRequestMissing, Issue: issue}, HandoffCommit: commit,
-		Repo: repo, Branch: branch}
+		Repo: repo, Branch: branch, Topic: topic}
 }

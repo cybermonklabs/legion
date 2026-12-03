@@ -33,13 +33,50 @@ type TodoRecord struct {
 // project key. It names its lists whole, since the controller's daily report reads them there:
 // every open row of the capability report, every issue blocked by another, every issue the
 // daemon's record holds that stands in neither the active set nor the waiting line, and every
-// phase worker nothing will prompt. Each key keeps the shape the controller's readers take.
+// phase worker nothing will prompt. Each key keeps the shape the controller's readers take. Beside
+// them it carries what the project's slots in use are spent on (Slots), absent where the tick's
+// reading of them failed.
 type TickRecord struct {
 	NoticeHead
 	OpenCapabilities []string       `json:"openCapabilities,omitempty"`
 	Blocked          []BlockedIssue `json:"blocked,omitempty"`
 	Held             []HeldIssue    `json:"held,omitempty"`
 	Silent           []SilentIssue  `json:"silent,omitempty"`
+	Slots            *SlotsReading  `json:"slots,omitempty"`
+}
+
+// SlotsReading is what the project's slots in use are spent on at the tick, in the shape of
+// record.SlotsReading, which `legion state` gives as well: the slots in use and the cap, how many
+// holders are P0, the holders counted by what each is doing, the started work that waits without a
+// slot (only for a slot, and in all), and the holders that rank below the first issue that waits
+// for one. It carries no line: record.SlotsReading's Line writes these same counts as a sentence,
+// and a record states each fact once.
+type SlotsReading struct {
+	InUse              int               `json:"inUse"`
+	Cap                int               `json:"cap"`
+	P0                 int               `json:"p0"`
+	Working            StateCount        `json:"working"`
+	Stopped            StateCount        `json:"stopped"`
+	Person             StateCount        `json:"person"`
+	Issue              StateCount        `json:"issue"`
+	Idle               StateCount        `json:"idle"`
+	WaitOnlyForSlot    StateCount        `json:"waitOnlyForSlot"`
+	StartedWithoutSlot StateCount        `json:"startedWithoutSlot"`
+	BelowFirstWaiting  BelowFirstWaiting `json:"belowFirstWaiting"`
+}
+
+// StateCount is one count of a slots reading and the oldest time among the counted, absent where
+// the record holds a time for none of them (record.StateCount).
+type StateCount struct {
+	Count  int        `json:"count"`
+	Oldest *time.Time `json:"oldest,omitempty"`
+}
+
+// BelowFirstWaiting is how many slot holders rank below the first issue that waits for a slot, and
+// that issue, absent where none waits (record.BelowFirstWaiting).
+type BelowFirstWaiting struct {
+	Count int    `json:"count"`
+	First string `json:"first,omitempty"`
 }
 
 // BlockedIssue is one issue Legion waits on another issue for, and the issues it waits on that

@@ -74,9 +74,9 @@ type PhaseFinishedRecord struct {
 //
 // Failure is the failure record, where the daemon recorded the failure's cause. Detail is the
 // sentence the failing site wrote, on the three notices that name what ended the process (the tree
-// architect's, the held phase's and the checking role's: workflow's diedOf), where the notice
-// carries no failure record: on one line, cut where it is longer than the bound of a pod end,
-// which DetailCut marks. PodEnd is the pod end that the claim's process was last found to have
+// architect's to its own role, the held phase's and the checking role's: workflow's diedOf), where
+// the notice carries no failure record: on one line, cut where it is longer than the bound of a pod
+// end, which DetailCut marks. PodEnd is the pod end that the claim's process was last found to have
 // died of (an eviction, above all), as the runtime read it off the pod. Death is the first line of
 // the runtime's account of the process's death, where the notice carries no failure record, the
 // claim failed because its process died, and no pod end was read: cut where it is longer than the
@@ -92,16 +92,19 @@ type PhaseFinishedRecord struct {
 // (OneAttemptLeft), and the look that retries (RetryLook) and when (RetryAt), or that the retry
 // comes at the check's bound (RetryAtBound, at RetryAt). A role whose claim failed outside its
 // issue's phase while a merge forward was owed of it names the merge forward's base and head
-// (OwedMergeBase, OwedMergeHead), and the worker that merge forward holds (MergeForwardHold)
+// (OwedMergeBase, OwedMergeHead), and the worker that merge forward holds (MergeForwardHold), or,
+// where one agent works the steps of both that worker and the failed role, that worker
+// (MergeForwardOwn): the merge is that agent's own to make, and no worker is held for it
 // (workflow's owedAskOf). The failure of the claim of an issue's own architect while the issue
 // stands at its acceptance, which is that architect's own step and which no phase start follows
 // while the issue waits, says what the daemon did about it (OwnerRestart, OwnerRestartNow or
 // OwnerRestartQueued): it starts the claim again at once, or a start of it was queued already. A
 // child's own architect's notice with no OwnerRestart is of a claim that no start of the daemon's
 // own brings back (NoStartOfItsOwn) or, away from its acceptance, one the daemon starts again at
-// the child's next phase start. The tree architect's notice, which reaches the controller, names
-// OwnerRestart where the daemon starts the claim again at the root's acceptance or a start of it
-// was queued already, and carries no NoStartOfItsOwn.
+// the child's next phase start. The tree architect's notice goes to its own role with no failure
+// record and to the controller in a copy that carries the failure record (workflow's
+// claimFailed); both name OwnerRestart where the daemon starts the claim again at the root's
+// acceptance or a start of it was queued already, and neither carries NoStartOfItsOwn.
 // Its builder is workflow's WorkerDied.
 type WorkerDiedRecord struct {
 	NoticeHead
@@ -127,6 +130,7 @@ type WorkerDiedRecord struct {
 	OwedMergeBase    string         `json:"owed_merge_base,omitempty"`
 	OwedMergeHead    string         `json:"owed_merge_head,omitempty"`
 	MergeForwardHold claim.Role     `json:"merge_forward_hold,omitempty"`
+	MergeForwardOwn  claim.Role     `json:"merge_forward_own,omitempty"`
 	OwnerRestart     string         `json:"owner_restart,omitempty"`
 }
 
@@ -272,14 +276,15 @@ type PRMergedRecord struct {
 	EndChildRule      string      `json:"end_child_rule,omitempty"`
 }
 
-// PRMergedIntoBaseRecord is the notice that an issue's pull request merged into a known branch
-// that is not the repository's default branch (workflow's merged, which writes it through
-// PRMergedIntoBaseNotice): the pull request, the branch it merged into (Base) and the default
-// branch (DefaultBranch). It closes no issue and moves no phase. The notice goes to the architect
-// above a child, or to a root's own architect (record.NoticeStartsAtParent). An issue that was
-// done before the merge says that it was (AlreadyDone), and no more. Any other says how the change
-// reaches the default branch (Reaches, a Reach word): through the merge of the pull request
-// Through names, or through a later merge of the branch WaitsFor names; and whether the project's
+// PRMergedIntoBaseRecord is the notice that an issue's pull request merged into a non-default
+// branch recorded as the head of another issue's pull request in the same project and repository
+// (workflow's merged, which writes it through PRMergedIntoBaseNotice): the pull request, the branch
+// it merged into (Base) and the default branch (DefaultBranch). It closes no issue and moves no
+// phase. The notice goes to the architect above a child, or to a root's own architect
+// (record.NoticeStartsAtParent). An issue that was done before the merge says that it was
+// (AlreadyDone), and no more. Any other says how the change reaches the default branch (Reaches, a
+// Reach word): through the merge of the pull request Through names into the branch ThroughBase
+// names, or through a later merge of the branch WaitsFor names; and whether the project's
 // production check follows that path (ProductionCheck). A child's notice keeps, word for word as
 // main's notice gave them, the two texts dispatch://INFRA-3178's R6 has such a notice say,
 // which R8 of dispatch://INFRA-3686 keeps: record.StatusNotTakenYet (StatusNotTakenYet) and the
@@ -298,6 +303,7 @@ type PRMergedIntoBaseRecord struct {
 	AlreadyDone       bool   `json:"already_done,omitempty"`
 	Reaches           string `json:"reaches,omitempty"`
 	Through           string `json:"through,omitempty"`
+	ThroughBase       string `json:"through_base,omitempty"`
 	WaitsFor          string `json:"waits_for,omitempty"`
 	ProductionCheck   bool   `json:"production_check,omitempty"`
 	RootIssue         bool   `json:"root_issue,omitempty"`
@@ -307,9 +313,10 @@ type PRMergedIntoBaseRecord struct {
 
 // The words of how the change of a pull request merged into another branch reaches the default
 // branch (PRMergedIntoBaseRecord.Reaches): the merge of the pull request Through names carried it
-// there (ReachReached); it reaches it through a later merge of the branch WaitsFor names, directly
-// or through later base merges (ReachLater); the recorded merge of WaitsFor came before that
-// branch received the change, so it does not carry it there (ReachOlder); Legion cannot tell
+// to the branch ThroughBase names, the default branch or a branch not recorded for another issue's
+// pull request (ReachReached); a later merge of the branch WaitsFor names can carry it there,
+// directly or through later base merges (ReachLater); the recorded merge of WaitsFor came before
+// that branch received the change, so it does not carry it there (ReachOlder); Legion cannot tell
 // whether the recorded merge of WaitsFor came before or after this merge, both having merged in
 // the same second or no merge time being recorded, and does not count it as carrying the change
 // (ReachUnordered); or the recorded merges do not confirm that the change reaches it
@@ -332,14 +339,16 @@ type PRClosedUnmergedRecord struct {
 }
 
 // PullRequestMissingRecord is the notice that the implementer completed and GitHub shows no open
-// pull request on its branch (workflow's pullRequestMissing): the handoff commit, the repository
-// and the branch.
+// pull request on its branch (workflow's pullRequestMissing): the handoff commit, the repository,
+// the branch, and the topic of the implementer to tell (Topic): the role topic of the claim that
+// works the implementer's step, not a topic spelled from the role.
 // Its builder is workflow's PullRequestMissingNotice.
 type PullRequestMissingRecord struct {
 	NoticeHead
 	HandoffCommit string `json:"handoff_commit,omitempty"`
 	Repo          string `json:"repo"`
 	Branch        string `json:"branch"`
+	Topic         string `json:"topic,omitempty"`
 }
 
 // The words of what Dispatch refused (MessageRefusedRecord.Refused).

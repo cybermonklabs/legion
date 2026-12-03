@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -872,8 +873,25 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 	}
 	b.task(r, "no-report", claim.RoleReviewer, r.key(63), supervise.RelaunchNote(r.key(63), unreported, false), want)
 
-	b.task(r, "cut-turn", claim.RoleTester, issue, supervise.CutTurnNote(issue, cause), goldenWant("issue", issue, "cause", cause))
-	b.task(r, "cut-turn-no-cause", claim.RoleReviewer, r.key(61), supervise.CutTurnNote(r.key(61), ""), goldenWant("issue", r.key(61), "cause", ""))
+	b.task(r, "cut-turn", claim.RoleTester, issue, supervise.CutTurnNote(issue, supervise.EndedWork{Cause: cause}), goldenWant("issue", issue, "cause", cause))
+	b.task(r, "cut-turn-no-cause", claim.RoleReviewer, r.key(61), supervise.CutTurnNote(r.key(61), supervise.EndedWork{}), goldenWant("issue", r.key(61), "cause", ""))
+
+	// A death the daemon tells in plain words, its sentence opening the cause: an eviction for the
+	// pod's disk limit, which counted the pod's test database (sample 1), and one for node disk
+	// pressure over the disk request (sample 2), told in front of the task it took back and, once
+	// that record is told, in the cut-turn note.
+	plain := supervise.EndedWork{At: r.at(3), Cause: "the kubelet evicted the pod " + r.words("ended/plain", 30), Turn: true, TaskTurn: true,
+		Death: []runtime.DeathCauseKind{runtime.DeathDiskLimit, runtime.DeathDiskRequest}[r.n-1], TestDatabaseCounted: r.n == 1}
+	plainWant := func(extra ...any) map[string]string {
+		want := goldenWant(append([]any{"issue", issue, "cause", plain.Cause, "death", string(plain.Death)}, extra...)...)
+		if plain.TestDatabaseCounted {
+			want["test_database_counted"] = "true"
+		}
+		return want
+	}
+	b.task(r, "plain-death", []claim.Role{claim.RoleImplementer, claim.RoleArchitect}[r.n-1], issue, supervise.RelaunchNote(issue, plain, true),
+		plainWant("in_turn", true, "task_turn", true, "task", true))
+	b.task(r, "cut-turn-plain-death", []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], issue, supervise.CutTurnNote(issue, plain), plainWant())
 
 	session := r.id("abandoned/session")
 	why := r.words("abandoned/why", 160) + " \"" + goldenHostile[r.n-1][5] + "\""
@@ -884,6 +902,15 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 
 	b.task(r, "out-of-memory", []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], issue, texts.NewOutOfMemoryNote(issue),
 		goldenWant("issue", issue, "reason", texts.OutOfMemoryReason))
+	// Behind a relaunch note whose cause names the roles container's memory limit, the note keeps
+	// its guidance alone (supervise's OutOfMemoryNote).
+	b.task(r, "out-of-memory-limit", []claim.Role{claim.RoleImplementer, claim.RoleArchitect}[r.n-1], issue,
+		supervise.OutOfMemoryNote(issue, supervise.EndedWork{Death: runtime.DeathMemoryLimit}), goldenWant("issue", issue))
+
+	// The task a death the daemon judged of its process took back, sent again to that process,
+	// which a read found running: a worker's (sample 1) and the controller's (sample 2).
+	b.task(r, "sent-again", []claim.Role{claim.RoleReviewer, claim.RoleController}[r.n-1], issue, supervise.SentAgainNote(issue),
+		goldenWant("issue", issue, "read_as", texts.ReadAsEnded, "process", texts.ProcessRunning))
 
 	status := []int{529, 503}[r.n-1]
 	b.task(r, "status", claim.RolePlanner, issue, supervise.ProviderErrorNote(issue, status, ""), goldenWant("issue", issue, "http_status", status))

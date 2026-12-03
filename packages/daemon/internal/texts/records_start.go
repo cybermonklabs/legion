@@ -17,9 +17,14 @@ type RelaunchNoteRecord struct {
 // CutTurnNoteRecord is the note in front of a task that a let-go took back from a turn its process
 // could not finish (supervise's CutTurnNote). dispatch://INFRA-3353's R2 keeps the note word
 // for word, so the note is its Kept sentence and its cause is no field of its own: the sentence
-// names it.
+// names it. Death, TestDatabaseCounted and LargeFiles are the claim's record's, as a relaunch note
+// states them (RelaunchFacts), where that record is of a death the daemon tells in plain words
+// (LargeFiles for either disk eviction: dispatch://INFRA-1117 R9, kept by dispatch://INFRA-3686 R8).
 type CutTurnNoteRecord struct {
 	TaskHead
+	Death               string `json:"death,omitempty"`
+	TestDatabaseCounted bool   `json:"test_database_counted,omitempty"`
+	LargeFiles          string `json:"large_files,omitempty"`
 	// Cause is why the process ended, in the claim's record's words (supervise.EndedWork.Cause),
 	// empty where the record names no cause.
 	Cause string `json:"-"`
@@ -71,10 +76,13 @@ const ToolsGuide = "skill://legion-worker/references/tools.md"
 // ToolsGuide). dispatch://INFRA-1229's R2 has the role get, with its task, a note that its pod ran
 // out of memory and a pointer to that guide, as main's note said ("read
 // skill://legion-worker/references/tools.md before you run such work again"), and R8 of
-// dispatch://INFRA-3686 keeps the pointer as a field.
+// dispatch://INFRA-3686 keeps the pointer as a field. The note names no reason where the relaunch
+// note in front of it already says the pod ran out of memory, in its cause's plain sentence that
+// names the `roles` container's memory limit (death: memory_limit; supervise's OutOfMemoryNote),
+// so the task says it once (dispatch://INFRA-1117 R9).
 type OutOfMemoryNoteRecord struct {
 	TaskHead
-	Reason              string `json:"reason"`
+	Reason              string `json:"reason,omitempty"`
 	ReadBeforeHeavyWork string `json:"read_before_heavy_work"`
 }
 
@@ -92,4 +100,29 @@ type ProviderErrorNoteRecord struct {
 	TaskHead
 	HTTPStatus int    `json:"http_status,omitempty"`
 	Code       string `json:"code,omitempty"`
+}
+
+// SentAgainNoteRecord is the note in front of a task that a death the daemon judged of the
+// claim's process took back, sent again to that same process after a read found it running
+// (supervise's SentAgainNote): the daemon read the process as ended (ReadAs) and it runs on
+// (Process), so the task comes again with nothing of a cause or a turn cut off. Main's sentence
+// said so ("This task is sent to you again because the daemon wrongly read your process as
+// ended; your process did not end"); what the agent does on it, carry on from where its
+// conversation stands, is its role prompt's.
+type SentAgainNoteRecord struct {
+	TaskHead
+	ReadAs  string `json:"read_as"`
+	Process string `json:"process"`
+}
+
+// The words of a sent-again note: the daemon read the process as ended (SentAgainNoteRecord.ReadAs),
+// and the process runs on (SentAgainNoteRecord.Process).
+const (
+	ReadAsEnded    = "ended"
+	ProcessRunning = "running"
+)
+
+// NewSentAgainNote is the sent-again note of issue, which has no other input.
+func NewSentAgainNote(issue string) SentAgainNoteRecord {
+	return SentAgainNoteRecord{TaskHead: TaskHead{Kind: SentAgainNote, Issue: issue}, ReadAs: ReadAsEnded, Process: ProcessRunning}
 }

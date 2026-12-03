@@ -89,8 +89,21 @@ type StatusState struct {
 // stopped, no Stopped and no Background ("Every other subagent and background job that you
 // started in that process is gone too."). dispatch://INFRA-714's R6 and dispatch://INFRA-3276's
 // R3 have the note say what work was lost, and R8 of dispatch://INFRA-3686 keeps it as a field.
+//
+// Death is the kind of a death the runtime read a cause of that the daemon tells in plain words
+// (supervise.EndedWork.Death: memory_limit, memory_request, disk_request or disk_limit), whose
+// cause opens with that plain sentence and its numbers, and TestDatabaseCounted says that the
+// disk limit of a disk_limit death counted the pod's test database (dispatch://INFRA-1117 R9,
+// R11). LargeFiles states R9's step for either disk eviction (disk_limit or disk_request): keep
+// large files under $TMPDIR, on the issue's volume (LargeFilesUnderTmpdir), which R8 of
+// dispatch://INFRA-3686 keeps as a field. Main's note followed a disk eviction's sentence with what
+// the limit counts too; that is its readers' prompts' now, which read death and
+// test_database_counted.
 type RelaunchFacts struct {
 	Cause                 string   `json:"cause,omitempty"`
+	Death                 string   `json:"death,omitempty"`
+	TestDatabaseCounted   bool     `json:"test_database_counted,omitempty"`
+	LargeFiles            string   `json:"large_files,omitempty"`
 	InTurn                bool     `json:"in_turn,omitempty"`
 	TaskTurn              bool     `json:"task_turn,omitempty"`
 	InFlightToolCalls     string   `json:"in_flight_tool_calls,omitempty"`
@@ -111,6 +124,11 @@ const (
 	ToolCallsNeverAnswered    = "never_answered"
 	TurnBackgroundWorkGone    = "gone"
 	ProcessBackgroundWorkGone = "gone"
+	// LargeFilesUnderTmpdir is what a relaunch note or a cut-turn note of a disk eviction says
+	// about where large files belong (RelaunchFacts.LargeFiles, CutTurnNoteRecord.LargeFiles):
+	// keep large files under $TMPDIR, on the issue's volume (dispatch://INFRA-1117 R9, kept by
+	// dispatch://INFRA-3686 R8).
+	LargeFilesUnderTmpdir = "under_tmpdir_on_issue_volume"
 )
 
 // shortDigestLength is the count of hexadecimal characters of a short digest.
