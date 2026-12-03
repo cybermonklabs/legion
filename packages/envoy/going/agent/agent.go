@@ -127,12 +127,28 @@ func Run(ctx context.Context, client agentwire.Client, config Config) error {
 }
 
 // claim claims ready runs, one at a time, while a slot is free and the agent's memory is under its
-// claim gate, and works each on a goroutine of its own, until ctx ends or the watchdog's count
-// ends the agent.
+// claim gate, and works each on a goroutine of its own, until ctx ends, when it returns nil, or the
+// watchdog's count ends the agent, when it returns errStuck. A closed exit wins over a free slot
+// and ends the claim the server holds and the pause between claims; a run that claim took is
+// worked on no goroutine: its slot is freed and its lease lapses, so another agent takes it, like
+// each run the agent works as it exits.
 func (a *agent) claim(ctx context.Context) error {
+	// claims is ctx, ended too once the exit is closed.
+	claims, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-a.exit:
+			cancel()
+		case <-claims.Done():
+		}
+	}()
 	slots := make(chan struct{}, a.config.Slots)
 	gated := false
 	for {
+		if a.exiting() {
+			return errStuck
+		}
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
@@ -147,24 +163,42 @@ func (a *agent) claim(ctx context.Context) error {
 				slog.Warn("agent: its memory is above 70% of its limit, so it claims no run until it falls", "used", used, "limit", limit)
 				gated = true
 			}
-			pause(ctx)
+			pause(claims)
 			continue
 		} else if gated {
 			slog.Info("agent: its memory is under 70% of its limit again, so it claims runs", "used", used, "limit", limit)
 			gated = false
 		}
-		answer, err := a.client.Claim(ctx, agentwire.ClaimRequest{Instance: a.instance})
+		if a.exiting() {
+			release()
+			return errStuck
+		}
+		answer, err := a.client.Claim(claims, agentwire.ClaimRequest{Instance: a.instance})
+		if a.exiting() {
+			release()
+			return errStuck
+		}
 		if err != nil || answer.Run == nil {
 			release()
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("agent: claim a run", "error", err)
-				pause(ctx)
+				pause(claims)
 			}
 			continue
 		}
 		w := newWorker(ctx, a, answer.Run, release)
 		a.hold(w)
 		a.running.Go(func() { a.work(w) })
+	}
+}
+
+// exiting reports whether the exit is closed: the watchdog counted stuckLimit goroutines stuck.
+func (a *agent) exiting() bool {
+	select {
+	case <-a.exit:
+		return true
+	default:
+		return false
 	}
 }
 
