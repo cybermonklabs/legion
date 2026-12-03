@@ -22,6 +22,9 @@ commands:
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
+  server-latency   reduce a Dispatch access log by route for the step's request window
+  read-limits-verdict
+                   check delivered request counts and server latency against the read limits
   run              one load step against the stack in stack.json; writes summary.json and profiles
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
@@ -97,6 +100,10 @@ func main() {
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
 		err = runRefsFetch(os.Args[2:])
+	case "server-latency":
+		os.Exit(runServerLatency(os.Args[2:], os.Stderr))
+	case "read-limits-verdict":
+		os.Exit(runReadLimitsVerdict(os.Args[2:], os.Stdout, os.Stderr))
 	case "run":
 		err = runLoad(os.Args[2:])
 	case "loop-seed-plan":

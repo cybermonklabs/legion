@@ -1,0 +1,235 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const (
+	askPattern          = "GET /api/v1/asks/{id}"
+	askMixName          = "plain GET /api/v1/asks/{ask_id}"
+	v1SubscriberPattern = "GET /api/v1/issues/{key}/subscribers"
+	v2SubscriberPattern = "GET /api/v2/issues/{key}/subscribers"
+	threadFloorPattern  = "GET /api/v2/me/threads"
+)
+
+// verdictWitness drives both commands with the same files a step supplies. The only server
+// input a test constructs is a request line, with the field names and order of the capture.
+type verdictWitness struct {
+	t                                               *testing.T
+	mix, readers, v1, v2, window, log, latency, sum string
+	summary                                         summary
+	mixText                                         string
+	windowText, logText                             strings.Builder
+	n                                               int
+}
+
+func newVerdictWitness(t *testing.T) *verdictWitness {
+	dir := t.TempDir()
+	v := &verdictWitness{
+		t:   t,
+		mix: filepath.Join(dir, "mix.txt"), readers: filepath.Join(dir, "readers.txt"),
+		v1: filepath.Join(dir, "routes-v1.json"), v2: filepath.Join(dir, "routes-v2.json"),
+		window: filepath.Join(dir, "window-requests.txt"), log: filepath.Join(dir, "dispatch.log"),
+		latency: filepath.Join(dir, "server-latency.md"), sum: filepath.Join(dir, "summary.json"),
+	}
+	writeLatencyInput(t, v.readers, "alice@example.test\n")
+	for _, f := range []struct {
+		path, key string
+		patterns  []string
+	}{
+		{v.v1, "routes", []string{v1SubscriberPattern}},
+		{v.v2, "items", []string{v2SubscriberPattern, threadFloorPattern}},
+	} {
+		var index map[string]any
+		if err := json.Unmarshal([]byte(latencyFixture(t, filepath.Base(f.path))), &index); err != nil {
+			t.Fatal(err)
+		}
+		rows := index[f.key].([]any)
+		for _, p := range f.patterns {
+			rows = append(rows, map[string]string{"method": "GET", "path": strings.TrimPrefix(p, "GET ")})
+		}
+		index[f.key] = rows
+		if f.key == "items" {
+			index["limit"], index["total"] = len(rows), len(rows)
+		}
+		b, err := json.Marshal(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeLatencyInput(t, f.path, string(b))
+	}
+	v.summary.Config = summaryConfig{Step: "s1", RouteMix: v.mix, Readers: v.readers, ReaderCount: 1,
+		DurationS: 1800, Schedule: schedule{{Factor: 1, DurationS: 1800}}}
+	v.summary.Requests.Routes = make(map[string]routeSummary)
+	return v
+}
+
+func (v *verdictWitness) mixLine(name string, day int, trees bool) {
+	caller, template, _ := strings.Cut(name, " GET ")
+	option := ""
+	if trees {
+		option = " trees"
+	}
+	v.mixText += fmt.Sprintf("# requests_per_day=%d\n1 %s person GET %s%s\n", day, caller, template, option)
+	if day == 0 {
+		v.summary.Config.RequestsPerS++
+	} else {
+		v.summary.Config.RequestsPerS += float64(day) / 8640
+	}
+}
+
+func (v *verdictWitness) request(name, pattern string, status, ms int, transport, logLine bool) {
+	v.n++
+	fmt.Fprintf(&v.windowText, "%d %s\n", v.n, name)
+	if logLine {
+		v.logRequest(v.n, pattern, status, ms)
+	}
+	r := v.summary.Requests.Routes[name]
+	r.Count++
+	r.Scheduled++
+	if status != 0 {
+		r.Answered++
+	}
+	if transport {
+		r.Transport++
+	}
+	v.summary.Requests.Routes[name] = r
+}
+
+func (v *verdictWitness) logRequest(n int, pattern string, status, ms int) {
+	// End time is after the window. The sequence, not the start or end time in this log, wins.
+	fmt.Fprintf(&v.logText, `time=2026-12-03T08:00:01.500Z level=INFO msg="dispatch: request" method=GET route=%s user_agent="loadgen/1 s1 %d" status=%d elapsed_ms=%d bytes=52 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0`+"\n", strings.TrimPrefix(pattern, "GET "), n, status, ms)
+}
+
+func (v *verdictWitness) run(mode string) (int, string) {
+	v.t.Helper()
+	b, err := json.Marshal(v.summary)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	writeLatencyInput(v.t, v.sum, string(b))
+	writeLatencyInput(v.t, v.mix, v.mixText)
+	writeLatencyInput(v.t, v.window, v.windowText.String())
+	writeLatencyInput(v.t, v.log, v.logText.String())
+	runServerLatency([]string{"--log", v.log, "--window", v.window, "--out", v.latency}, io.Discard)
+	var output strings.Builder
+	code := runReadLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
+		"--routes-v1", v.v1, "--routes-v2", v.v2, "--subscribers", mode}, &output, &output)
+	return code, output.String()
+}
+
+func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
+	ask := func(v *verdictWitness, n int, status, ms int) {
+		for range n {
+			v.request(askMixName, askPattern, status, ms, false, true)
+		}
+	}
+	good := func(v *verdictWitness) { ask(v, 1, 200, 10) }
+	changeCounts := func(v *verdictWitness, change func(*routeSummary)) {
+		r := v.summary.Requests.Routes[askMixName]
+		change(&r)
+		v.summary.Requests.Routes[askMixName] = r
+	}
+	subscriber := func(pattern string, status, ms, day int) func(*verdictWitness) {
+		return func(v *verdictWitness) {
+			good(v)
+			name := "agent " + pattern
+			v.mixLine(name, day, false)
+			v.request(name, pattern, status, ms, false, true)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*verdictWitness)
+		mode  string
+		code  int
+		want  []string
+	}{
+		{"half rate", func(v *verdictWitness) { good(v); v.summary.Config.RequestsPerS /= 2 }, "judged", 2, []string{"no verdict", "requests_per_s"}},
+		{"no readers file", func(v *verdictWitness) { good(v); v.summary.Config.Readers = "" }, "judged", 2, []string{"no verdict", "readers"}},
+		{"another readers file", func(v *verdictWitness) {
+			good(v)
+			v.summary.Config.Readers = writeLatencyInput(t, v.readers+".other", "alice@example.test\n")
+		}, "judged", 2, []string{"no verdict", "readers"}},
+		{"half schedule factor", func(v *verdictWitness) { good(v); v.summary.Config.Schedule[0].Factor = 0.5 }, "judged", 2, []string{"no verdict", "1x:30m"}},
+		{"short window", func(v *verdictWitness) { good(v); v.summary.Config.DurationS-- }, "judged", 2, []string{"no verdict", "30-minute"}},
+		{"one factor for the full window", good, "judged", 0, []string{"Verdict: pass", askPattern}},
+		{"set aside", func(v *verdictWitness) { good(v); v.summary.SetAside = new(setAsideSummary) }, "judged", 2, []string{"no verdict", "set_aside"}},
+		{"dropped", func(v *verdictWitness) {
+			good(v)
+			changeCounts(v, func(r *routeSummary) { r.Scheduled++; r.Dropped++ })
+		}, "judged", 2, []string{"no verdict", "dropped", askMixName}},
+		{"sent fewer than scheduled", func(v *verdictWitness) { good(v); changeCounts(v, func(r *routeSummary) { r.Scheduled++ }) }, "judged", 2, []string{"no verdict", "scheduled", askMixName}},
+		{"log count not answered count", func(v *verdictWitness) { good(v); changeCounts(v, func(r *routeSummary) { r.Answered-- }) }, "judged", 2, []string{"no verdict", "answered", askMixName}},
+		{"all routes within limits", func(v *verdictWitness) { ask(v, 999, 200, 300); ask(v, 1, 503, 300) }, "judged", 0, []string{"Verdict: pass", askPattern}},
+		{"p99 exceeds one second", func(v *verdictWitness) { ask(v, 19, 200, 10); ask(v, 1, 200, 1001) }, "judged", 1, []string{"Verdict: fail", askPattern, "fail: p99"}},
+		{"transport plus 5xx", func(v *verdictWitness) {
+			ask(v, 998, 200, 10)
+			ask(v, 1, 503, 10)
+			v.request(askMixName, askPattern, 0, 0, true, false)
+		}, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
+		{"no request line for a route", func(v *verdictWitness) { good(v); v.mixLine("plain GET /api/v1/asks/open", 1, false) }, "judged", 1, []string{"Verdict: fail", "`GET /api/v1/asks/open` | 0", "fail: no request lines"}},
+		{"fast 400", func(v *verdictWitness) { ask(v, 2, 400, 1) }, "judged", 2, []string{"no verdict", "4xx", askPattern}},
+		{"arrival at 07:59:59.999 with server start and end past 08:00:00", good, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1"}},
+		{"outside sequence left out", func(v *verdictWitness) { good(v); v.logRequest(2, askPattern, 503, 1001) }, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1"}},
+		{"in-window answer missing its line", func(v *verdictWitness) { good(v); v.request(askMixName, askPattern, 200, 10, false, false) }, "judged", 2, []string{"no verdict", "request 2", askMixName}},
+		{"429 counts as an error", func(v *verdictWitness) { ask(v, 998, 200, 10); ask(v, 2, 429, 10) }, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
+		{"slow subscriber reported", subscriber(v1SubscriberPattern, 200, 1001, 1), "reported", 0, []string{"Verdict: pass", v1SubscriberPattern, "report-only"}},
+		{"slow subscriber judged", subscriber(v1SubscriberPattern, 200, 1001, 1), "judged", 1, []string{"Verdict: fail", v1SubscriberPattern, "p99"}},
+		{"me threads floor misses", subscriber(threadFloorPattern, 200, 1001, 0), "reported", 1, []string{"Verdict: fail", threadFloorPattern, "baseline rate of zero", "p99"}},
+		{"v2 subscriber floor judged", subscriber(v2SubscriberPattern, 200, 1001, 0), "judged", 1, []string{"Verdict: fail", v2SubscriberPattern, "baseline rate of zero", "p99"}},
+		{"v2 subscriber floor reported", subscriber(v2SubscriberPattern, 200, 1001, 0), "reported", 0, []string{"Verdict: pass", v2SubscriberPattern, "baseline rate of zero", "report-only"}},
+		{"listener 503 reported without changing other verdicts", subscriber(v2SubscriberPattern, 503, 10, 0), "reported", 0, []string{"Verdict: pass", v2SubscriberPattern, "report-only"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newVerdictWitness(t)
+			v.mixLine(askMixName, 8640, false)
+			tc.setup(v)
+			code, output := v.run(tc.mode)
+			if code != tc.code {
+				t.Errorf("exit %d, want %d\n%s", code, tc.code, output)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(output, want) {
+					t.Errorf("output lacks %q:\n%s", want, output)
+				}
+			}
+		})
+	}
+}
+
+func TestTheVerdictRoutesEachLineAsTheServerDoes(t *testing.T) {
+	mux, err := readVerdictMux(filepath.Join("testdata", "routes-v1.json"), filepath.Join("testdata", "routes-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for template, want := range map[string]string{
+		"/api/v1/asks/open?project={project}":  "GET /api/v1/asks/open",
+		"/api/v1/asks/{ask_id}":                askPattern,
+		"/api/v2/asks/{ask_id}?include=thread": "GET /api/v2/asks/{id}",
+		"/api/v2/asks?state=open":              "GET /api/v2/asks",
+		"/api/v1/comments/{comment_id}":        "GET /api/v1/comments/{id}",
+		"/api/v2/comments/{comment_id}":        "GET /api/v2/comments/{id}",
+		"/api/v1/issues/{key}/asks?thread=1":   "GET /api/v1/issues/{key}/asks",
+	} {
+		got, err := verdictRoutePattern(mux, template)
+		if got != want || err != nil {
+			t.Errorf("%s: %q, %v; want %q", template, got, err, want)
+		}
+	}
+	if _, pattern := mux.Handler(&http.Request{Method: "POST", URL: &url.URL{Path: "/api/v1/issues/TEST-1/asks"}}); pattern != "" {
+		t.Errorf("registered POST %q", pattern)
+	}
+	v := newVerdictWitness(t)
+	v.mixLine("person GET /api/v2/missing/{ask_id}", 8640, false)
+	if code, out := v.run("judged"); code == 0 || !strings.Contains(out, "/api/v2/missing/{ask_id}") {
+		t.Fatalf("unmatched template: exit %d, %s", code, out)
+	}
+}

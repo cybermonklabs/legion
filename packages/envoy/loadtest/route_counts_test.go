@@ -54,4 +54,15 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 	if got, want := clause(current), clause(old); got != want {
 		t.Errorf("current read-latency clause: %+v, legacy: %+v", got, want)
 	}
+	t.Run("plain and trees reconcile by server route", func(t *testing.T) {
+		v := newVerdictWitness(t)
+		const trees = "browser GET /api/v1/asks/{ask_id}"
+		v.mixLine(askMixName, 4320, false)
+		v.mixLine(trees, 4320, true)
+		v.request(askMixName, askPattern, 200, 20, false, true)
+		v.request(trees, askPattern, 200, 40, false, true)
+		if code, report := v.run("judged"); code != 0 || !strings.Contains(report, "`"+askPattern+"` | 2 | 20 | 40 | 40") {
+			t.Fatalf("exit %d, want one passing row with two samples:\n%s", code, report)
+		}
+	})
 }

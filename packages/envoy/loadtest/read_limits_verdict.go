@@ -1,0 +1,369 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const readLimitsWindowS = 30 * 60
+
+func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("read-limits-verdict", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	summaryPath := fs.String("summary", "", "the step's summary.json")
+	latency := fs.String("latency", "", "the server-latency report of the same step")
+	mix := fs.String("mix", "", "the judged route mix with baseline requests_per_day comments")
+	readers := fs.String("readers", "", "the seed's readers file")
+	v1 := fs.String("routes-v1", "", "envoy-dispatch routes JSON")
+	v2 := fs.String("routes-v2", "", "envoy-dispatch routes --version 2 JSON")
+	mode := fs.String("subscribers", "judged", "judge subscriber routes or report them only (judged|reported)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	noVerdict := func(err error) int {
+		fmt.Fprintf(stdout, "Verdict: no verdict: %v\n", err)
+		return 2
+	}
+	if fs.NArg() != 0 || *summaryPath == "" || *latency == "" || *mix == "" || *readers == "" || *v1 == "" || *v2 == "" || !validSubscriberMode(*mode) {
+		return noVerdict(errors.New("give --summary, --latency, --mix, --readers, --routes-v1 and --routes-v2; --subscribers takes judged or reported"))
+	}
+	var sum summary
+	if err := readVerdictJSON(*summaryPath, &sum); err != nil {
+		return noVerdict(err)
+	}
+	if sum.SetAside != nil {
+		if sum.SetAside.Why != "" {
+			return noVerdict(fmt.Errorf("summary.json holds set_aside: %s", sum.SetAside.Why))
+		}
+		return noVerdict(errors.New("summary.json holds set_aside: the generator did not deliver its schedule"))
+	}
+	mux, err := readVerdictMux(*v1, *v2)
+	if err != nil {
+		return noVerdict(err)
+	}
+	expected, err := readVerdictMix(*mix, mux)
+	if err != nil {
+		return noVerdict(err)
+	}
+	if err := checkReadLimitsConfig(sum.Config, *mix, *readers, expected.rate()); err != nil {
+		return noVerdict(err)
+	}
+	report, err := readLatencyReport(*latency)
+	if err != nil {
+		return noVerdict(err)
+	}
+	if err := reconcileReadLimits(sum, report, expected, *mode); err != nil {
+		printReadLimitsRoutes(stdout, expected, report.Routes, *mode, false)
+		return noVerdict(err)
+	}
+	if printReadLimitsRoutes(stdout, expected, report.Routes, *mode, true) {
+		fmt.Fprintln(stdout, "\nVerdict: fail")
+		return 1
+	}
+	fmt.Fprintln(stdout, "\nVerdict: pass")
+	return 0
+}
+
+func readVerdictJSON(path string, dst any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, dst); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+func readVerdictMux(v1, v2 string) (*http.ServeMux, error) {
+	type row struct{ Method, Path string }
+	var old struct{ Routes []row }
+	if err := readVerdictJSON(v1, &old); err != nil {
+		return nil, err
+	}
+	if len(old.Routes) == 0 {
+		return nil, fmt.Errorf("%s has no routes in its v1 route index", v1)
+	}
+	var current struct {
+		Items         []row
+		Total, Offset int
+	}
+	if err := readVerdictJSON(v2, &current); err != nil {
+		return nil, err
+	}
+	if len(current.Items) == 0 || current.Offset != 0 || current.Total != len(current.Items) {
+		return nil, fmt.Errorf("%s does not hold the whole v2 route index", v2)
+	}
+	mux := http.NewServeMux()
+	for _, rows := range [][]row{old.Routes, current.Items} {
+		for _, r := range rows {
+			if r.Method == http.MethodGet {
+				if err := registerVerdictPattern(mux, r.Method+" "+r.Path); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return mux, nil
+}
+
+func registerVerdictPattern(mux *http.ServeMux, pattern string) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("route index pattern %q: %v", pattern, p)
+		}
+	}()
+	mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) {})
+	return nil
+}
+
+var verdictHole = regexp.MustCompile(`\{[^{}]+\}`)
+
+func verdictRoutePattern(mux *http.ServeMux, template string) (string, error) {
+	path, _, _ := strings.Cut(template, "?")
+	// Use a single path segment per hole; leave literal segments intact so ServeMux gets
+	// the same precedence as Dispatch's own mux.
+	u, err := url.ParseRequestURI(verdictHole.ReplaceAllString(path, "loadgen-placeholder"))
+	if err != nil || !strings.HasPrefix(u.Path, "/") {
+		return "", fmt.Errorf("invalid GET template %q", template)
+	}
+	_, pattern := mux.Handler(&http.Request{Method: http.MethodGet, URL: u})
+	if !strings.HasPrefix(pattern, "GET /") {
+		return "", fmt.Errorf("no GET route matches template %q", template)
+	}
+	return pattern, nil
+}
+
+type readLimitsPattern struct {
+	Rate                 float64
+	Floor                int
+	Scheduled, Transport int
+}
+
+type readLimitsMix struct {
+	Lines    map[string]string // mix name to the server's method and pattern
+	Patterns map[string]readLimitsPattern
+	Baseline float64 // 10× the baseline requests per second, excluding the floor rows
+	Floor    int     // one extra request per second for each zero-baseline line
+}
+
+func (m readLimitsMix) rate() float64 { return m.Baseline + float64(m.Floor) }
+
+const dailyRatePrefix = "# requests_per_day="
+
+func readVerdictMix(path string, mux *http.ServeMux) (readLimitsMix, error) {
+	out := readLimitsMix{Lines: make(map[string]string), Patterns: make(map[string]readLimitsPattern)}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return out, err
+	}
+	text := string(b)
+	mix, err := parseRouteMix(path, text)
+	if err != nil {
+		return out, err
+	}
+	var daily float64
+	hasDaily := false
+	n := 0
+	for i, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if value, ok := strings.CutPrefix(line, dailyRatePrefix); ok {
+			if hasDaily {
+				return out, fmt.Errorf("%s line %d: previous requests_per_day has no mix line", path, i+1)
+			}
+			daily, err = strconv.ParseFloat(value, 64)
+			if err != nil || !finite(daily) || daily < 0 {
+				return out, fmt.Errorf("%s line %d: invalid requests_per_day %q", path, i+1, value)
+			}
+			hasDaily = true
+			continue
+		}
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		route := mix.Routes[n]
+		n++
+		if !hasDaily {
+			return out, fmt.Errorf("%s line %d: %s has no requests_per_day comment", path, i+1, route.Name)
+		}
+		hasDaily = false
+		pattern, err := verdictRoutePattern(mux, route.Template)
+		if err != nil {
+			return out, err
+		}
+		out.Lines[route.Name] = pattern
+		p := out.Patterns[pattern]
+		if daily == 0 {
+			out.Floor++
+			p.Floor++
+			p.Rate++
+		} else {
+			rate := daily / 8640
+			out.Baseline += rate
+			p.Rate += rate
+		}
+		out.Patterns[pattern] = p
+	}
+	if hasDaily {
+		return out, fmt.Errorf("%s: last requests_per_day comment has no mix line", path)
+	}
+	return out, nil
+}
+
+func checkReadLimitsConfig(s summaryConfig, mix, readers string, rate float64) error {
+	// The wrapper can pass the derived rate rounded to four decimal places.
+	if math.Abs(s.RequestsPerS-rate) > 0.00005+1e-12 || s.RequestsPerS <= 0 {
+		return fmt.Errorf("config requests_per_s is %g, want %.6f from the mix", s.RequestsPerS, rate)
+	}
+	if s.DurationS != readLimitsWindowS {
+		return fmt.Errorf("config duration_s is %g, want a 30-minute window", s.DurationS)
+	}
+	if len(s.Schedule) != 1 || s.Schedule[0].Factor != 1 || s.Schedule[0].DurationS != readLimitsWindowS {
+		return errors.New("config schedule must be 1x:30m (one segment covering the window)")
+	}
+	if !sameReadLimitsFile(s.RouteMix, mix) {
+		return fmt.Errorf("config route_mix %q is not --mix %q", s.RouteMix, mix)
+	}
+	if !sameReadLimitsFile(s.Readers, readers) {
+		return fmt.Errorf("config readers %q is not --readers %q", s.Readers, readers)
+	}
+	logins, err := readReaders(readers)
+	if err != nil {
+		return err
+	}
+	if s.ReaderCount != len(logins) {
+		return fmt.Errorf("config reader_count is %d, --readers has %d logins", s.ReaderCount, len(logins))
+	}
+	return nil
+}
+
+func sameReadLimitsFile(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
+}
+
+func reconcileReadLimits(sum summary, report latencyReport, mix readLimitsMix, mode string) error {
+	if report.Window == nil {
+		return errors.New("latency report was not reduced with a request window")
+	}
+	if report.Step != "" && report.Step != sum.Config.Step {
+		return fmt.Errorf("latency report is for step %q, summary is for %q", report.Step, sum.Config.Step)
+	}
+	for _, name := range slices.Sorted(maps.Keys(sum.Requests.Routes)) {
+		if _, ok := mix.Lines[name]; !ok {
+			return fmt.Errorf("summary route %s is not in the mix", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(report.Window)) {
+		if _, ok := mix.Lines[name]; !ok {
+			return fmt.Errorf("window route %s is not in the mix", name)
+		}
+	}
+	matched := make(map[string]int, len(mix.Patterns))
+	for _, name := range slices.Sorted(maps.Keys(mix.Lines)) {
+		pattern := mix.Lines[name]
+		r := sum.Requests.Routes[name]
+		w := report.Window[name]
+		if r.Dropped != 0 {
+			return fmt.Errorf("%s dropped %d requests", name, r.Dropped)
+		}
+		if r.Count < 0 || r.Count != r.Scheduled {
+			return fmt.Errorf("%s sent %d of %d scheduled requests", name, r.Count, r.Scheduled)
+		}
+		if w.Sent != r.Count {
+			return fmt.Errorf("%s sent %d requests but the window lists %d", name, r.Count, w.Sent)
+		}
+		for _, observed := range slices.Sorted(maps.Keys(w.Matched)) {
+			if observed != pattern {
+				return fmt.Errorf("%s routed to %s, want %s", name, observed, pattern)
+			}
+		}
+		n := w.Matched[pattern]
+		if n != r.Answered {
+			if w.Missing != 0 {
+				return fmt.Errorf("%s answered %d but has %d request lines; request %d has no line", name, r.Answered, n, w.Missing)
+			}
+			return fmt.Errorf("%s answered %d but has %d request lines", name, r.Answered, n)
+		}
+		// A request without an HTTP answer must have failed in transport. Transport may also
+		// fail after response headers, in which case the driver counts both answer and failure.
+		if n < 0 || n > w.Sent || r.Transport < w.Sent-n || r.Transport > w.Sent || (w.Missing != 0) != (n < w.Sent) {
+			return fmt.Errorf("%s: %d in-window requests, %d matched lines, %d transport failures; first unmatched request %d", name, w.Sent, n, r.Transport, w.Missing)
+		}
+		matched[pattern] += n
+		p := mix.Patterns[pattern]
+		p.Scheduled += r.Scheduled
+		p.Transport += r.Transport
+		mix.Patterns[pattern] = p
+		if !reportOnly(pattern, mode) {
+			for code, count := range r.Status {
+				status, err := strconv.Atoi(code)
+				if err == nil && status/100 == 4 && status != 429 && count > 0 {
+					return fmt.Errorf("%s answered a non-429 4xx (%d)", pattern, status)
+				}
+			}
+		}
+	}
+	for _, pattern := range slices.Sorted(maps.Keys(report.Routes)) {
+		s := report.Routes[pattern]
+		if s.Count != matched[pattern] {
+			return fmt.Errorf("%s has %d request lines but %d matched requests", pattern, s.Count, matched[pattern])
+		}
+		if s.ClientErrors > 0 && !reportOnly(pattern, mode) {
+			return fmt.Errorf("%s answered %d non-429 4xx", pattern, s.ClientErrors)
+		}
+	}
+	for _, pattern := range slices.Sorted(maps.Keys(matched)) {
+		if report.Routes[pattern].Count != matched[pattern] {
+			return fmt.Errorf("%s is missing from the latency report", pattern)
+		}
+	}
+	return nil
+}
+
+func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]latencyStats, mode string, reconciled bool) (failed bool) {
+	fmt.Fprintf(w, "\nMix: %.6f requests/s (%.6f at ten times baseline", mix.rate(), mix.Baseline)
+	if mix.Floor > 0 {
+		fmt.Fprintf(w, "; %d floor rows at 1 request/s each because of a baseline rate of zero", mix.Floor)
+	}
+	fmt.Fprint(w, ").\n\n| Route | Count | p50 ms | p95 ms | p99 ms | Max ms | ≥1 s | 5xx | 503 | 429 | Other 4xx | Transport | Scheduled/s | Mix/s | Verdict |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
+	for _, pattern := range slices.Sorted(maps.Keys(mix.Patterns)) {
+		p, s := mix.Patterns[pattern], routes[pattern]
+		decision := "not judged"
+		onlyReport := reportOnly(pattern, mode)
+		if reconciled || onlyReport {
+			decision = deliveredLatencyDecision(pattern, s, onlyReport, s.ServerErrors+s.Throttled+p.Transport, p.Scheduled)
+		}
+		failed = failed || strings.HasPrefix(decision, "fail:")
+		writeLatencyCells(w, pattern, s)
+		rate := fmt.Sprintf("%.6f", p.Rate)
+		if p.Floor > 0 {
+			rate += " (floor)"
+		}
+		if reconciled {
+			fmt.Fprintf(w, " %d | %d | %d | %.6f | %s | %s |\n", s.Throttled, s.ClientErrors, p.Transport, float64(p.Scheduled)/readLimitsWindowS, rate, decision)
+		} else {
+			fmt.Fprintf(w, " %d | %d | — | — | %s | %s |\n", s.Throttled, s.ClientErrors, rate, decision)
+		}
+	}
+	return failed
+}

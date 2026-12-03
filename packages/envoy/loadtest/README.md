@@ -756,6 +756,60 @@ A single read reports a rate of zero.
 Build the standalone `loadgen` with `go build -o "$TMPDIR/loadgen" ./loadtest/` from
 `packages/envoy`.
 
+## Server latency (`server-latency`)
+
+```bash
+loadgen server-latency --log dispatch.log --window window-requests.txt \
+  --routes required-routes.txt --subscribers judged --out server-latency.md
+```
+
+The reducer joins Dispatch's `dispatch: request` lines to the sent requests in the window
+by the sequence number in `loadgen/1 <step> <n>`, not the time on the line. Give it the log
+for that step, including lines written after the window closed. It groups the matches by
+HTTP method and server route pattern and reports the count, nearest-rank p50, p95, p99 and
+maximum, requests at or above one second, 5xx and 503. A route passes at p95 ≤ 300 ms,
+p99 ≤ 1,000 ms and at most one 5xx per 1,000 requests. Routes with fewer than 100 requests
+have the same limits and show their sample count. Dispatch's `unmatched` lines are not judged.
+
+`--routes` is optional. List one `METHOD /pattern` per line; the reducer fails a listed route
+with no request lines. Set `--subscribers reported` to report the v1 and v2 issue and artifact
+subscriber routes without judging them. The report is Markdown with a JSON data block that
+the read-limits verdict reads. Exit 0 means the server-only checks passed, 1 means a route
+failed, and 2 means no verdict. An unmatched sequence gives exit 2 and still writes the
+report so the read-limits verdict can check the driver's transport counts.
+
+## Delivered read load and limits (`read-limits-verdict`)
+
+```bash
+envoy-dispatch routes > routes-v1.json
+envoy-dispatch routes --version 2 > routes-v2.json
+loadgen read-limits-verdict --summary summary.json --latency server-latency.md \
+  --mix routes-read-limits.txt --readers readers.txt --routes-v1 routes-v1.json \
+  --routes-v2 routes-v2.json --subscribers judged
+```
+
+Use the route indexes from the tested Dispatch build. Add a `# requests_per_day=<decimal>`
+comment before each judged mix row, with that row's share of the baseline day's requests.
+Positive shares contribute `requests_per_day / 8640` requests per second (ten times the
+baseline); `# requests_per_day=0` gives that row a floor of one request per second. Sum
+these rates for `loadgen run --requests`. If a route has several forms or callers, divide
+its baseline count among their rows; keep separate caller labels for plain and `trees`
+lines of the same template.
+
+The verdict checks that the run used the mix's rate, the seed's readers file and a
+30-minute window on the single schedule segment `1x:30m`. It checks sent, scheduled and
+dropped counts for each mix row, and matches the answered count to the server request
+lines. A transport failure without an HTTP answer can account for a missing line, but
+still counts against the route's error limit. The verdict maps each row to its server
+pattern with Go's HTTP mux, then reports the combined count and percentiles per pattern,
+with the scheduled rate beside the mix rate.
+
+Exit 0 is a pass. Exit 1 means a judged route had no lines or exceeded a limit; 429 and
+transport failures count alongside 5xx. Exit 2 means the load cannot be judged: for example,
+the driver set the run aside, the counts did not reconcile, or a judged route answered a
+4xx other than 429. With `--subscribers reported`, the four subscriber routes are shown
+as report-only and their latency and status do not decide the verdict.
+
 ## Run the series
 
 ```bash
