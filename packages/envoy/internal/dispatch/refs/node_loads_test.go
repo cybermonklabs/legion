@@ -177,7 +177,7 @@ func seedNodeLoadBlocks(t *testing.T, database *store.Store) (artifact, refKey s
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	createReferenceProject(t, tx, "NODELOAD")
 	artifact, refKey = createReferenceArtifact(t, tx, "", "NODELOAD", "many-md")
 	execFixture(t, tx, "seed 8,001 blocks", `insert into document_blocks

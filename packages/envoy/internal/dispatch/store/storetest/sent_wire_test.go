@@ -42,7 +42,7 @@ func readWire(t *testing.T, name string) []wireChunk {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var chunks []wireChunk
 	scanner := bufio.NewScanner(file)
 	for line := 1; scanner.Scan(); line++ {

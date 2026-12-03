@@ -289,7 +289,7 @@ func (b *readSize) explainGeneric(m readSizeMeasurement, sql string, args []any)
 	if err != nil {
 		b.fail(m, "begin", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		b.fail(m, "force generic plan", err)
 	}
@@ -389,7 +389,7 @@ func (b *readSize) replayLoaderGroup(group readSizeGroup) float64 {
 		if err != nil {
 			b.t.Fatalf("begin the loader replay: %v", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		started = time.Now()
 		if err := store.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); err != nil {
 			b.t.Fatalf("replay loaders for %s as %s: %v", group.subject, group.reader, err)

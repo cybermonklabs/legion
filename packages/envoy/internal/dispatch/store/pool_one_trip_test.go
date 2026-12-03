@@ -122,7 +122,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			return err
 		})
 		results := send(ctx, &batch)
-		defer results.Close()
+		defer func() { _ = results.Close() }()
 		rows, err := results.Query()
 		if err != nil {
 			t.Fatal(err)
@@ -272,7 +272,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 				var batch pgx.Batch
 				batch.Queue(query, args)
 				results := send(readCtx, &batch)
-				defer results.Close()
+				defer func() { _ = results.Close() }()
 				var got int
 				if err := results.QueryRow().Scan(&got); err != nil {
 					t.Fatal(err)
@@ -319,7 +319,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		batch.Queue(bodySQL, comment)
 		batch.Queue(first, 1)
 		results := send(readCtx, &batch)
-		defer results.Close()
+		defer func() { _ = results.Close() }()
 		var got string
 		if err := results.QueryRow().Scan(&got); err != nil || got != want {
 			t.Fatalf("read comment: got %q (%v), want %q", got, err, want)
@@ -331,7 +331,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		var initial string
 		if err := tx.QueryRow(ctx, bodySQL, comment).Scan(&initial); err != nil || initial != "present body" {
 			t.Fatalf("establish the snapshot: got %q (%v)", initial, err)
@@ -368,7 +368,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				before := at()
 				readBody(t, func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 					return store.SendTxBatchInOneTrip(ctx, tx, batch)

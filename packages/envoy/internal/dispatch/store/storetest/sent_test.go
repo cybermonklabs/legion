@@ -1117,7 +1117,7 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	if _, err := conn.Exec(ctx, "select 1"); err != nil {
 		t.Fatal(err)
 	}

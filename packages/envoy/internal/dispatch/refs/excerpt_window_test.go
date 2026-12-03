@@ -17,7 +17,7 @@ func TestTheCommentAndMessageLoadersReadTheExcerptWindowAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	createReferenceProject(t, tx, "WINDOW")
 	createReferenceIssue(t, tx, "WINDOW-1", "WINDOW")
 	bodies := []string{

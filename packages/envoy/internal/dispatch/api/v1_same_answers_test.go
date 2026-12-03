@@ -76,7 +76,11 @@ func TestDumpTheV1Answers(t *testing.T) {
 			continue
 		}
 		rows = append(rows, route)
-		if route.Read.Writes == readWritesState {
+		// GET /api/v1/issues/{key}/results reconciles CI results on a non-read-only call and
+		// records an event on the issue at the replay's clock, advancing issues.last_seq that
+		// GET /api/v1/priorities later reads as work.newest_event_at. Give it a clone too so
+		// later reads see the seeded events alone.
+		if route.Read.Writes == readWritesState || route.Pattern == "/api/v1/issues/{key}/results" {
 			// CREATE DATABASE ... TEMPLATE requires that our source has no open sessions.
 			writeDBs[route.Pattern] = cloneV1AnswersDB(t, dsn)
 		}
@@ -95,7 +99,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open answers file: %v", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	buf := bufio.NewWriter(file)
 	encoder := json.NewEncoder(buf)
 	answers := 0
@@ -150,7 +154,7 @@ func cloneV1AnswersDB(t *testing.T, source string) string {
 	if err != nil {
 		t.Fatalf("connect to create a write-row database: %v", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	name := "v1_same_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	database := pgx.Identifier{name}.Sanitize()
 	if _, err := conn.Exec(t.Context(), "create database "+database+" template "+pgx.Identifier{sourceDB}.Sanitize()); err != nil {
@@ -164,7 +168,7 @@ func cloneV1AnswersDB(t *testing.T, source string) string {
 			t.Errorf("connect to drop %s: %v", name, err)
 			return
 		}
-		defer admin.Close(ctx)
+		defer func() { _ = admin.Close(ctx) }()
 		if _, err := admin.Exec(ctx, "drop database "+database+" with (force)"); err != nil {
 			t.Errorf("drop %s: %v", name, err)
 		}
@@ -219,7 +223,7 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	if err != nil {
 		t.Fatalf("create seed state (must not already exist): %v", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if _, err := file.Write(data); err != nil {
 		t.Fatalf("write seed state: %v", err)
 	}
