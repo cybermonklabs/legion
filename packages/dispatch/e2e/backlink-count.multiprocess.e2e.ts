@@ -10,9 +10,10 @@
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -134,6 +135,11 @@ function logOffset(path: string): number {
   return readFileSync(path, "utf8").length;
 }
 
+function logField(line: string, name: string): string {
+  const m = new RegExp(`\\b${name}=(?:"([^"]+)"|([^\\s]+))`).exec(line);
+  return m?.[1] ?? m?.[2] ?? "";
+}
+
 function parseStoredLine(logSlice: string, issue: string): StoredLine | undefined {
   const lines = logSlice
     .split("\n")
@@ -143,17 +149,13 @@ function parseStoredLine(logSlice: string, issue: string): StoredLine | undefine
     );
   const line = lines.at(-1);
   if (line === undefined) return undefined;
-  const field = (name: string): string => {
-    const m = new RegExp(`\\b${name}=(?:"([^"]+)"|([^\\s]+))`).exec(line);
-    return m?.[1] ?? m?.[2] ?? "";
-  };
   return {
-    claimedAtMs: Date.parse(field("claimed_at")),
-    committedAtMs: Date.parse(field("committed_at")),
-    generation: Number.parseInt(field("generation"), 10),
+    claimedAtMs: Date.parse(logField(line, "claimed_at")),
+    committedAtMs: Date.parse(logField(line, "committed_at")),
+    generation: Number.parseInt(logField(line, "generation"), 10),
     issue,
-    oldestMarkAtMs: Date.parse(field("oldest_mark_at")),
-    process: field("process"),
+    oldestMarkAtMs: Date.parse(logField(line, "oldest_mark_at")),
+    process: logField(line, "process"),
   };
 }
 
@@ -166,15 +168,11 @@ function parseNoticeLine(logSlice: string, issue: string): NoticeLine | undefine
     );
   const line = lines.at(-1);
   if (line === undefined) return undefined;
-  const field = (name: string): string => {
-    const m = new RegExp(`\\b${name}=(?:"([^"]+)"|([^\\s]+))`).exec(line);
-    return m?.[1] ?? m?.[2] ?? "";
-  };
   return {
-    atMs: Date.parse(field("at")),
+    atMs: Date.parse(logField(line, "at")),
     issue,
-    process: field("process"),
-    sockets: Number.parseInt(field("sockets"), 10),
+    process: logField(line, "process"),
+    sockets: Number.parseInt(logField(line, "sockets"), 10),
   };
 }
 
@@ -195,22 +193,29 @@ function parseReadElapsedMs(
   drawnAtMs: number
 ): number | undefined {
   const path = new RegExp(`\\bpath=/api/v1/issues/${issue}(?:\\s|$)`);
-  const reads = logSlice
-    .split("\n")
-    .filter((line) => line.includes("method=GET") && path.test(line))
-    .map((line) => {
-      const elapsedMs = Number.parseInt(/\belapsed_ms=(\d+)\b/.exec(line)?.[1] ?? "", 10);
-      const endedAtMs = Date.parse(/\btime=(\S+)/.exec(line)?.[1] ?? "");
-      return { elapsedMs, endedAtMs, startedAtMs: endedAtMs - elapsedMs };
-    })
-    .filter(
-      ({ elapsedMs, endedAtMs, startedAtMs }) =>
-        Number.isFinite(elapsedMs) &&
-        startedAtMs >= committedAtMs - 50 &&
-        endedAtMs <= drawnAtMs + 1
-    )
-    .sort((a, b) => b.endedAtMs - a.endedAtMs);
-  return reads[0]?.elapsedMs;
+  let latestEndMs = Number.NEGATIVE_INFINITY;
+  let latestElapsedMs: number | undefined;
+  let start = 0;
+  while (start < logSlice.length) {
+    const newline = logSlice.indexOf("\n", start);
+    const end = newline === -1 ? logSlice.length : newline;
+    const line = logSlice.slice(start, end);
+    start = end + 1;
+    if (!line.includes("method=GET") || !path.test(line)) continue;
+
+    const elapsedMs = Number.parseInt(logField(line, "elapsed_ms"), 10);
+    const endedAtMs = Date.parse(logField(line, "time"));
+    if (
+      Number.isFinite(elapsedMs) &&
+      endedAtMs - elapsedMs >= committedAtMs - 50 &&
+      endedAtMs <= drawnAtMs + 1 &&
+      endedAtMs > latestEndMs
+    ) {
+      latestEndMs = endedAtMs;
+      latestElapsedMs = elapsedMs;
+    }
+  }
+  return latestElapsedMs;
 }
 
 /** Sends an HTTP request directly to process A or B (bypassing the round-robin proxy's `/_test/`
@@ -375,19 +380,42 @@ async function matchAndRecordSample(params: {
   readonly expectedQNull: number;
   readonly issue: string;
   readonly logs: ProcessLogs;
-  readonly pageKind: IssuePageKind;
+  readonly pageKind: IssuePageKind | "both";
   readonly run: number;
   readonly writeAnswerAtEpochMs: number;
 }): Promise<void> {
   let stored: StoredLine | undefined;
   let notice: NoticeLine | undefined;
+  let bOffset = params.bOffset;
+  let bSlice = "";
+  const decoder = new StringDecoder("utf8");
+  const readProcessBLog = (): string => {
+    const size = statSync(params.logs.bPath).size;
+    if (size <= bOffset) return bSlice;
+
+    const fd = openSync(params.logs.bPath, "r");
+    try {
+      const bytes = Buffer.alloc(size - bOffset);
+      let filled = 0;
+      while (filled < bytes.length) {
+        const read = readSync(fd, bytes, filled, bytes.length - filled, bOffset + filled);
+        if (read === 0) break;
+        filled += read;
+      }
+      bOffset += filled;
+      bSlice += decoder.write(bytes.subarray(0, filled));
+    } finally {
+      closeSync(fd);
+    }
+    return bSlice;
+  };
+
   await expect
     .poll(
       () => {
         const aSlice = readFileSync(params.logs.aPath, "utf8").slice(params.aOffset);
-        const bSlice = readFileSync(params.logs.bPath, "utf8").slice(params.bOffset);
         stored = parseStoredLine(aSlice, params.issue);
-        notice = parseNoticeLine(bSlice, params.issue);
+        notice = parseNoticeLine(readProcessBLog(), params.issue);
         return stored !== undefined && notice !== undefined;
       },
       { timeout: 10_000 }
@@ -405,10 +433,9 @@ async function matchAndRecordSample(params: {
   expect(stored?.process, "stored line must name process A").toBe(params.logs.processA);
   expect(notice?.process, "notice line must name process B").toBe(params.logs.processB);
 
-  const bSlice = readFileSync(params.logs.bPath, "utf8").slice(params.bOffset);
   const readElapsedMs =
     parseReadElapsedMs(
-      bSlice,
+      readProcessBLog(),
       params.issue,
       (stored as StoredLine).committedAtMs,
       params.drawnAtEpochMs
@@ -440,7 +467,7 @@ async function matchAndRecordSample(params: {
   // logged no read of the issue by the page measured no read.
   expect(
     readElapsedMs,
-    `run ${params.run} of ${params.issue} (${params.pageKind}): process B's log holds no access-log line of the page's issue read after the notice, so the record has no read time`
+    `run ${params.run} of ${params.issue} (${params.pageKind}): process B's log holds no access-log line of a GET of the issue that started at or after the count's commit on A and ended by the time the page drew the count, so the record has no read time`
   ).not.toBeNull();
 }
 
@@ -468,7 +495,7 @@ for (const issue of LAG_ISSUES) {
           await corpus.verify();
         }
         const aOffset = logOffset(logs.aPath);
-        const bOffset = logOffset(logs.bPath);
+        const bOffset = statSync(logs.bPath).size;
 
         await createComment(
           host,
@@ -552,17 +579,15 @@ for (const issue of LAG_ISSUES) {
         if (run > 1) {
           await corpus.verify();
         }
-        // The script stops and starts Postgres, which ends this worker's psql: it is ended first,
-        // so the next query starts another. The script waits for both processes by their ports,
-        // which a pooled run keeps in DISPATCH_E2E_STACKS (e2e/harness-ports.ts), so it is handed
-        // this worker's own.
+        // The script restarts Postgres, so close this worker's psql first. Pass the script the
+        // ports the harness resolved for processes A and B as environment variables.
         resetSession();
         const ports = harnessPorts();
         const { stdout, stderr } = await execFileAsync("bash", [coldScript as string], {
           env: {
             ...process.env,
-            DISPATCH_E2E_PORT_A: String(ports.dispatchA.port),
-            DISPATCH_E2E_PORT_B: String(ports.dispatchB.port),
+            [ports.dispatchA.variable]: String(ports.dispatchA.port),
+            [ports.dispatchB.variable]: String(ports.dispatchB.port),
           },
         });
         console.log(
@@ -578,7 +603,7 @@ for (const issue of LAG_ISSUES) {
         await waitForProcessBRelayListening(logs.processB);
 
         const aOffset = logOffset(logs.aPath);
-        const bOffset = logOffset(logs.bPath);
+        const bOffset = statSync(logs.bPath).size;
 
         await createComment(
           host,
@@ -659,7 +684,7 @@ for (const issue of LAG_ISSUES) {
       expect(commentId).not.toBe("");
 
       const aOffset = logOffset(logs.aPath);
-      const bOffset = logOffset(logs.bPath);
+      const bOffset = statSync(logs.bPath).size;
 
       const hookRes = await sendToProcess("a", "POST", "/api/v1/_test/reindex-owed");
       expect(
@@ -739,7 +764,7 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
     const socketIdsBefore = socketsBefore.map((s) => s.id);
 
     const aOffset = logOffset(logs.aPath);
-    const bOffset = logOffset(logs.bPath);
+    const bOffset = statSync(logs.bPath).size;
 
     // Pause B's next scan after LISTEN so we guarantee the write commits while B's listener is
     // severed, then terminate B's relay backend in pg_stat_activity.
@@ -794,6 +819,7 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
     const elapsedMs = performance.now() - resumeAt;
     const drawnAt = Date.now();
 
+    // Both pages read the same path. read_elapsed_ms is the last matching GET across both pages.
     await matchAndRecordSample({
       aOffset,
       bOffset,
@@ -802,7 +828,7 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
       expectedQNull: expectedQ,
       issue,
       logs,
-      pageKind: "new",
+      pageKind: "both",
       run: 1,
       writeAnswerAtEpochMs: resumeEpoch,
     });
@@ -851,7 +877,7 @@ test("a count at the LISTEN and scan boundary is drawn @corpus", async ({ corpus
   await expect(control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
 
   const aOffset = logOffset(logs.aPath);
-  const bOffset = logOffset(logs.bPath);
+  const bOffset = statSync(logs.bPath).size;
 
   // Arm PUT /api/v1/_test/backlink-relay-pause {held: true} on process B, then break B's relay
   // backend so its reconnect commits LISTEN and pauses strictly before its scan.

@@ -77,6 +77,7 @@ import {
   SEND,
   threadsList,
 } from "./issue-page-threads";
+import { watchLiveSockets } from "./live-socket-watch";
 import { sql } from "./psql";
 import { navigateInApp, pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -2062,29 +2063,9 @@ test.describe("awaited saves", () => {
       test.setTimeout(turns === undefined ? 600_000 : TURNS_TEST_TIMEOUT_MS);
       let restore: (() => Promise<void>) | undefined;
       try {
-        // The count notices the page's socket receives (R6), each with when it came, so each run
-        // counts those inside its timed window: today's page may read its issue once more for each.
-        const noticesAt: number[] = [];
-        page.on("websocket", (socket) => {
-          socket.on("framereceived", ({ payload }) => {
-            const text = typeof payload === "string" ? payload : payload.toString("utf8");
-            let frame: unknown;
-            try {
-              frame = JSON.parse(text);
-            } catch {
-              // A frame that is not JSON is no notice.
-              return;
-            }
-            if (
-              typeof frame === "object" &&
-              frame !== null &&
-              "type" in frame &&
-              frame.type === "backlink_count"
-            ) {
-              noticesAt.push(performance.now());
-            }
-          });
-        });
+        // Count the live socket's notices inside each timed window (R6): today's page may read
+        // its issue once more for each notice.
+        const liveSockets = watchLiveSockets(page);
         const width = await assertProjectViewport(page, testInfo);
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
@@ -2117,8 +2098,8 @@ test.describe("awaited saves", () => {
           const quietBeforeMs = AWAITED_ON_MAIN
             ? null
             : await countWorkQuiet(`${name} before the click`);
-          // The mark functions' counts before the save, once they have fallen quiet. A warm-up
-          // run, which is held to nothing, reads none.
+          // Sample the mark functions' counts before the save, once they fall quiet. Warm-up runs
+          // skip this sampling but still check that the save completed and produced measurements.
           const marksBefore =
             AWAITED_MARK_STATS && scheduled.set !== "warm"
               ? await quietMarkStats(`${name} before the click`)
@@ -2135,11 +2116,12 @@ test.describe("awaited saves", () => {
           };
           page.on("request", onRequest);
           const logOffset = serverLogOffset();
+          const noticesFrom = liveSockets.received.length;
           const started = performance.now();
           await prepared.save();
           await prepared.drawn();
+          const noticesTo = liveSockets.received.length;
           const savedMs = performance.now() - started;
-          const windowEnded = performance.now();
           page.off("request", onRequest);
           // An act the page's own clock times takes its click to its drawn result there as its
           // time, on both servers.
@@ -2202,7 +2184,9 @@ test.describe("awaited saves", () => {
                       Object.entries(clock.limits).map(([key, ms]) => [key, hundredths(ms)])
                     ),
               marks,
-              notices: noticesAt.filter((at) => at >= started && at <= windowEnded).length,
+              notices: liveSockets.received
+                .slice(noticesFrom, noticesTo)
+                .filter((type) => type === "backlink_count").length,
               page: pageKind,
               page_issue: /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null,
               quiet_before_ms: hundredths(quietBeforeMs),
@@ -2220,10 +2204,10 @@ test.describe("awaited saves", () => {
             })
           );
           if (clock !== undefined) requireClockValues(name, clock);
-          // Against `main` the Job holds the save to main's own time itself, a warm-up run (set
-          // `warm`, before a side's timed runs) is printed and held to nothing, and today's page's
-          // acts are held by the Job to main's requests and main's time from the click to the drawn
-          // result, not to R43's limits, which bind the new page alone (Verification v28).
+          // Warm-up runs skip the latency limits but still check that the save completed and
+          // produced measurements. The Job compares main's saves with main's own times and
+          // today's page with main's requests and click-to-draw time. R43's latency limits apply
+          // only to timed runs on the new page (Verification v28).
           if (AWAITED_ON_MAIN || scheduled.set === "warm" || pageKind === "today") {
             continue;
           }

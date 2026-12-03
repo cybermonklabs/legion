@@ -220,12 +220,10 @@ create table public.backlink_count_reports (
 -- counted columns whose number of rows the update changed, found as `except all` both ways over
 -- those columns, or, for an item's blocks, whose names also read the block's node, by one sort of
 -- the two sides partitioned by them: null-safe either way, and with no join of the two sides,
--- whose `is not distinct from` could not be hashed. Every statement reads tg_table_name, which
--- plpgsql hands it as a parameter, so Postgres would plan each statement anew, as a custom plan,
--- on each of its first five runs on each connection before it settles on the generic plan, and a
--- write on a pooled connection would often pay that planning. Each function sets plan_cache_mode
--- to force_generic_plan, so each statement's plan is the generic one from its first run on a
--- connection, cached for every later run (refs.TestEachMarkStatementIsPlannedOnceOnAConnection).
+-- whose `is not distinct from` could not be hashed. The mark insert reads tg_table_name as a
+-- parameter. The function sets plan_cache_mode to force_generic_plan so the insert uses a generic
+-- plan from its first execution on a connection and reuses it until Postgres invalidates it, as
+-- after a schema or statistics change (refs.TestEachMarkStatementIsPlannedOnceOnAConnection).
 create function public.backlink_mark_artifacts() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin

@@ -23,7 +23,7 @@
  * (`soloRuns`). This module holds no row.
  */
 
-import { existsSync, linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -191,7 +191,7 @@ function writeAbort(directory: string, message: string): void {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
     throw new Error(`cannot write ${abortPath} (${messageOf(error)}) for: ${message}`);
   } finally {
-    if (existsSync(written)) unlinkSync(written);
+    rmSync(written, { force: true });
   }
 }
 

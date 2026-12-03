@@ -876,12 +876,9 @@ func steps(project string, shape Shape, cites citing) []step {
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'issue', $1, 'mentions', 1, 'block', node_id from shape_blocks where current`,
 			[]any{issue}},
-		// Each mention holds the excerpt version the reference-excerpt reconciliation records for a
-		// citing document with no version, 0 with no excerpt, so the corpus starts settled. A
-		// mention left owed one (excerpt_version null) is work the reconciliation does 20
-		// documents at a time every 2 s (docs' referenceExcerptBatch) for as long as the corpus's
-		// citing documents last, an update of refs every 0.1 s that production, whose every version
-		// write records its excerpts, never runs, under every timing a Job reads on the corpus.
+		// A citing document with no version has no excerpt, so its mention starts at
+		// excerpt_version 0. Leaving it null would give the benchmark an artificial backlog
+		// of owed excerpts.
 		{"mention the issue from the citing documents, their excerpts recorded", `
 			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version)
 			select 'artifact', a.id::text, 'issue', $1, 0 from artifacts a

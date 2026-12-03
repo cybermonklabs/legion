@@ -1224,17 +1224,14 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 	})
 }
 
-// TestEachMarkStatementIsPlannedOnceOnAConnection holds each mark function to planning its
-// statements once on a connection: they read tg_table_name, which plpgsql hands each statement as
-// a parameter, so Postgres would plan a statement anew, as a custom plan, on each of its first five
-// runs on a connection, where the function's plan_cache_mode = force_generic_plan has it plan the
-// generic one on the first run and run that plan from then on. For each relation
-// backlinkMarkedRelations marks and each of its insert, update and delete, it opens a connection
-// of its own with log_planner_stats on, on which each planning sends the client a PLANNER
-// STATISTICS notice, the plannings of the statements a trigger function runs included, and runs a
-// zero-row write of the relation, which fires its statement trigger with empty transition tables,
-// four times over the simple protocol, which plans the write itself on each run. The first run
-// compiles the function and is not held; each later one must plan once, the write alone.
+// TestEachMarkStatementIsPlannedOnceOnAConnection checks that each mark function reuses the
+// generic plan for its parameterized insert. With the session's plan_cache_mode set to auto,
+// it tests the function's own force_generic_plan setting. On one connection with
+// log_planner_stats on, Postgres sends a PLANNER STATISTICS notice for each plan, including
+// statements inside trigger functions. For each relation and write, run a zero-row write
+// four times over the simple protocol. The write fires its statement trigger with empty
+// transition tables. The first execution warms the branch's plan; each later one must plan
+// once, the write alone.
 func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1246,6 +1243,23 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	if !allowed {
 		t.Fatal("the test database's login must be allowed to set log_planner_stats, as a superuser is, for the test to read each planning")
 	}
+	config := database.Pool.Config().ConnConfig.Copy()
+	plannings := 0
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+		if notice.Message == "PLANNER STATISTICS" {
+			plannings++
+		}
+	}
+	connection, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a connection for the plannings: %v", err)
+	}
+	defer connection.Close(ctx)
+	for _, setting := range []string{`set plan_cache_mode = auto`, `set log_planner_stats = on`, `set client_min_messages = log`} {
+		if _, err := connection.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
 	for _, relation := range backlinkMarkedRelations {
 		t.Run(relation.name, func(t *testing.T) {
 			table, column := "public."+relation.name, relation.counted[0]
@@ -1255,23 +1269,6 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 				{"delete", "delete from " + table + " where false"},
 			} {
 				t.Run(write.op, func(t *testing.T) {
-					config := database.Pool.Config().ConnConfig.Copy()
-					plannings := 0
-					config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
-						if notice.Message == "PLANNER STATISTICS" {
-							plannings++
-						}
-					}
-					connection, err := pgx.ConnectConfig(ctx, config)
-					if err != nil {
-						t.Fatalf("open a connection for the plannings: %v", err)
-					}
-					defer connection.Close(ctx)
-					for _, setting := range []string{`set log_planner_stats = on`, `set client_min_messages = log`} {
-						if _, err := connection.Exec(ctx, setting); err != nil {
-							t.Fatalf("%s: %v", setting, err)
-						}
-					}
 					for execution := 1; execution <= 4; execution++ {
 						plannings = 0
 						if _, err := connection.Exec(ctx, write.statement, pgx.QueryExecModeSimpleProtocol); err != nil {
