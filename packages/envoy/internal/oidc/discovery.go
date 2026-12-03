@@ -228,6 +228,16 @@ func (v *LazyVerifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	return verifier.Verify(ctx, raw)
 }
 
+// VerifyClaims is Verifier.VerifyClaims once the issuer is discovered, discovering it first as
+// Verify does; before that every error matches ErrIssuerUnavailable.
+func (v *LazyVerifier) VerifyClaims(ctx context.Context, raw string, into ...any) (Claims, error) {
+	verifier, err := v.discovery.discover(ctx)
+	if err != nil {
+		return Claims{}, err
+	}
+	return verifier.VerifyClaims(ctx, raw, into...)
+}
+
 // VerifyGoogleIdentity is Verifier.VerifyGoogleIdentity once the issuer is discovered, discovering
 // it first as Verify does; before that every error matches ErrIssuerUnavailable.
 func (v *LazyVerifier) VerifyGoogleIdentity(ctx context.Context, raw string) (Claims, error) {

@@ -46,19 +46,29 @@ var chargeKindNames = [chargeKinds]string{"person", "session", "token", "address
 func (k chargeKind) String() string { return chargeKindNames[k] }
 
 // chargeKey is the kind and key the request's database time is charged to, R4's order of the
-// caller: a signed-in person by the login the line names, else a session by the id the line names,
-// whichever credential named it, else the address the line names (address, auth.ForwardedAddress,
-// never peer). That last takes a request whose credential names no caller (the shared token with no
-// session, no credential at all) and every credential whose own id the recorder does not hold: a
-// personal token, a service-account token and a broker token that proved no session. The key is
-// the line's own cut of the text (Clip), so a caller's share lines sum the same lines an operator
-// reads in the access log under its caller or its address.
+// caller: a signed-in person by the login the line names; else a session by the id the line names,
+// whether named in the request's actor or proved by a broker token; else a personal token or
+// Kubernetes service-account token by its own id (agent_tokens.id or agent_read_tokens.id, or
+// verified jti else bound pod uid), never its owner or subject; else the address the line names
+// (address, auth.ForwardedAddress, never peer), which takes the shared token with no session, no
+// credential, a broker token that proved no session, and a token whose id is empty. The key is the
+// line's own cut of the text (Clip).
 func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 	switch c.kind {
 	case KindUser:
 		return chargePerson, Clip(c.id)
 	case KindSession:
 		return chargeSession, Clip(c.id)
+	case KindBrokerToken:
+		if c.brokerSession != "" {
+			return chargeSession, Clip(c.brokerSession)
+		}
+		return chargeAddress, Clip(address)
+	case KindToken, KindService:
+		if c.tokenID != "" {
+			return chargeToken, Clip(c.tokenID)
+		}
+		return chargeAddress, Clip(address)
 	default:
 		return chargeAddress, Clip(address)
 	}

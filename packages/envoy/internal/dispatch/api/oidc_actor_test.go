@@ -2,12 +2,17 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -181,6 +186,10 @@ func (issuerDownVerifier) Verify(context.Context, string) (oidc.Claims, error) {
 	return oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
 }
 
+func (issuerDownVerifier) VerifyClaims(context.Context, string, ...any) (oidc.Claims, error) {
+	return oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
+}
+
 // signInDownIdentity is a person whose lapsed confirmation the sign-in issuer could not renew,
 // as identity.Membership answers it: ErrSignInUnavailable with the issuer's own failure behind it.
 type signInDownIdentity struct{}
@@ -289,4 +298,91 @@ func TestJWTBearerWithoutConfiguredIssuerTakesThePersonalTokenPath(t *testing.T)
 	if !strings.Contains(response.Body.String(), `"code":"UNAUTHORIZED"`) {
 		t.Fatalf("unconfigured JWT bearer body = %s, want code UNAUTHORIZED", response.Body.String())
 	}
+}
+
+// TestAServiceTokensClaimsAreReadFromItsVerifiedPayload: a token of newServiceTokenIssuer minted
+// with the claim shape of testdata/projected-token-claims.json gives its jti and its pod uid
+// through VerifyClaims, one minted without jti falls back to its pod uid, and one minted without
+// either gives neither.
+func TestAServiceTokensClaimsAreReadFromItsVerifiedPayload(t *testing.T) {
+	t.Parallel()
+	rawFixture, err := os.ReadFile(filepath.Join("testdata", "projected-token-claims.json"))
+	if err != nil {
+		t.Fatalf("read projected-token-claims fixture: %v", err)
+	}
+	decodeFixture := func(t *testing.T) map[string]any {
+		t.Helper()
+		var m map[string]any
+		if err := json.Unmarshal(rawFixture, &m); err != nil {
+			t.Fatalf("decode projected-token-claims fixture: %v", err)
+		}
+		return m
+	}
+
+	issuer := newServiceTokenIssuer(t)
+	verifier := oidc.DiscoveredVerifier(issuer.verifier(t))
+	now := time.Now()
+	prepare := func(claims map[string]any) {
+		claims["iss"] = issuer.URL()
+		claims["aud"] = []string{serviceTokenAudience}
+		claims["iat"] = now.Unix()
+		claims["nbf"] = now.Unix()
+		claims["exp"] = now.Add(time.Hour).Unix()
+	}
+
+	t.Run("with jti and pod uid", func(t *testing.T) {
+		claims := decodeFixture(t)
+		wantJTI, _ := claims["jti"].(string)
+		wantSub, _ := claims["sub"].(string)
+		k8s, _ := claims["kubernetes.io"].(map[string]any)
+		pod, _ := k8s["pod"].(map[string]any)
+		wantPodUID, _ := pod["uid"].(string)
+		if wantJTI == "" || wantPodUID == "" || wantSub == "" {
+			t.Fatalf("fixture must carry non-empty sub, jti and kubernetes.io.pod.uid; got sub=%q jti=%q pod.uid=%q", wantSub, wantJTI, wantPodUID)
+		}
+		prepare(claims)
+		got, extra, err := verifyServiceToken(t.Context(), verifier, issuer.Mint(t, issuer.signing, claims))
+		if err != nil {
+			t.Fatalf("verifyServiceToken: %v", err)
+		}
+		if got.Subject != wantSub || extra.JTI != wantJTI || extra.Kubernetes.Pod.UID != wantPodUID || extra.tokenID() != wantJTI {
+			t.Fatalf("got sub=%q jti=%q pod.uid=%q tokenID=%q; want sub=%q jti=%q pod.uid=%q tokenID=%q",
+				got.Subject, extra.JTI, extra.Kubernetes.Pod.UID, extra.tokenID(), wantSub, wantJTI, wantPodUID, wantJTI)
+		}
+	})
+
+	t.Run("without jti falls back to pod uid", func(t *testing.T) {
+		claims := decodeFixture(t)
+		delete(claims, "jti")
+		k8s, _ := claims["kubernetes.io"].(map[string]any)
+		pod, _ := k8s["pod"].(map[string]any)
+		wantPodUID, _ := pod["uid"].(string)
+		prepare(claims)
+		_, extra, err := verifyServiceToken(t.Context(), verifier, issuer.Mint(t, issuer.signing, claims))
+		if err != nil {
+			t.Fatalf("verifyServiceToken without jti: %v", err)
+		}
+		if extra.JTI != "" || extra.Kubernetes.Pod.UID != wantPodUID || extra.tokenID() != wantPodUID {
+			t.Fatalf("got jti=%q pod.uid=%q tokenID=%q; want jti=\"\" pod.uid=%q tokenID=%q",
+				extra.JTI, extra.Kubernetes.Pod.UID, extra.tokenID(), wantPodUID, wantPodUID)
+		}
+	})
+
+	t.Run("without jti or pod uid gives neither", func(t *testing.T) {
+		claims := issuer.Claims(serviceTokenSubject, serviceTokenAudience)
+		got, extra, err := verifyServiceToken(t.Context(), verifier, issuer.Mint(t, issuer.signing, claims))
+		if err != nil {
+			t.Fatalf("verifyServiceToken without jti or pod uid: %v", err)
+		}
+		if got.Subject != serviceTokenSubject || extra.JTI != "" || extra.Kubernetes.Pod.UID != "" || extra.tokenID() != "" {
+			t.Fatalf("got sub=%q jti=%q pod.uid=%q tokenID=%q; want subject %q and empty jti, pod.uid and tokenID",
+				got.Subject, extra.JTI, extra.Kubernetes.Pod.UID, extra.tokenID(), serviceTokenSubject)
+		}
+	})
+
+	t.Run("issuerDownVerifier reports ErrIssuerUnavailable", func(t *testing.T) {
+		if _, _, err := verifyServiceToken(t.Context(), issuerDownVerifier{}, "header.payload.signature"); !errors.Is(err, oidc.ErrIssuerUnavailable) {
+			t.Fatalf("issuerDownVerifier.VerifyClaims err = %v, want ErrIssuerUnavailable", err)
+		}
+	})
 }

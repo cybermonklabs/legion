@@ -123,9 +123,9 @@ type recorder struct {
 	timing Timing
 }
 
-// callerFacts is what the authentication layer noted of a request's caller (Note), held in one
-// place: write reads it once, for the line's caller_kind, caller and credential, and for the key
-// the request's database time is charged to (chargeKey).
+// callerFacts is what the authentication layer noted of a request's caller (Note, NoteToken,
+// NoteBrokerToken), held in one place: write reads it once, for the line's caller_kind, caller and
+// credential (lineFields), and for the key the request's database time is charged to (chargeKey).
 type callerFacts struct {
 	kind string
 	id   string
@@ -133,6 +133,27 @@ type callerFacts struct {
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
 	credential string
+	// tokenID is the token's own id for a personal token (agent_tokens.id or agent_read_tokens.id)
+	// or a Kubernetes service-account token (its verified jti, else its bound pod's uid), which
+	// chargeKey keys KindToken and KindService by while the access line keeps its owner or subject.
+	tokenID string
+	// brokerSession is the session a broker-issued token proved (ciphertoken.Caller.Session), held
+	// beside kind and id (which stay KindBrokerToken and the writer for Caller and search_records):
+	// lineFields writes caller_kind=session caller=<brokerSession> credential=broker-token:<writer>
+	// and chargeKey charges it as a session, without changing what Caller returns on a broker-token
+	// read.
+	brokerSession string
+}
+
+// lineFields is the caller_kind, caller and credential the access line writes for c: a broker
+// token that proved a session writes caller_kind=session caller=<session>
+// credential=broker-token:<writer> even on a read where bearerSessionActor did not run, while
+// c.kind and c.id stay KindBrokerToken and the writer for Caller and search_records.
+func (c callerFacts) lineFields() (kind, id, credential string) {
+	if c.kind == KindBrokerToken && c.brokerSession != "" {
+		return KindSession, c.brokerSession, KindBrokerToken + ":" + c.id
+	}
+	return c.kind, c.id, c.credential
 }
 
 // Timing is what a request's line counts of the time the request spent waiting on others, so an
@@ -325,15 +346,51 @@ func Note(ctx context.Context, kind, id string) {
 		caller.credential = ""
 	}
 	caller.kind, caller.id = kind, id
+	caller.tokenID, caller.brokerSession = "", ""
 	rec.mu.Unlock()
 }
 
-// Caller is whom the authentication layer noted on ctx's request (Note), as the request's line
-// names them: the kind and the id of the last noting, the id as it was noted, before the line's
-// cut (Clip). A search's record reads it, so the record of a search and the line of its request
-// name one caller. A request nothing was noted on, a context no request made and one Detached
-// masks answer KindAnonymous and "", which is what the line of a request nothing was noted on
-// names.
+// NoteToken is Note for a token credential whose own id keys the request's database-time charge
+// (Shares) while the access line keeps kind and id: a personal token (KindToken, owner,
+// agent_tokens.id or agent_read_tokens.id) or a Kubernetes service-account token (KindService,
+// subject, verified jti else bound pod uid). An empty tokenID leaves the charge to the line's
+// address. A later session note (Note with KindSession) promotes this credential to the line's
+// credential field and charges the session, as after Note.
+func NoteToken(ctx context.Context, kind, id, tokenID string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.caller = callerFacts{kind: kind, id: id, tokenID: tokenID}
+	rec.mu.Unlock()
+}
+
+// NoteBrokerToken is Note for a secrets-broker access token naming writer (person, service or
+// results run) and proving session (ciphertoken.Caller.Session). When session is non-empty, the
+// access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
+// Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
+// Note replaces the caller (as bearerSessionActor does on writes), so search_records keeps holding
+// a broker token's search to the person it acts for. When session is empty, the line keeps
+// caller_kind=broker-token caller=<writer> and Shares charges the line's address.
+func NoteBrokerToken(ctx context.Context, writer, session string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.caller = callerFacts{kind: KindBrokerToken, id: writer, brokerSession: session}
+	rec.mu.Unlock()
+}
+
+// Caller is whom the authentication layer noted on ctx's request (Note, NoteToken,
+// NoteBrokerToken): the kind and the id of the last noting, the id as it was noted, before the
+// line's cut (Clip). A search's record reads it, so a broker token whose proved session was noted
+// through NoteBrokerToken still reports (KindBrokerToken, writer) here until a later Note replaces
+// the caller, keeping search_records' person-visibility rule intact while the access line and
+// Shares name the proved session. A request nothing was noted on, a context no request made and
+// one Detached masks answer KindAnonymous and "", which is what the line of a request nothing was
+// noted on names.
 func Caller(ctx context.Context) (kind, id string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -487,12 +544,13 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// every line: a production look reads status, elapsed_ms and bytes as one run of adjacent
 	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
 	// them.
+	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := []any{
 		"method", Clip(r.Method),
 		"route", route,
 		"path", Clip(r.URL.EscapedPath()),
-		"caller_kind", caller.kind,
-		"caller", Clip(caller.id),
+		"caller_kind", lineKind,
+		"caller", Clip(lineID),
 		"host", Clip(r.Host),
 		"address", Clip(address),
 		"peer", peerAddress(r),
@@ -505,8 +563,8 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 	}
-	if caller.credential != "" {
-		attrs = append(attrs, "credential", caller.credential)
+	if lineCredential != "" {
+		attrs = append(attrs, "credential", lineCredential)
 	}
 	if searchKey != "" {
 		attrs = append(attrs, "search_key", searchKey)

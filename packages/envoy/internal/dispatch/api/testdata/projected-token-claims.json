@@ -1,0 +1,26 @@
+{
+  "aud": [
+    "dispatch"
+  ],
+  "exp": 1796295600,
+  "iat": 1796292000,
+  "iss": "https://issuer.example.test",
+  "jti": "11111111-2222-4333-8444-555555555555",
+  "kubernetes.io": {
+    "namespace": "example-ns",
+    "node": {
+      "name": "example-node-01",
+      "uid": "22222222-3333-4444-8555-666666666666"
+    },
+    "pod": {
+      "name": "example-pod-01",
+      "uid": "33333333-4444-4555-8666-777777777777"
+    },
+    "serviceaccount": {
+      "name": "example-worker",
+      "uid": "44444444-5555-4666-8777-888888888888"
+    }
+  },
+  "nbf": 1796292000,
+  "sub": "system:serviceaccount:example-ns:example-worker"
+}
