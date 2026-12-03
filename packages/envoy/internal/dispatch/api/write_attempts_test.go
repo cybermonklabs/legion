@@ -395,8 +395,9 @@ func checkCanceledAttempt(t *testing.T) {
 	})
 	response := httptest.NewRecorder()
 	h(response, httptest.NewRequest(http.MethodPost, "/writes", nil).WithContext(ctx))
-	if runs != 1 || response.Body.Len() != 0 || response.Flushed || !errors.Is(ctx.Err(), context.Canceled) {
-		t.Fatalf("abandoned attempt ran %d times, client saw %d bytes", runs, response.Body.Len())
+	requireWriteConflict(t, response, "")
+	if runs != 1 || response.Flushed || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("canceled attempt ran %d times (want 1), flushed=%t (want false), context error=%v (want canceled)", runs, response.Flushed, ctx.Err())
 	}
 }
 

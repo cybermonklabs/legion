@@ -598,9 +598,13 @@ func TestAnAbandonedWriteAttemptIsLoggedAs499(t *testing.T) {
 			if len(lines) != 1 || !strings.Contains(lines[0], " status=499 ") {
 				t.Errorf("access log lines = %q, want one with status=499", lines)
 			}
-			if rig.runs.Load() != 1 || response.Body.Len() != 0 {
-				t.Errorf("abandoned write ran %d times and wrote %q", rig.runs.Load(), response.Body.String())
+			if runs := rig.runs.Load(); runs != 1 {
+				t.Errorf("abandoned write ran %d times, want 1", runs)
 			}
+			if faults := errorLines(logged); len(faults) != 0 {
+				t.Errorf("abandoned write logged ERROR lines %q, want none", faults)
+			}
+			requireWriteConflict(t, response, key)
 			if key != "" && rig.rows(t) != 0 {
 				t.Error("abandoned write left its claimed key")
 			}

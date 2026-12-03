@@ -62,8 +62,8 @@ Dispatch can run the handler again if it answers with a `5xx` caused by a serial
 It waits until the handler has returned and the failed document rooms have recovered, outside the transaction and within the request's time limit.
 It does not retry if the attempt made something durable, started work that can outlive it, or started sending its answer.
 
-Dispatch answers `503 WRITE_CONFLICT` if an eligible attempt cannot run again and the client is still waiting.
-This happens when room recovery fails, the time limit ends, or three attempts have run.
+Dispatch answers `503 WRITE_CONFLICT` if an eligible attempt cannot run again.
+This happens when room recovery fails, the time limit ends, three attempts have run, or the client has left; a request whose client left is logged as `499` and still answered, so a client that half-closed its side and still reads gets the `503` rather than an empty `200`.
 Both API versions declare that code for write routes.
 The answer carries `Retry-After: 1` and `Cache-Control: no-store`, and echoes the `Idempotency-Key` on a keyed write.
 The keyed layer does not store the `503` and releases the key without deleting a recovery point or commit mark already there.
@@ -71,7 +71,7 @@ The `route` label on `/metrics` names the method and route pattern for `envoy_di
 
 The attempts of one keyed request share one claim and lease.
 Each attempt starts with the original body and fresh parsed forms, decoded `/api/v2` input and values for its answer.
-The keyed layer settles the key once, using the final answer if the request did not stop between attempts.
+The keyed layer settles the key once, using the final answer.
 A keyed write marks its key in the transaction that made the write, using the statement record in `dispatch-store`.
 The mark checks `txid_current_if_assigned()` in its own statement and reads no `pg_locks`.
 If a repeat has taken over the key, the old holder's transaction rolls back instead of committing its write.

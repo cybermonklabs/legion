@@ -56,13 +56,15 @@ func (s *server) wrapWriteMount(method, pattern string, handler http.HandlerFunc
 
 type keyedAttemptsKey struct{}
 
-// keyedAttempts borrows the spool and the run deadline from the holder of the key. Only waits
-// follow the client's cancellation; a handler already running keeps its detached context.
+// keyedAttempts borrows the spool and run deadline from the holder of the key.
+// Client cancellation stops retries but does not interrupt a running handler.
+// If a retryable conflict ends the run after the client closes, clientClosed tells the
+// keyed layer to log 499 while it still settles the key and delivers WRITE_CONFLICT.
 type keyedAttempts struct {
-	body      *keyedBody
-	client    context.Context
-	refuse    func(http.ResponseWriter, *http.Request, error)
-	abandoned bool
+	body         *keyedBody
+	client       context.Context
+	refuse       func(http.ResponseWriter, *http.Request, error)
+	clientClosed bool
 }
 
 type answeredWriteErrorKey struct{}
@@ -239,24 +241,23 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			if updateRooms != nil {
 				updateRooms()
 			}
-			if client.Err() != nil {
-				if keyed != nil {
-					keyed.abandoned = true
-				} else {
-					accesslog.MarkClosedByClient(w)
-				}
-				return
-			}
-			if !retry {
+			clientClosed := client.Err() != nil
+			if !retry || clientClosed {
 				s.writeConflicts.Inc(label)
 				w.Header().Set("Cache-Control", "no-store")
 				err := errorf(apicode.WriteConflict, "the write conflicted with another transaction; try again")
 				err.retryAfter = 1
-				code, status := refusalPair(r, apicode.WriteConflict)
-				slog.Error("dispatch: write attempts ended in conflict", "code", code, "status", status, "attempt", number, "error", answered.err)
+				if !clientClosed {
+					code, status := refusalPair(r, apicode.WriteConflict)
+					slog.Error("dispatch: write attempts ended in conflict", "code", code, "status", status, "attempt", number, "error", answered.err)
+				}
 				if keyed != nil {
+					keyed.clientClosed = clientClosed
 					keyed.refuse(w, r, err)
 				} else {
+					if clientClosed {
+						accesslog.MarkClosedByClient(w)
+					}
 					s.writeHandlerError(w, r, err)
 				}
 				return

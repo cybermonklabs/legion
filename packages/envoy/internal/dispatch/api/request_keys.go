@@ -482,8 +482,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		defer func() {
 			stopRenewing()
 			running.Store(false)
-			// A panicked or abandoned attempt answered nothing worth keeping. Releasing the key
-			// lets a repeat run again unless the request committed a write.
+			// If a panic prevents settlement, release the key so a repeat can run again
+			// unless the request committed a write.
 			if !settled {
 				s.releaseRequestKey(detached, claim)
 			}
@@ -496,9 +496,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}}
 		runs = context.WithValue(runs, keyedAttemptsKey{}, attempts)
 		run(answer, r.WithContext(runs))
-		if attempts.abandoned {
+		if attempts.clientClosed {
 			accesslog.MarkClosedByClient(w)
-			return
 		}
 		// The lease stops moving before the answer is kept, so a renewal never lands on a row the
 		// answer released and holds a repeat at KEY_IN_FLIGHT for a lease it no longer has.

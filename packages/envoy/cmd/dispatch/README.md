@@ -5455,7 +5455,8 @@ A write handler that answers a serialization failure or a deadlock runs again on
 An attempt holds up to 1 MiB of its answer before it starts sending it.
 This limit is separate from how much of the final answer the idempotency key stores.
 The server waits for any document rooms failed by the handler to recover before it runs the handler again.
-After three attempts, or if that wait cannot finish within the request's time limit, the server gives `503 WRITE_CONFLICT` with `Retry-After: 1` and `Cache-Control: no-store`.
+After three attempts, if that wait cannot finish within the request's time limit, or if the client has left, the server gives `503 WRITE_CONFLICT` with `Retry-After: 1` and `Cache-Control: no-store`.
+A request whose client left is logged as `499` and is still answered, so a client that half-closed its side and still reads gets the `503` rather than an empty `200`.
 A keyed request keeps one claim across these attempts and retains only a prior holder's recovery point or commit mark if it answers `WRITE_CONFLICT`.
 The server counts retries and `WRITE_CONFLICT` answers by method and route pattern in `envoy_dispatch_write_attempts_retried_total` and `envoy_dispatch_write_conflicts_total`.
 
@@ -5472,7 +5473,7 @@ A key is 1 to 128 letters, digits, `.`, `_`, `:` and `-`, bare or double-quoted,
 a person's canonical login (from the dashboard or through a personal token), a CI job's run for its results token (`ci-run:<repository>#<check run>`, since the person its result entry names sent nothing), a service token's subject, or the shared agent token.
 Dispatch keeps each key's answer for 24 hours (`request_keys`, migration `0137`; the maintenance sweep deletes older rows, Background loops above).
 
-A keyed write finishes on the server whatever its client does.
+A keyed write's attempt finishes on the server whatever its client does; only a new attempt after a conflict needs the client still there (above).
 Its handler runs with the client's cancellation taken off, bounded at ten minutes (past which its work rolls back and the key is released, as for a 5xx) and counted in the server's background wait, so a shutdown lets it finish within its 30 s stop grace;
 one still running past that dies with the process, and the lease handover below takes its key over once its lease lapses.
 While it runs it renews its key's 60 s lease every 20 s, until its ten minutes are up, so a client that gave up and asks again is answered `409 KEY_IN_FLIGHT` for as long as the first run lives, then that run's stored answer;
@@ -5646,7 +5647,8 @@ Each item below names a field of the line, then what it holds.
   A request that its client closed before the answer (a page that navigated away, a search the bar replaced) and that failed for that reason is logged as `499`, nginx's status for it, and no `ERROR` line calls it a server fault; it is still answered the error it met, which reaches the client only where the client half-closed and still reads.
   A client that gave up waiting closes the same way, so a `499` also covers a request the web page abandoned at its 30-second deadline, one a proxy timed out, and one whose commit the close interrupted with its outcome unknown: its `elapsed_ms` tells a slow request (about `30000` for the page) from a page that moved on.
   A cancel that Dispatch made itself (a handler's own deadline or context) is still a `500` with its `msg="dispatch: API handler failed"` line.
-  A keyed write (`Idempotency-Key`, Keyed writes above) runs to its end whatever its client does, so its line keeps the status the write answered.
+  A keyed write (`Idempotency-Key`, Keyed writes above) runs each attempt to its end whatever its client does, so its line keeps the status the write answered.
+  A write, keyed or not, whose attempt met a conflict after its client left starts no new attempt: it is logged as `499` and still answered `503 WRITE_CONFLICT`.
 
 - `elapsed_ms`
 
