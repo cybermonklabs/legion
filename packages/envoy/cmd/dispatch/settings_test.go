@@ -146,7 +146,7 @@ func rumFixtureSettings() map[string]string {
 	return map[string]string{
 		"DISPATCH_RUM_APPLICATION_ID": rand.Text(),
 		"DISPATCH_RUM_CLIENT_TOKEN":   rand.Text(),
-		"DISPATCH_RUM_SITE":           "datadog.example",
+		"DISPATCH_RUM_SITE":           "us3.datadoghq.com",
 		"DISPATCH_RUM_ENV":            "fixture-" + rand.Text(),
 	}
 }
@@ -158,36 +158,62 @@ func rumSettingReachesShell(setting, field string) func(*testing.T) {
 		if err != nil {
 			t.Fatal("boot refused a complete RUM configuration")
 		}
-		if got := rumShellConfig(t, boot); len(got) != 4 || got[field] != values[setting] {
-			t.Errorf("%s did not reach the dashboard shell alone as %s", setting, field)
+		if got := rumShellConfig(t, boot); len(got) != 5 || got[field] != values[setting] || got["proxy"] != "/api/v2/rum/forward" {
+			t.Errorf("%s did not reach the dashboard shell as %s with the same-origin forward", setting, field)
 		}
 		missing := withOverrides(values, map[string]string{setting: " "})
 		assertRUMRefusal(t, bootEnvironment(missing), values, setting)
 	}
 }
 
-func rumTestProxyReachesOnlyTheLocalShell(t *testing.T) {
-	const proxy = "http://127.0.0.1:7777/capture"
-	const setting = "DISPATCH_TEST_RUM_PROXY"
+func rumSiteReachesIntake(t *testing.T) {
+	rumSettingReachesShell("DISPATCH_RUM_SITE", "site")(t)
+	for _, region := range []string{"us3", "uk1"} {
+		values := rumFixtureSettings()
+		values["DISPATCH_RUM_SITE"] = region + ".datadoghq.com"
+		boot, err := resolveBootConfig(bootEnvironment(values))
+		if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != "https://browser-intake-"+region+"-datadoghq.com" {
+			t.Errorf("%s did not select its fixed HTTPS intake", region)
+		}
+	}
+	unsupported := rumFixtureSettings()
+	unsupported["DISPATCH_RUM_SITE"] = "datadog.example"
+	assertRUMRefusal(t, bootEnvironment(unsupported), unsupported, "DISPATCH_RUM_SITE")
+}
+
+func rumTestOriginReachesOnlyTheForward(t *testing.T) {
+	const origin = "http://127.0.0.1:7777"
+	const setting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
 	values := rumFixtureSettings()
-	values[setting] = proxy
+	values[setting] = origin + "/"
 	values["DISPATCH_LISTEN_HOST"] = "127.0.0.1"
 	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(values)))
-	if err != nil {
-		t.Fatal("a trusted-header server on loopback refused the loopback proxy")
+	if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != origin {
+		t.Fatal("the loopback test origin did not replace the intake origin")
 	}
-	if got := rumShellConfig(t, boot); len(got) != 5 || got["proxy"] != proxy {
-		t.Fatal("the proxy did not reach the local dashboard shell")
+	got := rumShellConfig(t, boot)
+	if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
+		t.Fatal("the dashboard must still use the same-origin forward with a local intake")
+	}
+	for _, value := range got {
+		if strings.Contains(value, origin) {
+			t.Fatal("the loopback origin reached the browser configuration")
+		}
 	}
 	assertRUMRefusal(t, bootEnvironment(values), values, setting)
 	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
 	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
 	for _, invalid := range []string{
-		"http://example.net:7777/capture",
-		"https://127.0.0.1:7777/capture",
-		"http://user:password@127.0.0.1:7777/capture",
-		"http://127.0.0.1:7777/capture?query",
-		"http://127.0.0.1:7777/capture#fragment",
+		"http://example.net:7777",
+		"https://127.0.0.1:7777",
+		"http://user:password@127.0.0.1:7777",
+		"http://127.0.0.1:7777/capture",
+		"http://127.0.0.1:7777/%2F",
+		"http://127.0.0.1:7777?",
+		"http://127.0.0.1:7777?query",
+		"http://127.0.0.1:7777#",
+		"http://127.0.0.1:7777#fragment",
+		"\t",
 	} {
 		wrong := withOverrides(values, map[string]string{setting: invalid})
 		assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrong)), wrong, setting)
@@ -1939,11 +1965,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("web dist = %q, %v", dir, err)
 			}
 		},
-		"DISPATCH_RUM_APPLICATION_ID": rumSettingReachesShell("DISPATCH_RUM_APPLICATION_ID", "applicationId"),
-		"DISPATCH_RUM_CLIENT_TOKEN":   rumSettingReachesShell("DISPATCH_RUM_CLIENT_TOKEN", "clientToken"),
-		"DISPATCH_RUM_SITE":           rumSettingReachesShell("DISPATCH_RUM_SITE", "site"),
-		"DISPATCH_RUM_ENV":            rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
-		"DISPATCH_TEST_RUM_PROXY":     rumTestProxyReachesOnlyTheLocalShell,
+		"DISPATCH_RUM_APPLICATION_ID":     rumSettingReachesShell("DISPATCH_RUM_APPLICATION_ID", "applicationId"),
+		"DISPATCH_RUM_CLIENT_TOKEN":       rumSettingReachesShell("DISPATCH_RUM_CLIENT_TOKEN", "clientToken"),
+		"DISPATCH_RUM_SITE":               rumSiteReachesIntake,
+		"DISPATCH_RUM_ENV":                rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
+		"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
 		"DISPATCH_API_V1_END": func(t *testing.T) {
 			// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
 			// ignored; unset or empty, /api/v1 has no end.

@@ -159,7 +159,7 @@
 # and drops the database. It names no window, so it is not given with --disruptions,
 # --expect-lost or --resume-plugins-from.
 # For a local RUM proof, give --serve all four DISPATCH_RUM_* settings and the loopback
-# DISPATCH_TEST_RUM_PROXY capture URL. Only the isolated Dispatch process gets these values.
+# DISPATCH_TEST_RUM_INTAKE_ORIGIN capture origin. Only the isolated Dispatch process gets these values.
 #
 # --log-model-requests, which only --serve takes, starts a logging proxy in front of the model
 # gateway ANTHROPIC_BASE_URL names and hands both sessions that proxy as their own
@@ -214,7 +214,7 @@ set -euo pipefail
 # scripts/e2e/lib/loopback-dsn.sh says why a caller of the loopback guard clears the three.
 for variable in $(compgen -e); do
   case $variable in
-    DISPATCH_RUM_APPLICATION_ID | DISPATCH_RUM_CLIENT_TOKEN | DISPATCH_RUM_SITE | DISPATCH_RUM_ENV | DISPATCH_TEST_RUM_PROXY)
+    DISPATCH_RUM_APPLICATION_ID | DISPATCH_RUM_CLIENT_TOKEN | DISPATCH_RUM_SITE | DISPATCH_RUM_ENV | DISPATCH_TEST_RUM_INTAKE_ORIGIN)
       export -n "$variable" ;;
     DISPATCH_* | ENVOY_* | NATS_* | OMP* | PI_* | LEGION_* | CLAUDE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE)
       [ "$variable" = LEGION_TEST_PG_DSN ] || unset "$variable" ;;
@@ -737,11 +737,11 @@ start_dispatch() {
     set +x
     rum_env=()
     if [[ -n "$serve" ]]; then
-      for setting in DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV DISPATCH_TEST_RUM_PROXY; do
+      for setting in DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV DISPATCH_TEST_RUM_INTAKE_ORIGIN; do
         [[ -z "${!setting:-}" ]] || rum_env+=("$setting=${!setting}")
       done
-      if ((${#rum_env[@]})) && [[ -z "${DISPATCH_TEST_RUM_PROXY:-}" ]]; then
-        refuse "--serve with RUM settings requires DISPATCH_TEST_RUM_PROXY to keep telemetry on this machine"
+      if ((${#rum_env[@]})) && [[ -z "${DISPATCH_TEST_RUM_INTAKE_ORIGIN:-}" ]]; then
+        refuse "--serve with RUM settings requires DISPATCH_TEST_RUM_INTAKE_ORIGIN to keep telemetry on this machine"
       fi
     fi
     isolated_exec "" HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \

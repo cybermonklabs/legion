@@ -102,6 +102,8 @@ type AppContext struct {
 	now func() time.Time
 	// rumScript is an inert configuration element for the index shell alone; nil runs no RUM.
 	rumScript []byte
+	// rumIntakeURL is fixed at boot; a zero URL means RUM is off.
+	rumIntakeURL url.URL
 }
 
 // AppContextOptions is the explicit-injection bundle main.go assembles
@@ -242,15 +244,6 @@ type AppContextOptions struct {
 	TrustedProxyRanges []netip.Prefix
 }
 
-// RUMConfig is the runtime browser configuration Dispatch serves in its dashboard shell.
-type RUMConfig struct {
-	ApplicationID string `json:"applicationId"`
-	ClientToken   string `json:"clientToken"`
-	Site          string `json:"site"`
-	Env           string `json:"env"`
-	Proxy         string `json:"proxy,omitempty"` // Local capture only, fenced at boot.
-}
-
 // BuildAppContext bundles the shared HTTP-handler state.
 func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if opts.SigningKey.Empty() {
@@ -339,14 +332,19 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		eventHead = func(context.Context) (int64, error) { return 0, errNoEventLog }
 	}
 	var rumScript []byte
+	var rumIntakeURL url.URL
 	if opts.RUM != nil {
 		// Marshal escapes HTML-sensitive characters even in this inert script's raw text.
-		data, err := json.Marshal(opts.RUM)
+		data, err := json.Marshal(struct {
+			RUMConfig
+			Proxy string `json:"proxy"`
+		}{RUMConfig: *opts.RUM, Proxy: rumForwardPath})
 		if err != nil {
 			return nil, fmt.Errorf("BuildAppContext: could not encode RUM configuration")
 		}
 		rumScript = append([]byte(`<script id="dispatch-rum-config" type="application/json">`), data...)
 		rumScript = append(rumScript, "</script>\n"...)
+		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
 	}
 	return &AppContext{
 		SigningKey:      opts.SigningKey,
@@ -368,6 +366,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		lifetime:        opts.Lifetime,
 		apiV1End:        opts.APIV1End,
 		rumScript:       rumScript,
+		rumIntakeURL:    rumIntakeURL,
 	}, nil
 }
 
@@ -448,6 +447,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
+	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
 	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
@@ -689,8 +689,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 
-// login is the signed-in person the request's cookie names, and the caller its access-log line
-// names: the /auth routes and the GitHub proxy resolve their caller here and nowhere else.
+// login resolves the signed-in person for the browser's routes and names them in the access log.
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := r.ctx.Identity.Login(req)
 	if err != nil {
@@ -1210,20 +1209,22 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // browser says the write is same-origin: so neither another site's page nor a page on one of the
 // server's addresses can write as a person signed in on another. A browser sends the credential
 // with a request another site's page makes: its cookie, or under IAP the IAP cookie, for which IAP
-// adds a valid assertion. A request with an Authorization header is an agent's. At a former
-// address's host, at any port, every such request is refused, whatever its Origin and
+// adds a valid assertion. An Authorization header usually means an agent called the route. At a
+// former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
 // its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
 // Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin.
+// to the socket's own upgrade, which holds it to the page's origin. The RUM forward likewise
+// reads only person identity, so an Authorization header there never skips this guard.
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
-		if !docSocket && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "") ||
-			!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req) {
+		personRoute := docSocket || (req.Method == http.MethodPost && req.URL.Path == rumForwardPath)
+		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "")) ||
+			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
 			next.ServeHTTP(w, req)
 			return
 		}

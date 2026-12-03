@@ -364,7 +364,7 @@ type bootConfig struct {
 	// WebDist is DISPATCH_WEB_DIST: the dashboard directory to serve, or empty to find it from
 	// the binary (defaultWebDistDir).
 	WebDist string
-	// RUM is the browser configuration served in the dashboard shell, nil when RUM is off.
+	// RUM holds the dashboard settings and the server-only intake origin, nil when RUM is off.
 	RUM *routes.RUMConfig
 	// APIV1End is DISPATCH_API_V1_END, the instant /api/v1 ends, which the router holds the
 	// /api/v1 paths to (routes.AppContextOptions.APIV1End); zero, unset, is no end.
@@ -2264,6 +2264,19 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	return boot, nil
 }
 
+// rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
+var rumIntakeHosts = map[string]string{
+	"datadoghq.com":     "browser-intake-datadoghq.com",
+	"us3.datadoghq.com": "browser-intake-us3-datadoghq.com",
+	"us5.datadoghq.com": "browser-intake-us5-datadoghq.com",
+	"datadoghq.eu":      "browser-intake-datadoghq.eu",
+	"ddog-gov.com":      "browser-intake-ddog-gov.com",
+	"us2.ddog-gov.com":  "browser-intake-us2-ddog-gov.com",
+	"ap1.datadoghq.com": "browser-intake-ap1-datadoghq.com",
+	"ap2.datadoghq.com": "browser-intake-ap2-datadoghq.com",
+	"uk1.datadoghq.com": "browser-intake-uk1-datadoghq.com",
+}
+
 // resolveRUMConfig does not return any setting value in a refusal.
 func resolveRUMConfig(env settingValues, localHeaderServer bool) (*routes.RUMConfig, error) {
 	config := routes.RUMConfig{
@@ -2271,23 +2284,31 @@ func resolveRUMConfig(env settingValues, localHeaderServer bool) (*routes.RUMCon
 		ClientToken:   strings.TrimSpace(env.get("DISPATCH_RUM_CLIENT_TOKEN")),
 		Site:          strings.TrimSpace(env.get("DISPATCH_RUM_SITE")),
 		Env:           strings.TrimSpace(env.get("DISPATCH_RUM_ENV")),
-		Proxy:         strings.TrimSpace(env.get("DISPATCH_TEST_RUM_PROXY")),
 	}
-	if (config == routes.RUMConfig{}) {
+	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
+	override := env.get(overrideSetting)
+	if config == (routes.RUMConfig{}) && override == "" {
 		return nil, nil
 	}
 	if config.ApplicationID == "" || config.ClientToken == "" || config.Site == "" || config.Env == "" {
 		return nil, errors.New("set all four RUM settings together: DISPATCH_RUM_APPLICATION_ID, DISPATCH_RUM_CLIENT_TOKEN, DISPATCH_RUM_SITE and DISPATCH_RUM_ENV")
 	}
-	if config.Proxy != "" {
+	host, ok := rumIntakeHosts[config.Site]
+	if !ok {
+		return nil, errors.New("DISPATCH_RUM_SITE must be a supported Datadog site")
+	}
+	config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
+	if override != "" {
 		if !localHeaderServer {
-			return nil, errors.New("DISPATCH_TEST_RUM_PROXY requires trusted-header identity and a loopback listener")
+			return nil, errors.New(overrideSetting + " requires trusted-header identity and a loopback listener")
 		}
-		proxy, err := url.Parse(config.Proxy)
-		if err != nil || proxy.Scheme != "http" || !routes.LoopbackName(proxy.Hostname()) ||
-			proxy.User != nil || proxy.RawQuery != "" || proxy.ForceQuery || strings.Contains(config.Proxy, "#") {
-			return nil, errors.New("DISPATCH_TEST_RUM_PROXY must be a loopback HTTP URL with no credentials, query or fragment")
+		origin, err := url.Parse(strings.TrimSpace(override))
+		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
+			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
+			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
+			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
 		}
+		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
 	}
 	return &config, nil
 }

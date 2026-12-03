@@ -1744,16 +1744,29 @@ func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
 	if plain.Code != http.StatusOK || plain.Body.String() != index || plain.Header().Get("ETag") != `"`+build+`"` {
 		t.Fatal("without runtime configuration the index and its validator must be unchanged")
 	}
-	config := RUMConfig{ApplicationID: rand.Text(), ClientToken: rand.Text(), Site: "datadog.example", Env: unsafe}
+	config := RUMConfig{
+		ApplicationID: rand.Text(),
+		ClientToken:   rand.Text(),
+		Site:          "us3.datadoghq.com",
+		Env:           unsafe,
+		IntakeOrigin:  url.URL{Scheme: "http", Host: "127.0.0.1:4200"},
+	}
 	on := makeRouter(&config)
 	full := get(on, "/", plain.Header().Get("ETag"))
 	etag := full.Header().Get("ETag")
 	before, data, opened := strings.Cut(full.Body.String(), opening)
 	data, after, closed := strings.Cut(data, "</script>\n")
-	var decoded RUMConfig
+	var decoded map[string]string
+	want := map[string]string{
+		"applicationId": config.ApplicationID,
+		"clientToken":   config.ClientToken,
+		"site":          config.Site,
+		"env":           config.Env,
+		"proxy":         "/api/v2/rum/forward",
+	}
 	if full.Code != http.StatusOK || etag == plain.Header().Get("ETag") || !opened || !closed ||
 		before+after != index || strings.ContainsAny(data, `<>&`+"\u2028\u2029") ||
-		json.Unmarshal([]byte(data), &decoded) != nil || decoded != config {
+		json.Unmarshal([]byte(data), &decoded) != nil || !reflect.DeepEqual(decoded, want) {
 		t.Fatal("the index must add only the HTML-escaped runtime configuration and change its validator")
 	}
 	for _, path := range []string{"/index.html", "/issues/CORE-1"} {
