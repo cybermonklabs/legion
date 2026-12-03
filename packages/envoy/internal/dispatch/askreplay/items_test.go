@@ -126,6 +126,18 @@ func TestAskRepeatItemsListsOnlyItemsThatStoodBeforeTheAsk(t *testing.T) {
 		}
 	})
 
+	t.Run("a document read for term statistics is not a candidate", func(t *testing.T) {
+		document := corpus.Documents[seeded.Documents["handbook"]]
+		ref := "dispatch://" + seeded.Project + "/artifact/" + document.Slug + "@v2"
+		if out, err := runItems(t, "-before", last, "-show", ref); err == nil || out != "" {
+			t.Errorf("the handbook is shown as a candidate (%v):\n%s", err, out)
+		}
+		out, err := runItems(t, "-before", last, "-query", "lamp rules")
+		if err != nil || !strings.Contains(out, ": 0 of ") {
+			t.Errorf("the handbook's Markdown matched an item (%v):\n%s", err, out)
+		}
+	})
+
 	t.Run("the two sections of one heading print apart by occurrence", func(t *testing.T) {
 		before := seeded.Asks["ferry_morning"]
 		ref := "dispatch://" + seeded.Issues["ferry_timetable"] + "/artifact/decisions-md@v1"

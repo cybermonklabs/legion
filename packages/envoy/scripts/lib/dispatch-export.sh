@@ -36,6 +36,7 @@ dispatch_export_open() {
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")"
   _dispatch_export_auth="$workdir/auth"
   _dispatch_guard_dir=""
+  _dispatch_requests_log=""
   trap 'rm -rf "$workdir"' EXIT
   printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")" >"$_dispatch_export_auth"
 }
@@ -54,6 +55,28 @@ dispatch_guard_finish() {
   python3 "$_dispatch_guard_helper" finish "$_dispatch_guard_dir" 3>&"$_dispatch_guard_log_fd"
 }
 
+# dispatch_requests_log FILE has every GET a caller without the load guard sends written to FILE,
+# one line each, "<time>\t<status>\t<seconds>\t<path>", the columns the guard's own log of its
+# attempts holds, so dispatch_requests_measure reads either. A GET curl retried is one line.
+dispatch_requests_log() {
+  _dispatch_requests_log="$1"
+  : >"$_dispatch_requests_log"
+}
+
+# dispatch_requests_measure prints how many requests were made and their median time in seconds,
+# "<count> <median>" (the median null where none was made), from the guard's log where it was
+# opened and else from dispatch_requests_log's.
+dispatch_requests_measure() {
+  local log="$_dispatch_requests_log"
+  [[ -z "$_dispatch_guard_dir" ]] || log="$_dispatch_guard_dir/requests.tsv"
+  LC_ALL=C sort -t $'\t' -k3,3g "$log" | LC_ALL=C awk -F'\t' '{ seconds[NR] = $3 }
+    END {
+      if (NR == 0) print 0, "null"
+      else if (NR % 2) printf "%d %.6f\n", NR, seconds[(NR + 1) / 2]
+      else printf "%d %.6f\n", NR, (seconds[NR / 2] + seconds[NR / 2 + 1]) / 2
+    }'
+}
+
 # get prints the JSON body of GET <path> under /api/v1, or fails naming the status. An export is
 # thousands of reads, so a Dispatch that restarts in the middle of one must not end it. For
 # sequential callers curl retries; for the split replay each retry passes through the load guard.
@@ -63,15 +86,19 @@ dispatch_guard_finish() {
 # a caller that expects none still stops on it: both returns are nonzero under `set -e` and
 # `pipefail`.
 get() {
-  local _get_status
+  local _get_status _get_answer
   if [[ -n "$_dispatch_guard_dir" ]]; then
     _get_status="$(python3 "$_dispatch_guard_helper" get "$_dispatch_guard_dir" "$1" \
       -H "@$_dispatch_export_auth" -o "$workdir/body" "${base}$1" \
       3>&"$_dispatch_guard_log_fd")" || return 1
   else
-    _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
+    _get_answer="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
       --retry-connrefused --max-time 120 \
-      -H "@$_dispatch_export_auth" -o "$workdir/body" -w '%{http_code}' "${base}$1")"
+      -H "@$_dispatch_export_auth" -o "$workdir/body" -w '%{http_code}\t%{time_total}' "${base}$1")" || return 1
+    _get_status="${_get_answer%%$'\t'*}"
+    if [[ -n "$_dispatch_requests_log" ]]; then
+      printf '%s\t%s\t%s\t%s\n' "$EPOCHREALTIME" "$_get_status" "${_get_answer#*$'\t'}" "$1" >>"$_dispatch_requests_log"
+    fi
   fi
   case "$_get_status" in
     2??) cat "$workdir/body" ;;

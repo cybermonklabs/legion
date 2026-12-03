@@ -124,6 +124,12 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 	corpus, seeded, raw := readFixture(t)
 	end := corpus.Header.To
 
+	t.Run("the export stops new issues, asks and posts at the end of the window", func(t *testing.T) {
+		if strings.Contains(raw, "After-window fixture") {
+			t.Error("the export contains the text of an item filed after the window")
+		}
+	})
+
 	t.Run("every ask reads at each cut as the server read it", func(t *testing.T) {
 		checked := 0
 		for _, read := range seeded.Reads {
@@ -385,7 +391,7 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 	t.Run("a visible decisions.md whose heading B is reserved holds A's words alone and C whole", func(t *testing.T) {
 		document := seeded.Documents["sections"]
 		versions := corpus.Versions(document)
-		if len(versions) != 1 || !versions[0].Cut || versions[0].Withheld.Hidden != 1 {
+		if len(versions) != 1 || text(versions[0].Blocks) != BlocksChecked || !versions[0].Cut || versions[0].Withheld.Hidden != 1 {
 			t.Fatalf("the document's versions are %+v, want one cut of the hidden heading", versions)
 		}
 		items, err := corpus.DecisionItems(seeded.Project, end)
@@ -416,7 +422,7 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 	t.Run("a version an older renderer stored is replayed with its stored bytes", func(t *testing.T) {
 		versions := corpus.Versions(seeded.Documents["respelled"])
 		const stored = "Intro.\n\n\n\n:::plan_task{#a steps=\"implementer\"}\nBody of the respelled task.\n:::\n"
-		if len(versions) != 1 || versions[0].Cut || versions[0].Markdown == nil || *versions[0].Markdown != stored {
+		if len(versions) != 1 || text(versions[0].Blocks) != BlocksChecked || versions[0].Cut || text(versions[0].Markdown) != stored {
 			t.Errorf("the respelled version reads %+v", versions)
 		}
 	})
@@ -424,7 +430,7 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 	t.Run("a version whose block read the text route refuses is withheld whole", func(t *testing.T) {
 		versions := corpus.Versions(seeded.Documents["refused"])
 		if len(versions) != 2 || versions[0].Form != FormRefused || versions[0].Markdown != nil || text(versions[0].Refused) == "<nil>" ||
-			versions[1].Form != FormMarkdown || corpus.End.VersionsRefused != 1 {
+			versions[1].Form != FormMarkdown || text(versions[1].Blocks) != BlocksChecked || corpus.End.VersionsRefused != 1 {
 			t.Fatalf("the versions are %+v (refused in all: %d), want version 1 withheld whole and version 2 read", versions, corpus.End.VersionsRefused)
 		}
 		if got := corpus.VersionAt(seeded.Documents["refused"], versions[1].At.Add(-microsecond)); got == nil || got.Number != 1 || got.Markdown != nil {
@@ -438,7 +444,7 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 			t.Fatalf("the document holds %d versions, want 3", len(versions))
 		}
 		unrecorded := versions[1]
-		if !unrecorded.Cut || unrecorded.Withheld != (Withheld{Unverified: 1}) || unrecorded.Markdown == nil ||
+		if text(unrecorded.Blocks) != BlocksChecked || !unrecorded.Cut || unrecorded.Withheld != (Withheld{Unverified: 1}) || unrecorded.Markdown == nil ||
 			strings.Contains(*unrecorded.Markdown, "#gone") || !strings.Contains(*unrecorded.Markdown, "#keep") ||
 			strings.Count(*unrecorded.Markdown, "Do the yard work.") != 1 {
 			t.Errorf("the unrecorded version reads %+v %q", unrecorded.Withheld, text(unrecorded.Markdown))
@@ -454,19 +460,25 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 		if len(versions) != 3 || versions[1].Form != FormTied || !versions[1].At.Equal(versions[2].At) {
 			t.Fatalf("the versions are %+v, want version 2 tied with 3", versions)
 		}
-		if before := corpus.VersionAt(document, versions[2].At.Add(-microsecond)); before == nil || before.Number != 1 {
+		if before := corpus.VersionAt(document, versions[2].At.Add(-microsecond)); before == nil || before.Number != 1 ||
+			text(before.Blocks) != BlocksChecked || !strings.Contains(text(before.Markdown), "pelicans") {
 			t.Errorf("before the tie the document reads version %+v, want 1", before)
 		}
-		if at := corpus.VersionAt(document, versions[2].At); at == nil || at.Number != 3 {
+		if at := corpus.VersionAt(document, versions[2].At); at == nil || at.Number != 3 ||
+			text(at.Blocks) != BlocksChecked || !strings.Contains(text(at.Markdown), "albatrosses") {
 			t.Errorf("at the tie the document reads version %+v, want 3", at)
 		}
 	})
 
 	t.Run("two untyped blocks of one text with no established id are withheld and counted apart", func(t *testing.T) {
 		versions := corpus.Versions(seeded.Documents["twins"])
-		if len(versions) != 2 || !versions[0].Cut || versions[0].Withheld != (Withheld{Unestablished: 2}) ||
-			strings.Contains(text(versions[0].Markdown), "Repeated twin sentence") || corpus.End.BlocksUnestablished != 2 {
-			t.Errorf("the twins' first version reads %+v %q, %d withheld in all", versions[0].Withheld, text(versions[0].Markdown), corpus.End.BlocksUnestablished)
+		if len(versions) != 2 {
+			t.Fatalf("the twins hold %d versions, want 2", len(versions))
+		}
+		if first := versions[0]; text(first.Blocks) != BlocksChecked || !first.Cut || first.Withheld != (Withheld{Unestablished: 2}) ||
+			!strings.Contains(text(first.Markdown), "Twins.") || strings.Contains(text(first.Markdown), "Repeated twin sentence") ||
+			corpus.End.BlocksUnestablished != 2 {
+			t.Errorf("the twins' first version reads %+v %q, %d withheld in all", first.Withheld, text(first.Markdown), corpus.End.BlocksUnestablished)
 		}
 	})
 
@@ -478,6 +490,10 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 		}
 		if corpus.DecisionsDocumentAt(issue, names[1].At.Add(-microsecond)) != document || corpus.DecisionsDocumentAt(issue, names[1].At) != "" {
 			t.Error("the renamed document is not the decisions document just before its rename, or is after it")
+		}
+		versions := corpus.Versions(document)
+		if len(versions) != 1 || text(versions[0].Blocks) != BlocksChecked {
+			t.Fatalf("the renamed document must still have its blocks checked: %+v", versions)
 		}
 		has := func(at time.Time) bool {
 			items, err := corpus.DecisionItems(seeded.Project, at)
@@ -491,20 +507,78 @@ func TestAskRepeatCorpusReadsEachShape(t *testing.T) {
 		}
 	})
 
-	t.Run("a file version holds no words and the first Markdown version holds them from its time on", func(t *testing.T) {
+	t.Run("the plan contributes no words at the file pass and Markdown at the next pass", func(t *testing.T) {
 		document := seeded.Documents["file_then_markdown"]
 		versions := corpus.Versions(document)
-		if len(versions) != 2 || versions[0].Form != FormFile || versions[0].Markdown != nil || versions[1].Form != FormMarkdown {
-			t.Fatalf("the versions are %+v", versions)
+		if len(versions) != 2 || versions[0].Form != FormFile || versions[1].Form != FormMarkdown ||
+			text(versions[1].Blocks) != BlocksUnchecked {
+			t.Fatalf("the versions are %+v, want file followed by unchecked Markdown", versions)
 		}
-		if at := corpus.VersionAt(document, versions[1].At.Add(-microsecond)); at == nil || at.Markdown != nil {
-			t.Errorf("before the Markdown version the document reads %+v", at)
+		if file := corpus.VersionAt(document, seeded.StatisticsPasses[0]); file == nil || file.Number != 1 {
+			t.Fatalf("the first pass sees version %+v, want the file", file)
 		}
-		if at := corpus.VersionAt(document, versions[1].At); at == nil || !strings.Contains(text(at.Markdown), "canals") {
-			t.Errorf("from the Markdown version the document reads %+v", at)
+		if got, err := corpus.MarkdownAt(document, seeded.StatisticsPasses[0]); err != nil || got != nil {
+			t.Errorf("at the first pass the file reads %q, %v, want no text", text(got), err)
+		}
+		for _, at := range []time.Time{versions[1].At, seeded.StatisticsPasses[1]} {
+			if got, err := corpus.MarkdownAt(document, at); err != nil || !strings.Contains(text(got), "canals") {
+				t.Errorf("the Markdown version at %s reads %q, %v", at, text(got), err)
+			}
 		}
 		if strings.Contains(raw, "gondolas") {
 			t.Error("the export holds a word of the file")
+		}
+	})
+
+	t.Run("the handbook's superseded version cannot be read as text", func(t *testing.T) {
+		document := seeded.Documents["handbook"]
+		versions := corpus.Versions(document)
+		if len(versions) != 2 || versions[0].Form != FormUnread || versions[1].Form != FormMarkdown ||
+			text(versions[1].Blocks) != BlocksUnchecked {
+			t.Fatalf("the versions are %+v, want unread followed by unchecked Markdown", versions)
+		}
+		if got, err := corpus.MarkdownAt(document, versions[0].At); got != nil || err == nil ||
+			!strings.Contains(err.Error(), "document "+document+": version 1") {
+			t.Errorf("the first version reads %q, %v, want an error naming the document and version", text(got), err)
+		}
+		if strings.Contains(raw, "An interim note about candles.") {
+			t.Error("the export contains the text of the unread handbook version")
+		}
+		for _, pass := range seeded.StatisticsPasses {
+			got, err := corpus.MarkdownAt(document, pass)
+			if err != nil || text(got) != "# Handbook\n\nThe lamp rules of the hall.\n" {
+				t.Errorf("the handbook at pass %s reads %q, %v", pass, text(got), err)
+			}
+		}
+	})
+
+	t.Run("the end record counts the reads omitted from the export", func(t *testing.T) {
+		var read, unread, bodySkipped, historySkipped int
+		for _, id := range corpus.DocumentIDs() {
+			for _, version := range corpus.Versions(id) {
+				switch version.Form {
+				case FormMarkdown:
+					read++
+				case FormUnread:
+					unread++
+				}
+			}
+		}
+		for _, post := range corpus.Posts {
+			if post.Body == nil {
+				bodySkipped++
+			}
+			if post.History == nil {
+				historySkipped++
+			}
+		}
+		counts := corpus.End
+		if read == 0 || unread == 0 || bodySkipped == 0 || historySkipped == 0 ||
+			counts.VersionsRead != read || counts.VersionsUnread != unread ||
+			counts.PostsBodySkipped != bodySkipped || counts.PostsHistorySkipped != historySkipped ||
+			counts.Requests <= 0 || counts.RequestMedianSeconds <= 0 {
+			t.Errorf("end: %+v, want %d read and %d unread versions, %d bodies and %d histories skipped, and request measurements",
+				counts, read, unread, bodySkipped, historySkipped)
 		}
 	})
 
@@ -665,7 +739,7 @@ func mapsEqual(a, b map[string]int) bool {
 // requires, and a file that does not end with the end record, naming the line.
 func TestReadCorpusRefusesWhatTheFormatDoesNotName(t *testing.T) {
 	const head = `{"record":"corpus","format":"f","project":"P","from":"2026-11-01T00:00:00.000000Z","to":"2026-12-01T00:00:00.000000Z"}` + "\n"
-	const tail = `{"record":"end","issues":0,"asks":0,"ask_events":0,"documents":0,"versions":0,"posts":0,"hidden":0,"blocks_unverified":0,"blocks_unestablished":0,"versions_refused":0}` + "\n"
+	const tail = `{"record":"end","issues":0,"asks":0,"ask_events":0,"documents":0,"versions":0,"posts":0,"hidden":0,"blocks_unverified":0,"blocks_unestablished":0,"versions_refused":0,"versions_read":0,"versions_unread":0,"posts_body_skipped":0,"posts_history_skipped":0,"requests":0,"request_median_seconds":0}` + "\n"
 	for _, test := range []struct {
 		name, body, want string
 	}{

@@ -159,12 +159,23 @@ read_version_text() {
   return 1
 }
 
+# stored_version OUT writes version $number of the document being read to OUT as stored, the bytes
+# of the version read checked against its own digest (its sha256), and leaves that read in
+# $workdir/version.json.
+stored_version() {
+  get "/artifacts/$(uri "$id")/versions/$number" >"$workdir/version.json"
+  jq -ej '.markdown | select(type == "string")' "$workdir/version.json" >"$1" ||
+    fail "version $number of $ref does not hold a markdown string"
+  [[ "$(blocks sha256 "$1")" == "$(jq -r .sha256 "$workdir/version.json")" ]] ||
+    fail "version $number of $ref does not match its own sha256"
+}
+
 # cut_version OUT cuts version $number, whose blocks read_version_text wrote, into OUT, and sets
 # cut_how (stored or cut), cut_hidden, cut_unverified and cut_none (the blocks withheld for each
-# reason). The stored bytes are read from the version read and checked against its own digest
-# (its sha256): the text route's blocks index the rendering that route answered, which an older
-# renderer's stored text can differ from in its blank lines, so they are applied to that rendering
-# alone and the stored bytes are kept where nothing is withheld.
+# reason). The stored bytes are those stored_version reads: the text route's blocks index the
+# rendering that route answered, which an older renderer's stored text can differ from in its
+# blank lines, so they are applied to that rendering alone and the stored bytes are kept where
+# nothing is withheld.
 cut_version() {
   local block state other other_at cut_result
   blocks ids "$workdir/text.json" >"$workdir/ids"
@@ -189,10 +200,7 @@ cut_version() {
       add_visible_texts "@v$other"
     fi
   done <"$workdir/others.tsv"
-  get "/artifacts/$(uri "$id")/versions/$number" >"$workdir/version.json"
-  jq -j .markdown "$workdir/version.json" >"$workdir/stored.md"
-  [[ "$(blocks sha256 "$workdir/stored.md")" == "$(jq -r .sha256 "$workdir/version.json")" ]] ||
-    fail "version $number of $ref does not match its own sha256"
+  stored_version "$workdir/stored.md"
   cut_result="$(blocks cut "$workdir/version.json" "$workdir/text.json" \
     "$workdir/states.tsv" "$workdir/visible.hex" "$1")"
   read -r cut_how cut_hidden cut_unverified cut_none <<<"$cut_result"

@@ -23,6 +23,10 @@ import (
 //   - else, with no rewrite after the event, the present body;
 //   - else no record holds it: the first rewrite after the event was made before
 //     post_body_history began.
+//
+// The export reads a post's history only where an event edited or deleted it, and its present
+// body only where an event holds no whole body (records.go): a text that would come from a read
+// the export skipped is an error, never an unknown text.
 func postTexts(post *Post) ([]TextAt, error) {
 	if len(post.Events) == 0 {
 		return nil, errors.New("field events is empty")
@@ -49,6 +53,9 @@ func postTexts(post *Post) ([]TextAt, error) {
 			deletedAt = index
 		}
 	}
+	if post.History == nil && len(rewrites) > 0 {
+		return nil, fmt.Errorf("field history: the export did not read the history of a post with %d edits and deletes", len(rewrites))
+	}
 	unkept := len(rewrites) - len(post.History)
 	if unkept < 0 {
 		return nil, fmt.Errorf("field history: %d bodies kept for %d edits and deletes", len(post.History), len(rewrites))
@@ -66,6 +73,8 @@ func postTexts(post *Post) ([]TextAt, error) {
 		default:
 			next := slices.IndexFunc(rewrites, func(rewrite int) bool { return rewrite > index })
 			switch {
+			case next < 0 && post.Body == nil:
+				return nil, fmt.Errorf("field body: the export did not read the present body, which is the text after the event at %s", event.At.Format(timeLayout))
 			case next < 0:
 				texts[index].Body = post.Body
 			case next >= unkept:

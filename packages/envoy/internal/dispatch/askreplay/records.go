@@ -38,23 +38,39 @@
 //	version   one version of a document: "document", "number", "at" (the later of its time and
 //	          the document's), "form" (markdown; file, a file or an image, which holds no words;
 //	          tied, the lower of versions sharing one time, which is never current; refused, a
-//	          version the text route will not read, withheld whole with the code in "refused"),
-//	          "markdown" (for form markdown: as stored, or where "cut" is true as the text route
-//	          renders it with each withheld block cut out) and "withheld" ({"hidden",
-//	          "unverified","unestablished"}: the blocks cut out for each reason).
+//	          version the text route will not read, withheld whole with the code in "refused";
+//	          unread, a version the export did not read), "markdown" (for form markdown: as
+//	          stored, or where "cut" is true as the text route renders it with each withheld block
+//	          cut out), "blocks" (for form markdown: checked where each block of it was read
+//	          through its node, unchecked where it was read as stored with no block read) and
+//	          "withheld" ({"hidden","unverified","unestablished"}: the blocks cut out for each
+//	          reason). The export checks the blocks of each Markdown version of a decisions.md,
+//	          as the Decisions view finds one at some time (an issue's document at the slug
+//	          decisions-md, or one of kind doc named decisions.md), since the replay reads its
+//	          sections at each trial. For another document it reads only versions current at a
+//	          statistics pass (LastPass), from the last pass at or before "from" to the last
+//	          before "to". It keeps stored Markdown with unchecked blocks, records a file's form
+//	          without reading its bytes (it has no words), and writes all other versions unread.
+//	          Asking for an unread version's text returns an error (MarkdownAt).
 //	post      a comment or an issue message ("kind") the token may read: "id", "project",
 //	          "issue_key", "artifact_id", "ask_id", "created_at", "deleted_at", "body" (its
-//	          present body), "events" (each state event of it, asof.CommentStateTypes or
+//	          present body, null where the export did not read it: every event holds the post's
+//	          text whole), "events" (each state event of it, asof.CommentStateTypes or
 //	          asof.MessageStateTypes, as {"at","type","body","cut"}: the event's body, null where
 //	          "cut" says the event holds only its first part, body_truncated, or where the event
 //	          holds none) and "history" (each body its history keeps, {"at","body"}, oldest first:
 //	          the body each of its edits and deletes replaced, from the time post_body_history
-//	          began). The reader dates the post's texts from them (Post.Texts).
+//	          began; null where the export did not read it: no event edited or deleted the post).
+//	          The reader dates the post's texts from them (Post.Texts).
 //	hidden    an item a listing or an event names and the token may not read: "kind" (issue,
 //	          ask, comment, message, artifact or block), "ref" and "created_at" (or null).
 //	end       the last line: the counts the export wrote ("issues", "asks", "ask_events",
 //	          "documents", "versions", "posts", "hidden", "blocks_unverified",
-//	          "blocks_unestablished", "versions_refused"); a file without it was cut short.
+//	          "blocks_unestablished", "versions_refused", "versions_read", which counts the
+//	          versions whose Markdown it read, "versions_unread", which counts records of form
+//	          unread, "posts_body_skipped" and "posts_history_skipped"). "requests" counts the
+//	          GETs in the request log; "request_median_seconds" is their median time in seconds.
+//	          A file without an end record was cut short.
 package askreplay
 
 import (
@@ -81,6 +97,13 @@ const (
 	FormFile     = "file"
 	FormTied     = "tied"
 	FormRefused  = "refused"
+	FormUnread   = "unread"
+)
+
+// The blocks of a version record of form markdown.
+const (
+	BlocksChecked   = "checked"
+	BlocksUnchecked = "unchecked"
 )
 
 // CorpusRecord is the first line: the project and the replay's window.
@@ -227,6 +250,7 @@ type Version struct {
 	At       time.Time `json:"at"`
 	Form     string    `json:"form"`
 	Markdown *string   `json:"markdown"`
+	Blocks   *string   `json:"blocks"`
 	Cut      bool      `json:"cut"`
 	Withheld Withheld  `json:"withheld"`
 	Refused  *string   `json:"refused"`
@@ -283,15 +307,21 @@ type Hidden struct {
 
 // End is the last line: the export's own counts.
 type End struct {
-	Record              string `json:"record"`
-	Issues              int    `json:"issues"`
-	Asks                int    `json:"asks"`
-	AskEvents           int    `json:"ask_events"`
-	Documents           int    `json:"documents"`
-	Versions            int    `json:"versions"`
-	Posts               int    `json:"posts"`
-	Hidden              int    `json:"hidden"`
-	BlocksUnverified    int    `json:"blocks_unverified"`
-	BlocksUnestablished int    `json:"blocks_unestablished"`
-	VersionsRefused     int    `json:"versions_refused"`
+	Record               string  `json:"record"`
+	Issues               int     `json:"issues"`
+	Asks                 int     `json:"asks"`
+	AskEvents            int     `json:"ask_events"`
+	Documents            int     `json:"documents"`
+	Versions             int     `json:"versions"`
+	Posts                int     `json:"posts"`
+	Hidden               int     `json:"hidden"`
+	BlocksUnverified     int     `json:"blocks_unverified"`
+	BlocksUnestablished  int     `json:"blocks_unestablished"`
+	VersionsRefused      int     `json:"versions_refused"`
+	VersionsRead         int     `json:"versions_read"`
+	VersionsUnread       int     `json:"versions_unread"`
+	PostsBodySkipped     int     `json:"posts_body_skipped"`
+	PostsHistorySkipped  int     `json:"posts_history_skipped"`
+	Requests             int     `json:"requests"`
+	RequestMedianSeconds float64 `json:"request_median_seconds"`
 }

@@ -2,30 +2,30 @@
   "project": "SHP",
   "issue": "SHP-1",
   "session": "ses_fixture_last",
-  "statistics_pass": "2026-12-03T14:50:00Z",
+  "statistics_pass": "2026-12-03T18:40:00Z",
   "questions": [
     {
       "question": "Which way should the quokka enclosure fence face?",
       "status": 201,
       "refusal": null,
-      "ask": "efb0568a-e663-4575-b459-282de9493bc3",
+      "ask": "f34cf743-af20-469f-8132-b60d5a99fdb6",
       "outcome": "passed",
       "refuse_score": 0.8,
       "nudge_score": 0,
       "read_stage": "decisions",
-      "checked_at": "2026-12-03T14:51:16.345724Z",
+      "checked_at": "2026-12-03T18:41:23.171135Z",
       "candidates": []
     },
     {
       "question": "When does the morning ferry leave the north pier on Sundays?",
       "status": 201,
       "refusal": null,
-      "ask": "d8854ba5-c0b8-4ab3-ae78-f1160d4a7113",
+      "ask": "9a013325-fe46-47d0-a3c9-1275d4ca2df3",
       "outcome": "passed",
       "refuse_score": 0.8,
       "nudge_score": 0,
       "read_stage": "decisions",
-      "checked_at": "2026-12-03T14:51:16.465143Z",
+      "checked_at": "2026-12-03T18:41:23.293859Z",
       "candidates": []
     },
     {
@@ -34,11 +34,11 @@
       "refusal": [
         {
           "kind": "ask",
-          "ref": "dispatch://SHP-1/ask/dc3bdd43-24a6-4711-926a-ce1359fe8d11",
-          "href": "/issues/SHP-1/asks/dc3bdd43-24a6-4711-926a-ce1359fe8d11",
+          "ref": "dispatch://SHP-1/ask/56b78875-94c2-4aba-adf8-e6f2401a8784",
+          "href": "/issues/SHP-1/asks/56b78875-94c2-4aba-adf8-e6f2401a8784",
           "question": "Which wick length suits the brass hall lantern?",
           "answer": "Medium wick for the hall lanterns.",
-          "answered_at": "2026-12-03T14:10:56Z",
+          "answered_at": "2026-12-03T18:01:04Z",
           "answered_by": "alice"
         }
       ],
@@ -47,13 +47,71 @@
       "refuse_score": 0.8,
       "nudge_score": 0,
       "read_stage": "decisions",
-      "checked_at": "2026-12-03T14:51:16.566682Z",
+      "checked_at": "2026-12-03T18:41:23.398615Z",
       "candidates": [
         {
-          "key": "dispatch://SHP-1/ask/dc3bdd43-24a6-4711-926a-ce1359fe8d11",
+          "key": "dispatch://SHP-1/ask/56b78875-94c2-4aba-adf8-e6f2401a8784",
           "kind": "ask",
           "title": "Which wick length suits the brass hall lantern?",
           "score": 1
+        }
+      ]
+    },
+    {
+      "question": "Reset the sundial?",
+      "status": 409,
+      "refusal": [
+        {
+          "kind": "ask",
+          "ref": "dispatch://SHP-1/ask/48e197ea-24ee-4d37-88f6-7ffc5b4c1717",
+          "href": "/issues/SHP-1/asks/48e197ea-24ee-4d37-88f6-7ffc5b4c1717",
+          "question": "Reset the sundial?",
+          "answer": "Yes, set it to noon.",
+          "answered_at": "2026-12-03T18:01:05Z",
+          "answered_by": "alice"
+        }
+      ],
+      "ask": null,
+      "outcome": "refused",
+      "refuse_score": 0.8,
+      "nudge_score": 0,
+      "read_stage": "decisions",
+      "checked_at": "2026-12-03T18:41:23.460797Z",
+      "candidates": [
+        {
+          "key": "dispatch://SHP-1/ask/48e197ea-24ee-4d37-88f6-7ffc5b4c1717",
+          "kind": "ask",
+          "title": "Reset the sundial?",
+          "score": 1
+        }
+      ]
+    },
+    {
+      "question": "Is the saffron sandstone kiosk for the quokka?",
+      "status": 409,
+      "refusal": [
+        {
+          "kind": "ask",
+          "ref": "dispatch://SHP-1/ask/24d3c4a0-adb4-4031-81ba-d05bdb8b393f",
+          "href": "/issues/SHP-1/asks/24d3c4a0-adb4-4031-81ba-d05bdb8b393f",
+          "question": "Which saffron awning suits the sandstone kiosk?",
+          "answer": "The saffron awning, stitched twice.",
+          "answered_at": "2026-12-03T18:01:06Z",
+          "answered_by": "alice"
+        }
+      ],
+      "ask": null,
+      "outcome": "refused",
+      "refuse_score": 0.8,
+      "nudge_score": 0,
+      "read_stage": "decisions",
+      "checked_at": "2026-12-03T18:41:23.530271Z",
+      "candidates": [
+        {
+          "key": "dispatch://SHP-1/ask/24d3c4a0-adb4-4031-81ba-d05bdb8b393f",
+          "kind": "ask",
+          "title": "Which saffron awning suits the sandstone kiosk?",
+          "score": 0.8417995608040421
         }
       ]
     }

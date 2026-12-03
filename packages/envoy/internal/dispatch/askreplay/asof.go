@@ -3,6 +3,7 @@ package askreplay
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"time"
 
@@ -372,6 +373,30 @@ func (c *Corpus) VersionAt(id string, t time.Time) *Version {
 	return current
 }
 
+// MarkdownAt is the text of the document id at t, its words as the term statistics and the
+// decisions arm read them: the markdown of the version current then (VersionAt), nil where none is
+// or where it holds no words (a file, or a version withheld whole). The export reads a document
+// other than a decisions.md only at the statistics passes (records.go), and a version it did not
+// read is an error naming the document and the version, never an empty text: the replay reads
+// such a document at a pass alone.
+func (c *Corpus) MarkdownAt(id string, t time.Time) (*string, error) {
+	return c.VersionAt(id, t).replayMarkdown()
+}
+
+func (version *Version) replayMarkdown() (*string, error) {
+	if version == nil {
+		return nil, nil
+	}
+	switch version.Form {
+	case FormUnread:
+		return nil, fmt.Errorf("document %s: version %d was not read by the export", version.Document, version.Number)
+	case FormMarkdown:
+		return version.Markdown, nil
+	default:
+		return nil, nil
+	}
+}
+
 // decisionsRoleSlug and decisionsDocumentName are how the Decisions view finds an issue's
 // decisions document (api/decisions.go issueDecisionsDocument): the document at the slug the
 // decisions role names (model.RoleDocumentSlugs), else the one document of the issue whose
@@ -415,9 +440,9 @@ type DecisionItem struct {
 }
 
 // DecisionItems is every decision section of the project that is an item at t: of each issue of
-// the project then, its decisions document at t, at the version current then, each `##` section
-// outside `## Replaced` (DecisionSections). A version that holds no markdown (a file, or one
-// withheld whole) gives none.
+// the project then, its decisions document at t, at the version current then (MarkdownAt), each
+// `##` section outside `## Replaced` (DecisionSections). A version that holds no markdown (a file,
+// or one withheld whole) gives none.
 func (c *Corpus) DecisionItems(project string, t time.Time) ([]DecisionItem, error) {
 	keys := make([]string, 0, len(c.Issues))
 	for key, issue := range c.Issues {
@@ -433,10 +458,14 @@ func (c *Corpus) DecisionItems(project string, t time.Time) ([]DecisionItem, err
 			continue
 		}
 		version := c.VersionAt(document, t)
-		if version == nil || version.Form != FormMarkdown {
+		markdown, err := version.replayMarkdown()
+		if err != nil {
+			return nil, err
+		}
+		if markdown == nil {
 			continue
 		}
-		sections, err := DecisionSections(*version.Markdown)
+		sections, err := DecisionSections(*markdown)
 		if err != nil {
 			return nil, err
 		}

@@ -29,9 +29,10 @@
 # searchterms.StatsInterval (ten minutes) of the replay's clock, at each multiple of it since the
 # Unix epoch, as a server's leased loop serves one pass a period (duty's periodBoundary). Some
 # shapes need such a pass inside a span of theirs and a trial after it, so the run crosses four of
-# those boundaries in turn, and takes forty to sixty minutes. Its last questions wait for the live
-# server's own pass of the last period, with nothing written in between, so the live check reads
-# the statistics the replay's last pass counts.
+# those boundaries in turn, and takes forty to sixty minutes. The reserved shapes are written
+# after the last live statistics pass and before the last questions. The live pass counts even
+# reserved rows, whose text the export cannot read. Writing them later lets the replay and live
+# check count the same rows at that pass, while the export still checks the reserved shapes.
 #
 # stdout gets what it seeded, the export's and the scan's counts, and the live outcomes; its Go
 # build reads the caller's environment: in an issue pod run it with GOCACHE=$TMPDIR/go-build
@@ -330,9 +331,16 @@ quokka="$(ask "/issues/$lanterns/asks" 'Where should the quokka enclosure gate f
 reply "$quokka" '[]' 'East, toward the morning sun.'
 three_of_four="$(ask "/issues/$lanterns/asks" 'Does the harbour beacon glow amber?' '[]' ses_fixture_a)"
 reply "$three_of_four" '[]' 'Yes, amber since the refit.'
+exact_short="$(ask "/issues/$lanterns/asks" 'Reset the sundial?' '[]' ses_fixture_a)"
+reply "$exact_short" '[]' 'Yes, set it to noon.'
+# The weighted candidate: an answered ask holding three words no other item holds, which the last
+# weighted question asks with quokka beside them. Its score is the share of the question's picked
+# weight those three words carry, so it turns on quokka's: common in the comments, quokka weighs
+# little and the question is refused at a score below 1, where a replay whose statistics left the
+# comments out would weigh quokka as the rare word it is among the asks and score it lower.
+weighted="$(ask "/issues/$lanterns/asks" 'Which saffron awning suits the sandstone kiosk?' '[]' ses_fixture_a)"
+reply "$weighted" '[]' 'The saffron awning, stitched twice.'
 visible_comment="$(comment "/issues/$lanterns/comments" 'The visible remark about quokka gardens.' alice)"
-reserved_comment="$(comment "/issues/$lanterns/comments" 'The reserved remark about pangolin vaults.' alice)"
-reserve comment "$reserved_comment"
 for word in burrows feeding grooming shade water hops; do
   comment "/issues/$lanterns/comments" "A note on quokka $word for the keepers." alice >/dev/null
 done
@@ -381,7 +389,8 @@ expect 200 GET "/asks/$block_restored" "" alice
 [[ "$(answer .ask.state)" == answered ]] || fail "the block ask $block_restored was not restored with its answer"
 
 # An answered ask on a project document, with a comment beside it.
-handbook="$(upload /projects/SHP handbook.md $'# Handbook\n\nThe lamp rules of the hall.\n')"
+handbook="$(upload /projects/SHP handbook.md $'# Handbook\n\nAn interim note about candles.\n')"
+upload /projects/SHP handbook.md $'# Handbook\n\nThe lamp rules of the hall.\n' >/dev/null
 on_document="$(ask "/artifacts/$handbook/asks" 'Which lamp oil does the handbook prescribe?' '[]' ses_fixture_a)"
 reply "$on_document" '[]' 'Colza oil, filtered twice.'
 comment "/artifacts/$handbook/comments" 'A note on the handbook lamp section.' alice >/dev/null
@@ -403,67 +412,52 @@ session_block="$(block_ask_of "$bridges" bridge)"
 reply "$session_block" '["Grey"]' 'Grey, it hides the rust.'
 after_session_block="$(ask "/issues/$bridges/asks" 'Which bridge paint colour lasts longest in salt air?' '[]' ses_fixture_a)"
 
-# An issue reserved to its author; an answered ask reserved to its author beside a visible one.
-reserved_issue_title='Reserved issue about zebrafinch nests'
-reserved_issue="$(issue "$reserved_issue_title")"
-reserve issue "$reserved_issue"
+# The visible answer that stands beside the reserved answer added in phase E.
 bells="$(issue 'Chapel bells')"
 visible_answered="$(ask "/issues/$bells/asks" 'Which bell rope length suits the chapel?' '[]' ses_fixture_a)"
 reply "$visible_answered" '[]' 'Twelve feet of rope.'
-reserved_question='Which okapi vault code is current?'
-reserved_answer='The okapi code changed in spring.'
-reserved_ask="$(ask "/issues/$bells/asks" "$reserved_question" '[]' alice)"
-reply "$reserved_ask" '[]' "$reserved_answer"
-reserve ask "$reserved_ask"
 
-# A decisions.md reserved to its author beside visible ones; a visible decisions.md whose public
-# heading A is followed by heading B reserved to its author, a paragraph under B, and heading C.
-reserved_decisions_issue="$(issue 'Reserved decisions')"
-reserved_decisions_text=$'## Reserved tapir decision\n\nThe tapir paragraph of the reserved decision.\n'
-upload "/issues/$reserved_decisions_issue" decisions.md "$reserved_decisions_text" >/dev/null
-reserve artifact "$reserved_decisions_issue/decisions-md"
-sections_issue="$(issue 'Lighthouse decisions')"
-heading_b='## Beta heading walrus'
-paragraph_b='Beta paragraph about walrus tusks.'
-sections="$(upload "/issues/$sections_issue" decisions.md $'# Decisions\n\n## Alpha heading lighthouse\n\nAlpha paragraph about lighthouse lenses.\n\n'"$heading_b"$'\n\n'"$paragraph_b"$'\n\n## Gamma heading lighthouse keepers\n\nGamma paragraph about the keepers.\n')"
-reserve block "$sections_issue/decisions-md#$(block_id_of "$sections" "$heading_b")"
-
+# The export checks the blocks of a decisions.md's every version alone, and reads another document
+# only at the statistics passes, as stored (ask-repeat-replay.sh), so each shape of a block check, a
+# cut or a withheld count below is its issue's decisions.md, and the handbook, the specs and the
+# file-then-Markdown plan are the documents read at the passes alone.
+#
 # A version an older renderer stored with blank lines this build's rendering does not keep.
 renderer_issue="$(issue 'Renderer spellings')"
-respelled="$(upload "/issues/$renderer_issue" plan.md $'Intro.\n\n:::plan_task{#a steps="implementer"}\nBody of the respelled task.\n:::\n')"
+respelled="$(upload "/issues/$renderer_issue" decisions.md $'Intro.\n\n:::plan_task{#a steps="implementer"}\nBody of the respelled task.\n:::\n')"
 sql "update artifact_versions set markdown = E'Intro.\\n\\n\\n\\n:::plan_task{#a steps=\"implementer\"}\\nBody of the respelled task.\\n:::\\n'
   where artifact_id = '$respelled' and number = 1" >/dev/null
 
 # A version whose block read the text route refuses: a link reference definition, which this
 # build's parser refuses, stored by another renderer version.
 refused_issue="$(issue 'Refused version')"
-refused_document="$(upload "/issues/$refused_issue" notes.md $'# Notes\n\nFirst note about sextants.\n')"
-upload "/issues/$refused_issue" notes.md $'# Notes\n\nFirst note about sextants.\n\nSecond note about astrolabes.\n' >/dev/null
+refused_document="$(upload "/issues/$refused_issue" decisions.md $'# Notes\n\nFirst note about sextants.\n')"
+upload "/issues/$refused_issue" decisions.md $'# Notes\n\nFirst note about sextants.\n\nSecond note about astrolabes.\n' >/dev/null
 sql "update artifact_versions set markdown = '[spec]: https://example.com/spec' || E'\\n\\n' || markdown,
     renderer_version = 3 where artifact_id = '$refused_document' and number = 1" >/dev/null
 
 # A typed block standing in a version the block index never recorded and in a later recorded one,
 # beside one held only in the unrecorded version.
 unrecorded_issue="$(issue 'Unrecorded versions')"
-unrecorded="$(upload "/issues/$unrecorded_issue" tasks.md $'Tasks of the yard.\n')"
+unrecorded="$(upload "/issues/$unrecorded_issue" decisions.md $'Tasks of the yard.\n')"
 sql "insert into artifact_versions (artifact_id, number, markdown, authors)
   values ('$unrecorded', 2, E'Tasks of the yard.\\n\\n:::plan_task{#keep steps=\"implementer\"}\\nDo the yard work.\\n:::\\n\\n:::plan_task{#gone steps=\"implementer\"}\\nDo the yard work.\\n:::\\n',
     '[{\"kind\":\"user\",\"id\":\"alice\"}]')" >/dev/null
-upload "/issues/$unrecorded_issue" tasks.md $'Tasks of the yard.\n\n:::plan_task{#keep steps="implementer"}\nDo the yard work.\n:::\n' >/dev/null
+upload "/issues/$unrecorded_issue" decisions.md $'Tasks of the yard.\n\n:::plan_task{#keep steps="implementer"}\nDo the yard work.\n:::\n' >/dev/null
 sql "delete from document_indexed_versions where artifact_id = '$unrecorded' and version = 2" >/dev/null
 
 # A document two of whose versions share one time, as a ledger write can store them.
 tied_issue="$(issue 'Tied versions')"
-tied="$(upload "/issues/$tied_issue" ledger-notes.md $'Ledger one about pelicans.\n')"
-upload "/issues/$tied_issue" ledger-notes.md $'Ledger two about cormorants.\n' >/dev/null
-upload "/issues/$tied_issue" ledger-notes.md $'Ledger three about albatrosses.\n' >/dev/null
+tied="$(upload "/issues/$tied_issue" decisions.md $'Ledger one about pelicans.\n')"
+upload "/issues/$tied_issue" decisions.md $'Ledger two about cormorants.\n' >/dev/null
+upload "/issues/$tied_issue" decisions.md $'Ledger three about albatrosses.\n' >/dev/null
 sql "update artifact_versions set created_at = (select created_at from artifact_versions where artifact_id = '$tied' and number = 2)
   where artifact_id = '$tied' and number = 3" >/dev/null
 
 # An earlier version holding two untyped blocks of one text, which no other version holds.
 twins_issue="$(issue 'Twin paragraphs')"
-twins="$(upload "/issues/$twins_issue" twins.md $'Twins.\n\nRepeated twin sentence about kelp forests.\n\nRepeated twin sentence about kelp forests.\n')"
-upload "/issues/$twins_issue" twins.md $'Twins.\n\nA single different sentence.\n' >/dev/null
+twins="$(upload "/issues/$twins_issue" decisions.md $'Twins.\n\nRepeated twin sentence about kelp forests.\n\nRepeated twin sentence about kelp forests.\n')"
+upload "/issues/$twins_issue" decisions.md $'Twins.\n\nA single different sentence.\n' >/dev/null
 
 # A decisions.md renamed away from that name with no new version. A route refuses the name
 # decisions.md to a document whose slug is not the role's, so the name is written as an older
@@ -483,7 +477,6 @@ file_document="$(sql "with document as (
     octet_length(convert_to('$plan_file_text', 'UTF8')),
     encode(sha256(convert_to('$plan_file_text', 'UTF8')), 'hex'), '[{\"kind\":\"user\",\"id\":\"alice\"}]'
   from document returning artifact_id::text")"
-upload "/issues/$file_issue" plan.md $'# Plan\n\nThe plan about canals as Markdown.\n' >/dev/null
 
 # A decisions.md version holding two sections of one heading, each matching a later ask.
 ferry_issue="$(issue 'Ferry timetable decisions')"
@@ -546,6 +539,8 @@ note "phase A seeded"
 
 # ---- Phase B: a pass inside the restored wording's span ------------------------------------------
 cross_boundary
+# The first pass saw a file, not these words.
+upload "/issues/$file_issue" plan.md $'# Plan\n\nThe plan about canals as Markdown.\n' >/dev/null
 reply "$restored_wording" '["No"]' 'Not on Monday after all.'
 after_restored="$(ask "/issues/$barges/asks" 'Should the barge sail with a full crew?' '[]' ses_fixture_b)"
 # repeated WORD: WORD and a space, 2,500 times: two of them pass what an event carries whole.
@@ -592,10 +587,39 @@ for _ in $(seq 1 120); do
   sleep 5
 done
 [[ "$served" == t ]] || fail "the live server served no statistics pass of the period from $last_boundary"
+
+# The last pass must not count these reserved shapes; the live picker would count rows the
+# replay cannot read. Seed them now so the export can still check their visibility.
+reserved_issue_title='Reserved issue about zebrafinch nests'
+reserved_issue="$(issue "$reserved_issue_title")"
+reserve issue "$reserved_issue"
+reserved_question='Which okapi vault code is current?'
+reserved_answer='The okapi code changed in spring.'
+reserved_ask="$(ask "/issues/$bells/asks" "$reserved_question" '[]' alice)"
+reply "$reserved_ask" '[]' "$reserved_answer"
+reserve ask "$reserved_ask"
+reserved_comment="$(comment "/issues/$lanterns/comments" 'The reserved remark about pangolin vaults.' alice)"
+reserve comment "$reserved_comment"
+
+reserved_decisions_issue="$(issue 'Reserved decisions')"
+reserved_decisions_text=$'## Reserved tapir decision\n\nThe tapir paragraph of the reserved decision.\n'
+upload "/issues/$reserved_decisions_issue" decisions.md "$reserved_decisions_text" >/dev/null
+reserve artifact "$reserved_decisions_issue/decisions-md"
+sections_issue="$(issue 'Lighthouse decisions')"
+heading_b='## Beta heading walrus'
+paragraph_b='Beta paragraph about walrus tusks.'
+sections="$(upload "/issues/$sections_issue" decisions.md $'# Decisions\n\n## Alpha heading lighthouse\n\nAlpha paragraph about lighthouse lenses.\n\n'"$heading_b"$'\n\n'"$paragraph_b"$'\n\n## Gamma heading lighthouse keepers\n\nGamma paragraph about the keepers.\n')"
+reserve block "$sections_issue/decisions-md#$(block_id_of "$sections" "$heading_b")"
+
 : >"$workdir/last-questions.jsonl"
+# The short question uses exact lexeme equality, which returns 1 without floating-point
+# summation. Keep the original lantern repeat too. The last question asks the weighted
+# candidate's three words with quokka beside them.
 for question in 'Which way should the quokka enclosure fence face?' \
   'When does the morning ferry leave the north pier on Sundays?' \
-  'Which wick length suits the brass hall lantern?'; do
+  'Which wick length suits the brass hall lantern?' \
+  'Reset the sundial?' \
+  'Is the saffron sandstone kiosk for the quokka?'; do
   status="$(call POST "/issues/$lanterns/asks" "$(jq -nc --arg q "$question" '{question: $q}')" ses_fixture_last)"
   case $status in 201 | 409) ;; *) fail "a last question answered $status: $(head -c 400 "$workdir/answer")" ;; esac
   jq -c --arg q "$question" --argjson status "$status" '{question: $q, status: $status,
@@ -613,10 +637,23 @@ jq -n --slurpfile asked "$workdir/last-questions.jsonl" --slurpfile checks "$wor
        read_stage: $rows[$i].read_stage, checked_at: $rows[$i].created_at,
        candidates: [$rows[$i].candidates[] | {key, kind, title, score}]}]}' >"$workdir/live_scores.json" ||
   fail "the live checks of the last questions could not be read"
-note "last questions: $(jq -r '[.questions[] | "\(.outcome) (\(.candidates | length) candidates)"] | join(", ")' "$workdir/live_scores.json")"
+note "last questions: $(jq -r '[.questions[] | "\(.outcome) (scores \(.candidates | map(.score | tostring) | join(", ")))"] | join("; ")' "$workdir/live_scores.json")"
+jq -e '
+  any(.questions[]; .question == "Which wick length suits the brass hall lantern?" and .outcome == "refused")
+  and any(.questions[]; .question == "Reset the sundial?"
+    and .outcome == "refused" and .candidates[0].score == 1)
+  and any(.questions[]; .question == "Is the saffron sandstone kiosk for the quokka?"
+    and .outcome == "refused" and .candidates[0].score > .refuse_score and .candidates[0].score < 1)
+' "$workdir/live_scores.json" >/dev/null ||
+  fail "the exact repeat must be refused at 1 and the quokka-weighted repeat strictly between the bar and 1"
 
 # ---- the export and the server's own reads at each cut ---------------------------------------------
 ended="$(now)"
+# These rows exist at capture time, not within the replay's window. An ask and a post on an
+# included issue must be skipped independently of the issue filter.
+issue 'After-window fixture issue' >/dev/null
+ask "/issues/$lanterns/asks" 'After-window fixture ask?' '[]' ses_fixture_last >/dev/null
+comment "/issues/$lanterns/comments" 'After-window fixture comment.' alice >/dev/null
 note "== export"
 DISPATCH_URL="$scratch" DISPATCH_TOKEN_FILE="$workdir/agent.token" \
   bash "$scripts_dir/ask-repeat-replay.sh" SHP "$workdir/shapes.jsonl" --from "$started" --to "$ended"

@@ -45,10 +45,11 @@ var required = map[string][]string{
 	recordAskEvent: {"ask", "seq", "type", "at", "restored"},
 	recordDocument: {"id", "project", "slug", "kind", "created_at", "names"},
 	recordVersion:  {"document", "number", "at", "form", "cut", "withheld"},
-	recordPost:     {"kind", "id", "project", "created_at", "events", "history"},
+	recordPost:     {"kind", "id", "project", "created_at", "events"},
 	recordHidden:   {"kind", "ref"},
 	recordEnd: {"issues", "asks", "ask_events", "documents", "versions", "posts", "hidden",
-		"blocks_unverified", "blocks_unestablished", "versions_refused"},
+		"blocks_unverified", "blocks_unestablished", "versions_refused", "versions_read", "versions_unread",
+		"posts_body_skipped", "posts_history_skipped", "requests", "request_median_seconds"},
 }
 
 // ReadCorpus reads the export at path. It refuses a record of a kind or with a member the format
@@ -208,12 +209,23 @@ func (c *Corpus) add(text []byte, line int) (string, error) {
 		if err := decode(&version); err != nil {
 			return kind, err
 		}
+		if version.Form != FormMarkdown && (version.Markdown != nil || version.Blocks != nil || version.Cut || version.Withheld != (Withheld{})) {
+			return kind, fmt.Errorf("version %d of %s: field markdown, blocks, cut or withheld is set on a version of form %s", version.Number, version.Document, version.Form)
+		}
 		switch version.Form {
 		case FormMarkdown:
 			if version.Markdown == nil {
 				return kind, fmt.Errorf("version %d of %s: field markdown is missing", version.Number, version.Document)
 			}
-		case FormFile, FormTied:
+			switch {
+			case version.Blocks == nil:
+				return kind, fmt.Errorf("version %d of %s: field blocks is missing", version.Number, version.Document)
+			case *version.Blocks != BlocksChecked && *version.Blocks != BlocksUnchecked:
+				return kind, fmt.Errorf("version %d of %s: field blocks %q is neither %s nor %s", version.Number, version.Document, *version.Blocks, BlocksChecked, BlocksUnchecked)
+			case *version.Blocks == BlocksUnchecked && (version.Cut || version.Withheld != Withheld{}):
+				return kind, fmt.Errorf("version %d of %s: field cut or withheld says a block was withheld from a version whose blocks were not checked", version.Number, version.Document)
+			}
+		case FormFile, FormTied, FormUnread:
 		case FormRefused:
 			if version.Refused == nil {
 				return kind, fmt.Errorf("version %d of %s: field refused is missing", version.Number, version.Document)
