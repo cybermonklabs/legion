@@ -609,19 +609,22 @@ func lockBeside(lock sync.Locker, release func()) <-chan struct{} {
 
 // stillHeld reports whether lockBeside's Lock has not returned within heldLockWait.
 func stillHeld(taken <-chan struct{}) bool {
-	return !within(heldLockWait, func() bool { return lockTaken(taken) })
+	return !closedWithin(taken, heldLockWait)
 }
 
 // takenFree reports whether lockBeside's Lock returned within freeLockWait.
 func takenFree(taken <-chan struct{}) bool {
-	return within(freeLockWait, func() bool { return lockTaken(taken) })
+	return closedWithin(taken, freeLockWait)
 }
 
-func lockTaken(taken <-chan struct{}) bool {
+// closedWithin reports whether taken closes within bound.
+func closedWithin(taken <-chan struct{}, bound time.Duration) bool {
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
 	select {
 	case <-taken:
 		return true
-	default:
+	case <-timer.C:
 		return false
 	}
 }

@@ -349,46 +349,33 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 	}
 	pushRemoteBranch(t, run.remote, "legion/WIDGETS-42.d", "d.txt")
 	h := newHelperRun(t, issue.Dir)
-	log, release := h.log, h.release
 	first := h.start(t, "hold", "first", "legion/WIDGETS-42.d")
-	waitForLog(t, log, "the first holding the lock", func(lines []string) bool { return slices.Contains(lines, "first holds") })
+	waitForLog(t, h.log, "the first holding the lock", func(lines []string) bool { return slices.Contains(lines, "first holds") })
 	second := h.start(t, "provision", "second", "legion/WIDGETS-42.d")
 	// Either the second is seen waiting for the lock, or it went on without one: the line it writes
 	// once it has ended, its working copy there or not, ends the wait too, and the order below
 	// fails.
-	waitForLog(t, log, "the second waiting for the lock or ended", func(lines []string) bool {
-		return slices.ContainsFunc(lines, func(line string) bool {
-			return line == "second waits" || line == "second added" || strings.HasPrefix(line, "second failed")
-		})
+	waitForLog(t, h.log, "the second waiting for the lock or ended", func(lines []string) bool {
+		return slices.Contains(lines, "second waits") || ended(lines, "second")
 	})
 	// The line the second logs is written before its wait, so it shows the second found the lock
 	// held, not that it waits. The second runs git and jj through wrappers that log each run, and it
 	// runs neither before it holds the lock: a run of either while the first still holds the lock is
 	// a second that went on without waiting. It is watched for a while before the first lets go.
 	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
-		written, err := os.ReadFile(log)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if lines := OutputLines(string(written)); slices.ContainsFunc(lines, isToolRun) {
+		if lines := h.lines(t); slices.ContainsFunc(lines, isToolRun) {
 			t.Errorf("the second ran git or jj while the first held the clone's lock: %q", lines)
 			break
 		}
 	}
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	h.letGo(t)
 	if err := first.Wait(); err != nil {
 		t.Errorf("the process that held the lock: %v", err)
 	}
 	if err := second.Wait(); err != nil {
 		t.Errorf("the process that provisioned: %v", err)
 	}
-	written, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := OutputLines(string(written))
+	lines := h.lines(t)
 	if got, want := slices.DeleteFunc(slices.Clone(lines), isToolRun), []string{"first holds", "second asks", "second waits", "first lets go", "second added"}; !slices.Equal(got, want) {
 		t.Errorf("the two processes logged %q, want %q: the second added its working copy while the first held the clone's lock", got, want)
 	}

@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -537,29 +536,9 @@ func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) 
 	if err := testexec.WriteFile(signer, []byte("#!/bin/sh\ntouch '"+signed+"'\ncat >/dev/null\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	run := fixturegit.Isolated(t, home)
-	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "LEGION-208")
-	if err != nil {
-		t.Fatal(err)
-	}
-	remote, seed, clone, ws := filepath.Join(root, "remote"), filepath.Join(root, "seed"), located.Clone, located.Dir
+	f := newReadFixture(t, root, home)
+	run, clone, ws := f.run, f.clone, f.ws
 	task := filepath.Join(filepath.Dir(ws), "legion-208.d")
-	for _, dir := range []string{filepath.Dir(clone), filepath.Dir(ws)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run.Run(root, fixturegit.InitBare(remote, "main")...)
-	run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
-	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run.Run(seed, "git", "add", "base.txt")
-	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
-	run.Run(seed, "git", "push", "--quiet", remote, "main")
-	run.Run(root, "git", "clone", "--quiet", "--no-local", remote, clone)
-	run.Run(clone, fixturegit.JJInit(clone, true)...)
-	run.Run(clone, "jj", "workspace", "add", ws, "--name", "legion-208", "--revision", "main", "-R", clone)
 	run.Run(clone, "jj", "workspace", "add", task, "--name", "legion-208.d", "--revision", "main", "-R", clone)
 
 	g := newSessionRig(t, Config{Workspace: ws})
