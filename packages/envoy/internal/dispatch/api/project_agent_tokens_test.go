@@ -101,17 +101,21 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 	patch := func(send rlsSend, token createAgentTokenResponse, body map[string]any) *httptest.ResponseRecorder {
 		return send(t, http.MethodPatch, mine+"/"+token.ID, body)
 	}
-	requireAccessTokenStatus(t, patch(oneCaller, one, map[string]any{"projects": []string{rlsHush, rlsVeil}}), http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
-	requireAccessTokenStatus(t, patch(oneCaller, both, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
+	hiddenEdit := patch(oneCaller, one, map[string]any{"projects": []string{rlsHush, rlsVeil}})
+	missingEdit := patch(oneCaller, one, map[string]any{"projects": []string{rlsHush, rlsMissingProject}})
+	requireAccessTokenStatus(t, hiddenEdit, http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
+	requireAccessTokenStatus(t, missingEdit, http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
+	answeredAsMissing(t, "edit with an unseen project", hiddenEdit, missingEdit, rlsVeil, rlsMissingProject)
 	for _, edit := range []struct {
-		name     string
-		projects []string
+		name string
+		body map[string]any
 	}{
-		{"replace", []string{rlsHush}},
-		{"clear", []string{}},
+		{"scopes only", map[string]any{"scopes": []string{model.ScopePerson}}},
+		{"replace", map[string]any{"projects": []string{rlsHush}}},
+		{"clear", map[string]any{"projects": []string{}}},
 	} {
 		t.Run(edit.name, func(t *testing.T) {
-			res := oneCaller(t, http.MethodPatch, mine+"/"+both.ID, map[string]any{"projects": edit.projects})
+			res := oneCaller(t, http.MethodPatch, mine+"/"+both.ID, edit.body)
 			requireAccessTokenStatus(t, res, http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
 			body := res.Body.String()
 			if strings.Contains(body, rlsHush) || strings.Contains(body, rlsVeil) {
@@ -119,7 +123,11 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 			}
 		})
 	}
-	checkProjects("both after refused edits", ownList(alice)[both.ID].Projects, []string{rlsHush, rlsVeil})
+	unchanged := ownList(alice)[both.ID]
+	checkProjects("both after refused edits", unchanged.Projects, []string{rlsHush, rlsVeil})
+	if !slices.Equal(unchanged.Scopes, both.Scopes) {
+		t.Fatalf("both after refused edits scopes = %v, want %v", unchanged.Scopes, both.Scopes)
+	}
 	sees(both, rlsHush, rlsVeil)
 	requireAccessTokenStatus(t, patch(alice, one, map[string]any{}), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
 	requireAccessTokenStatus(t, patch(alice, read, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
@@ -218,6 +226,8 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 		t.Fatalf("project list after revocation = %+v, want only the two still live", rows)
 	}
 
+	live := mint(bob, "bob's live token", []string{rlsHush}, []string{model.ScopePerson, model.ScopeApprove}, rlsHush)
+
 	// A browser whose person lost access knows that the stored list is not empty.
 	if _, err := world.database.Pool.Exec(t.Context(), `delete from project_access where project_key = $1 and principal = $2`, rlsHush, rlsMember); err != nil {
 		t.Fatal(err)
@@ -226,6 +236,13 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 	checkProjects("own browser after access removal", cut.Projects, []string{})
 	if !cut.ProjectsHidden {
 		t.Fatal("browser was not told the list omits projects")
+	}
+	edited := patch(bob, live, map[string]any{"scopes": []string{model.ScopePerson}})
+	requireAccessTokenStatus(t, edited, http.StatusOK, "")
+	browserEdit := decodeBody[model.AgentToken](t, edited)
+	checkProjects("browser patch after access removal", browserEdit.Projects, []string{})
+	if !browserEdit.ProjectsHidden || !slices.Equal(browserEdit.Scopes, []string{model.ScopePerson}) {
+		t.Fatalf("browser patch after access removal = %+v, want hidden projects and person scope", browserEdit)
 	}
 
 	t.Run("v2 shares project validation and visibility", func(t *testing.T) {
