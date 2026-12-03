@@ -17,11 +17,12 @@ import (
 // own, which the pane user cannot read: the runtime made `<state_dir>/home` and every directory
 // below it 0700, and Oh My Pi's sessions directory under the daemon user's own home is that
 // user's. The pane user's own search (FindSession, in the helper) reads the recorded file's own
-// sessions directory, and the older directory among the launch's, and a directory it cannot read
-// is a failure to look, not a session found nowhere: the launch fails, is charged, and fails
-// again until the claim fails (launch_refused), so the carry that would follow a search that
-// found nothing never runs. A live run under a second Unix user showed it: "spawn ...: open
-// <daemon home>/.omp/agent/sessions: permission denied", three times, then the claim failed.
+// sessions directory, and the one under `<state_dir>/home/.local/share/omp` among the launch's,
+// and a directory it cannot read is a failure to look, not a session found nowhere: the launch
+// fails, is charged, and fails again until the claim fails (launch_refused), so the carry that
+// would follow a search that found nothing never runs. A live run under a second Unix user
+// showed it: "spawn ...: open <daemon home>/.omp/agent/sessions: permission denied", three
+// times, then the claim failed.
 //
 // The rows' helper runs the real search, made while the daemon's directory is one this process
 // cannot read, which is what the pane user sees on a host with two users; the daemon's own reads
@@ -30,7 +31,7 @@ func TestAResumeUnderAPaneUserCarriesASessionInADirectoryThePaneUserCannotRead(t
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	written := time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC)
 	for where, directory := range map[string]func(p *paneUserRuntime) string{
-		"the directory this daemon's panes used before this release": func(p *paneUserRuntime) string {
+		"the sessions directory under the state directory's home": func(p *paneUserRuntime) string {
 			return filepath.Join(p.stateDir, "home", ".local", "share", "omp", "sessions")
 		},
 		"this daemon's own user's sessions directory": (*paneUserRuntime).daemonSessions,

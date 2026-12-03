@@ -137,21 +137,22 @@ func TestTheLookupByIDMatchesTheSessionsDirectoryAndTheIDAsWritten(t *testing.T)
 	}
 }
 
-// legacySessions is where a homed runtime's panes kept their Oh My Pi sessions before this
-// release: `<state_dir>/home/.local/share/omp/sessions`, the sessions directory of the
-// XDG_DATA_HOME the runtime used to set (legacySessionsDir). A launch searches it only once it
-// holds a session: with no `omp` directory under that data home, Oh My Pi roots the profile at
-// the config root instead, which is the pane's own directory.
+// legacySessions is the Oh My Pi sessions directory under `<state_dir>/home/.local/share/omp`
+// (legacySessionsDir): the one a pane whose XDG_DATA_HOME is `<state_dir>/home/.local/share`
+// keeps its sessions in, as a homed runtime's panes did while the runtime set that variable
+// itself. A launch searches it only once it holds a session: with no `omp` directory under that
+// data home, Oh My Pi roots the profile at the config root instead, which is the pane's own
+// directory.
 func legacySessions(f *fakeServerRuntime) string {
 	return filepath.Join(f.stateDir, "home", ".local", "share", "omp", "sessions")
 }
 
 // A claim that records only a session id resumes a session this daemon's panes left in the
-// sessions directory they used before this release, which a launch searches after the pane's own:
-// the pane resumes the file where it is, and the launch warns once, naming that directory. The
-// pane's own directory comes first, so a copy there is resumed though the older directory holds a
-// newer one, and nothing is warned of it. A session in neither directory is
-// runtime.ErrSessionFileMissing naming both, and opens no pane.
+// sessions directory under `<state_dir>/home/.local/share/omp`, which a launch searches after the
+// pane's own: the pane resumes the file where it is, and the launch warns once, naming that
+// directory. The pane's own directory comes first, so a copy there is resumed though the
+// directory under `<state_dir>/home` holds a newer one, and nothing is warned of it. A session in
+// neither directory is runtime.ErrSessionFileMissing naming both, and opens no pane.
 func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 	const warning = "tmux runtime: the session is in the sessions directory under <state_dir>/home/.local/share/omp; resuming it there"
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
@@ -204,7 +205,8 @@ func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 
 	t.Run("a session in neither", func(t *testing.T) {
 		f := homed(t)
-		// Another session's file, so the older directory is there to be searched and named.
+		// Another session's file, so the directory under <state_dir>/home is there to be searched
+		// and named.
 		writeSession(t, filepath.Join(legacySessions(f), resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID[:30]+"28aa01.jsonl"), time.Now())
 
 		err := resume(t, f)

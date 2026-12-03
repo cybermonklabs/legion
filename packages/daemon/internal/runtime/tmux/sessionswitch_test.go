@@ -124,7 +124,7 @@ func newPaneUserRuntimeWith(t *testing.T, host *paneUserSessions, log *slog.Logg
 
 // paneSessions is where the pane's own Oh My Pi keeps its sessions, under the pane user's home,
 // and daemonSessions where this daemon's own user's Oh My Pi keeps them, which is where a pane
-// of this release kept them while the deployment named no pane user.
+// kept them while the deployment named no pane user and the runtime set no XDG_DATA_HOME.
 func (p *paneUserRuntime) paneSessions() string {
 	return filepath.Join(p.account.Home, ".omp", "agent", "sessions")
 }
@@ -134,8 +134,8 @@ func (p *paneUserRuntime) daemonSessions() string {
 }
 
 // theDaemonsOwnSessions are the two sessions directories this daemon's own panes kept their Oh
-// My Pi sessions in (sessionsOfTheDaemonsOwnPanes): this daemon's own user's, and the one its
-// panes used before this release, under `<state_dir>/home`.
+// My Pi sessions in (sessionsOfTheDaemonsOwnPanes): this daemon's own user's, and the one under
+// `<state_dir>/home/.local/share/omp`, where they kept them while the runtime set XDG_DATA_HOME.
 func (p *paneUserRuntime) theDaemonsOwnSessions() []string {
 	return []string{p.daemonSessions(), filepath.Join(p.stateDir, "home", ".local", "share", "omp", "sessions")}
 }
@@ -427,11 +427,11 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 
 	t.Run("a claim that records only a session id", func(t *testing.T) {
 		// The pane user's search found nothing: the file this daemon's own panes left behind
-		// stands under this daemon's home, which no pane searches, or in the directory its
-		// panes used before this release, which that user may not read.
+		// stands under this daemon's home, which no pane searches, or in the sessions directory
+		// under `<state_dir>/home/.local/share/omp`, which that user may not read.
 		for where, directory := range map[string]func(p *paneUserRuntime) string{
 			"this daemon's own user's sessions directory": (*paneUserRuntime).daemonSessions,
-			"the directory its panes used before this release": func(p *paneUserRuntime) string {
+			"the sessions directory under the state directory's home": func(p *paneUserRuntime) string {
 				return filepath.Join(p.stateDir, "home", ".local", "share", "omp", "sessions")
 			},
 		} {
@@ -468,10 +468,10 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 		refusedWithNoCarry(t, p, err)
 	})
 
-	// What the carry refuses before it opens anything, each of which the carry of this release
-	// before the rule changed carried into the pane user's own sessions directory. A file owned
-	// by another uid is the one check of the rule no row here reaches: this pod runs as one
-	// user, which can give a file to no other, so only the live two-user proof
+	// What the carry refuses before it opens anything (theDaemonsOwnPaneSession's rule): each row
+	// is a file a carry held to no such rule would copy into the pane user's own sessions
+	// directory. A file owned by another uid is the one check of the rule no row here reaches: this
+	// pod runs as one user, which can give a file to no other, so only the live two-user proof
 	// (scripts/e2e/pane-user-sudo.sh) reaches that one.
 	for _, tc := range []struct {
 		what string
@@ -692,9 +692,10 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 					host := &paneUserSessions{carry: writesTheCopy(t)}
 					data := t.TempDir()
 					p := paneDataRuntime(t, way, host, warningLog(&logs), data)
-					// The older data root holds a profile, as it does where this daemon's panes
-					// kept their sessions there before this release, and so does the pane's data
-					// home: each sessions directory is its own, and none stands in for another.
+					// The data root under `<state_dir>/home/.local/share` holds a profile, as it
+					// does where this daemon's panes kept their sessions there while the runtime
+					// set XDG_DATA_HOME itself, and so does the pane's data home: each sessions
+					// directory is its own, and none stands in for another.
 					for _, root := range []string{filepath.Join(p.stateDir, "home", ".local", "share", "omp"), filepath.Join(data, "omp")} {
 						if err := os.MkdirAll(root, 0o700); err != nil {
 							t.Fatal(err)

@@ -312,9 +312,8 @@ func TestALaunchedPaneIsToldTheOperatorsBlock(t *testing.T) {
 }
 
 // paneEnvXDGFile is a whole legion.yaml whose `runtime.tmux` block sets the four XDG base
-// directories under a home of its own: the four lines the release notes give an operator who
-// wants their panes' plugins, profile, sessions and envoy.json where the release before this one
-// put them.
+// directories under `<state_dir>/home`: the four lines the release notes and docs/deployment.md
+// give an operator who wants their panes' plugins, profile, sessions and envoy.json there.
 const paneEnvXDGFile = `project: DEMO
 state_dir: /var/lib/legion
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
@@ -337,9 +336,9 @@ runtime:
 `
 
 // An operator may set any XDG base directory in `pane_env`, because the runtime sets none of
-// them itself any more: the loader takes the four (config's readPaneEnv), the runtime takes them
-// at boot (CheckOperatorNames, which reads runtimeOwned), and the pane the runtime launches is
-// told each one. That is how a deployment keeps the home its panes had before this release.
+// them itself: the loader takes the four (config's readPaneEnv), the runtime takes them at boot
+// (CheckOperatorNames, which reads runtimeOwned), and the pane the runtime launches is told each
+// one. That is how a deployment keeps its panes' home at `<state_dir>/home`.
 func TestPaneEnvMaySetXDGConfigHome(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "legion.yaml")
 	if err := os.WriteFile(file, []byte(paneEnvXDGFile), 0o600); err != nil {

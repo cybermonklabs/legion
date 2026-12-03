@@ -1837,7 +1837,7 @@ func TestControllerStartDropsAnInheritedSessionExclusive(t *testing.T) {
 // `dispatch_token_broker` and its Envoy credential wherever no bearer names one, and on a machine
 // where the operator ran `agent-secrets login` it would trade that person's sign-in, found under
 // the operator's HOME, which the controller keeps. So under either Dispatch credential the load
-// probe and the controller are told PERSON_SIGNIN_TRADE=off (controllerPersonTradeVar), and
+// probe and the controller are told PERSON_SIGNIN_TRADE=off (runtime.PersonTradeVariable), and
 // nothing else about how agent-secrets signs: the sign-in directory, the key directory and the
 // helper socket of the operator's shell reach both exactly as that shell has them, so the
 // controller's own agent-secrets reads are signed as they are without the setting.

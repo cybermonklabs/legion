@@ -14,8 +14,8 @@
 #                         operator exported in the daemon's shell, which no pane may hold
 #   ERRANDS_HOME          that same service's home: an operator's own variable, which every pane
 #                         holds unchanged
-#   XDG_CONFIG_HOME       the operator's own configuration root, which every pane holds unchanged
-#                         and which this release stopped moving under the state directory
+#   XDG_CONFIG_HOME       the operator's own configuration root, which every pane holds unchanged:
+#                         the runtime moves no XDG directory under the state directory
 #
 # The daemon's PATH and the `pane_env` PATH both lead with `<state_dir>/bin`, as boot requires of
 # both, and they are not the same string, so a pane that took the daemon's PATH is read as the
@@ -93,7 +93,7 @@ the_pane_environment() {
 
   read_value "$pid" XDG_CONFIG_HOME "$whose"
   [ "$value" = "$xdg_config_home" ] ||
-    fail "the $whose holds XDG_CONFIG_HOME $value, and the daemon's own is $xdg_config_home: this release moves no XDG directory under the state directory"
+    fail "the $whose holds XDG_CONFIG_HOME $value, and should hold the daemon's own $xdg_config_home: the runtime sets no XDG directory, so a pane inherits the daemon's"
   observed "the $whose holds the daemon's own XDG_CONFIG_HOME $value, and no directory under $state_dir"
 
   read_value "$pid" PATH "$whose"

@@ -65,7 +65,8 @@ func LauncherDir(root string) string { return filepath.Join(root, "bin") }
 //
 // modes is what a deployment whose panes run as a user of their own gives the directory and its
 // scripts: 02750 and 0750 of that user's group, so a pane runs the wrappers its PATH leads with
-// (installScript). The zero Modes is the 0700 of every release before this one.
+// (installScript). The zero Modes, a deployment that names no pane user, is 0700, as the
+// directory and its scripts have always been.
 func Install(root, legionExecutable, path string, modes paneuser.Modes) error {
 	if !filepath.IsAbs(legionExecutable) {
 		return fmt.Errorf("legion launcher target %q is not an absolute path", legionExecutable)

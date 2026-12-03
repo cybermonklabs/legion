@@ -392,8 +392,8 @@ type SearchedDir struct {
 // FindSessionRequest is the find-session op: the session a launch resumes, named by the path the
 // claim recorded (Recorded) or, for a claim that recorded no path of it, by its id alone (ID),
 // and the sessions directories the launch searches, in the order searched (Dirs, which the
-// daemon resolved: the pane's own, and, for a deployment that names no pane user, the one this
-// daemon's panes used before this release). A request names exactly one of Recorded and ID.
+// daemon resolved: the pane's own, and, for a deployment that names no pane user, the one under
+// `<state_dir>/home/.local/share/omp`). A request names exactly one of Recorded and ID.
 //
 // DirsOnly holds the search to Dirs: neither a recorded path nor its own sessions directory,
 // which the search adds itself, is read. The daemon sets it for a recorded path standing under

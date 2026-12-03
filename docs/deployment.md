@@ -797,9 +797,8 @@ marker command names, so a pane marks its window with the very tmux whose server
 drives whatever its own `PATH` leads with.
 The client runs under the pane environment, which is the operator's own less the names Legion
 owns, so a mise shim reads the operator's mise configuration as its global config, as it does in
-the operator's own shell: the `scrub the private tmux server's environment: … not trusted`
-refusal of earlier releases came of the pane environment moving the configuration home, which
-this runtime no longer does.
+the operator's own shell.
+Where a shim's configuration home is not the operator's, a shim started from a directory under the operator's home reads that file as an untrusted configuration of a parent directory and refuses (`scrub the private tmux server's environment: … not trusted`); the runtime moves no configuration home itself.
 Point `LEGION_TMUX_PATH` at a real tmux binary (`mise which tmux` prints an install path) where
 the machine's first `tmux` is a wrapper the daemon should not run, as the live proofs do with
 `real_bin_path` (`scripts/e2e/README.md`).
@@ -1091,7 +1090,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
 | `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |
 | a credential-shaped name | removes | A name ending `_TOKEN`, `_KEY`, `_SECRET`, `_SEED`, `_PASSWORD`, `_PAT`, `_GRANT` or `_CREDENTIALS`, or holding `PRIVATE_KEY`, and the `_FILE` pointer of such a name: the operator's own credentials are not the pane's, and a provider key exported in the daemon's shell must reach Oh My Pi as `provider_keys` and not by inheritance. |
-| a value holding a URL with a password | removes | A value holding a URL with a password anywhere in it, whatever its name: a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's `net/url` end the userinfo), or a `password` or `sslpassword` query parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`). Each `scheme://` in the value starts a URL that runs to the value's end. The daemon's database URL is one either way, and so is a NATS URL with credentials. |
+| a value holding a URL with a password | removes | A value holding a URL with a password anywhere in it, whatever its name: a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's `net/url` end the userinfo), or a `password` or `sslpassword` query parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`); each `scheme://` in the value starts a URL that runs to the value's end, and the daemon's database URL is one either way, as is a NATS URL with credentials. |
 | `LEGION_*` | removes | Every name Legion sets itself, the daemon's own settings among them: an inherited one would tell a pane it is another claim, or point it at another deployment's state. |
 | `PGHOST` | removes | The database host the daemon's connection reads; a pane that inherited the `PG*` set would reach the deployment's database as the daemon does. |
 | `PGPORT` | removes | The database port of that connection. |
@@ -1155,20 +1154,17 @@ A name in no row of this table is the pane's as the daemon holds it.
   `OMP_SESSION_SQL_DSN_FILE`, `OMP_CONFIG_ROOT`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`), a provider key or its
   `_FILE` pointer, any credential-shaped name (`…_TOKEN`, `…_KEY`, `…_SECRET`, `…_SEED`,
   `…_PASSWORD`, `…_PAT`, `…_GRANT`, `…_CREDENTIALS`, `PRIVATE_KEY`), and any value holding a URL
-  with a password in it, in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or
-  Go's `net/url` end the userinfo) or in its query (`scheme://host/db?password=…` or
-  `?sslpassword=…`, the two parameters libpq and pgx read a secret from).
-  A value on tmux's command line is readable by every process of the host, so a secret reaches a
-  pane as a file. The loader refuses these at load
+  with a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's
+  `net/url` end it) or its query (`?password=…` or `?sslpassword=…`, which libpq and pgx read).
+  Every process of the host can read tmux's command line, so a secret reaches a pane as a file.
+  The loader refuses these at load
   and the runtime again at boot, naming the variable and never its value. A launch whose own
   variable or secret pointer collides with a `pane_env` name is refused.
-  `PATH` and the four `XDG_*` directories are the operator's to set here, since the runtime sets
-  none of them itself: a `PATH` written here is the pane's, exported by the pane's own command,
-  and boot holds it to the same rule it holds the daemon's own to, the launcher directory first
-  ([What a pane's `gh`, `git` and `jj` are](#what-a-panes-gh-git-and-jj-are)).
-  Writing the four XDG directories is how a deployment keeps the places its panes used before
-  this release:
-  `XDG_CONFIG_HOME: <state_dir>/home/.config`, `XDG_CACHE_HOME: <state_dir>/home/.cache`,
+  `PATH` and the four `XDG_*` directories are the operator's to set here, as the runtime sets none
+  of them; a `PATH` set here reaches the pane only as the `PATH` the pane's own command exports,
+  and boot holds it to [the daemon's own rule](#what-a-panes-gh-git-and-jj-are).
+  A deployment keeps its panes' plugins, profile, sessions and `envoy.json` in `<state_dir>/home` by
+  setting `XDG_CONFIG_HOME: <state_dir>/home/.config`, `XDG_CACHE_HOME: <state_dir>/home/.cache`,
   `XDG_DATA_HOME: <state_dir>/home/.local/share` and
   `XDG_STATE_HOME: <state_dir>/home/.local/state`.
   `OTEL_RESOURCE_ATTRIBUTES` is the one composed name `pane_env` accepts: the runtime composes
@@ -1446,13 +1442,17 @@ operator's to provision on the machine rather than Legion's to write.
 - A deployment with no `dispatch_url` tells a pane no Dispatch URL and no token, and the pane's
   Envoy client reads the `envoy.json` of the profile and `XDG_CONFIG_HOME` it inherits, which are
   the operator's own.
+
 - A daemon with no GitHub Apps tells a pane no gh variable, so its gh reads the operator's own
   `hosts.yml` and acts as whoever that file names.
+
 - `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` are set empty on every pane that has a gh bundle, so
   that a token in the operator's shell outranks none of the bundle's files; while either token is
   set in a pane by anything else, `legion gh` sends that token in place of the bundle's.
+
 - `PI_SHELL_PREFIX` is the runtime's own, from `omp_launch_prefix`, and covers the agent's bash
   tool alone: a Claude Code pane and Oh My Pi's own plugins read `PATH` itself.
+
 - `PUBLIC_LEAK_CHECK` is resolved by the daemon once per launch, in the daemon's own environment,
   and told to the pane; a pane resolving for itself would read the operator's own `PATH` and
   configuration home, which name the machine's check and not the deployment's.
@@ -1502,11 +1502,14 @@ directory a pane reads is given that group:
 
 1. `useradd --system --user-group --home-dir /var/lib/legion-pane --create-home --shell /usr/sbin/nologin legion-pane`,
    which makes the account and its own group.
+
 2. `usermod -aG legion-pane legion`, which puts the daemon's user in it.
+
 3. Restart the daemon.
    A process keeps the groups it was started with, so a daemon started before the `usermod` is
    not in the group however long it runs; boot refuses such a daemon, naming the group and this
    step.
+
 4. `legion config check --config legion.yaml`, run as the daemon's user and under the daemon's
    own environment, which makes every refusal below that the boot makes before it writes
    anything, before anything is started: all but a symlink in `state_dir`'s own path, which the
@@ -1518,8 +1521,8 @@ Boot and `legion config check` refuse such a deployment: a shared clone, an issu
 a reviewer's own clone that is, with every directory between it and `repos/github.com`,
 `workspaces` or `reviews`, a directory of the daemon's user with no setgid bit, reached through
 no symlink, and whose `.git` or `.jj` is a directory of the daemon's user.
-Under a pane user every directory the daemon makes has the setgid bit, so no pane can make such a
-clone, move one in, or clear the bit of one.
+Under a pane user every directory the daemon makes in those three trees has the setgid bit, so no
+pane can make such a clone, move one in, or clear the bit of one.
 The refusal names the one command that puts it right, which is run as root while the daemon is
 stopped:
 `chown -R legion-pane: <state_dir>/repos/github.com/* <state_dir>/workspaces/* <state_dir>/reviews/*`.
@@ -1541,7 +1544,7 @@ A directory of the pane user's is its helper's own, and one of the daemon's with
 the layout the daemon makes under a pane user or one a pane moved; both are passed with no word,
 and nothing below them is read.
 
-Nothing a pane leaves in a directory the pane user writes stops a boot.
+Nothing a pane leaves in a directory of the state directory that the pane user writes stops a boot.
 These are the steps of the boot that read such a directory, and each takes what it finds there one entry at a time:
 
 - The making of the state directory's own directories (`paneuser.PrepareStateDir`) renames aside what a pane left at `panes/credentials` or `repos/github.com`, one line each, as the next paragraph says.
@@ -1563,8 +1566,12 @@ The read for an earlier daemon's clone counts each of its three directories on i
 A path, a reason or an error a pane or its helper wrote is logged cut to its first 4 KiB, and the line's `cut_bytes` says how many bytes were cut.
 
 `legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other three, so it passes every state directory the boot goes on over.
-A step added to the boot that reads a directory the pane user writes joins this list and takes what it finds there the same way.
+A step added to the boot that reads a directory of the state directory the pane user writes joins this list and takes what it finds there the same way.
 With no pane user none of this changes: every entry there is the daemon's own, and the fix-up and the backfill stop the boot over one they cannot read, as they always have.
+
+A pane can stop a boot through the Oh My Pi profile under the pane user's `HOME`, which that user writes too.
+The boot gate runs Oh My Pi there as that user and refuses the boot where it does not load Legion's plugins, and the check of each role's overlays refuses it where Oh My Pi does not start, since every pane loads that same profile.
+With no pane user they read the daemon's own profile, which every pane can write as well, and refuse it the same way.
 
 What each path becomes under a pane user.
 The state directory is `0710` and the group's: the pane user passes through it to the paths it is
@@ -1629,14 +1636,15 @@ The next launch of such a claim carries that file into the pane user's own sessi
 resumes the copy there and logs one warning naming both paths.
 The daemon carries before the pane user looks: it reads its own directories itself, and only
 where it carried nothing does the pane user search, of its own directories alone, so no search
-of a pane's ever reads a directory of the daemon's and no unreadable directory fails a launch.
+reads a directory of the other user's, and neither user can fail a launch by keeping a directory
+of its own from the other.
 For a claim that records a session id and no file, the daemon looks for `<timestamp>_<id>.jsonl`
 in its own panes' sessions directories and carries what it finds there, before the same search.
 It carries one kind of file and no other: a regular file with one link, owned by the daemon's
 user and reached through no symlink at any step of its path, standing one folder below a
 sessions directory this daemon's own panes kept their sessions in — `$HOME/.omp/agent/sessions`
-of the daemon's account, or the directory its panes used before this release, under
-`<state_dir>/home/.local/share` — and named for the session id the claim recorded
+of the daemon's account, or the one under `<state_dir>/home/.local/share/omp`, where they kept
+them while the runtime set `XDG_DATA_HOME` itself — and named for the session id the claim recorded
 (`<timestamp>_<session id>.jsonl`).
 Both directories are read from the daemon's own environment, never from `pane_env`, and one that
 stands under the pane user's `HOME` or under the `XDG_DATA_HOME` the pane is given is not one of
@@ -1678,10 +1686,12 @@ What no key of the daemon's protects, and what this check cannot see:
   connect to the deployment's database as that role with no password at all, since the two users
   are on the same host.
   Admit the daemon's role by `scram-sha-256` and give it a password.
+
 - The files a `private_key_command` or a `token_command` reads are the command's own, and the
   daemon cannot name them: it runs the command and reads its output.
   Keep each such file, and the agent-secrets session the command uses, unreadable to the pane
   user.
+
 - A key the deployment keeps somewhere the daemon never reads as a path is not asked about.
 
 Two more things change under a pane user.
@@ -1846,11 +1856,7 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    `<HOME>/.omp/agent/sessions`, or `<HOME>/.omp/profiles/<profile>/agent/sessions` when the
    daemon's environment or `pane_env` sets `OMP_PROFILE` or `PI_PROFILE`, or
    `$XDG_DATA_HOME/omp[/profiles/<profile>]/sessions` when that directory already exists.
-   The second, searched after it, is the directory this daemon's panes used before the release
-   that stopped moving their XDG base directories,
-   `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions`, again only when it already
-   exists; a session found there is resumed where it is, and the launch warns, naming that
-   directory.
+   The second, searched after it, is `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions`, the sessions directory of a pane whose `XDG_DATA_HOME` is `<state_dir>/home/.local/share`, again only when it already exists; a session found there is resumed where it is, and the launch warns, naming that directory.
    A profile named only inside `omp_launch_prefix` is not read in either.
    Under `runtime.tmux.pane_user`, put the file in the pane user's own sessions directory alone,
    the first of the two with `<HOME>` the pane user's home and `$XDG_DATA_HOME` only what

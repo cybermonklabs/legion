@@ -518,8 +518,8 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 // process this runtime cannot see, and without the key such a prev is refused, naming the key
 // (paneOf). The session is resumed where it is: at its recorded path, or, by its name, in another
 // working directory's folder of the recorded path's sessions directory, of the pane's own, or of
-// the one this daemon's panes used before this release (sessionFileOf, legacySessionsDir), where
-// a session carried over from a pod lands; a session named by its id alone is resumed from its
+// the one under `<state_dir>/home/.local/share/omp` (sessionFileOf, legacySessionsDir), where a
+// session carried over from a pod lands; a session named by its id alone is resumed from its
 // newest file in any working directory's folder of those same directories of the launch
 // (sessionFileByID). Under a pane user it is resumed from the directories that pane keeps its
 // own data in and from nowhere else, a session this daemon's own panes left behind being

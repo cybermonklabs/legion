@@ -392,7 +392,7 @@ func SessionFileOutsideThePanesData(file string, dirs []string) Refusal {
 // registers that path, so a registration without one records a claim the daemon could later
 // resume only by searching for its session id — and under a pane user it is exactly a claim
 // recording an id and no file that the daemon takes for one recorded before the deployment
-// named that user, and searches its own older directories for. It is a 400, as
+// named that user, and searches its own panes' sessions directories for. It is a 400, as
 // SessionFileOutsideThePanesData is; the route refuses an empty `ompSessionFile` before this
 // (api's register, which requires the field), so this is the supervisor's own guarantee.
 func SessionFileUnnamed(dirs []string) Refusal {

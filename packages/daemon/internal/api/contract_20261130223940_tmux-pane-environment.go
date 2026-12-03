@@ -20,9 +20,10 @@ package api
 // What the runtime no longer sets. The runtime sets no `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`,
 // `XDG_DATA_HOME` or `XDG_STATE_HOME`, and makes no `<state_dir>/home`: a pane's plugins, profile,
 // Oh My Pi sessions, `envoy.json`, jj settings and Dispatch ledgers are the operator's own places
-// from this entry on, and `runtime.tmux.pane_env` may set each of the four to keep the old ones.
-// A launch searches both the pane's own sessions directory and the one this daemon's panes used
-// before the entry, so a claim recorded before it resumes its session either way.
+// from this entry on, and `runtime.tmux.pane_env` may set each of the four to keep them under
+// `<state_dir>/home`. A launch searches both the pane's own sessions directory and the one under
+// `<state_dir>/home/.local/share/omp`, so a claim whose session stands there resumes it either
+// way.
 //
 // What the runtime now sets. `PERSON_SIGNIN_TRADE=off` on every pane, which holds a pane off the
 // person sign-in an operator made on this machine, now that a pane reads the operator's

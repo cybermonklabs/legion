@@ -27,8 +27,8 @@ import (
 // (FindSession), which answers in these words the daemon's refusal then reads.
 const (
 	// thePanesOwnSessions is the directory the pane's harness keeps its sessions in, where this
-	// launch would start one, and theOlderSessions the one this daemon's panes used before this
-	// release (legacySessionsDir).
+	// launch would start one, and theOlderSessions the sessions directory under
+	// `<state_dir>/home/.local/share/omp` (legacySessionsDir).
 	thePanesOwnSessions = "the pane's sessions directory"
 	theOlderSessions    = "the sessions directory under <state_dir>/home/.local/share/omp"
 )
@@ -38,7 +38,7 @@ const (
 // the same session found by its file name in a working directory's folder, first of the recorded
 // path's own sessions directory, then of each of launch, the directories the launch searches
 // (resumeDirs.searched: the pane's own, where the pane's harness keeps its sessions, and the one
-// this daemon's panes used before this release, legacySessionsDir); nil is none. A directory of
+// under `<state_dir>/home/.local/share/omp`, legacySessionsDir); nil is none. A directory of
 // launch that is the recorded path's own is searched once. Oh My Pi keeps a
 // session as `<sessions>/<folder named for the working directory>/<timestamp>_<session id>.jsonl`
 // (Claude Code as `<projects>/<folder>/<session id>.jsonl`), so a session carried onto this host
@@ -98,14 +98,14 @@ func sessionFileOf(recorded string, dirsOnly bool, launch []paneuser.SearchedDir
 	return "", searched, skipped, nil
 }
 
-// legacySessionsDir is where this daemon's panes kept their Oh My Pi sessions before the release
-// that stopped moving a pane's XDG base directories under the daemon's own home: ompdirs.SessionsDir
-// over env — the pane environment of this launch, or under a pane user the daemon's own
-// (sessionsOfTheDaemonsOwnPanes) — with XDG_DATA_HOME back at `<state_dir>/home/.local/share`,
-// where the runtime used to set it. It is the pane's own sessions directory wherever that older
-// data root holds no profile — nothing moved for such a deployment — and a launch searches it
-// after the pane's own (resumeDirsOf). Delete it, and the search that reads it, once no claim
-// recorded before this release is left.
+// legacySessionsDir is the Oh My Pi sessions directory under `<state_dir>/home/.local/share/omp`:
+// ompdirs.SessionsDir over env — the pane environment of this launch, or under a pane user the
+// daemon's own (sessionsOfTheDaemonsOwnPanes) — with XDG_DATA_HOME at
+// `<state_dir>/home/.local/share`, which is where every pane of this daemon's kept its sessions
+// while the runtime set XDG_DATA_HOME itself. It is the pane's own sessions directory wherever
+// that data root holds no profile, and a launch searches it after the pane's own (resumeDirsOf),
+// so a claim whose session stands there still resumes. Delete it, and the search that reads it,
+// once no claim records a session there.
 func legacySessionsDir(env map[string]string, stateDir, workDir string) (string, error) {
 	legacy := maps.Clone(env)
 	legacy["XDG_DATA_HOME"] = filepath.Join(stateDir, "home", ".local", "share")
@@ -282,10 +282,10 @@ type resumeDirs struct {
 	// pane is the pane's own sessions directory (Launcher.SessionsDir over the environment the
 	// pane is given), where its harness keeps its sessions and a carried session lands.
 	pane string
-	// older is the directory this daemon's panes used before this release (legacySessionsDir)
-	// where the search reads it: "" where it is the pane's own, for a harness other than Oh My
-	// Pi, whose sessions stand under the state directory, which did not move, and under a pane
-	// user, whose search reads no directory of this daemon's.
+	// older is the sessions directory under `<state_dir>/home/.local/share/omp`
+	// (legacySessionsDir) where the search reads it: "" where it is the pane's own, for a harness
+	// other than Oh My Pi, whose sessions stand under the state directory whatever a pane's
+	// XDG_DATA_HOME is, and under a pane user, whose search reads no directory of this daemon's.
 	older string
 	// daemons is where this daemon's own panes kept their Oh My Pi sessions while they ran as
 	// its own user (sessionsOfTheDaemonsOwnPanes), which the daemon reads itself, before the
@@ -373,11 +373,12 @@ func (r *Runtime) resumedSession(ctx context.Context, spec runtime.SpawnSpec, la
 // (ResumeSessionFile) continues: that file where it is, or the same session found by its name in
 // another folder of the recorded path's own sessions directory or of one of the launch's
 // directories (sessionFileOf), which the pane resumes where it is and the launch warns of, naming
-// the directory where that is the older one (warnOlder). With no pane user an existing recorded
-// file resumes before any sessions directory is resolved; under a pane user the directories are
-// resolved first so a file recorded before the deployment named a pane user — one standing under
-// none of the directories the pane keeps its own data in (recordedBeforeThePaneUser, supervise's
-// checkSessionNames) — can be carried over by the daemon itself before any search (carrySession).
+// the directory where that is the one under `<state_dir>/home/.local/share/omp` (warnOlder).
+// With no pane user an existing recorded file resumes before any sessions directory is resolved;
+// under a pane user the directories are resolved first so a file recorded before the deployment
+// named a pane user — one standing under none of the directories the pane keeps its own data in
+// (recordedBeforeThePaneUser, supervise's checkSessionNames) — can be carried over by the daemon
+// itself before any search (carrySession).
 // The pane user's search that follows a carry that carried nothing is held to the pane's own
 // directories (DirsOnly), where a copy an earlier launch carried stands. The daemon searches none
 // of its own directories by the claim's id for it: a file it does not carry is a session found
@@ -433,12 +434,13 @@ func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSp
 
 // resumeByID is the file a resume of the session spec names by its id alone (ResumeSession)
 // continues: the newest file of that id one folder below one of dirs (sessionFileByID), which
-// the pane resumes where it is and the launch warns of where that is the older directory
-// (warnOlder). A claim that records an id and no file recorded it before the deployment named a
-// pane user, which refuses a registration naming no file: so under a pane user the daemon first
-// looks for the file of that id, as itself, in its own panes' sessions directories, and carries
-// what it finds there (carrySession), so a deployment that names a pane user in the same upgrade
-// still resumes such a claim; only where it carried nothing does the pane user search its own.
+// the pane resumes where it is and the launch warns of where that is the directory under
+// `<state_dir>/home/.local/share/omp` (warnOlder). A claim that records an id and no file
+// recorded it before the deployment named a pane user, which refuses a registration naming no
+// file: so under a pane user the daemon first looks for the file of that id, as itself, in its
+// own panes' sessions directories, and carries what it finds there (carrySession), so such a
+// claim still resumes once the deployment names a pane user; only where it carried nothing does
+// the pane user search its own.
 // Without a pane user there are no such directories: the one user there is searches every
 // directory itself.
 func (r *Runtime) resumeByID(ctx context.Context, spec runtime.SpawnSpec, dirs resumeDirs) (string, error) {
@@ -497,11 +499,11 @@ func (r *Runtime) warnSkipped(spec runtime.SpawnSpec, skipped []string) {
 }
 
 // warnOlder warns of found, the file a resume of spec found, where it sits in dirs.older, the
-// directory this daemon's panes used before this release, and says whether it did: every file a
-// search answers is one folder below the directory it was found in (newestOneFolderDown). The
-// pane resumes the session where it is, so the warning is how an operator learns which claims
-// still hold a session there, and which directory to empty before legacySessionsDir goes. A
-// carried copy stands in the pane's own directory, so it is never warned of here.
+// sessions directory under `<state_dir>/home/.local/share/omp`, and says whether it did: every
+// file a search answers is one folder below the directory it was found in (newestOneFolderDown).
+// The pane resumes the session where it is, so the warning is how an operator learns which
+// claims still hold a session there, and which directory to empty before legacySessionsDir
+// goes. A carried copy stands in the pane's own directory, so it is never warned of here.
 func (r *Runtime) warnOlder(spec runtime.SpawnSpec, dirs resumeDirs, found string) bool {
 	if dirs.older == "" || filepath.Dir(filepath.Dir(found)) != dirs.older {
 		return false
@@ -761,11 +763,11 @@ func SendSession(ctx context.Context, host paneuser.Switch, wanted paneuser.Carr
 
 // sessionsOfTheDaemonsOwnPanes is where this daemon's own panes kept their Oh My Pi sessions
 // while the deployment named no pane user, for token's launch in workDir: the sessions directory
-// its panes used before this release (legacySessionsDir) and its own user's Oh My Pi sessions
-// directory, which is where a pane of this release kept its sessions while it ran as the
-// daemon's user. A launch under a pane user reads them itself, before that user searches
-// anything (resumeDirsOf): it searches them for the file of a session a claim records only the
-// id of (resumeByID), and it carries a file from them and from nowhere else
+// under `<state_dir>/home/.local/share/omp` (legacySessionsDir), where they kept them while the
+// runtime set XDG_DATA_HOME itself, and its own user's Oh My Pi sessions directory, where they
+// kept them once it no longer did. A launch under a pane user reads them itself, before that
+// user searches anything (resumeDirsOf): it searches them for the file of a session a claim
+// records only the id of (resumeByID), and it carries a file from them and from nowhere else
 // (theDaemonsOwnPaneSession). Neither is among the directories the pane user's own search is
 // given: that user may not read them.
 //
