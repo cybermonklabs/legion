@@ -59,9 +59,9 @@ const (
 // eventsBatch is how many events of one type the bound test appends to measure what one adds.
 const eventsBatch = 1000
 
-// eventsPageBytes is the most one page adds to a relation of the table: PostgreSQL extends a heap,
-// a TOAST table and an index a page of 8,192 bytes at a time, so the growth over a batch can hold
-// up to one page of each relation that the batch did not fill.
+// eventsPageBytes is the size of one page: PostgreSQL extends a heap, a TOAST table and an index a
+// page of 8,192 bytes at a time, so the growth over a batch holds the pages the batch started and
+// did not fill (eventsAllowancePages).
 const eventsPageBytes = 8192
 
 // eventsSampleDivisor is what the production-shaped sequence divides each type's sampled count by:
@@ -168,93 +168,106 @@ var retainedEventTypes = map[string]string{
 	"settings.repo_project.updated": `packages/contracts/src/dispatch-api-events.ts ("A retained event: no build writes it now"); events/broker.go (Quiet: "This build writes no settings.repo_project.updated")`,
 }
 
-// eventBytesBounds is the most bytes one new event of each written type adds to the events table,
-// the handoff of dispatch://INFRA-7337 states each one, and the bound test holds each batch to it.
-// Each was measured as the test measures it, at the head, on PostgreSQL 18.7: the growth of
-// pg_total_relation_size('events') over the type's batch of 1,000 events divided by 1,000, then
-// rounded up to the next 64 bytes, plus the page-rounding allowance over the batch: 8,192 bytes
-// for each of the table's relations, counted from the catalog, divided by 1,000.
+// eventBytesBounds is the most bytes one new event of each written type adds to the events table:
+// the handoff states each one, and the bound test holds each batch to it. A bound is the figure
+// the test measures for its type, rounded up to the next 64 bytes, plus the page-rounding
+// allowance of one batch. The figure is the growth of pg_total_relation_size('events') over the
+// type's batch of 1,000 events, appended to the emptied table (emptyEvents), divided by 1,000. It
+// holds for PostgreSQL 18 with pages of 8,192 bytes: another major or page size can lay the same
+// events out in other pages, and needs the figures measured again.
 //
-// Measured 2026-12-02 over the 30 relations events had then (the heap, 27 indexes, the TOAST
-// table and its index): an allowance of 30 × 8,192 / 1,000 = 246 bytes an event, so the margin
-// over each measured figure is 246 bytes plus what the rounding to 64 added.
+// The allowance is the pages a batch starts and does not fill, counted from the catalog
+// (eventsAllowancePages) and divided by 1,000: two pages for each index, which starts empty, gains
+// its root page once it holds more than one page and ends on a leaf page the batch did not fill,
+// and one page each for the heap and the TOAST table. Each bound takes the allowance of the
+// table's 28 indexes, 27 of its own and its TOAST table's: (2 × 28 + 2) × 8,192 / 1,000 = 476
+// bytes an event, rounded up. So the margin over each measured figure is 476 bytes plus what the
+// rounding to 64 added.
 var eventBytesBounds = map[string]int64{
-	"access_group.changed":                      630,
-	"architecture.sync_failed":                  3446,
-	"architecture.synced":                       822,
-	"artifact.approved":                         1462,
-	"artifact.changes_requested":                1142,
-	"artifact.created":                          2550,
-	"artifact.human_edited":                     1014,
-	"artifact.removed":                          1270,
-	"artifact.renamed":                          1462,
-	"artifact.version":                          2998,
-	"ask.anchor_refreshed":                      2294,
-	"ask.answered":                              1782,
-	"ask.asked_of":                              2102,
-	"ask.edited":                                2294,
-	"ask.follower_added":                        1334,
-	"ask.follower_removed":                      1526,
-	"ask.handed_back":                           2038,
-	"ask.opened":                                4342,
-	"ask.resolved":                              1910,
-	"block.invalid":                             566,
-	"block.repaired":                            1270,
-	"child.added":                               566,
-	"child.removed":                             502,
-	"child.status":                              502,
-	"comment.anchor_refreshed":                  14582,
-	"comment.answered":                          14710,
-	"comment.created":                           14902,
-	"comment.deleted":                           2358,
-	"comment.delivery":                          1078,
-	"comment.edited":                            14582,
-	"comment.reopened":                          14902,
-	"comment.resolved":                          14966,
-	"decision.kept":                             758,
-	"deploy.recorded":                           822,
-	"handoff.recorded":                          1014,
-	"issue.claimed":                             1974,
-	"issue.closed":                              2230,
-	"issue.created":                             2166,
-	"issue.deployed":                            566,
-	"issue.pull_request_attribution_changed":    694,
-	"issue.released":                            1526,
-	"issue.role_holders_changed":                1526,
-	"issue.updated":                             2230,
-	"message.accepted":                          822,
-	"message.answered":                          25974,
-	"message.created":                           14902,
-	"message.deleted":                           2038,
-	"message.delivery":                          950,
-	"message.edited":                            14902,
-	"priority.updated":                          630,
-	"project.access_changed":                    694,
-	"project.controller_changed":                822,
-	"project.created":                           1142,
-	"project.updated":                           950,
-	"result.recorded":                           1270,
-	"result.retracted":                          1334,
-	"role.undelivered":                          886,
-	"settings.architecture_source.updated":      950,
-	"settings.project_default_assignee.updated": 1014,
-	"settings.spec_source.updated":              886,
-	"subscription.remove_requested":             886,
-	"subscription.removed":                      950,
-	"suggestion.accepted":                       15286,
-	"suggestion.rejected":                       14902,
-	"thread.follower_added":                     1334,
-	"thread.follower_removed":                   1462,
-	"user_agent_state.updated":                  502,
-	"user_state.updated":                        822,
-	"user_thread_state.updated":                 758,
+	"access_group.changed":                      924,
+	"architecture.sync_failed":                  3804,
+	"architecture.synced":                       1116,
+	"artifact.approved":                         1756,
+	"artifact.changes_requested":                1500,
+	"artifact.created":                          2908,
+	"artifact.human_edited":                     1564,
+	"artifact.removed":                          1628,
+	"artifact.renamed":                          1756,
+	"artifact.version":                          3484,
+	"ask.anchor_refreshed":                      2652,
+	"ask.answered":                              2332,
+	"ask.asked_of":                              2396,
+	"ask.edited":                                2652,
+	"ask.follower_added":                        1884,
+	"ask.follower_removed":                      1884,
+	"ask.handed_back":                           2396,
+	"ask.opened":                                4636,
+	"ask.resolved":                              2268,
+	"block.invalid":                             1180,
+	"block.repaired":                            1628,
+	"child.added":                               1244,
+	"child.removed":                             1244,
+	"child.status":                              1116,
+	"comment.anchor_refreshed":                  15260,
+	"comment.answered":                          15260,
+	"comment.created":                           15324,
+	"comment.deleted":                           2652,
+	"comment.delivery":                          1372,
+	"comment.edited":                            15068,
+	"comment.reopened":                          15260,
+	"comment.resolved":                          15260,
+	"decision.kept":                             1116,
+	"deploy.recorded":                           1180,
+	"handoff.recorded":                          1372,
+	"issue.claimed":                             2332,
+	"issue.closed":                              2524,
+	"issue.created":                             2524,
+	"issue.deployed":                            1116,
+	"issue.pull_request_attribution_changed":    1244,
+	"issue.released":                            1884,
+	"issue.role_holders_changed":                1884,
+	"issue.updated":                             2524,
+	"message.accepted":                          1116,
+	"message.answered":                          26524,
+	"message.created":                           15324,
+	"message.deleted":                           2396,
+	"message.delivery":                          1244,
+	"message.edited":                            15260,
+	"priority.updated":                          924,
+	"project.access_changed":                    988,
+	"project.controller_changed":                1116,
+	"project.created":                           1436,
+	"project.updated":                           1244,
+	"result.recorded":                           1628,
+	"result.retracted":                          1692,
+	"role.undelivered":                          1244,
+	"settings.architecture_source.updated":      1244,
+	"settings.project_default_assignee.updated": 1308,
+	"settings.spec_source.updated":              1244,
+	"subscription.remove_requested":             1180,
+	"subscription.removed":                      1244,
+	"suggestion.accepted":                       15964,
+	"suggestion.rejected":                       15260,
+	"thread.follower_added":                     1692,
+	"thread.follower_removed":                   1756,
+	"user_agent_state.updated":                  988,
+	"user_state.updated":                        1180,
+	"user_thread_state.updated":                 1052,
 }
 
 // eventBytesMeanBound is the most bytes a new event adds on average over the production-shaped
-// sequence, which the handoff states: measured the same way, rounded up to the next 64 bytes, plus
-// the page-rounding allowance divided by the sequence's length. Measured 2026-12-02 at 1,484 bytes
-// over 7,099 events: 1,536, plus 30 × 8,192 / 7,099 = 35 bytes.
-const eventBytesMeanBound = 1571
+// sequence, which the handoff states. It is derived as a type's bound is: the mean the test
+// measures over the sequence, appended to the emptied table, rounded up to the next 64 bytes,
+// which is 1,536, plus the same pages over the sequence's 7,099 events:
+// (2 × 28 + 2) × 8,192 / 7,099 = 67 bytes an event, rounded up.
+//
+// Unlike a batch's figure, the sequence's mean moves between runs, by about ten pages or 12 bytes
+// an event: the sequence mixes owners and payloads, and the server draws the ids of the fixture's
+// document, comments, asks and message at random, so the keys of the indexes over an owner's key
+// and over a payload's id (events_outbox_owner, events_comment_state and the like) sort in
+// another order in each run, and their pages split elsewhere. Every mean in that range rounds up
+// to 1,536, and the allowance is 58 pages.
+const eventBytesMeanBound = 1603
 
 // productionEventSample is production's 2% page sample of the events table by type, read at
 // 2026-12-01T23:31:10Z by INFRA's controller (dispatch://INFRA-7337/comment/904ee129-72be-455f-a658-eb4fa4481bfc):
@@ -1098,24 +1111,24 @@ func settleEventsFixture(t *testing.T, database *store.Store, served *server) {
 	settleServed(t, served)
 }
 
-// eventTypeCounts is how many events of each type the log holds with an id above after.
-func eventTypeCounts(t *testing.T, database *store.Store, after int64) map[string]int {
+// eventTypeCounts is how many events of each type the log holds.
+func eventTypeCounts(t *testing.T, database *store.Store) map[string]int {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select type, count(*)::int from events where id > $1 group by type`, after)
+	rows, err := database.Pool.Query(t.Context(), `select type, count(*)::int from events group by type`)
 	if err != nil {
-		t.Fatalf("count the events after %d by type: %v", after, err)
+		t.Fatalf("count the events by type: %v", err)
 	}
 	counts := map[string]int{}
 	for rows.Next() {
 		var eventType string
 		var count int
 		if err := rows.Scan(&eventType, &count); err != nil {
-			t.Fatalf("count the events after %d by type: %v", after, err)
+			t.Fatalf("count the events by type: %v", err)
 		}
 		counts[eventType] = count
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("count the events after %d by type: %v", after, err)
+		t.Fatalf("count the events by type: %v", err)
 	}
 	return counts
 }
@@ -1138,7 +1151,7 @@ func TestTheEventsFixtureHoldsEveryEventType(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	fixture := writeEventsFixture(t, handler, database, served)
 
-	held := eventTypeCounts(t, database, 0)
+	held := eventTypeCounts(t, database)
 	for _, eventType := range contracts.DispatchEventTypes {
 		if held[eventType] == 0 {
 			t.Errorf("the fixture holds no %s event: no capture of %v and no writer of eventsBuilders gives one", eventType, eventsCaptureDirectories)
@@ -1166,39 +1179,57 @@ func eventsTableSize(t *testing.T, database *store.Store) int64 {
 	return eventsScalar[int64](t, database, "the events table's size", `select pg_total_relation_size('events')`)
 }
 
-// eventsRelations counts the relations of the events table from the catalog: the heap, each of
-// its indexes, and its TOAST table with that table's index.
-func eventsRelations(t *testing.T, database *store.Store) int64 {
+// eventsAllowancePages is the page-rounding allowance over one measurement from an empty table, in
+// pages, and the indexes it counts from the catalog: the table's own and its TOAST table's. An
+// index that starts empty ends on a leaf page the events did not fill, and gains its root page
+// once it holds more than one page, so each index takes two pages; the heap and the TOAST table
+// each end on a page the events did not fill, so each takes one.
+func eventsAllowancePages(t *testing.T, database *store.Store) (pages, indexes int64) {
 	t.Helper()
-	return eventsScalar[int64](t, database, "the events table's relations", `
-		select 1 + (select count(*) from pg_index where indrelid = c.oid)
-		       + case when c.reltoastrelid = 0 then 0
-		              else 1 + (select count(*) from pg_index where indrelid = c.reltoastrelid) end
-		  from pg_class c where c.oid = 'events'::regclass`)
+	indexes = eventsScalar[int64](t, database, "the events table's indexes", `
+		select count(*) from pg_class c join pg_index i on i.indrelid in (c.oid, c.reltoastrelid)
+		 where c.oid = 'events'::regclass`)
+	tables := eventsScalar[int64](t, database, "the events table's heap and TOAST table", `
+		select 1 + (reltoastrelid <> 0)::int from pg_class where oid = 'events'::regclass`)
+	return 2*indexes + tables, indexes
 }
 
-// eventsDeletedRows is n_tup_del of events in the database's statistics, nil where they cannot be
-// read.
-func eventsDeletedRows(t *testing.T, database *store.Store) *int64 {
+// emptyEvents empties the events table, and project_access_changes with it: the one table that
+// references events, which a truncate of events alone refuses. The bound test alone calls it, on
+// the database newRegisteredTestServer opens for a test that passes no store (storetest.Open):
+// that database is the test's own, so the truncate reaches no other test's events.
+//
+// The bound test measures each batch, and the production-shaped sequence, from an empty table
+// because two writers update the event they appended in its own transaction, which leaves a dead
+// version of the row: an ask.opened takes its own id into its payload (events.Broker.QueueAppend)
+// and an approval's event takes the digest of the approved bytes (docs, approval_review.go). Once
+// a read prunes a page of dead versions, later inserts take its space, and when a read does that
+// depends on timing, so a batch appended to such a table extends the heap in one run and not in
+// the next. A batch appended to an empty table reuses no space another batch freed, and its own
+// dead versions cannot be pruned before its commit, so on one PostgreSQL major and one page size
+// its growth follows from its own events alone. Those differ between runs only in the ids the
+// server draws at random for the fixture's rows, each as long in every run. A batch of one type
+// holds one payload under one owner, so the ids change no order among its index keys; the
+// sequence mixes owners and payloads, and takes a few pages more or fewer with the order of those
+// ids (eventBytesMeanBound).
+func emptyEvents(t *testing.T, database *store.Store) {
 	t.Helper()
-	var deleted *int64
-	if err := database.Pool.QueryRow(t.Context(), `select n_tup_del from pg_stat_user_tables where relid = 'events'::regclass`).Scan(&deleted); err != nil {
-		t.Logf("the statistics of events cannot be read (%v); the row count alone shows no event deleted", err)
-		return nil
+	if _, err := database.Pool.Exec(t.Context(), `truncate events cascade`); err != nil {
+		t.Fatalf("empty the events table: %v", err)
 	}
-	return deleted
 }
 
-// measureBatch appends a batch of eventsBatch events of eventType with p through the broker, in one
-// transaction, and answers the bytes each added to the events table: the table's growth over the
-// batch divided by its length, rounded up. Before it counts the bytes it reads back the events the
-// batch added, and fails unless they are eventsBatch events of eventType and none of any other.
+// measureBatch empties the events table (emptyEvents), appends a batch of eventsBatch events of
+// eventType with p through the broker, in one transaction, and answers the bytes each added to the
+// table: the table's growth over the batch divided by its length, rounded up. Before it counts the
+// bytes it reads back the events the table holds, and fails unless they are the batch's own:
+// eventsBatch events of eventType and none of any other.
 func measureBatch(t *testing.T, f *eventsFixture, eventType string, p eventsPayload) int64 {
 	t.Helper()
 	ctx := context.Background()
-	after := eventsScalar[int64](t, f.database, "the newest event's id", `select coalesce(max(id), 0) from events`)
-	before := eventsTableSize(t, f.database)
 	event := f.event(t, eventType, p)
+	emptyEvents(t, f.database)
+	before := eventsTableSize(t, f.database)
 	tx, err := f.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the batch of %s: %v", eventType, err)
@@ -1212,8 +1243,8 @@ func measureBatch(t *testing.T, f *eventsFixture, eventType string, p eventsPayl
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the batch of %s: %v", eventType, err)
 	}
-	if added := eventTypeCounts(t, f.database, after); len(added) != 1 || added[eventType] != eventsBatch {
-		t.Fatalf("the batch of %s added %v to the log; want %d of %s and no other event", eventType, added, eventsBatch, eventType)
+	if held := eventTypeCounts(t, f.database); len(held) != 1 || held[eventType] != eventsBatch {
+		t.Fatalf("after the batch of %s, appended to an empty log, the log holds %v; want %d of %s and no other event", eventType, held, eventsBatch, eventType)
 	}
 	grown := eventsTableSize(t, f.database) - before
 	return (grown + eventsBatch - 1) / eventsBatch
@@ -1239,12 +1270,13 @@ func productionShape() (map[string]int, []string) {
 	return counts, sequence
 }
 
-// measureProductionShape appends the production-shaped sequence through the broker, in one
-// transaction that holds its owners' locks first, each event of a type with the next of the
-// type's payloads as its writer builds them at the head: the fixture's payloads of the type, and
-// for artifact.version each of the fixture's versions as docs.ArtifactVersionEventPayload builds
-// it, with no diff. It reads the sequence's events back by type, and fails unless they are the
-// sequence's, before it answers the bytes the sequence added and its length.
+// measureProductionShape empties the events table (emptyEvents) and appends the production-shaped
+// sequence through the broker, in one transaction that holds its owners' locks first, each event
+// of a type with the next of the type's payloads as its writer builds them at the head: the
+// fixture's payloads of the type, and for artifact.version each of the fixture's versions as
+// docs.ArtifactVersionEventPayload builds it, with no diff. It reads back the events the table
+// holds by type, and fails unless they are the sequence's own and no other, before it answers the
+// bytes the sequence added and its length.
 func measureProductionShape(t *testing.T, f *eventsFixture) (int64, int) {
 	t.Helper()
 	ctx := context.Background()
@@ -1261,7 +1293,7 @@ func measureProductionShape(t *testing.T, f *eventsFixture) (int64, int) {
 			t.Fatalf("the fixture holds no %s payload for the production-shaped sequence", eventType)
 		}
 	}
-	after := eventsScalar[int64](t, f.database, "the newest event's id", `select coalesce(max(id), 0) from events`)
+	emptyEvents(t, f.database)
 	before := eventsTableSize(t, f.database)
 	tx, err := f.database.Pool.Begin(ctx)
 	if err != nil {
@@ -1284,21 +1316,26 @@ func measureProductionShape(t *testing.T, f *eventsFixture) (int64, int) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the production-shaped sequence: %v", err)
 	}
-	if added := eventTypeCounts(t, f.database, after); !maps.Equal(added, counts) {
-		t.Fatalf("the production-shaped sequence added %v to the log; want its own %v", added, counts)
+	if held := eventTypeCounts(t, f.database); !maps.Equal(held, counts) {
+		t.Fatalf("after the production-shaped sequence, appended to an empty log, the log holds %v; want its own %v and no other event", held, counts)
 	}
 	return eventsTableSize(t, f.database) - before, len(sequence)
 }
 
 // The bytes a new event of each type adds to the events table stay within the bound the handoff
-// states for it. The fixture is written first, as the code before the rule wrote it. Then, for
-// each type of the inventory, a batch of 1,000 events of that type alone is appended through the
-// broker with the payload its writer builds at the head, at its largest (headPayload): for
-// artifact.version, docs.ArtifactVersionEventPayload's, which carries no diff. A retained type,
-// which no build writes now, gets no bound; its batch, of its fixture payload, is a measurement of
-// the fixture alone. Then the mean over a production-shaped sequence of new events, weighted by
-// production's 2% sample, stays within the mean the handoff states. No event row is deleted.
+// states for it. The fixture is written first, as the code before the rule wrote it, and its
+// payloads are kept. Then, for each type of the inventory, the table is emptied and a batch of
+// 1,000 events of that type alone is appended through the broker with the payload its writer
+// builds at the head, at its largest (headPayload): for artifact.version,
+// docs.ArtifactVersionEventPayload's, which carries no diff. A retained type, which no build
+// writes now, gets no bound; its batch, of its fixture payload, is a measurement of the fixture
+// alone. Then the mean over a production-shaped sequence of new events, weighted by production's
+// 2% sample and appended to the emptied table, stays within the mean the handoff states. After
+// each batch, and after the sequence, the table holds that batch's or the sequence's events and no
+// other.
 //
+// The test empties the table itself, so that what a batch adds follows from the batch alone
+// (emptyEvents): the rule deletes no event, which the reads test holds over the fixture's events.
 // Autovacuum is off on the table (and its TOAST table) for the test: a vacuum between the two
 // reads of a batch's size would move the table's free space and so what the next rows take, and
 // the test's database is its own, so nothing else writes it. The negative control is
@@ -1325,11 +1362,9 @@ func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 		}
 	}
 
-	relations := eventsRelations(t, database)
-	t.Logf("events relations: %d (the heap, its indexes, its TOAST table and that table's index), a page-rounding allowance of %d bytes over a batch",
-		relations, relations*eventsPageBytes)
-	startEvents := eventsScalar[int64](t, database, "the events' count", `select count(*) from events`)
-	appended := int64(0)
+	pages, indexes := eventsAllowancePages(t, database)
+	t.Logf("events relations: the heap, its TOAST table and %d indexes (the table's own and its TOAST table's), a page-rounding allowance of %d pages, %d bytes, over a batch from an empty table",
+		indexes, pages, pages*eventsPageBytes)
 	for _, eventType := range contracts.DispatchEventTypes {
 		_, retained := retainedEventTypes[eventType]
 		writer, written := eventWriters[eventType]
@@ -1358,7 +1393,6 @@ func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 			payload = fixture.headPayload(t, eventType)
 		}
 		figure := measureBatch(t, fixture, eventType, payload)
-		appended += eventsBatch
 		if retained {
 			t.Logf("events bytes: type=%s bytes_an_event=%d bound=none (retained)", eventType, figure)
 			continue
@@ -1376,18 +1410,10 @@ func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 	}
 
 	grown, length := measureProductionShape(t, fixture)
-	appended += int64(length)
 	mean := (grown + int64(length) - 1) / int64(length)
 	t.Logf("events bytes: mean over a production-shaped sequence of %d events bytes_an_event=%d bound=%d", length, mean, eventBytesMeanBound)
 	if mean > eventBytesMeanBound {
 		t.Errorf("events: a new event of the production-shaped sequence adds %d bytes on average to the events table, over the mean of %d the handoff states", mean, eventBytesMeanBound)
-	}
-
-	if count := eventsScalar[int64](t, database, "the events' count", `select count(*) from events`); count != startEvents+appended {
-		t.Errorf("events: the table holds %d rows after %d appends to its %d; want none deleted", count, appended, startEvents)
-	}
-	if deleted := eventsDeletedRows(t, database); deleted != nil && *deleted != 0 {
-		t.Errorf("events: n_tup_del of events is %d; want no row deleted", *deleted)
 	}
 }
 
