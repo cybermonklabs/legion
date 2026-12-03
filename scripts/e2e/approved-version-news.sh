@@ -4,8 +4,7 @@
 # Part two of the approved version's news: BenchmarkRealSessionsTellAndAnswerANewVersion
 # (packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go), run once as
 #   go test -run '^$' -bench '^BenchmarkRealSessionsTellAndAnswerANewVersion$' -benchtime 1x
-# Part one, a driver with no agent that proved what the daemon sends, is gone: each seam it
-# crossed has a faster test in CI. This script runs no part one and no control of it.
+# This script runs part two alone.
 #
 # Part two is real `omp --mode rpc` panes under the real `legion worker-shim`, this checkout's two
 # plugins in a profile of the run's own, a real Envoy listener on natsd, both built from the

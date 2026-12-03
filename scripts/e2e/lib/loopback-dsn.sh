@@ -28,7 +28,7 @@
 # NAME is the environment variable the caller read DSN from, and it starts that line. WHAT is
 # what the run does on that server, in a few words.
 #
-# Ten call sites read a DSN with this guard before they start anything, because the server
+# Eleven call sites read a DSN with this guard before they start anything, because the server
 # must be this machine's. Five are proofs of their own: verification-results.sh,
 # dispatch-claimant-delivery.sh, clean-session-stop-tmux.sh, envoy-session-states.sh and
 # envoy-session-delivery.sh. The sixth is
@@ -40,12 +40,16 @@
 # own_dispatch. The eighth is hook-prompt-two-builds.sh, which sources this file itself and reads
 # LEGION_TEST_PG_DSN with this guard, through require_loopback_env, before it takes the base
 # commit's tree. The ninth is dispatch-broker.sh, which sources this file itself and reads
-# LEGION_TEST_PG_DSN with this guard before anything builds or starts. The tenth is
-# dispatch-served-addresses.sh, which sources this file itself and reads LEGION_TEST_PG_DSN with
-# this guard in its prerequisites check, before it builds anything. Nine of the ten call sites
-# call this function. envoy-session-delivery.sh reads its DSN with run_database_url alone, through
-# run_database_url_env, which begins with this guard's own check. Every proof that writes a server
-# its caller's DSN names reads that DSN with this guard before it starts anything.
+# LEGION_TEST_PG_DSN with this guard, through require_loopback_env, before anything builds or
+# starts. The tenth is dispatch-served-addresses.sh, which sources this file itself and reads
+# LEGION_TEST_PG_DSN with this guard in its prerequisites check, before it builds anything. The
+# eleventh is lib/live-daemon-proof.sh's require_test_pg_dsn, which lib/live-rig.sh's run calls
+# in its prerequisites check: that file sources this one itself, and the function reads
+# LEGION_TEST_PG_DSN with this guard, through require_loopback_env, before the run builds
+# anything. Ten of the eleven call sites call this function. envoy-session-delivery.sh reads its
+# DSN with run_database_url alone, through run_database_url_env, which begins with this guard's
+# own check. Every proof that writes a server its caller's DSN names reads that DSN with this
+# guard before it starts anything.
 #
 # libpq's own parser answers which host the DSN names, because libpq and a URL parser read
 # different text as the host. libpq ends the user name at the first `@` and starts no query
@@ -82,9 +86,10 @@
 # (lib/loopback-dsn.test.ts) and that check's own cases
 # (packages/daemon/internal/testpg/testdb/testdb_test.go) again.
 #
-# The sixth, the eighth, the ninth and the tenth call sites hand the DSN to Go test binaries, and
-# this guard reaches no further than the shell. A test binary of packages/daemon, as the sixth's
-# benchmark, the eighth's test and the ninth's benchmarks are, rewrites that DSN itself. That
+# The sixth, the eighth, the ninth, the tenth and the eleventh call sites hand the DSN to Go test
+# binaries, and this guard reaches no further than the shell. A test binary of packages/daemon, as
+# the sixth's benchmark, the eighth's test, the ninth's benchmarks and the eleventh's driver are,
+# rewrites that DSN itself. That
 # rewrite, and the check that keeps it on the host this guard read, are written once, on
 # DatabaseURL in packages/daemon/internal/testpg/testdb/testdb.go. The two frames divide this way:
 # this guard reads the caller's DSN with libpq in the shell, before anything starts, and the
@@ -105,9 +110,9 @@ require_loopback_dsn() {
 # require_loopback_env VAR NAME WHAT is require_loopback_dsn on the DSN the variable NAME holds,
 # read here rather than at the call: a caller's `require_loopback_dsn VAR NAME "$NAME" WHAT` line
 # carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries
-# the variable's name alone. approved-version-news.sh's arguments check and
-# hook-prompt-two-builds.sh read LEGION_TEST_PG_DSN through it, and the skill-scenario rig reads
-# its batch's SKILL_SCENARIOS_POSTGRES_URL through it.
+# the variable's name alone. approved-version-news.sh's arguments check, hook-prompt-two-builds.sh,
+# dispatch-broker.sh and lib/live-daemon-proof.sh's require_test_pg_dsn read LEGION_TEST_PG_DSN
+# through it, and the skill-scenario rig reads its batch's SKILL_SCENARIOS_POSTGRES_URL through it.
 require_loopback_env() {
   local -
   set +x

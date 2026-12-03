@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# legion: tool - the Claude Code test deployment: a real daemon with a Claude Code implementer on tmux drives one scratch issue to testing, run by hand, from a devbox or a Legion issue pod, for INFRA-5360's production check c-real; no CI job runs it
+# legion: tool - the Claude Code test deployment: a real daemon with a Claude Code implementer on tmux drives one scratch issue to testing, run by hand, from a devbox or a Legion issue pod; no CI job runs it
 #
 # The Claude Code backend's live proof on tmux. A real Go daemon whose legion.yaml puts the
 # implementer on Claude Code (`worker_backends: {implementer: claude}`) drives one scratch Dispatch

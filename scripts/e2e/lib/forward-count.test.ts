@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-// scripts/e2e/forward-count.sh, a tool a person runs for INFRA-5581's checks, reads the operator's
+// scripts/e2e/forward-count.sh, a tool a person runs by hand, reads the operator's
 // Dispatch first, through `bun scripts/e2e/lib/operator-dispatch.ts`, before it reads GitHub or the
 // transcript store. This row runs the script where no envoy.json and no DISPATCH_* variable
 // configures Dispatch, with stubs of gh and tq that fail if run, so the run ends at that read. The

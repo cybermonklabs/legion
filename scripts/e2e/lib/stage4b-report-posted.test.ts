@@ -4,7 +4,7 @@ import { runJq } from "./run-jq.ts";
 
 // stage4b-report-posted.jq, run as stage4b-sandbox-tree.sh's report_posted runs it over the report
 // issue's events, oldest first (lib/workflow.sh's dispatch_events, which pages through
-// ?after=<seq>). Dispatch lets a message's author delete it (dispatch://INFRA-1523): an event read
+// ?after=<seq>). Dispatch lets a message's author delete it: an event read
 // then gives its message.created with deleted_at set and no body. The filter takes such a message
 // as not posted, so the proof neither stops on its missing body nor counts it, and still finds a
 // standing message that matches.

@@ -177,7 +177,7 @@ Each item below names a script, then what it proves.
 
 - `claude-backend-tmux.sh`
 
-  a tool, not a proof: the Claude Code test deployment a person runs by hand, from a devbox or a Legion issue pod, for INFRA-5360's production check `c-real`, and no CI job runs it.
+  a tool, not a proof: the Claude Code test deployment a person runs by hand, from a devbox or a Legion issue pod, for the production check `c-real`, and no CI job runs it.
   `worker_backends` on tmux: an implementer the daemon runs on Claude Code (`legion claude-bridge -- claude -p`) registers its Claude Code transcript as its session, takes its phase, is reminded by Claude Code's own `Stop` hook when a turn of its ends with that phase still open, completes it through the `legion` MCP tool's `handoff_complete` naming the Dispatch handoff record it wrote under that session beside its pushed commit, which changes nothing under `.legion/`, and, its pane killed, relaunches with `claude --resume` into the same session id, its earlier turns unchanged on disk and in its context.
   Its Oh My Pi tester then sends the issue back from testing once with the verdict `fail`, naming one correction, for a second implementer step, whose start the daemon reads with the Claude Code implementer live, and which the implementer ends by pushing that correction to the same pull request and completing again.
   With no `docker` on `PATH` it runs Postgres on the host's `legion-testpg` and NATS with `go run` of the nats-server `packages/envoy/go.mod` pins, and with no `claude` it installs the Claude Code `/opt/legion/claude-code` pins with `npm ci` and runs that.
@@ -4098,7 +4098,7 @@ No CI job runs it: it is a tool that a person runs, as the `legion: tool` line a
 
 Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, or refuses the DSN in one line.
 Python 3.9 or later, the standard library, and libpq itself, which it loads with `ctypes`.
-Ten call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
+Eleven call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
 Five are proofs of their own:
 [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and [`envoy-session-delivery.sh`](#envoy-session-deliverysh).
 Each of those five call sites calls it in one line, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` or through its `run_database_url`, which begins with the same check.
@@ -4111,13 +4111,14 @@ require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the d
 The sixth is [`approved-version-news.sh`](#approved-version-newssh)'s `arguments` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds or extracts anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
 The seventh is the skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, which reads a batch's `SKILL_SCENARIOS_POSTGRES_URL` with `require_loopback_env` in `services_up`, checks there with `run_database_url_env` that a run's connection string can carry it, and gives each run's Dispatch the string `run_database_url` rebuilds, in `own_dispatch`, through the copy [`lib/rig.sh`](#librigsh) sources.
 The eighth is `hook-prompt-two-builds.sh`'s `prerequisites` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
-The ninth is `dispatch-broker.sh`, a tool, which reads `LEGION_TEST_PG_DSN` with `require_loopback_dsn` before anything builds or starts, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
+The ninth is `dispatch-broker.sh`, a tool, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before anything builds or starts, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
 The tenth is [`dispatch-served-addresses.sh`](#dispatch-served-addressessh)'s `prerequisites` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_dsn` before it builds anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
+The eleventh is `require_test_pg_dsn` in [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), which sources [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself: [`lib/live-rig.sh`](#liblive-rigsh)'s run calls it in its `prerequisites` check, and it reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before the run builds anything.
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
 [`envoy-session-delivery.sh`](#envoy-session-deliverysh) reads its DSN with `run_database_url` alone, in the step that names the run's own database, through `run_database_url_env`, which takes the variable's name in the same way.
 It creates and drops that database with `psql_env`, which takes the name in the same way too, and hands Dispatch the connection string `run_database_url_env` rebuilt from a subshell that turns xtrace off before it expands that string, so a run of it under `bash -x` traces no part of the DSN.
 Every proof that writes a server its caller's DSN names reads that DSN with this guard before it starts anything.
-That is the first of two frames for the call sites that run a test binary of `packages/daemon`, the sixth, the eighth and the ninth: this guard reads the caller's DSN with libpq in the shell, and that binary reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
+That is the first of two frames for the call sites that run a test binary of `packages/daemon`, the sixth, the eighth, the ninth and the eleventh: this guard reads the caller's DSN with libpq in the shell, and that binary reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
 The rationale is written once, above `require_loopback_dsn` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh): the client the run then writes that server with must be libpq too, because libpq and a URL parser read different text as the host.
 That one copy also says which client each call site then writes the server with, what the pinned `github.com/jackc/pgx/v5 v5.11.0` carries for the two proofs that give Dispatch the caller's raw DSN and for the binary's own rewrites, and what a raise of that pin moves.
 
@@ -4125,7 +4126,7 @@ A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first c
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.
 Measured with an exported entry that sets `hostaddr=127.0.0.2`: psql connected to 127.0.0.2, and the helper printed `127.0.0.1` for the same DSN.
 Each of the five proofs of their own drops the three before its first connection, in the sweep of the environment it does not inherit, and so does `dispatch-served-addresses.sh`.
-[`approved-version-news.sh`](#approved-version-newssh), `hook-prompt-two-builds.sh` and `dispatch-broker.sh` unset them before their own calls.
+[`approved-version-news.sh`](#approved-version-newssh), `hook-prompt-two-builds.sh`, `dispatch-broker.sh` and `require_test_pg_dsn` in [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unset them before their own calls.
 The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, drops the three in the sweep of the environment it does not inherit, before its own calls in `services_up` and `own_dispatch`.
 
 `loopback-dsn.py NAME WHAT` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
@@ -4141,7 +4142,7 @@ A WHATWG `URL` ends the user name at the last `@` and starts the query at the fi
 Measured with psql 18.6: the first names the port `5432@10.1.2.3`, which psql refuses before it connects anywhere, and the second connects to `localhost (127.0.0.1)`.
 
 `loopback-dsn.py NAME WHAT --dbname DATABASE` prints the connection string that gives a run its own database on the host the DSN names.
-The proofs reach it through `run_database_url` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh), which all ten source.
+The proofs reach it through `run_database_url` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh), which all eleven source.
 The string is the keywords libpq reads from the DSN, with DATABASE as `dbname`, written as `dbname='…' host='…'`: the keyword/value form libpq and pgx read wherever they read a URL.
 It is rebuilt and not appended to.
 A `?dbname=` or `&dbname=` appended to the DSN's own text takes its separator from a `?` that can be inside the user name, where it starts no query, and it breaks a DSN whose text ends in a `?`.
@@ -4168,11 +4169,13 @@ Two more cases pin a refusal of that mode: a password of bytes libpq reads as no
 The two helpers a proof that writes a PostgreSQL server reads its caller's DSN with, and the one copy of why they ask libpq.
 Both answers come from [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself, so it needs nothing of its caller's.
 A third helper, `empty_public_schema`, empties the database a run was given, so that a server migrates it from nothing, and a fourth, `psql_env`, runs `psql` on the DSN a variable holds.
-[`lib/rig.sh`](#librigsh) sources this file, which is how five of the ten call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: four of the first five and the seventh (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`).
+[`lib/rig.sh`](#librigsh) sources this file, which is how five of the eleven call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: four of the first five and the seventh (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`).
 The fifth, [`envoy-session-delivery.sh`](#envoy-session-deliverysh), sources it on its own, since that proof keeps an `await_port_file` and a `keep_port` of its own and sources no rig.
 The sixth, [`approved-version-news.sh`](#approved-version-newssh), sources it on its own too, and calls `require_loopback_env` in its `arguments` check, before it builds or extracts anything.
 The eighth, `hook-prompt-two-builds.sh`, sources it on its own, and calls `require_loopback_env` in its `prerequisites` check, before it takes the base commit's tree.
-The ninth, `dispatch-broker.sh`, and the tenth, [`dispatch-served-addresses.sh`](#dispatch-served-addressessh), source it on their own as well, and call `require_loopback_dsn` before anything builds.
+The ninth, `dispatch-broker.sh`, sources it on its own as well, and calls `require_loopback_env` before anything builds.
+The tenth, [`dispatch-served-addresses.sh`](#dispatch-served-addressessh), sources it on its own as well, and calls `require_loopback_dsn` before anything builds.
+The eleventh, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), sources it on its own as well, and its `require_test_pg_dsn` calls `require_loopback_env` in the `prerequisites` check of [`lib/live-rig.sh`](#liblive-rigsh)'s run, before anything builds.
 
 ```sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"     # sourced, never run
@@ -4181,7 +4184,7 @@ The ninth, `dispatch-broker.sh`, and the tenth, [`dispatch-served-addresses.sh`]
 - `require_loopback_dsn VAR NAME DSN WHAT`
 
   assigns VAR the host libpq reads from DSN, which is `127.0.0.1`, `localhost` or `::1`, and returns 0.
-  For a DSN [`lib/loopback-dsn.py`](#libloopback-dsnpy) refuses it assigns VAR that refusal line and returns 1, so each caller ends the run in its own words (`|| fail "$db_host"`, and `|| refuse "$db_host"` in [`approved-version-news.sh`](#approved-version-newssh), `hook-prompt-two-builds.sh` and `dispatch-broker.sh`, whose `refuse` exits 2).
+  For a DSN [`lib/loopback-dsn.py`](#libloopback-dsnpy) refuses it assigns VAR that refusal line and returns 1, so each caller ends the run in its own words (`|| fail "$db_host"`, and `|| refuse "$db_host"` in [`approved-version-news.sh`](#approved-version-newssh), `hook-prompt-two-builds.sh`, `dispatch-broker.sh` and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), whose `refuse` exits 2).
   NAME is the environment variable the caller read DSN from, and it starts the refusal, and WHAT is what the run does on that server, in a few words.
   The comment above it is the one copy of why every proof asks libpq, which clients the proofs then write the server with, and what a raise of the pinned pgx moves
 
@@ -4844,11 +4847,12 @@ LOG reaches awk on stdin, never as an operand: awk reads an operand of `-` as it
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1, Stage 4b and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-Five of the ten call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: four of the first five and the seventh, pi-legion's skill-scenario rig.
+Five of the eleven call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: four of the first five and the seventh, pi-legion's skill-scenario rig.
 `envoy-session-delivery.sh` is the fifth: it sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
 [`approved-version-news.sh`](#approved-version-newssh) is the sixth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 `hook-prompt-two-builds.sh` is the eighth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 `dispatch-broker.sh` and [`dispatch-served-addresses.sh`](#dispatch-served-addressessh) are the ninth and the tenth: each sources `lib/loopback-dsn.sh` on its own, and sources no rig.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) is the eleventh: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 
 ```sh
 . "$root/scripts/e2e/lib/rig.sh"     # sourced, never run
@@ -5391,7 +5395,7 @@ changed` line for a move (`sign_off`, `pull_request_merged`).
 The command prints a coded refusal's code beside its status (`the daemon answered 409 Conflict (ISSUE_CHANGED): …`), and only `ISSUE_CHANGED` says an event moved `last_seq` between the read and the write, so only an answer holding `409 Conflict (ISSUE_CHANGED):` is read again and written again, up to 5 attempts.
 Neither the sentence's words nor a 409 alone sends a retry: `STATUS_APPLY_BACKOFF` is a 409 whose write landed.
 Any other answer fails the check at once, naming it, and a fifth `ISSUE_CHANGED` fails it naming the last answer.
-Stage 4b's `operator_backlog` and the parked-decision proof's `park` are that call with `backlog`.
+Stage 4b's `operator_backlog` is that call with `backlog`.
 
 ## lib/github-apps.sh
 
@@ -5783,7 +5787,6 @@ Each item below names a function, then what it does.
 ## lib/live-daemon-proof.sh
 
 The helpers [`lib/live-rig.sh`](#liblive-rigsh)'s run takes, sourced by it and never run.
-The whole-daemon live proofs that once made a run of this file's own (`live_daemon_proof`) are Go tests now, which `ci.yaml`'s `daemon-live` job runs by name ([`.dispatch/architecture/daemon.md`](../../.dispatch/architecture/daemon.md)).
 It holds the check helpers `begin`, `note`, `pass`, `refuse` and `fail` over the run's state, the nats-server pin `nats_version`, `build_daemon_driver`, `require_test_pg_dsn` and `require_nats_server`, and it sources [`lib/transcript.sh`](#libtranscriptsh), [`lib/run-verdict.sh`](#librun-verdictsh), [`lib/loopback-dsn.sh`](#libloopback-dsnsh) and [`lib/go-tests-passed.sh`](#libgo-tests-passedsh).
 
 ```sh

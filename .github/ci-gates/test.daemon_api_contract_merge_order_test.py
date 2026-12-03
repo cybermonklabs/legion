@@ -1,12 +1,11 @@
 # The daemon_api_contract_merge_order_test filter's gate: what job test reads. The harness sources
 # no test-lib.sh: it copies HEAD's tree into a scratch repository, writes an entry on each of two
 # branches, merges them in both orders and runs internal/api's tests, the contract check and
-# `legion version --contracts` over each merge. Its filter is the entry scheme alone (row 9.6 of
-# dispatch://INFRA-3411's test-value list): only an edit of how an entry is written, ranked,
-# registered or checked can make two entries' merge conflict or renumber, and daemon-go runs
-# internal/api's tests on every other change of their closure. The step's Postgres, which the
-# harness's internal/api tests clone their databases from, is the ci-postgres action's, which a
-# step of its own starts behind this filter (ci_postgres).
+# `legion version --contracts` over each merge. Its filter is the entry scheme alone: only an edit
+# of how an entry is written, ranked, registered or checked can make two entries' merge conflict or
+# renumber, and daemon-go runs internal/api's tests on every other change of their closure. The
+# step's Postgres, which the harness's internal/api tests clone their databases from, is the
+# ci-postgres action's, which a step of its own starts behind this filter (ci_postgres).
 GATE = with_reads(harness("daemon_api_contract_merge_order_test",
                           "Test two daemon API contract entries merging in either order (a scratch repository)",
                           f"{SCRIPTS}/daemon-api-contract-merge-order.test.sh", [

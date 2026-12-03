@@ -10,8 +10,7 @@ name: Tar pin report
 # Why a schedule of its own. The report watches an outside archive, which changes by itself: a new
 # tar in resolute-security, or a stock tar that stops failing, comes with no commit here, so no
 # pull request and no merge group sees it, and no path filter could start a run for it. So it is a
-# reading on a schedule of its own, as row 9.56 of the test-value list decides
-# (dispatch://INFRA-5797/comment/6e73234f-710e-45d6-8ee8-693f994acdcc).
+# reading on a schedule of its own.
 #
 # What a red run does. The job fails, and each failure prints its message and the annotation
 # `::error title=tar pin::<message>`, so the run's summary names its cause; a newer tar's failure
@@ -19,8 +18,8 @@ name: Tar pin report
 # artifact of every run, red or green. GitHub's "Events that trigger workflows" page says:
 # "Notifications for scheduled workflows are sent to the user who last modified the cron syntax in
 # the workflow file." Nothing in this repository tells anyone else: INFRA's controller reads failed
-# scheduled runs through a list in another repository, and dispatch://INFRA-7457 adds this
-# workflow's schedule to it.
+# scheduled runs through a list in another repository, and reads this workflow's once that list
+# names it.
 #
 # How to run it. GitHub starts a `schedule` from the default branch alone, and offers
 # `workflow_dispatch` only once the default branch holds the file. After that,
@@ -31,9 +30,9 @@ name: Tar pin report
 on:
   schedule:
     # Daily at 06:47 UTC, off the hour as codeql.yaml's cron is, and hours from each other schedule
-    # of this repository: dispatch-browser-nightly.yaml's 02:17 and 13:41, codeql.yaml's Tuesday
-    # 04:17, dispatch-unit-repeat.yaml's Saturday 09:23 and ci.yaml's 16:37. The job takes one
-    # runner for about two minutes.
+    # of this repository: dispatch-browser-nightly.yaml's 02:17 and 13:41, ci-results.yaml's daily
+    # 03:23, codeql.yaml's Tuesday 04:17, dispatch-unit-repeat.yaml's Saturday 09:23 and ci.yaml's
+    # 16:37. The job takes one runner for about two minutes.
     - cron: "47 6 * * *"
   workflow_dispatch:
 

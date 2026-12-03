@@ -11,8 +11,8 @@
 # A workflow_dispatch run has neither, so BASE is empty. Then the base is main's head when this run
 # attempt started. The script reads the run's run_started_at, and then the newest push to
 # refs/heads/main at or before that time in the repository's activity. Both reads go through
-# gh-read.sh's gh_read with GH_TOKEN. The activity read holds main's last 100 pushes (30 hours of
-# them on 2026-11-25). When the start is older than all of them, the script fails by name.
+# gh-read.sh's gh_read with GH_TOKEN. The activity read holds main's last 100 pushes. When the
+# start is older than all of them, the script fails by name.
 #
 # The fetch takes the commit with its tree (--depth=1, no blob filter): envoy-session-delivery.sh
 # reads the tree with `git archive`. It writes the commit to refs/remotes/origin/compared-base, so a

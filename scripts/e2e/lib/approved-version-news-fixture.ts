@@ -59,8 +59,8 @@ export const retired = [
   },
 ];
 
-// What `go test` prints around the benchmark's own lines, captured on 2026-11-24 (go1.27.3) from
-// packages/daemon, each with the command written above it:
+// What `go test` prints around the benchmark's own lines, captured from packages/daemon, each with
+// the command written above it:
 //   env -u LEGION_TEST_PG_DSN go test -count=1 -run '^$' \
 //     -bench '^BenchmarkRealSessionsTellAndAnswerANewVersion$' -benchtime=1x ./internal/daemon -args -part-two-plan
 // prints the plan, then planTrailer; with APPROVED_VERSION_NEWS_STEP=a5 it prints the refusal line,

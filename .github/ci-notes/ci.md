@@ -3364,7 +3364,7 @@ DAEMON_LIVE_TESTS names, one to a `*_live_test.go` file of internal/daemon. Each
 daemon (run, the function `legion start` calls) over this job's PostgreSQL and the package's test
 NATS server and drives it through GitHub and Dispatch envelopes, its own routes and its worker
 stream, with no agent. They were scripts under scripts/e2e, or tests behind the `e2e` build tag,
-which no job of this router ran (dispatch://INFRA-5797). They run here by name, in one `go test`
+which no job of this router ran. They run here by name, in one `go test`
 under .github/scripts/go-test.sh, and the daemon-go race step, which runs their package, skips
 them by name: ci_job_reads.py builds the run and the skip from the one list, holds each step to
 the text it builds, and refuses at import a name the package no longer declares and a second test
@@ -3427,7 +3427,7 @@ test events are the artifact every Go job keeps (docs/testing.md#which-tests-a-c
 ## The agent-harness job
 
 The tests and scripts that run the pinned agent hosts, Oh My Pi, Claude Code and the Codex CLI,
-against model stand-ins of their own, which no job ci-ok needs ran before (dispatch://INFRA-5797).
+against model stand-ins of their own, which no job ci-ok needs ran before.
 The job is written in ci.yaml itself, as daemon-live is (#daemon-live), and runs one
 runner per leg of its matrix, each named `agent-harness / <leg>`, with `fail-fast: false`, so a
 failed leg stops no other. Each leg runs its checkout and its ci-ok report, YAML anchors of
@@ -3463,7 +3463,7 @@ it read, and a leg whose install failed runs none of them.
   channels on packages/envoy/scripts/dev-stack.sh --callout with their own broker tokens, and a
   probe run in one session's environment is refused another's channel. It needs tmux, psql, Oh My
   Pi, Claude Code, the Codex CLI at .codex-pin (.github/actions/install-codex) and Bun.
-- live-rig-smoke runs scripts/e2e/live-rig-smoke.sh (cybermonklabs/legion#6642): the rig the
+- live-rig-smoke runs scripts/e2e/live-rig-smoke.sh: the rig the
   daemon's live proofs run on (packages/daemon/internal/daemon/RIG.md) boots and its parts work
   together, one step each of its driver, TestTheRigBootsAndItsPartsWorkTogetherLive, which the
   script builds from internal/daemon with `-tags e2e`. The rig is the whole daemon over the leg's
@@ -3582,10 +3582,10 @@ service on a job whose other steps would start it for nothing.
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
 the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, and the NATS server controller-start-omp.test.ts's role
-claim needs, which a step starts with JetStream for that file's two cases on a stream over the
-relay subjects (a `services:` entry runs the image's own command, which starts none) - on
-ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
+restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
+claim needs, which runs with JetStream (`command: -js`) for that file's two cases on a stream
+over the relay subjects - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
+It is a slow
 suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
 `pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard

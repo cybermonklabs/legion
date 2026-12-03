@@ -1,12 +1,10 @@
 # shellcheck shell=bash disable=SC2154 # root is the caller's (see the header)
 # The helpers lib/live-rig.sh's run takes, for the live proofs on the daemon's rig
 # (packages/daemon/internal/daemon/RIG.md). Sourced, never run: lib/live-rig.sh sources it, after
-# its caller set `set -euo pipefail` and root, the checkout. The whole-daemon live proofs that once
-# made a run of this file's own (live_daemon_proof) are Go tests now, which ci.yaml's daemon-live
-# job runs by name (.dispatch/architecture/daemon.md), so this file holds what lib/live-rig.sh's
-# run took from it: the check helpers (begin, note, pass, refuse, fail) over the run's state, the driver's build
-# (build_daemon_driver), the store's and the nats-server's prerequisites (require_test_pg_dsn,
-# require_nats_server), the nats-server pin (nats_version), and the four libraries below.
+# its caller set `set -euo pipefail` and root, the checkout. It holds the check helpers (begin,
+# note, pass, refuse, fail) over the run's state, the driver's build (build_daemon_driver), the
+# store's and the nats-server's prerequisites (require_test_pg_dsn, require_nats_server), the
+# nats-server pin (nats_version), and it sources the four libraries below.
 
 # shellcheck source-path=SCRIPTDIR source=transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"

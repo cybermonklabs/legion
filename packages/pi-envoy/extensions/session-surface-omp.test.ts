@@ -26,9 +26,9 @@ import { SHELL_OUTPUT_MAX, SHELL_RECORD_FILE, type ShellCommandRecord } from "..
 import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 
 // What the live view's session-side surfaces do on the real Oh My Pi (dispatch://INFRA-812, R3 and
-// R4, dispatch://INFRA-5271, R1, and dispatch://INFRA-195): the `context` frame the session
-// publishes about how full its context window is (extensions/envoy.ts's
-// `refreshAgentStreamContext` over `@legion/pi-shared/agent-stream`'s `setContext`), with the
+// R4, and dispatch://INFRA-5271, R1): the `context` frame the session publishes about how full
+// its context window is (extensions/envoy.ts's `refreshAgentStreamContext` over
+// `@legion/pi-shared/agent-stream`'s `setContext`), with the
 // `context-cleared` frame that takes it away once the session reports no window
 // (dispatch://INFRA-4325); a person's `!command`, which the session runs itself before the host
 // is handed the line (src/typed-shell.ts, read in `runTypedInput`); a person's `/model` and
@@ -1131,10 +1131,10 @@ async function typedSwitch(session: SurfaceSession, line: string): Promise<strin
   return reply;
 }
 
-// The live view's model switch (dispatch://INFRA-195) on the real Oh My Pi: a person's Send of
-// `/model <provider/id>` reaches the host's own `/model`, which switches the running session. The
-// session answers with what the command printed, the header's next `settings` frame names the
-// model, and the next turn's request asks the model the person picked.
+// The live view's model switch on the real Oh My Pi: a person's Send of `/model <provider/id>`
+// reaches the host's own `/model`, which switches the running session. The session answers with
+// what the command printed, the header's next `settings` frame names the model, and the next
+// turn's request asks the model the person picked.
 test.skipIf(skip)(
   "a Send of `/model standin/standin-other` switches the running session, and its next request names that model",
   async () => {

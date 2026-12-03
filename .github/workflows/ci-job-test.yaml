@@ -636,7 +636,7 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/daemon-api-contract-merge-order.test.sh .github/scripts/daemon-api-contract-merge-order.test.sh
 
       # After setup-go: the harness makes branches, in worktrees of this checkout, from 7b36efde, a
-      # commit of main from before dispatch://INFRA-1569's cutover that still declares `const
+      # commit of main from before the daemon API contract's cutover that still declares `const
       # DaemonAPIVersion` (the merge base it takes by default holds none since the cutover), converts
       # them with scripts/daemon-contract-convert.sh against HEAD, and runs internal/api's goldens,
       # entry fixtures and shape gate there by name, none of which opens a database. The checkout is
@@ -666,7 +666,7 @@ jobs:
 
       # why: .github/ci-notes/ci-job-test.md#why-the-live-proofs-libraries-run-as-one-bun-step-after-setup-go
       - id: e2e-lib-tests
-        name: Test the live proofs' libraries (the GitHub ingress bridge, the proof human's check, the model gateway key command, the design-gate verdict, the held-port helper)
+        name: Test the live proofs' libraries (the proof human's check, the model gateway key command, the design-gate verdict, the held-port helper)
         run: >-
           .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
           --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
