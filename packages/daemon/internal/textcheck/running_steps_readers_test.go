@@ -77,6 +77,11 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// The running steps of the issue a leave writes: those the move of its last task left, read
 	// fresh by that move (moveTask), none for a task moved to done or left.
 	{file: "internal/workflow/linger.go", fn: "Engine.endTaskWithLeave"}: {calls: 2, tests: []string{"TestTheTaskPlaceAndThePhaseMoveInOneWrite"}},
+	// The task whose running step a role's agent holds, whose pull request a merge forward or a
+	// conflict notice owed to that agent, or holding it, is read on (agentTask: holdSentWorker,
+	// askAgain, owedAskClause, conflictNoticesAtLaunch).
+	{file: "internal/workflow/merge_forward.go", fn: "agentTask"}: {calls: 1, tests: []string{
+		"TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest"}},
 	// The role of a held task's own step at the phase the hold is from, which its held notice names
 	// and a retry of its hold starts again, whatever other task works a step of the same phase.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
@@ -97,7 +102,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/scope.go", fn: "Engine.completionScope"}: {calls: 1, tests: []string{"TestACompletionOfAPhaseTheWaitStoppedIsRefused"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.backwardScope"}:   {calls: 1, tests: []string{"TestEveryBackwardMoveIsCountedByItsPair"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.scopeOfRole"}: {calls: 1, tests: []string{
-		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"}},
+		"TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest", "TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.PromotedScope"}: {calls: 1, tests: []string{"TestAPromotionStartsEachRunningStepOfAMember"}},
 	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestStrandedNamesTheClaimsNothingWillWake"}},

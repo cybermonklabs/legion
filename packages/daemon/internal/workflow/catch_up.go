@@ -72,13 +72,14 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect {
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact, ""); err != nil {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, "", nil); err != nil {
 			return intake.Result{}, err
 		}
 	} else {
 		// The ready is of the claim of the worker on its role's step (record.WorkerClaim), read
-		// from one read of the issue's phases rows, which the conflict notice, the ask, the hold
-		// and the task each take from here, so a ready reads the rows once under the fact lock.
+		// from one read of the issue's phases rows, which the conflict notice, the ask and the hold,
+		// each for the task its agent holds (agentTask), and the phase's task (readyWorkerTask) each
+		// take from here, so a ready reads the rows once under the fact lock.
 		workers, err := e.workersOf(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err
@@ -87,18 +88,19 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
-		// The plan of the run is read once, for the scope of the ready's step (scopeOfStepOn).
+		// The plan of the run is read once, for the conflict notice's, the ask's and the hold's task
+		// (agentTask) and the scope of the ready's step (scopeOfStepOn).
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact, token); err != nil {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact, token, &workers); err != nil {
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.holdSentWorker(ctx, tx, *issue, fact.Role, &workers); err != nil {
+		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role, &workers); err != nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, stored, fact, token, workers)
@@ -392,8 +394,9 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, workers.row(claim.RoleReviewer))
 	}
 	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
-	// of a phase worker's start (startRequest); a reviewer's carries its round named, so the queue
-	// adds none (startMarks.roundNamed).
+	// of a phase worker's start (startRequest), so it names the plan task of its step as every
+	// other start of the step does; a reviewer's carries its round named, so the queue adds none
+	// (startMarks.roundNamed).
 	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, resume, 0, startMarks{resumeTask: true, roundNamed: named})); err != nil {
 		return err
 	}

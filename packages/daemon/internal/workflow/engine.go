@@ -1574,7 +1574,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, so the "it" of noStartOfItsOwn still names the role.
-		owed, err := e.owedAskClause(ctx, tx, *issue, fact.Role)
+		owed, err := e.owedAskClause(ctx, tx, s, fact.Role)
 		if err != nil {
 			return intake.Result{}, err
 		}

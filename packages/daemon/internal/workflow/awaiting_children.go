@@ -182,13 +182,14 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	// withdrawnBy reads it: the implementer for an ask made before merging, and the merger for one
 	// made in merging that a move back out of merging left in the record. The phase the issue stands
 	// in does not decide it, as it decides record.MergeForwardOwedAt, since a merger moved back may
-	// still be at work on it.
-	before, err := e.clearMergeForward(ctx, tx, issue.Key)
+	// still be at work on it. The asks the clear drops on the pull requests of the other tasks are
+	// named to nobody: their queued rows end undelivered, as every row of a waiting parent's does.
+	cleared, err := e.clearMergeForward(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	var dropped *record.DroppedMergeForward
-	if before != nil {
+	if before := pullRequestOfTaskIn(cleared, s.pullRequestTask()); before != nil {
 		if asked, open := record.OpenMergeForward(*before); open && !asked.Withdrawn {
 			dropped = &record.DroppedMergeForward{Head: asked.Head, Base: asked.Base, Role: asked.Asked()}
 		}
