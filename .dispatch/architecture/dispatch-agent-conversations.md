@@ -14,3 +14,37 @@ Reply in the message box with Delivery mode set to **Send**.
 Send delivers a chat message to the same session and cancels the terminal form.
 It does not submit the form or approve a tool.
 The preview and its reply instructions disappear when the tool result arrives.
+
+To verify real use after the release, read existing requests and session records.
+Do not start a session or send a test message in production.
+
+1. Start with a `dispatch: request` line for a successful `POST`.
+   Require `status=201`, `caller_kind=user`, a browser `user_agent`, and a `web_build` that contains the change.
+   Read the session ID from `path`.
+
+2. For **Attach file**, use `route=/api/v1/agents/{session_id}/artifacts` with `upload_source=file-picker`.
+   Resolve the stored `artifact_id` and `artifact_version` in that session to its Dispatch reference.
+   Find that reference in the session's next user turn after the upload.
+   Match the version when the reference is pinned.
+   If an unpinned reference could refer to a different upload, do not count it.
+
+3. For a native **Ask** reply, use `route=/api/v1/agents/{session_id}/messages` with `message_source=live-view`.
+   Find the user turn in the same Oh My Pi session whose `tag` equals `dispatch_message_id`.
+   Find the preceding `ask` tool result, `Ask interrupted by message`.
+   Match its tool call ID to the assistant's `ask` call.
+   Count the reply only when that interruption belongs to the tagged turn.
+   A `201` alone does not show that Oh My Pi received the message.
+
+Report the time, route, build and session for each match.
+Keep an action pending until those records show it.
+
+Before merge, run each browser row separately against the real Dispatch server:
+
+```sh
+bun run --cwd packages/dispatch e2e agent-attach-file.e2e.ts --workers=1
+bun run --cwd packages/dispatch e2e agent-native-question.e2e.ts --workers=1
+```
+
+Capture stderr from each run to read the real Dispatch server's request lines.
+Look for the upload fields in the first run and the message fields in the second.
+The browser harness supplies the native tool result. It does not prove receipt by a production host.

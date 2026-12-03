@@ -311,6 +311,7 @@ const keptRequest = shape.record({
   draft: keptDraft,
   edit: shape.nullable(keptEdit),
   kind: keptKind,
+  messageSource: shape.optional(shape.oneOf("live-view")),
   owner: keptOwner,
   pickedDelivery: shape.optional(keptDelivery),
   plainDelivery: keptDelivery,
@@ -445,8 +446,13 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     request: restoredRequest(request),
     stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
   }),
-  resume: ({ request }, wire) =>
-    wire === null ? sendAttempt(request) : (bounds) => api.send(wire, bounds),
+  resume: ({ request }, wire) => {
+    if (wire === null) return sendAttempt(request);
+    // The kept wire request has the original body. Its source lives with the press instead.
+    const { messageSource } = request;
+    const resumed = messageSource === undefined ? wire : { ...wire, messageSource };
+    return (bounds) => api.send(resumed, bounds);
+  },
   started: (client, write, settled, late) => {
     const name = write.detail.mutationKey;
     if (late) {

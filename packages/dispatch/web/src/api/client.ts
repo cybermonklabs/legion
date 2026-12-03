@@ -309,6 +309,8 @@ export function goesUnderKey(method: WriteMethod): boolean {
 /** What a request is answered with, for the type checker alone: no request carries it. */
 declare const answeredWith: unique symbol;
 
+export type AgentMessageSource = "live-view";
+
 /** One write as it goes to Dispatch: its method, its path and its body - JSON, a multipart form
  *  (an upload), or none - and, for the type checker, what Dispatch answers it with (`T`): a
  *  request's builder names it (`issuePatchRequest` answers an `Issue`), so a write made from its
@@ -318,6 +320,7 @@ export interface WriteRequest<T = unknown> {
   readonly method: WriteMethod;
   readonly path: string;
   readonly body?: unknown;
+  readonly messageSource?: AgentMessageSource;
   readonly [answeredWith]?: T;
 }
 
@@ -712,14 +715,16 @@ export function statusChangeRequest(
  *  (`createAgentMessage`). */
 export function agentMessageRequest(
   sessionID: string,
-  input: Body<"/api/v1/agents/{session_id}/messages", "post">
+  input: Body<"/api/v1/agents/{session_id}/messages", "post">,
+  messageSource?: AgentMessageSource
 ) {
-  return writeRequest(
+  const request = writeRequest(
     "post",
     "/api/v1/agents/{session_id}/messages",
     { session_id: sessionID },
     input
   );
+  return messageSource === undefined ? request : { ...request, messageSource };
 }
 
 /** `PUT /api/v1/me/asks/{id}/snooze` (`snoozeAsk`). */
@@ -818,7 +823,8 @@ export function artifactVersionPath(owner: ArtifactOwner, slug: string, version:
  *  the name alone. An upload that names the base it replaces carries it either way, as the field
  *  `precondition`, which the form sends as the object's JSON text. */
 function artifactUploadBody(
-  input: CreateArtifactInput
+  input: CreateArtifactInput,
+  filePicker: boolean
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
   if (input.file === undefined) {
     return {
@@ -839,6 +845,9 @@ function artifactUploadBody(
   }
   if (input.actor !== undefined) {
     form.set("actor", JSON.stringify(input.actor));
+  }
+  if (filePicker) {
+    form.set("upload_source", "file-picker");
   }
   form.set("file", input.file);
   return form;
@@ -1123,6 +1132,9 @@ export class DispatchApiClient {
         ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: key } : {}),
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(request.messageSource === undefined
+          ? {}
+          : { "Dispatch-Message-Source": request.messageSource }),
       },
       ...(keepalive ? { keepalive: true } : {}),
       method,
@@ -1731,9 +1743,9 @@ export class DispatchApiClient {
   async createAgentMessage(
     sessionID: string,
     input: Body<"/api/v1/agents/{session_id}/messages", "post">,
-    bounds: WriteBounds
+    bounds: WriteBounds & { messageSource?: AgentMessageSource }
   ) {
-    return this.send(agentMessageRequest(sessionID, input), bounds);
+    return this.send(agentMessageRequest(sessionID, input, bounds.messageSource), bounds);
   }
 
   listAgentMessages(sessionID: string) {
@@ -1830,8 +1842,12 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/artifacts", { key }, { unlinked });
   }
 
-  uploadArtifact(owner: ArtifactOwner, input: CreateArtifactInput, bounds: WriteBounds) {
-    const body = artifactUploadBody(input);
+  uploadArtifact(
+    owner: ArtifactOwner,
+    input: CreateArtifactInput & { filePicker?: boolean },
+    bounds: WriteBounds
+  ) {
+    const body = artifactUploadBody(input, "session" in owner && input.filePicker === true);
     if ("issue" in owner) {
       return this.post("/api/v1/issues/{key}/artifacts", { key: owner.issue }, body, bounds);
     }

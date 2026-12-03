@@ -1,4 +1,9 @@
-import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
+import {
+  type AgentMessageSource,
+  type ArtifactOwner,
+  api,
+  type WriteBounds,
+} from "../../api/client";
 import type {
   AnchorInput,
   AskOption,
@@ -107,6 +112,8 @@ export interface SentRequest {
     | undefined;
   readonly kind: ComposerKind;
   readonly owner: ComposerOwner;
+  /** The original press's source, retained when either surface retries it. */
+  readonly messageSource?: AgentMessageSource;
   /** The mode a message with no delivery command goes in when it answers no thread
    *  (`plainDelivery`, from the addressed sessions' capabilities as Send found them). */
   readonly plainDelivery: DeliveryCapability;
@@ -351,10 +358,10 @@ export function requestFor(
   ) {
     return underItsKey ? refused : { ...refused, sendKey: newSendKey() };
   }
-  return {
-    ...next,
-    sendKey: underItsKey && sameMessage(refused, next) ? refused.sendKey : newSendKey(),
-  };
+  if (underItsKey && sameMessage(refused, next)) {
+    return { ...next, messageSource: refused.messageSource, sendKey: refused.sendKey };
+  }
+  return { ...next, sendKey: newSendKey() };
 }
 
 /** One attempt of `sent`, an edit or a send to an issue or a document, under `bounds`: built from
@@ -445,7 +452,13 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
       return () => Promise.reject(new Error("The direct session channel does not support asks."));
     }
     const message = agentMessage(sent);
-    return (bounds) => api.createAgentMessage(owner.sessionId, message, bounds);
+    const { messageSource } = sent;
+    return (bounds) =>
+      api.createAgentMessage(
+        owner.sessionId,
+        message,
+        messageSource === undefined ? bounds : { ...bounds, messageSource }
+      );
   }
   if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
     return () => Promise.reject(new Error("Legacy message replies belong to an issue."));

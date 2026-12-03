@@ -135,7 +135,7 @@ export class UploadBaseUnreadableError extends Error {
 export async function uploadFile(
   owner: ArtifactOwner,
   file: File,
-  options: { base: UploadBase; name?: string; summary?: string },
+  options: { base: UploadBase; name?: string; summary?: string; filePicker?: boolean },
   bounds: WriteBounds
 ): Promise<UploadResult> {
   if ("unreadable" in options.base) {
@@ -148,6 +148,7 @@ export async function uploadFile(
       file,
       name: uploadName(file, options.name),
       summary: options.summary,
+      ...(options.filePicker ? { filePicker: true } : {}),
       ...(base === undefined ? {} : { precondition: { document: base } }),
     },
     bounds
@@ -324,6 +325,7 @@ export interface DraftUpload<Draft = void> {
  * makes again, after the field moved on goes into the draft that received it, not the one the
  * field shows. The base rides too (`captureUploadBase`), read once for the press before the write
  * is made, so every attempt of that press sends the same bytes.
+ * The picker marker rides with the same file, owner and draft, through both kinds of Retry.
  */
 export function useDraftUpload<Draft = void>(
   insert: (text: string, draft: Draft) => void
@@ -335,13 +337,13 @@ export function useDraftUpload<Draft = void>(
   // its file kept across a reload with it.
   const upload = useKeyedWrite<
     { file: File; owner: ArtifactOwner; result: UploadResult },
-    { base: UploadBase; draft: Draft; file: File; owner: ArtifactOwner }
+    { base: UploadBase; draft: Draft; file: File; owner: ArtifactOwner; filePicker: boolean }
   >({
     method: "POST",
-    write: async ({ base, file, owner }, bounds) => ({
+    write: async ({ base, file, owner, filePicker }, bounds) => ({
       file,
       owner,
-      result: await uploadFile(owner, file, { base }, bounds),
+      result: await uploadFile(owner, file, { base, filePicker }, bounds),
     }),
     file: ({ file }) => file,
     inline: true,
@@ -365,17 +367,19 @@ export function useDraftUpload<Draft = void>(
   const send = async (
     files: readonly File[],
     owner: ArtifactOwner,
-    draft: Draft
+    draft: Draft,
+    filePicker: boolean
   ): Promise<void> => {
     for (const file of files) {
       setPending((count) => count + 1);
-      upload.mutate({ base: await captureUploadBase(owner, file), draft, file, owner });
+      upload.mutate({ base: await captureUploadBase(owner, file), draft, file, owner, filePicker });
     }
   };
   const receive = (
     files: FileList | null,
     owner: ArtifactOwner,
     draft: Draft,
+    filePicker: boolean,
     event?: { preventDefault(): void }
   ) => {
     if (files === null || files.length === 0) {
@@ -384,17 +388,17 @@ export function useDraftUpload<Draft = void>(
     event?.preventDefault();
     upload.forgetUnanswered();
     // The files are taken here: a clipboard event's own list is good for this task alone.
-    void send([...files], owner, draft);
+    void send([...files], owner, draft, filePicker);
   };
   return {
-    drop: (event, owner, draft) => receive(event.dataTransfer.files, owner, draft, event),
+    drop: (event, owner, draft) => receive(event.dataTransfer.files, owner, draft, false, event),
     error: upload.error,
     isError: upload.isError,
     isPending: upload.isPending,
     madeUnanswered:
       upload.unanswered === undefined ? null : upload.unanswered.variables.file.name || "the file",
     method: upload.method,
-    paste: (event, owner, draft) => receive(event.clipboardData.files, owner, draft, event),
+    paste: (event, owner, draft) => receive(event.clipboardData.files, owner, draft, false, event),
     pending,
     refusedDraft: upload.variables?.draft,
     retry: () => {
@@ -404,14 +408,13 @@ export function useDraftUpload<Draft = void>(
       }
       retryGuard.guard(() => {
         // The refusal on screen is the newest press's, which is not always the press the reader
-        // stopped last, so the press made again is the one that sent this very file, reached by
-        // the handle the hook gives for it; a refusal Dispatch decided has no stopped press of
-        // its own to make again.
+        // stopped last, so match this press's exact variables, including its owner, draft and
+        // picker marker. A refusal Dispatch decided has no stopped press of its own to make again.
         const stopped = retriesUnderItsKey(upload.error ?? undefined)
-          ? upload.stopped((variables) => variables.file === last.file)
+          ? upload.stopped((variables) => variables === last)
           : undefined;
         if (stopped === undefined) {
-          void send([last.file], last.owner, last.draft);
+          void send([last.file], last.owner, last.draft, last.filePicker);
           return;
         }
         // The very same press, base and all: nothing is read for it, so the write counts as
@@ -422,7 +425,7 @@ export function useDraftUpload<Draft = void>(
     },
     selectFiles: (event, owner, draft) => {
       const input = event.currentTarget;
-      receive(input.files, owner, draft);
+      receive(input.files, owner, draft, true);
       input.value = "";
     },
   };

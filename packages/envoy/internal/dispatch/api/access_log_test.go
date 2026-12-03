@@ -156,6 +156,206 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	}
 }
 
+func oneConversationActionLine(t *testing.T, logged *logBuffer) string {
+	t.Helper()
+	lines := accessLines(t, logged)
+	if len(lines) != 1 {
+		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	return lines[0]
+}
+
+func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	handler, database := newTestHandlerWithStore(t)
+	const filename = "private-attachment-name.txt"
+	const fileText = "private attachment content"
+	const unknownSource = "private unrecognized upload source"
+	base := "/api/v1/agents/" + agentSession + "/artifacts"
+
+	for at, row := range []struct {
+		name, field, source string
+		queryAndHeader      bool
+		bearer              bool
+		refused             bool
+		picked              bool
+	}{
+		{name: "paste or drop"},
+		{name: "picker replaces the file", field: "upload_source", source: "file-picker", picked: true},
+		{name: "unrecognized source", field: "upload_source", source: unknownSource},
+		{name: "wrong case", field: "upload_source", source: "File-Picker"},
+		{name: "misspelled field", field: "upload-source", source: "file-picker"},
+		{name: "query and header instead of a form field", queryAndHeader: true},
+		{name: "agent credential", field: "upload_source", source: "file-picker", bearer: true},
+		{name: "refused markdown", field: "upload_source", source: "file-picker", refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := captureLog(t)
+			fields := map[string]string{"name": filename}
+			if row.field != "" {
+				fields[row.field] = row.source
+			}
+			path, mime, wantStatus := base, "text/plain", http.StatusCreated
+			if row.queryAndHeader {
+				path += "?upload_source=file-picker"
+			}
+			if row.bearer {
+				fields["actor"] = `{"kind":"session","id":"uploader-session"}`
+			}
+			if row.refused {
+				mime, wantStatus = "text/markdown", http.StatusBadRequest
+			}
+			web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Set("User-Agent", "Mozilla/5.0")
+				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-chooser.js")
+				if row.queryAndHeader {
+					r.Header.Set("Upload-Source", "file-picker")
+				}
+				if row.bearer {
+					r.Header.Set("Authorization", "Bearer agent-token")
+				} else {
+					r.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("upload-%d", at))
+				}
+				handler.ServeHTTP(w, r)
+			})
+			response := multipartRequest(t, web, path, fields, filename, mime, []byte(fileText), "alice")
+			if response.Code != wantStatus {
+				t.Fatalf("upload: status=%d, want %d: %s", response.Code, wantStatus, response.Body)
+			}
+			line := oneConversationActionLine(t, logged)
+			for _, forbidden := range []string{filename, fileText, unknownSource, "agent-token", "File-Picker"} {
+				if strings.Contains(line, forbidden) {
+					t.Errorf("access-log line %q carries %q", line, forbidden)
+				}
+			}
+			if !row.picked {
+				for _, field := range []string{"upload_source=", "artifact_id=", "artifact_version="} {
+					if strings.Contains(line, field) {
+						t.Errorf("unmarked upload logged %s: %s", field, line)
+					}
+				}
+				return
+			}
+
+			created := decodeBody[artifactUploadResponse](t, response)
+			var id, content string
+			var version int
+			if err := database.Pool.QueryRow(t.Context(), `
+				select a.id::text, v.number, convert_from(v.content, 'UTF8')
+				from artifacts a join artifact_versions v on v.artifact_id = a.id
+				where a.session_id = $1 and a.name = $2 order by v.number desc limit 1
+			`, agentSession, filename).Scan(&id, &version, &content); err != nil {
+				t.Fatalf("read stored upload: %v", err)
+			}
+			if id != created.Artifact.ID || version != 2 || version != created.Version.Number || content != fileText {
+				t.Fatalf("stored upload is %s version %d with content %q, response is %s version %d",
+					id, version, content, created.Artifact.ID, created.Version.Number)
+			}
+			for _, want := range []string{
+				"method=POST", "route=/api/v1/agents/{session_id}/artifacts", "path=" + base,
+				"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-chooser.js", "status=201",
+				"upload_source=file-picker", "artifact_id=" + id, fmt.Sprintf("artifact_version=%d", version),
+			} {
+				if !slices.Contains(strings.Fields(line), want) {
+					t.Errorf("access-log line %q does not carry %q", line, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	live := true
+	var sent []map[string]any
+	listener := sessionListener(t, &live, &sent)
+	t.Cleanup(listener.Close)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	issue := createTestIssue(t, handler, "ACTN", "Conversation action logs")
+	const body = "private reply body"
+	const agentPath = "/api/v1/agents/s1/messages"
+	const unknownSource = "private unrecognized message source"
+
+	var liveID, ordinaryID string
+	for _, row := range []struct {
+		name, path, key, source, delivery string
+		wantStatus                        int
+		wantSource                        bool
+		id                                *string
+	}{
+		{"live view", agentPath, "live-1", "live-view", "steer", http.StatusCreated, true, &liveID},
+		{"live-view retry", agentPath, "live-1", "live-view", "steer", http.StatusCreated, true, &liveID},
+		{"other surface", agentPath, "row-1", "", "steer", http.StatusCreated, false, &ordinaryID},
+		{"marker added only on retry", agentPath, "row-1", "live-view", "steer", http.StatusCreated, false, &ordinaryID},
+		{"unrecognized source", agentPath, "other-1", unknownSource, "steer", http.StatusCreated, false, nil},
+		{"refused send", agentPath, "refused-1", "live-view", "not-a-mode", http.StatusBadRequest, false, nil},
+		{"issue message", "/api/v1/issues/" + issue + "/messages", "issue-1", "live-view", "", http.StatusCreated, false, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := captureLog(t)
+			web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Set("User-Agent", "Mozilla/5.0")
+				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-ask.js")
+				if row.source != "" {
+					r.Header.Set("Dispatch-Message-Source", row.source)
+				}
+				handler.ServeHTTP(w, r)
+			})
+			input := map[string]any{"body": body}
+			if row.delivery != "" {
+				input["delivery"] = row.delivery
+			}
+			response := keyedRequest(t, web, http.MethodPost, row.path, input, "alice", row.key)
+			if response.Code != row.wantStatus {
+				t.Fatalf("send: status=%d, want %d: %s", response.Code, row.wantStatus, response.Body)
+			}
+			line := oneConversationActionLine(t, logged)
+			if strings.Contains(line, body) || strings.Contains(line, unknownSource) {
+				t.Errorf("access-log line carries request text: %s", line)
+			}
+			if !row.wantSource && strings.Contains(line, "message_source=") {
+				t.Errorf("unmarked send logged a source: %s", line)
+			}
+			if row.path != agentPath || row.wantStatus != http.StatusCreated {
+				if strings.Contains(line, "dispatch_message_id=") {
+					t.Errorf("not a successful direct send, but the line names a message: %s", line)
+				}
+				return
+			}
+
+			message := decodeBody[model.Message](t, response)
+			var storedBody, target string
+			if err := database.Pool.QueryRow(t.Context(), `select body, target from messages where id = $1`,
+				message.ID).Scan(&storedBody, &target); err != nil {
+				t.Fatalf("read stored message %s: %v", message.ID, err)
+			}
+			if storedBody != body || target != "session:s1" {
+				t.Fatalf("message %s stored for %q with body %q", message.ID, target, storedBody)
+			}
+			if row.id != nil {
+				if *row.id == "" {
+					*row.id = message.ID
+				} else if !replayed(response) || message.ID != *row.id {
+					t.Fatalf("retry did not replay message %s: %s", *row.id, response.Body)
+				}
+			}
+			got := strings.Fields(line)
+			for _, want := range []string{
+				"method=POST", "route=/api/v1/agents/{session_id}/messages", "path=" + agentPath,
+				"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-ask.js", "status=201",
+				"dispatch_message_id=" + message.ID,
+			} {
+				if !slices.Contains(got, want) {
+					t.Errorf("access-log line %q does not carry %q", line, want)
+				}
+			}
+			if row.wantSource && !slices.Contains(got, "message_source=live-view") {
+				t.Errorf("access-log line does not name the live view: %s", line)
+			}
+		})
+	}
+}
+
 // A socket that outlives its request resolves its caller again on every heartbeat, and that
 // resolution names no one on the line: a shared-token bearer's re-resolution would otherwise
 // replace the session the socket was admitted as with a nameless shared token. The socket stays

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch's request log identifies a signed-in person's successful file chooser upload to an agent conversation by its artifact ID and version. A successful direct message logs its Dispatch message ID and marks live composer sends. These fields do not include the filename or message text.
+time: 2026-12-03T05:17:35Z
+custom:
+    Issue: agent-action-telemetry
