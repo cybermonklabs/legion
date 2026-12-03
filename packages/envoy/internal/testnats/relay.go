@@ -473,9 +473,7 @@ const maxControlLine = 1 << 20
 // protocolStream reads one direction of a connection to a NATS server as the reading side's parser
 // does: a control line ends at its LF, and a message line (PUB or HPUB from a client, MSG or HMSG
 // from the server) is followed by as many bytes as its last field says and a CRLF (payloadAfter).
-// A client's message line is read with messageLine, the package's one reading of it, which the
-// proxy's clientOperations reads it with too. It is shown the stream in order, in pieces split
-// anywhere.
+// It is shown the stream in order, in pieces split anywhere.
 type protocolStream struct {
 	// fromServer says the stream is the server's to the client.
 	fromServer bool
@@ -602,8 +600,7 @@ func operation(line []byte) string {
 
 // payloadAfter is how many bytes follow the control line line before the next one: a message's
 // payload and its CRLF after a PUB or an HPUB from a client, whose line it reads with messageLine,
-// the package's one reading of a client's message line, or after a MSG or an HMSG from the
-// server, whose size it reads with messageSize as messageLine reads a client's; none after any
+// or after a MSG or an HMSG from the server, whose size it reads with messageSize; none after any
 // other operation. A message line of a form its reader refuses is an error, which says why.
 func payloadAfter(line []byte, fromServer bool) (int, error) {
 	fields := bytes.Fields(line)

@@ -475,14 +475,13 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 // clientOperations reads a client's stream to the server as the server's parser does, from the
 // connection's first byte and in reads split anywhere, so a Withhold holds back whole operations
 // only: a control line ends at its LF, and a PUB or an HPUB line, which it reads with messageLine,
-// the package's one reading of a client's message line, is followed by as many bytes as its last
-// field says and a CRLF; CONNECT, SUB, UNSUB, PING and PONG are their line alone. A line that
-// cannot be a message line crosses as it is read, and while no Withhold is in force so do a
-// message line and its message. While one is, a message line crosses once it is whole, and a
-// message on a subject a Withhold is in force on is kept until it is whole too, for the Withholds
-// to judge (withhold), and crosses then unless one holds it back. A stream that cannot be read as
-// NATS protocol, as one with a message line messageLine refuses, crosses as it is read from there
-// on.
+// is followed by as many bytes as its last field says and a CRLF; CONNECT, SUB, UNSUB, PING and
+// PONG are their line alone. A line that cannot be a message line crosses as it is read, and
+// while no Withhold is in force so do a message line and its message. While one is, a message
+// line crosses once it is whole, and a message on a subject a Withhold is in force on is kept
+// until it is whole too, for the Withholds to judge (withhold), and crosses then unless one holds
+// it back. A stream that cannot be read as NATS protocol, as one with a message line messageLine
+// refuses, crosses as it is read from there on.
 type clientOperations struct {
 	// line is the control line read so far while it can be a message line; skip says the line
 	// being read cannot, so nothing more of it is kept.
@@ -638,28 +637,41 @@ func mayBeOperation(line []byte, name string) bool {
 	return len(line) <= len(name) || line[len(name)] == ' ' || line[len(name)] == '\t'
 }
 
-// messageLine is the package's one reading of a client's message line: the proxy's
-// clientOperations (readLine) and the relay's protocolStream (payloadAfter) both read a PUB or an
-// HPUB line with it. It reads line, a whole PUB or HPUB line, LF included, with its fields split
-// by blank, as the server's splitArg splits them, and its operation named by its first field, in
-// any case, as the server reads an operation. It returns where the line's subject lies in it and
-// how many bytes its message holds before the message's CRLF, an HPUB's headers and payload
-// together, or an error, which quotes line, that says why the line is not of a form the server
-// accepts: PUB <subject> [reply-to] <#bytes> or HPUB <subject> [reply-to] <#header bytes> <#total
-// bytes>, each size a messageSize and an HPUB's header bytes no more than its total. A limit of
-// the connection, such as its largest payload, is the server's to judge.
+// messageLine is the package's one reading of a client's message line. It reads line, a whole PUB
+// or HPUB line, LF included, as nats-server v2.15.1 does. The server's parser (PUB_ARG and
+// HPUB_ARG, server/parser.go) takes the LF off the line and, once a CR has come among the
+// arguments after their first byte, the byte before the LF too, the CR of a line that ends in a
+// CRLF; processPub and processHeaderPub (server/client.go) split the rest on spaces and tabs
+// alone, so a CR left in it is a byte of its field. A line with a CR among its arguments before
+// its ending is read as the server reads it in one read, since split across reads the server can
+// read it otherwise. The line's first field names its operation, in any case, as the server reads
+// an operation. It returns where the line's subject lies in it and how many bytes its message
+// holds before the message's CRLF, an HPUB's headers and payload together, or an error, which
+// quotes line, that says why the line is not of a form the server accepts: PUB <subject>
+// [reply-to] <#bytes> or HPUB <subject> [reply-to] <#header bytes> <#total bytes>, each size a
+// messageSize and an HPUB's header bytes no more than its total. A limit of the connection, such
+// as its largest payload, is the server's to judge.
 func messageLine(line []byte) (subject [2]int, size int, err error) {
+	end := len(line)
+	if end > 0 && line[end-1] == '\n' {
+		end--
+	}
 	// fields holds where each of the line's first fields lies, as many as a message line has at
 	// most, and count is how many fields the line has, for the error that names a line with more.
 	var fields [5][2]int
 	count := 0
-	for i := 0; i < len(line); {
+	for i := 0; i < end; {
 		if blank(line[i]) {
 			i++
 			continue
 		}
+		// The arguments start at the second field: a CR anywhere after its first byte takes the
+		// byte before the LF off too.
+		if count == 1 && bytes.LastIndexByte(line[i+1:end], '\r') >= 0 {
+			end--
+		}
 		start := i
-		for i < len(line) && !blank(line[i]) {
+		for i < end && !blank(line[i]) {
 			i++
 		}
 		if count < len(fields) {
@@ -707,9 +719,8 @@ func isOperation(field []byte, name string) bool {
 }
 
 // messageSize reads field, a size of a message line, as nats-server reads a client's (parseSize,
-// server/util.go in v2.15.1): at most 9 digits and nothing else, or false. It is the package's one
-// reading of a message size, a client's line's (messageLine) and the server's MSG and HMSG lines'
-// (payloadAfter), so no size it returns overflows an int when the message's CRLF is added to it.
+// server/util.go in v2.15.1): at most 9 digits and nothing else, or false, so no size it returns
+// overflows an int when the message's CRLF is added to it.
 func messageSize(field []byte) (int, bool) {
 	if len(field) > 9 {
 		return 0, false
@@ -724,8 +735,8 @@ func messageSize(field []byte) (int, bool) {
 	return size, true
 }
 
-// blank reports whether b separates the fields of a control line or ends it.
-func blank(b byte) bool { return b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+// blank reports whether b separates two fields of a message line: a space or a tab.
+func blank(b byte) bool { return b == ' ' || b == '\t' }
 
 // pass waits for any active gate before a relay read or write proceeds. serverToClient selects the
 // server-to-client gate in addition to the bidirectional one. A client-to-server reader passes its
