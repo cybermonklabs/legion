@@ -178,25 +178,39 @@ function parseNoticeLine(logSlice: string, issue: string): NoticeLine | undefine
   };
 }
 
-/** The elapsed_ms of the page's read of `issue` again on the count's notice: the first access-log
- *  line after B's last notice line of the issue that is a GET of the issue itself. The access log
- *  writes the path without its query, so the read is told from the issue's other routes by its
- *  exact path. */
-function parseReadElapsedMs(logSlice: string, issue: string): number | undefined {
-  const lines = logSlice.split("\n");
-  const noticeAt = lines
-    .map(
-      (line) =>
-        line.includes('msg="dispatch: backlink count notice"') && line.includes(`issue=${issue}`)
-    )
-    .lastIndexOf(true);
+/** The elapsed_ms of the page's read of `issue` that drew the new count: of the access-log lines
+ *  of a GET of the issue itself whose read started at or after the count's commit on A
+ *  (`committedAtMs`) and ended by the moment the page showed the count (`drawnAtMs`), the one
+ *  that ended last. A read's start is its line's time less its elapsed_ms. The access log writes
+ *  the path without its query, so the read is told from the issue's other routes by its exact
+ *  path; and it writes the line when the read ends, while B writes its notice line, and takes the
+ *  notice's `at`, after it sent the frames, so a fast read can end before the notice line and even
+ *  start before its `at`: the read is found by its times, not by the notice. A takes the commit's
+ *  time after the commit returns, so a read may start up to 50 ms before it; 1 ms of slack covers
+ *  the end's rounding. */
+function parseReadElapsedMs(
+  logSlice: string,
+  issue: string,
+  committedAtMs: number,
+  drawnAtMs: number
+): number | undefined {
   const path = new RegExp(`\\bpath=/api/v1/issues/${issue}(?:\\s|$)`);
-  const read = lines
-    .slice(noticeAt + 1)
-    .find((line) => line.includes("method=GET") && path.test(line));
-  if (read === undefined) return undefined;
-  const m = /\belapsed_ms=(\d+)\b/.exec(read);
-  return m === null ? undefined : Number.parseInt(m[1] ?? "", 10);
+  const reads = logSlice
+    .split("\n")
+    .filter((line) => line.includes("method=GET") && path.test(line))
+    .map((line) => {
+      const elapsedMs = Number.parseInt(/\belapsed_ms=(\d+)\b/.exec(line)?.[1] ?? "", 10);
+      const endedAtMs = Date.parse(/\btime=(\S+)/.exec(line)?.[1] ?? "");
+      return { elapsedMs, endedAtMs, startedAtMs: endedAtMs - elapsedMs };
+    })
+    .filter(
+      ({ elapsedMs, endedAtMs, startedAtMs }) =>
+        Number.isFinite(elapsedMs) &&
+        startedAtMs >= committedAtMs - 50 &&
+        endedAtMs <= drawnAtMs + 1
+    )
+    .sort((a, b) => b.endedAtMs - a.endedAtMs);
+  return reads[0]?.elapsedMs;
 }
 
 /** Sends an HTTP request directly to process A or B (bypassing the round-robin proxy's `/_test/`
@@ -392,7 +406,13 @@ async function matchAndRecordSample(params: {
   expect(notice?.process, "notice line must name process B").toBe(params.logs.processB);
 
   const bSlice = readFileSync(params.logs.bPath, "utf8").slice(params.bOffset);
-  const readElapsedMs = parseReadElapsedMs(bSlice, params.issue) ?? null;
+  const readElapsedMs =
+    parseReadElapsedMs(
+      bSlice,
+      params.issue,
+      (stored as StoredLine).committedAtMs,
+      params.drawnAtEpochMs
+    ) ?? null;
 
   const s = stored as StoredLine;
   const n = notice as NoticeLine;
