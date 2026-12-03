@@ -268,6 +268,7 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, " +
 		serverImportsNone},
 	{"internal/dispatch/legion/legiontest/legiontest.go", "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{"internal/dispatch/mergewindow/mergewindowtest/harness.go", "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 	{"internal/dispatch/store/storetest/listseed/listseed.go", "the lists' corpus fixture (dispatch://INFRA-7293): it seeds synthetic issues, with their statuses, into the database of a list-page test or of the load stack's seed (loadgen seed-lists), before the reads they measure, " +
 		serverImportsNone},
 }
@@ -700,8 +701,10 @@ func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 	}{
 		{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", true},
 		{"internal/dispatch/legion/legiontest/legiontest.go", true},
+		{"internal/dispatch/mergewindow/mergewindowtest/harness.go", true},
 		{"internal/dispatch/delivery/deliveryseed/other.go", false},
 		{"internal/dispatch/legion/legiontest/other.go", false},
+		{"internal/dispatch/mergewindow/mergewindowtest/other.go", false},
 		{"internal/dispatch/delivery/deliveryseed/", false},
 		{"internal/dispatch/legion/legiontest/legiontest_test.go", false},
 		{"internal/dispatch/delivery/deliverytest/deliverytest.go", false},
