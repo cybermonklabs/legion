@@ -1118,8 +1118,7 @@ const (
 	undecidedLiteral  = "supervise: a take could not be decided or recorded; it is refused at its revision, and the value is written again under its number once the task is free to take"
 	takenBackLiteral  = "supervise: a task was taken back"
 	finishedLine      = "supervise: a task was finished"
-	promptFailed      = "supervise: prompt failure"
-	retiredAfterLimit = "supervise: retired after prompt failures"
+	takeChargeLiteral = "supervise: a take's wait is charged"
 )
 
 // decisionFailsHarness is a ready claim queued a phase task whose take's decision fails: the

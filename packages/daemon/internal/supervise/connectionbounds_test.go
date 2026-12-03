@@ -694,8 +694,7 @@ func TestTurnLogPinnedMessagesAreUnchanged(t *testing.T) {
 		takeUndecidedLine: undecidedLiteral,
 		takenBackLine:     takenBackLiteral,
 		taskFinishedLine:  finishedLine,
-		promptFailureLine: promptFailed,
-		promptRetiredLine: retiredAfterLimit,
+		takeChargedLine:   takeChargeLiteral,
 		viewCutLine:       viewCutLiteral,
 		viewWholeLine:     viewWholeLiteral,
 	} {
@@ -729,7 +728,7 @@ func TestTurnLogPinnedMessagesAreUnchanged(t *testing.T) {
 		lines []string
 	}{
 		{h, []string{startedLine, endedLine, writtenLine, seenLiteral, deletedLine, answeredLine, takenBackLiteral,
-			finishedLine, promptFailed, retiredAfterLimit}},
+			finishedLine, takeChargeLiteral}},
 		{dies, []string{"supervise: process died"}},
 		{reconnects, []string{viewCutLiteral, viewWholeLiteral}},
 	} {

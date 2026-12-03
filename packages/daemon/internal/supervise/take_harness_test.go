@@ -430,21 +430,9 @@ func (h *takeHarness) helloOf(whole, streaming bool) {
 	h.must(StreamHello{Claim: h.token, Generation: h.generation(), BacklogWhole: whole})
 }
 
-func (l *logRecords) ofAny(messages ...string) []loggedRecord {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	var matched []loggedRecord
-	for _, r := range l.kept {
-		if slices.Contains(messages, r.message) {
-			matched = append(matched, r)
-		}
-	}
-	return matched
-}
-
 func (h *takeHarness) charges() []string {
 	var whys []string
-	for _, r := range h.records.ofAny(promptFailureLine, promptRetiredLine) {
+	for _, r := range h.records.of(takeChargedLine) {
 		if why, ok := r.attr("why"); ok {
 			whys = append(whys, why.String())
 		}

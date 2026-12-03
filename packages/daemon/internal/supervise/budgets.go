@@ -408,48 +408,12 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	return m.launch(ctx, noEnd)
 }
 
-const (
-	promptFailureLine = "supervise: prompt failure"
-	promptRetiredLine = "supervise: retired after prompt failures"
-)
+const takeChargedLine = "supervise: a take's wait is charged"
 
 // chargeTake uses the prompt budgets but records the take wait and its bound.
 func (m *Machine) chargeTake(ctx context.Context, o runtime.Outcome, wait, why string) error {
-	if !Charges(o) {
-		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o), "wait", wait, "why", why)
-		return nil
-	}
-	failures := m.claim.Budgets.PromptFailures + 1
-	if failures < m.deps.Limits.PromptFailures {
-		m.claim.Budgets.PromptFailures = failures
-		m.log.Warn(promptFailureLine, "outcome", string(o), "wait", wait, "bound", m.chargeBound(wait), "why", why,
-			"promptFailures", failures, "limit", m.deps.Limits.PromptFailures)
-		return m.persist(ctx)
-	}
-	if m.held != nil {
-		return m.suspendHeld(ctx)
-	}
-	retires := m.claim.Budgets.PromptRetires + 1
-	last := retires >= m.deps.Limits.PromptRetires
-	if last {
-		m.recordEnd(ctx, endRetired)
-	} else {
-		if err := m.checkLaunch(ctx); err != nil {
-			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
-		}
-		if err := m.suspendProcess(ctx, endRetired); err != nil {
-			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
-		}
-	}
-	m.claim.Budgets.PromptRetires = retires
-	m.log.Warn(promptRetiredLine, "outcome", string(o), "wait", wait, "bound", m.chargeBound(wait), "why", why,
-		"promptFailures", failures, "relaunchCycle", retires, "limit", m.deps.Limits.PromptRetires)
-	if last {
-		m.claim.Budgets.PromptFailures = failures
-		return m.fail(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
-	}
-	m.claim.Budgets.PromptFailures = 0
-	return m.launch(ctx, noEnd)
+	m.log.Warn(takeChargedLine, "outcome", string(o), "wait", wait, "bound", m.chargeBound(wait), "why", why)
+	return m.chargePrompt(ctx, o)
 }
 
 func (m *Machine) chargeBound(wait string) time.Duration {
