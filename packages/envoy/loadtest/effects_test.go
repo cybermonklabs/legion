@@ -19,8 +19,8 @@ func effectsState(t *testing.T, input effectsInput, id string) (measureState, fl
 	return "", 0
 }
 
-// cleanWrites, cleanNumbers, cleanLinks and cleanSubscriber are a run with no fault, which each
-// test perturbs in one place so that only the one measure it is about changes.
+// cleanEffects is a run with no fault, which each test perturbs in one place so that only the one
+// measure it is about changes.
 func cleanEffects() effectsInput {
 	return effectsInput{
 		Writes: []effectsWrite{

@@ -150,11 +150,12 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 	)
 
 	// Seed 200 issues in project RANK:
-	//   1..10:   large by stored text (~30 KiB primary spec each, 0 comments, 0 refs).
+	//   1..10:   large by stored text (~12 KiB primary spec each, 0 comments, 0 refs).
 	//   11..20:  large by comments & references (25 short comments + 25 refs = 50 each; ~18 KiB
-	//            GET /api/v1/issues/{key} answer via 25 open asks with short questions and options;
-	//            stored text ~1.5 KiB, well below the stored-text decoys).
-	//   21..50:  30 stored-text decoys (8 KiB message body each — counted in stored text so they
+	//            GET /api/v1/issues/{key} answer, large thanks to 2 open asks with short questions
+	//            and a long option description each; stored text ~20 B, well below the
+	//            stored-text decoys).
+	//   21..50:  30 stored-text decoys (a ~4 KiB message body each — counted in stored text so they
 	//            push 11..20 out of StoredText's top 20, while GET /api/v1/issues/{key} omits
 	//            messages so their answer stays small).
 	//   51..80:  30 talk decoys (20 short comments/refs each — push 1..10 out of Talk's top 20,
@@ -232,7 +233,7 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 				t.Fatalf("insert refs for %s: %v", key, err)
 			}
 		case n >= 21 && n <= 50:
-			// Stored-text decoy: 8 KiB message body (not returned by GET /api/v1/issues/{key}).
+			// Stored-text decoy: a ~4 KiB message body (not returned by GET /api/v1/issues/{key}).
 			if _, err := tx.Exec(ctx, `
 				insert into messages (issue_key, author, body)
 				values ($1, '{"kind":"user","id":"alice"}'::jsonb, $2)

@@ -237,6 +237,35 @@ func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 // has a rebuild-on-read test and that the server rebuilds its rows on read after the copy empties
 // the table.
 func TestCacheTablesRebuildOnRead(t *testing.T) {
+	// search_term_stats and search_term_totals are both rebuilt by one GET
+	// /api/v1/projects/{key}/related, so set the related check up once and let each table's
+	// subtest check its own rows.
+	termDB := storetest.Open(t)
+	termCtx := context.Background()
+	termHandler := newCopyTestServer(t, termDB)
+	copyTestPost(t, termHandler, "/api/v1/projects", `{"key":"TRM","name":"Term counts"}`)
+	copyTestPost(t, termHandler, "/api/v1/issues", `{"project":"TRM","title":"Calibrate the harbour crane","spec":"# Spec\n\nThe harbour crane needs calibration.\n"}`)
+	if _, err := termDB.Pool.Exec(termCtx, `truncate table search_term_stats, search_term_totals`); err != nil {
+		t.Fatalf("empty the term counts: %v", err)
+	}
+	termReq := httptest.NewRequest(http.MethodGet, "/api/v1/projects/TRM/related?title=harbour+crane+calibration&keywords_only=true", nil)
+	termReq.Header.Set("X-Dispatch-User", "alice")
+	termRec := httptest.NewRecorder()
+	termHandler.ServeHTTP(termRec, termReq)
+	if termRec.Code != http.StatusOK {
+		t.Fatalf("GET related: %d %s", termRec.Code, termRec.Body.String())
+	}
+	checkTermCount := func(table string) func(*testing.T) {
+		return func(t *testing.T) {
+			testwait.Until(t, table+" to be rebuilt by the related check", func() (int, bool) {
+				var n int
+				if err := termDB.Pool.QueryRow(termCtx, `select count(*) from `+quoteIdent(table)+` where project_key = 'TRM'`).Scan(&n); err != nil {
+					t.Fatalf("count %s: %v", table, err)
+				}
+				return n, n >= 1
+			})
+		}
+	}
 	rebuilders := map[string]func(t *testing.T){
 		"text_trees": func(t *testing.T) {
 			database := storetest.Open(t)
@@ -300,8 +329,8 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 				return countAfter, countAfter >= 1
 			})
 		},
-		"search_term_stats":  func(t *testing.T) { testRelatedCheckRebuildsTermCounts(t, "search_term_stats") },
-		"search_term_totals": func(t *testing.T) { testRelatedCheckRebuildsTermCounts(t, "search_term_totals") },
+		"search_term_stats":  checkTermCount("search_term_stats"),
+		"search_term_totals": checkTermCount("search_term_totals"),
 	}
 
 	var cacheTables []string
@@ -335,34 +364,6 @@ func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte 
 		t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
 	}
 	return rec.Body.Bytes()
-}
-
-// testRelatedCheckRebuildsTermCounts empties table, as the copy empties a cache table, and finds
-// its rows again once GET /api/v1/projects/{key}/related, the related-item check an issue create
-// runs, has read the project.
-func testRelatedCheckRebuildsTermCounts(t *testing.T, table string) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	handler := newCopyTestServer(t, database)
-	copyTestPost(t, handler, "/api/v1/projects", `{"key":"TRM","name":"Term counts"}`)
-	copyTestPost(t, handler, "/api/v1/issues", `{"project":"TRM","title":"Calibrate the harbour crane","spec":"# Spec\n\nThe harbour crane needs calibration.\n"}`)
-	if _, err := database.Pool.Exec(ctx, `truncate table search_term_stats, search_term_totals`); err != nil {
-		t.Fatalf("empty the term counts: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/TRM/related?title=harbour+crane+calibration&keywords_only=true", nil)
-	req.Header.Set("X-Dispatch-User", "alice")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET related: %d %s", rec.Code, rec.Body.String())
-	}
-	testwait.Until(t, table+" to be rebuilt by the related check", func() (int, bool) {
-		var n int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from `+quoteIdent(table)+` where project_key = 'TRM'`).Scan(&n); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		return n, n >= 1
-	})
 }
 
 // TestDerivedTablesRebuildAfterTheCopy proves the keyword-search tables hold rows again after the

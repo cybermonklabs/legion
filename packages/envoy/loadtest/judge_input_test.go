@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,9 +37,9 @@ func judgeInputFixture(t *testing.T) string {
 	// One pre-existing Dispatch process: 100 issue-read observations in the window, and a 3 s
 	// outbox-oldest-unsent gauge on its last scrape.
 	first := map[string]float64{}
-	httpObs(first, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 100)...)
+	httpObs(first, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	last := map[string]float64{}
-	httpObs(last, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 200)...)
+	httpObs(last, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 200)...)
 	last["envoy_dispatch_outbox_oldest_unsent_seconds"] = 3
 	rec := judgeProcessRecord{Address: "10.0.0.1:8080", Scrapes: []processScrape{
 		{At: winStart, Series: first},
@@ -219,7 +220,7 @@ func TestReadEnvoyProcessesSplitsARestartAtOneAddress(t *testing.T) {
 	dir := t.TempDir()
 	scrape := func(count int) processScrape {
 		d := map[string]float64{}
-		httpObs(d, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, count)...)
+		httpObs(d, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, count)...)
 		return processScrape{At: winStart, Series: d}
 	}
 	rec := judgeProcessRecord{Address: "10.0.0.1:8080", Scrapes: []processScrape{scrape(10), scrape(20), scrape(5), scrape(8)}}

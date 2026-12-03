@@ -7,8 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -66,35 +64,22 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		publicKeep  = "PublicKeep7159Bravo"
 	)
 
-	doPost := func(path, body string) []byte {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Dispatch-User", "alice")
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
-			t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
-		}
-		return rec.Body.Bytes()
-	}
-
 	// Create three projects:
 	//  - PUB: public (holds both normal public text that must survive, and one author-visibility row)
 	//  - PRIVDB: marked projects.visibility = 'private'
 	//  - PRIVFLG: projects.visibility = 'public' in DB, passed via -private-projects
-	doPost("/api/v1/projects", `{"key":"PUB","name":"Public Project `+publicKeep+`"}`)
-	doPost("/api/v1/projects", `{"key":"PRIVDB","name":"Secret DB Project `+marker+`"}`)
-	doPost("/api/v1/projects", `{"key":"PRIVFLG","name":"Secret Flag Project `+marker+`"}`)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PUB","name":"Public Project `+publicKeep+`"}`)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PRIVDB","name":"Secret DB Project `+marker+`"}`)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PRIVFLG","name":"Secret Flag Project `+marker+`"}`)
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIVDB'`); err != nil {
 		t.Fatalf("mark PRIVDB private: %v", err)
 	}
 
 	// Public issue (must survive untouched).
-	doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Public issue %s","spec":"Public spec %s."}`, publicKeep, publicKeep))
+	copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Public issue %s","spec":"Public spec %s."}`, publicKeep, publicKeep))
 
 	// Author-visibility issue in PUB (must be scrubbed just like a private project!).
-	rawAuthor := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Author only %s","spec":"Author spec %s."}`, marker, marker))
+	rawAuthor := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Author only %s","spec":"Author spec %s."}`, marker, marker))
 	var authorIssue struct {
 		Key string `json:"key"`
 	}
@@ -113,7 +98,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	origTitle := "Confidential title " + marker + " ref dispatch://PRIVDB-1"
 	origComment := "Private comment line one " + marker + " dispatch://PRIVDB-1\nLine two " + marker
 
-	rawPrivDB := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PRIVDB","title":%q,"spec":%q,"labels":["lbl-%s-a","lbl-%s-b"]}`, origTitle, origSpec, marker, marker))
+	rawPrivDB := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"PRIVDB","title":%q,"spec":%q,"labels":["lbl-%s-a","lbl-%s-b"]}`, origTitle, origSpec, marker, marker))
 	var privDBIssue struct {
 		Key string `json:"key"`
 	}
@@ -121,7 +106,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rawPrivFlg := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PRIVFLG","title":"Flagged private %s","spec":"Flagged private spec %s.\n"}`, marker, marker))
+	rawPrivFlg := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"PRIVFLG","title":"Flagged private %s","spec":"Flagged private spec %s.\n"}`, marker, marker))
 	var privFlgIssue struct {
 		Key string `json:"key"`
 	}
@@ -136,7 +121,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	}
 
 	// Add comment, ask, verification doc + check result on PRIVDB-1.
-	rawComment := doPost("/api/v1/issues/"+privDBIssue.Key+"/comments", fmt.Sprintf(`{"body":%q}`, origComment))
+	rawComment := copyTestPost(t, handler, "/api/v1/issues/"+privDBIssue.Key+"/comments", fmt.Sprintf(`{"body":%q}`, origComment))
 	var commentResp struct {
 		ID string `json:"id"`
 	}
@@ -144,7 +129,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rawAsk := doPost("/api/v1/issues/"+privDBIssue.Key+"/asks", fmt.Sprintf(`{
+	rawAsk := copyTestPost(t, handler, "/api/v1/issues/"+privDBIssue.Key+"/asks", fmt.Sprintf(`{
 		"question":"Private question %s?",
 		"urgency":"med",
 		"options":[{"label":"Opt %s","description":"Desc %s"}]
@@ -156,11 +141,11 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	doPost("/api/v1/issues/"+privDBIssue.Key+"/artifacts", fmt.Sprintf(`{
+	copyTestPost(t, handler, "/api/v1/issues/"+privDBIssue.Key+"/artifacts", fmt.Sprintf(`{
 		"name":"verification.md",
 		"content":":::check{#k1 surface=\"cli\" run=\"check %s\" negative_control=\"neg %s\"}\nPrivate check %s.\n:::\n"
 	}`, marker, marker, marker))
-	rawRes := doPost("/api/v1/issues/"+privDBIssue.Key+"/results", fmt.Sprintf(`{
+	rawRes := copyTestPost(t, handler, "/api/v1/issues/"+privDBIssue.Key+"/results", fmt.Sprintf(`{
 		"check":"k1","surface":"cli","run":"run %s","observed":"obs %s",
 		"commit":"0123456789abcdef0123456789abcdef01234567",
 		"negative_control":"neg %s","verdict":"pass"

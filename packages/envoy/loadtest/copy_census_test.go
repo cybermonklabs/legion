@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,22 +22,9 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	ctx := context.Background()
 	handler := newCopyTestServer(t, database)
 
-	doPost := func(path, body string) []byte {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Dispatch-User", "alice")
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
-			t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
-		}
-		return rec.Body.Bytes()
-	}
-
 	// Create two projects: ACME (public) and PRIV (private).
-	doPost("/api/v1/projects", `{"key":"ACME","name":"Acme Public"}`)
-	doPost("/api/v1/projects", `{"key":"PRIV","name":"Private Project"}`)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme Public"}`)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PRIV","name":"Private Project"}`)
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
 		t.Fatalf("mark PRIV private: %v", err)
 	}
@@ -63,7 +48,7 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		if i == 0 {
 			spec = "Primary spec referencing dispatch://PRIV-1."
 		}
-		raw := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"ACME","title":%q,"spec":%q}`, title, spec))
+		raw := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"ACME","title":%q,"spec":%q}`, title, spec))
 		var resp struct {
 			Key string `json:"key"`
 		}
@@ -72,7 +57,7 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		}
 		acmeKeys = append(acmeKeys, resp.Key)
 	}
-	rawPriv := doPost("/api/v1/issues", `{"project":"PRIV","title":"Private issue 1","spec":"Private spec body."}`)
+	rawPriv := copyTestPost(t, handler, "/api/v1/issues", `{"project":"PRIV","title":"Private issue 1","spec":"Private spec body."}`)
 	var privIssue struct {
 		Key string `json:"key"`
 	}
@@ -86,10 +71,10 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	}
 
 	// Add a comment, an ask, a verification doc + check result, and stored sessions.
-	doPost("/api/v1/issues/"+acmeKeys[0]+"/comments", `{"body":"Comment citing dispatch://PRIV-1."}`)
-	doPost("/api/v1/issues/"+acmeKeys[0]+"/asks", `{"question":"Ship census?","urgency":"low","options":[{"label":"Yes","description":"Ship"}]}`)
-	doPost("/api/v1/issues/"+acmeKeys[0]+"/artifacts", `{"name":"verification.md","content":":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it.\"}\nCheck passes.\n:::\n"}`)
-	doPost("/api/v1/issues/"+acmeKeys[0]+"/results", `{"check":"k1","surface":"cli","run":"go test ./...","observed":"PASS","commit":"0123456789abcdef0123456789abcdef01234567","negative_control":"FAIL when broken","verdict":"pass"}`)
+	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/comments", `{"body":"Comment citing dispatch://PRIV-1."}`)
+	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/asks", `{"question":"Ship census?","urgency":"low","options":[{"label":"Yes","description":"Ship"}]}`)
+	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/artifacts", `{"name":"verification.md","content":":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it.\"}\nCheck passes.\n:::\n"}`)
+	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/results", `{"check":"k1","surface":"cli","run":"go test ./...","observed":"PASS","commit":"0123456789abcdef0123456789abcdef01234567","negative_control":"FAIL when broken","verdict":"pass"}`)
 
 	// Plant 2 session_titles and 1 session_owners row, plus 2 embeddings window rows.
 	if _, err := database.Pool.Exec(ctx, `

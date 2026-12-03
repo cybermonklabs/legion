@@ -752,12 +752,11 @@ func TestEveryFixtureWriteDrawsABodyAndResolvesItsHoles(t *testing.T) {
 	r := rand.New(rand.NewPCG(7, 0x6669))
 	for range 300000 {
 		req := d.draw(r)
-		for _, seg := range strings.Split(strings.SplitN(req.path, "?", 2)[0], "/") {
+		reqPath := strings.SplitN(req.path, "?", 2)[0]
+		for i, seg := range strings.Split(strings.TrimPrefix(reqPath, "/"), "/") {
 			if strings.ContainsAny(seg, "{}") {
 				t.Fatalf("%s left a hole unresolved: %s", req.entry.Name, req.path)
 			}
-		}
-		for i, seg := range strings.Split(strings.TrimPrefix(strings.SplitN(req.path, "?", 2)[0], "/"), "/") {
 			if seg == "" {
 				t.Fatalf("%s resolved a hole to an empty segment (%d): %s", req.entry.Name, i, req.path)
 			}
@@ -768,12 +767,8 @@ func TestEveryFixtureWriteDrawsABodyAndResolvesItsHoles(t *testing.T) {
 		if req.body == nil {
 			t.Fatalf("%s is a write but drew no body", req.entry.Name)
 		}
-		b, err := json.Marshal(req.body)
-		if err != nil {
+		if _, err := json.Marshal(req.body); err != nil {
 			t.Fatalf("%s drew a body that does not marshal: %v", req.entry.Name, err)
-		}
-		if !json.Valid(b) {
-			t.Fatalf("%s drew invalid JSON: %s", req.entry.Name, b)
 		}
 		bodied[req.entry.Name] = true
 	}
@@ -923,12 +918,39 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	count := func(q string, args ...any) int {
-		var n int
-		if err := database.Pool.QueryRow(ctx, q, args...).Scan(&n); err != nil {
+	held := map[string]bool{}
+	loadKeys := func(route, q string, cols int) {
+		rows, err := database.Pool.Query(ctx, q)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return n
+		defer rows.Close()
+		for rows.Next() {
+			vals := make([]string, cols)
+			ptrs := make([]any, cols)
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			held[route+"\x1f"+strings.Join(vals, "\x1f")] = true
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Read every item each route can name once, so the draw loop checks membership in a map
+	// instead of a count(*) per draw.
+	loadKeys("doc", `select issue_key, slug from artifacts where issue_key is not null and kind = 'doc'`, 2)
+	loadKeys("ver", `select a.issue_key, a.slug, av.number::text from artifact_versions av join artifacts a on a.id = av.artifact_id where a.issue_key is not null`, 3)
+	loadKeys("pdoc", `select project_key, slug from artifacts where issue_key is null and kind = 'doc'`, 2)
+	loadKeys("handoff", `select issue_key, phase from handoffs`, 2)
+	loadKeys("block", `select artifact_id::text, block_id from document_block_texts`, 2)
+	loadKeys("repo", `select repo from spec_sources`, 1)
+	loadKeys("aver", `select artifact_id::text, number::text from artifact_versions`, 2)
+	holds := func(route string, parts ...string) bool {
+		return held[route+"\x1f"+strings.Join(parts, "\x1f")]
 	}
 	seg := func(path string, i int) string {
 		parts := strings.Split(strings.SplitN(path, "?", 2)[0], "/")
@@ -946,31 +968,31 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 		seen[name]++
 		switch name {
 		case "/api/v1/issues/{key}/artifacts/{slug}":
-			if count(`select count(*) from artifacts where issue_key = $1 and slug = $2 and kind = 'doc'`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("doc", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("issue document path %s names no held document", p)
 			}
 		case "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}":
-			if count(`select count(*) from artifact_versions av join artifacts a on a.id = av.artifact_id where a.issue_key = $1 and a.slug = $2 and av.number = $3`, seg(p, 4), seg(p, 6), seg(p, 8)) == 0 {
+			if !holds("ver", seg(p, 4), seg(p, 6), seg(p, 8)) {
 				t.Fatalf("issue version path %s names no held version", p)
 			}
 		case "/api/v1/projects/{key}/artifacts/{slug}":
-			if count(`select count(*) from artifacts where project_key = $1 and issue_key is null and slug = $2 and kind = 'doc'`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("pdoc", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("project document path %s names no held document", p)
 			}
 		case "/api/v1/issues/{key}/handoffs/{phase}/latest":
-			if count(`select count(*) from handoffs where issue_key = $1 and phase = $2`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("handoff", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("handoff path %s names no held handoff", p)
 			}
 		case "/api/v1/artifacts/{id}/blocks/{block_id}":
-			if count(`select count(*) from document_block_texts where artifact_id = $1 and block_id = $2`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("block", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("block path %s names no held block", p)
 			}
 		case "/api/v1/github/app-installation/{owner}/{repo}":
-			if count(`select count(*) from spec_sources where repo = $1`, seg(p, 5)+"/"+seg(p, 6)) == 0 {
+			if !holds("repo", seg(p, 5)+"/"+seg(p, 6)) {
 				t.Fatalf("github path %s names no held repository", p)
 			}
 		case "/api/v2/artifacts/{id}/versions/{number}":
-			if count(`select count(*) from artifact_versions where artifact_id = $1 and number = $2`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("aver", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("version path %s names no held version", p)
 			}
 		}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -41,21 +42,6 @@ func fakeJudgeMonitoring() http.Handler {
 	})
 }
 
-// measureValueByID is a measure's value in the report, failing when it is absent or null.
-func measureValueByID(t *testing.T, rep report, id string) float64 {
-	t.Helper()
-	for _, m := range rep.Measures {
-		if m.ID == id {
-			if m.Value == nil {
-				t.Fatalf("measure %s has no value", id)
-			}
-			return *m.Value
-		}
-	}
-	t.Fatalf("the report holds no measure %s", id)
-	return 0
-}
-
 // TestJudgeJobFetchesReadsCPUAndDiskAndJudges: judge -job fetches the Job's judge-input.json from
 // its log (fake Cloud Logging), reads the clone's CPU and disk operations over the window (fake
 // Cloud Monitoring) into cloudsql-cpu.json and the two disk diagnostics, and judges. The fixture
@@ -66,9 +52,9 @@ func TestJudgeJobFetchesReadsCPUAndDiskAndJudges(t *testing.T) {
 	// An all-pass window: issue-read 2xx requests, socket and bus live deliveries under their
 	// limits, no family or route judged alone, no restart.
 	delta := map[string]float64{}
-	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 100)...)
-	histObs(delta, liveDeliveryMetric, map[string]string{"path": "socket"}, repeat(0.1, 10)...)
-	histObs(delta, liveDeliveryMetric, map[string]string{"path": "bus"}, repeat(0.1, 10)...)
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
+	histObs(delta, liveDeliveryMetric, map[string]string{"path": "socket"}, slices.Repeat([]float64{0.1}, 10)...)
+	histObs(delta, liveDeliveryMetric, map[string]string{"path": "bus"}, slices.Repeat([]float64{0.1}, 10)...)
 	j := judgeInputJSON{
 		Run:                reportRun{RunID: "tenfold", Window: reportWindow{From: winStart, To: windowEnd}},
 		Window:             windowSeries{Delta: delta},
@@ -124,13 +110,13 @@ func TestJudgeJobFetchesReadsCPUAndDiskAndJudges(t *testing.T) {
 	} else if err := json.Unmarshal(rpb, &rep); err != nil {
 		t.Fatal(err)
 	}
-	if v := measureValueByID(t, rep, "db.disk.read_ops"); v != 250 {
+	if v := measureValueOf(t, rep.Measures, "db.disk.read_ops"); v != 250 {
 		t.Errorf("db.disk.read_ops = %g, want 250", v)
 	}
-	if v := measureValueByID(t, rep, "db.disk.write_ops"); v != 110 {
+	if v := measureValueOf(t, rep.Measures, "db.disk.write_ops"); v != 110 {
 		t.Errorf("db.disk.write_ops = %g, want 110", v)
 	}
-	if v := measureValueByID(t, rep, measureDBCPUP95); v != 0.5 {
+	if v := measureValueOf(t, rep.Measures, measureDBCPUP95); v != 0.5 {
 		t.Errorf("db.cpu.p95_1m = %g, want the 0.5 the fake CPU gave", v)
 	}
 }
