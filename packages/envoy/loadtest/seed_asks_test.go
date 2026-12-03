@@ -17,33 +17,48 @@ func TestTheAsksCensusReadsItsOneShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decodeAsksCensus(body, false); err == nil || !strings.Contains(err.Error(), "references") {
-		t.Fatalf("incomplete census: %v, want references refusal", err)
-	}
-	c, err := decodeAsksCensus(body, true)
+	c, err := decodeAsksCensus(body, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Date != "2026-12-03" || c.Populations["ask_replies"].Max != 299 || c.Populations["issue_asks"].Members != 17663 || c.Populations["thread_body_bytes"].Max != 354018 || c.Open.Total != 162 || c.Open.Agent != 9 || c.Largest.Issue != 1261786 {
 		t.Fatalf("wrong census values: %+v", c)
 	}
-	for _, row := range []struct{ name, old, replacement, refusal string }{
-		{"missing", `"references": null`, `"unknown": null`, "references"},
-		{"unknown", `"references": null`, `"references": null, "unknown": 1`, "unknown"},
-		{"missing nested", `"members": 13714,`, ``, "members"},
-		{"unknown nested", `"members": 13714,`, `"members": 13714, "unknown": 1,`, "unknown"},
-		{"null number", `"members": 13714,`, `"members": null,`, "members"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			_, err := decodeAsksCensus([]byte(strings.Replace(string(body), row.old, row.replacement, 1)), true)
-			if err == nil || !strings.Contains(err.Error(), row.refusal) {
-				t.Fatalf("got %v, want refusal naming %s", err, row.refusal)
-			}
-		})
+	if c.References == nil || len(c.References.Largest) != 20 || c.References.Ordinary.Max != c.References.Largest[0].total() {
+		t.Fatalf("the committed census's references: %+v", c.References)
 	}
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal(body, &full); err != nil {
 		t.Fatal(err)
+	}
+	full["references"] = json.RawMessage("null")
+	unmeasured, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeAsksCensus(unmeasured, false); err == nil || !strings.Contains(err.Error(), "references") {
+		t.Fatalf("a census without references: %v, want references refusal", err)
+	}
+	if _, err := decodeAsksCensus(unmeasured, true); err != nil {
+		t.Fatalf("a census without references, for planning: %v", err)
+	}
+	for _, row := range []struct{ name, old, replacement, refusal string }{
+		{"missing", `"references":null`, `"unknown":null`, "references"},
+		{"unknown", `"references":null`, `"references":null,"unknown":1`, "unknown"},
+		{"missing nested", `"members":13714,`, ``, "members"},
+		{"unknown nested", `"members":13714,`, `"members":13714,"unknown":1,`, "unknown"},
+		{"null number", `"members":13714,`, `"members":null,`, "members"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := strings.Replace(string(unmeasured), row.old, row.replacement, 1)
+			if changed == string(unmeasured) {
+				t.Fatalf("the census holds no %s", row.old)
+			}
+			_, err := decodeAsksCensus([]byte(changed), true)
+			if err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("got %v, want refusal naming %s", err, row.refusal)
+			}
+		})
 	}
 	ref, err := json.Marshal(referenceCensus{Ordinary: censusDistribution{Members: 200, WithNone: 20, P25: 1, P50: 2, P75: 3, P90: 4, P99: 5, Max: 6}, Largest: slices.Repeat([]referenceCensusNode{{Edges: []referenceKindCount{{Kind: "comment", Count: 6}}}}, 20)})
 	if err != nil {

@@ -740,7 +740,7 @@ both the `done` answer and the `identity` of every frame.
 ## The listener census
 
 ```bash
-loadgen listener-census --listener "$ENVOY_URL" --token-file "$ENVOY_TOKEN_FILE" \
+"$LOADTEST_ROOT/bin/loadgen" listener-census --listener "$ENVOY_URL" --token-file "$ENVOY_TOKEN_FILE" \
   --reads 12 --every 5m --out listener-census.json
 ```
 
@@ -761,7 +761,7 @@ Build the standalone `loadgen` with `go build -o "$TMPDIR/loadgen" ./loadtest/` 
 ## Server latency (`server-latency`)
 
 ```bash
-loadgen server-latency --log dispatch.log --window window-requests.txt \
+packages/envoy/loadtest/stack.sh loadgen server-latency --log dispatch.log --window window-requests.txt \
   --routes required-routes.txt --subscribers judged --out server-latency.md
 ```
 
@@ -785,7 +785,7 @@ report so the read-limits verdict can check the driver's transport counts.
 ```bash
 envoy-dispatch routes > routes-v1.json
 envoy-dispatch routes --version 2 > routes-v2.json
-loadgen read-limits-verdict --summary summary.json --latency server-latency.md \
+packages/envoy/loadtest/stack.sh loadgen read-limits-verdict --summary summary.json --latency server-latency.md \
   --mix routes-read-limits.txt --readers readers.txt --routes-v1 routes-v1.json \
   --routes-v2 routes-v2.json --subscribers judged
 ```
@@ -1103,7 +1103,7 @@ same harness for both Dispatch commits but a fresh root for each. GNU `dd` must 
 `iflag=nocache`; a failed cache eviction refuses the step.
 
 ```bash
-loadtest/read-limits.sh <commit> [--subscribers-commit <INFRA-7347-merge>]
+packages/envoy/loadtest/read-limits.sh <commit> [--subscribers-commit <INFRA-7347-merge>]
 ```
 
 Run from `packages/envoy`. `--dry-run` with a commit prints both steps and their commands without
@@ -1160,9 +1160,9 @@ command line. The census makes one request at a time and starts at most two per 
 default; `--rate` changes the start rate and applies to retries too. It does not follow redirects.
 
 ```bash
-loadgen refs-census ordinary --dispatch "$DISPATCH_URL" --token-file "$DISPATCH_TOKEN_FILE" \
+"$LOADTEST_ROOT/bin/loadgen" refs-census ordinary --dispatch "$DISPATCH_URL" --token-file "$DISPATCH_TOKEN_FILE" \
   --draws refs-draws.tsv --n 2000 --out ordinary.json
-loadgen refs-census largest --dispatch "$DISPATCH_URL" --token-file "$DISPATCH_TOKEN_FILE" \
+"$LOADTEST_ROOT/bin/loadgen" refs-census largest --dispatch "$DISPATCH_URL" --token-file "$DISPATCH_TOKEN_FILE" \
   --candidates refs-candidates.tsv --out largest.json
 ```
 

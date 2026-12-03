@@ -107,7 +107,7 @@ func inboxRowsQuery(atCut bool, loginParameter int) string {
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $` + strconv.Itoa(loginParameter)
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(loginParameter)
 	}
 	return `
 		with recursive subjects as (
