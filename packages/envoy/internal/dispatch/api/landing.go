@@ -327,6 +327,69 @@ type landingInboxPage struct {
 	// agent:<thread id>. It is null where the Inbox opens none there, and where the landing could
 	// not read the rows the Inbox draws that row from.
 	Opened *string `json:"opened" description:"The id of the row the Inbox opens in its reading column at the address this query names, for this reader: an ask's id, or reply:<thread id> or agent:<thread id>, the value of that address's ?item=. Null where the Inbox opens none there, and where the landing could not read the rows it draws: the shell's inbox, or the reader's threads of the list the address shows."`
+	// OpenedReads is what the reading column reads of the row Opened names as it draws it
+	// (landingInboxOpenedReads). It is null where the Inbox opens no row, and for a row the column
+	// draws from the row alone: a question in no document. An approval request is no row of this
+	// part either: its column reads the document's latest version and what changed since its last
+	// approval (ApprovalBody in web/src/features/inbox/ReadingPane.tsx), reads this part does not
+	// carry, so the page reads them for itself.
+	OpenedReads *landingInboxOpenedReads `json:"opened_reads"`
+}
+
+// landingInboxOpenedReads is what the Inbox's reading column reads of the row it opens as it draws
+// that row, each read as the route it stands in for reads it, so the column draws from the landing
+// and what it still reads - the editor's own admission read of a document's text, which no host's
+// read may stand for, and the names a body cites - goes out with the page's first reads instead of
+// a wave after these. The page seeds each field under its route's key, which the three ids name, so
+// it finds them without finding the row.
+//
+// Which fields a row reads is the column's own choice (ReadingPane.tsx, PaneDocument.tsx,
+// ThreadPane.tsx and ThreadBody.tsx in web/src/features/inbox): a question written as a decision
+// block opens the document holding it, and so does an ask's thread whose ask is one; a comment
+// thread reads its owner's comments, and opens the document its anchor names where the anchor
+// names a block it can place; a thread in a project document that names no anchor finds that
+// document by its address; a message thread reads its issue's messages, an ask's thread its ask,
+// and an Agent row its session's conversations. A field the row does not read is null, and so is
+// one whose read failed or answered not-found (landingPart), which the column then reads from its
+// route.
+type landingInboxOpenedReads struct {
+	// IssueKey is the issue the column reads for the row - a decision block's question's, a comment
+	// or message thread's, or the issue of an ask's thread whose ask is a decision block - which
+	// Issue, Asks and Messages are read for, and Comments where it is set; null where it reads
+	// none.
+	IssueKey *string `json:"issue_key"`
+	// ArtifactID is the document the row is in: the document the column opens, the one a comment's
+	// anchor names where it cannot place it, or the project document a thread that names no anchor
+	// was written in, whose comments Comments reads where IssueKey is null; null for a row in no
+	// document.
+	ArtifactID *string `json:"artifact_id"`
+	// SessionID is the session an Agent row's thread was sent to; null for every other row.
+	SessionID *string `json:"session_id"`
+	// Issue is GET /api/v1/issues/{issue_key}.
+	Issue *issueDetail `json:"issue"`
+	// Artifact is GET /api/v1/artifacts/{artifact_id}, for a document the column opens and for a
+	// project document a thread in it that names no anchor is found by, whose own address, GET
+	// /api/v1/projects/{project}/artifacts/{slug}, answers the same body.
+	Artifact *artifactRead `json:"artifact"`
+	// Text is GET /api/v1/artifacts/{artifact_id}/text of the document the column opens.
+	Text *artifactText `json:"text"`
+	// Blocks is GET /api/v1/artifacts/{artifact_id}/blocks of the document the column opens.
+	Blocks []model.ArtifactBlock `json:"blocks"`
+	// Asks is GET /api/v1/issues/{issue_key}/asks?state=all, with no thread, where the document
+	// the column opens is the issue's: the asks its decision blocks are drawn from.
+	Asks []issueAskRow `json:"asks"`
+	// DocumentAsks is GET /api/v1/artifacts/{artifact_id}/asks?state=all, where the document the
+	// column opens is a project's: the asks its decision blocks are drawn from.
+	DocumentAsks []shapedAsk `json:"document_asks"`
+	// Comments is a comment thread's owner's comments: GET /api/v1/issues/{issue_key}/comments,
+	// or GET /api/v1/artifacts/{artifact_id}/comments for a thread on no issue.
+	Comments []shapedComment `json:"comments"`
+	// Messages is GET /api/v1/issues/{issue_key}/messages with no page, for a message thread.
+	Messages []messageRead `json:"messages"`
+	// AskThread is GET /api/v1/asks/{id} for an ask's thread, whose id is the ask's.
+	AskThread *askRead `json:"ask_thread"`
+	// AgentMessages is GET /api/v1/agents/{session_id}/messages, for an Agent row.
+	AgentMessages []messageRead `json:"agent_messages"`
 }
 
 // landingDocumentPage is what a project document's page draws before it paints.
@@ -608,7 +671,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	case landingPageBoard:
 		answer.Page.Board = s.landingBoardPage(ctx, caller, read.project, trees)
 	case landingPageInbox:
-		answer.Page.Inbox = s.landingInboxPage(ctx, caller, answer.Shell.Inbox, read.inbox, trees)
+		answer.Page.Inbox = s.landingInboxPage(ctx, caller, answer.Shell.Inbox, read.inbox, kept, trees)
 	case landingPageDocument:
 		answer.Page.Document = s.landingDocumentPage(ctx, caller, read.project, read.slug, kept, trees)
 	}
@@ -957,28 +1020,32 @@ func (s *server) landingBoardPage(ctx context.Context, caller model.Actor, proje
 
 // landingInboxPage reads what the Inbox page draws: every thread of its two kinds, unpaged, as
 // the page itself asks for them, each row carrying its subject's tree where the request asked for
-// trees, as the route's rows do; and the row the Inbox at narrowing opens, which it picks from
-// inbox, the shell's inbox the page lists its asks from (nil where that part was left out), and
-// those threads.
-func (s *server) landingInboxPage(ctx context.Context, caller model.Actor, inbox []inboxAsk, narrowing inboxNarrowing, trees bool) *landingInboxPage {
+// trees, as the route's rows do; the row the Inbox at narrowing opens, which it picks from inbox,
+// the shell's inbox the page lists its asks from (nil where that part was left out), and those
+// threads; and what the reading column reads of that row, in the form and with the trees the
+// request asked for (kept and trees, getLanding).
+func (s *server) landingInboxPage(ctx context.Context, caller model.Actor, inbox []inboxAsk, narrowing inboxNarrowing, kept, trees bool) *landingInboxPage {
 	threads, err := s.readMyReplies(ctx, caller, myRepliesRead{
 		reply: true, agent: true, state: myRepliesStateInbox, trees: trees,
 	})
 	page := &landingInboxPage{}
 	page.Threads = landingPart(ctx, "inbox.threads", &threads, err)
-	page.Opened = s.landingInboxOpened(ctx, caller, inbox, page.Threads, narrowing)
+	if opened := s.landingInboxOpened(ctx, caller, inbox, page.Threads, narrowing); opened.id != "" {
+		page.Opened = &opened.id
+		page.OpenedReads = s.landingInboxOpenedReads(ctx, caller, opened, kept, trees)
+	}
 	return page
 }
 
-// landingInboxOpened is the id of the row the Inbox at narrowing opens (inboxOpenRow), picked from
-// the rows the page draws it from. The page lists the asks of the shell's inbox, and the threads
-// of the list narrowing shows: none for a list of asks alone, the first page of the dismissed
-// threads under show=dismissed, read as the page reads it, with no tree, since nothing of it is
-// answered, and else the Inbox's own threads. It is null where one of those reads was left out:
-// the page reads that part for itself, and what it lists then is no read the landing made.
-func (s *server) landingInboxOpened(ctx context.Context, caller model.Actor, inbox []inboxAsk, threads *model.MyRepliesResponse, narrowing inboxNarrowing) *string {
+// landingInboxOpened is the row the Inbox at narrowing opens (inboxOpenRow), picked from the rows
+// the page draws it from. The page lists the asks of the shell's inbox, and the threads of the
+// list narrowing shows: none for a list of asks alone, the first page of the dismissed threads
+// under show=dismissed, read as the page reads it, with no tree, since nothing of it is answered,
+// and else the Inbox's own threads. It is no row, its id "", where one of those reads was left
+// out: the page reads that part for itself, and what it lists then is no read the landing made.
+func (s *server) landingInboxOpened(ctx context.Context, caller model.Actor, inbox []inboxAsk, threads *model.MyRepliesResponse, narrowing inboxNarrowing) inboxPickRow {
 	if inbox == nil {
-		return nil
+		return inboxPickRow{}
 	}
 	var rows []model.MyReplyRow
 	switch {
@@ -989,19 +1056,158 @@ func (s *server) landingInboxOpened(ctx context.Context, caller model.Actor, inb
 			reply: true, agent: true, state: myRepliesStateDismissed, limit: &page,
 		})
 		if landingPart(ctx, "inbox.opened", &dismissed, err) == nil {
-			return nil
+			return inboxPickRow{}
 		}
 		rows = dismissed.Rows
 	case threads == nil:
-		return nil
+		return inboxPickRow{}
 	default:
 		rows = threads.Rows
 	}
-	opened := inboxOpenRow(caller.ID, s.clock().Now(), inbox, rows, narrowing)
-	if opened == "" {
+	return inboxOpenRow(caller.ID, s.clock().Now(), inbox, rows, narrowing)
+}
+
+// landingInboxOpenedReads reads what the reading column reads of row as it draws it (the type
+// landingInboxOpenedReads says which reads each kind of row makes), each field through the loader
+// of the route it stands in for and through landingPart of its own, so a read that failed leaves
+// that field null and no other. An issue, a document or an ask gone since the list read the row
+// answers the not-found its route answers, which leaves its field null and warns of nothing. kept
+// and trees are the form and the trees the request asked for (getLanding). It answers nil for a
+// row the column draws from the row alone, a question in no document, and for an approval request,
+// whose column's reads this part does not carry.
+//
+// The artifact, the document's own asks and the comments are shaped over one reader, as the
+// document page shapes its own (landingDocumentPage), so they are one read of the stored trees.
+func (s *server) landingInboxOpenedReads(ctx context.Context, caller model.Actor, row inboxPickRow, kept, trees bool) *landingInboxOpenedReads {
+	reads := &landingInboxOpenedReads{}
+	// The document the column opens the row in, "" where it opens none.
+	var opens string
+	thread := row.thread
+	switch {
+	case row.ask != nil:
+		// The column's own order (subjectOf in ReadingPane.tsx): an approval request is drawn as
+		// one whatever block it names, and a question that names no block, or no document for
+		// its block, is the card it draws from the row.
+		ask := row.ask
+		if ask.Kind == "approval" && ask.Approval != nil || ask.BlockID == nil || ask.BlockArtifact == nil {
+			return nil
+		}
+		reads.IssueKey, opens = ask.IssueKey, ask.BlockArtifact.ID
+	case thread.Kind == "agent":
+		if thread.Session == nil {
+			return nil
+		}
+		reads.SessionID = &thread.Session.ID
+		messages, err := s.loadAgentMessages(ctx, caller, thread.Session.ID, trees)
+		reads.AgentMessages = landingPart(ctx, "inbox.opened_reads.agent_messages", messages, err)
+		return reads
+	case thread.Kind == "message":
+		// The column reads a message thread by its issue, and draws nothing of a row on none.
+		if thread.Issue == nil {
+			return nil
+		}
+		reads.IssueKey = &thread.Issue.Key
+	case thread.Kind == "ask":
+		read, err := s.loadAskRead(ctx, caller, thread.ThreadID, trees)
+		reads.AskThread = landingPart(ctx, "inbox.opened_reads.ask_thread", &read, err)
+		// An ask written as a decision block opens the document holding it, as the question does
+		// (AskThreadPane in ThreadPane.tsx). The column learns that from this read, so a read
+		// that failed opens no document here either.
+		if reads.AskThread != nil && read.Ask.BlockID != nil && read.Ask.BlockArtifact != nil {
+			reads.IssueKey, opens = read.Ask.IssueKey, read.Ask.BlockArtifact.ID
+		}
+	case thread.Kind == "comment":
+		if thread.Issue != nil {
+			reads.IssueKey = &thread.Issue.Key
+		}
+		if anchor := thread.Anchor; anchor != nil && anchor.ArtifactID != "" {
+			reads.ArtifactID = &anchor.ArtifactID
+			// The column opens the document only at a block it can place the thread under: an
+			// orphaned anchor, and one that names no block, is the thread alone with its quote.
+			if !anchor.Orphaned && anchor.BlockID != nil {
+				opens = anchor.ArtifactID
+			}
+		}
+	default:
 		return nil
 	}
-	return &opened
+
+	reader := s.readDisplayTrees(ctx, trees)
+	if reads.IssueKey != nil {
+		issue, err := s.loadIssueDetail(ctx, caller, *reads.IssueKey, trees)
+		reads.Issue = landingPart(ctx, "inbox.opened_reads.issue", &issue, err)
+	}
+	if opens != "" {
+		reads.ArtifactID = &opens
+		s.landingInboxOpenedDocument(ctx, caller, reads, opens, reader, kept, trees)
+	} else if thread != nil && thread.Document != nil && thread.Anchor == nil {
+		// A thread in a project document that names no anchor: the column finds the document by
+		// its address (useProjectArtifact in ThreadBody.tsx), and reads the thread's comments, or
+		// for an ask's thread its unread set, under the id that read answers.
+		artifact, err := s.loadArtifactByDocumentReference(ctx, s.deps.Store.Pool, artifactTarget{Project: thread.Document.Project}, thread.Document.Slug)
+		if landingPart(ctx, "inbox.opened_reads.artifact", &artifact, err) != nil {
+			reads.ArtifactID = &artifact.ID
+			reads.Artifact = &artifactRead{Artifact: artifact}
+			reads.Artifact.shape(reader)
+		}
+	}
+	switch {
+	case thread == nil:
+	case thread.Kind == "message":
+		messages, err := s.loadIssueMessages(ctx, caller, *reads.IssueKey, trees)
+		reads.Messages = landingPart(ctx, "inbox.opened_reads.messages", messages, err)
+	case thread.Kind == "comment" && (reads.IssueKey != nil || reads.ArtifactID != nil):
+		// The owner's whole list, read as everyReader, as the comments routes read it (getLanding
+		// says why): the issue's where the thread is on one, else its document's.
+		commentOwner := documentOwner(deref(reads.ArtifactID))
+		if reads.IssueKey != nil {
+			commentOwner = issueOwner(*reads.IssueKey)
+		}
+		comments, err := s.loadOwnerComments(ctx, s.deps.Store.Pool, everyReader, commentOwner, "")
+		reads.Comments = shapedComments(landingPart(ctx, "inbox.opened_reads.comments", comments, err), reader)
+	}
+	reader.resolve()
+	return reads
+}
+
+// landingInboxOpenedDocument reads into reads the document id the reading column opens a row in,
+// as the column reads it (useDocumentAtBlock in web/src/features/inbox/PaneDocument.tsx): the
+// artifact, its text, its blocks, and the asks of its owner, which is the issue reads names where
+// it names one and the document itself where it names none, as the column names it. The artifact
+// is the row the issue read already carries where the document is one of the issue's, the same row
+// GET /api/v1/artifacts/{id} reads (landingIssueDocument says why), and its route's own read
+// otherwise; a document that could not be read reads no text and no blocks. reader is the part's,
+// which the artifact and the document's own asks are shaped over.
+func (s *server) landingInboxOpenedDocument(ctx context.Context, caller model.Actor, reads *landingInboxOpenedReads, id string, reader *displayTreeReader, kept, trees bool) {
+	if reads.Issue != nil {
+		if index := slices.IndexFunc(reads.Issue.Artifacts, func(artifact artifactRead) bool {
+			return artifact.ID == id
+		}); index >= 0 {
+			reads.Artifact = &reads.Issue.Artifacts[index]
+		}
+	}
+	if reads.Artifact == nil {
+		artifact, err := s.loadArtifact(ctx, s.deps.Store.Pool, id)
+		if landingPart(ctx, "inbox.opened_reads.artifact", &artifact, err) != nil {
+			reads.Artifact = &artifactRead{Artifact: artifact}
+			reads.Artifact.shape(reader)
+		}
+	}
+	if reads.Artifact != nil {
+		// No blocks beside the text: the document's blocks are a field of their own, below.
+		text, err := s.loadArtifactText(ctx, reads.Artifact.Artifact, false, kept, trees)
+		reads.Text = landingPart(ctx, "inbox.opened_reads.text", &text, err)
+		blocks, err := s.loadArtifactBlocks(ctx, reads.Artifact.Artifact)
+		reads.Blocks = landingPart(ctx, "inbox.opened_reads.blocks", blocks, err)
+	}
+	if reads.IssueKey != nil {
+		// With no thread, as the document reads its owner's asks.
+		asks, err := s.loadIssueAskRows(ctx, caller, issueOwner(*reads.IssueKey), "all", false, trees)
+		reads.Asks = landingPart(ctx, "inbox.opened_reads.asks", asks, err)
+		return
+	}
+	asks, _, err := s.queryOwnerAsks(ctx, s.deps.Store.Pool, caller, documentOwner(id), "all")
+	reads.DocumentAsks = shapedAsks(landingPart(ctx, "inbox.opened_reads.document_asks", asks, err), reader)
 }
 
 // landingDocumentPage reads what a project document's page draws. The document is the part every

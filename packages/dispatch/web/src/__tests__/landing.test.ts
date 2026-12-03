@@ -26,8 +26,10 @@ import { CancelledError, QueryClient } from "@tanstack/react-query";
 import { ApiError, api } from "../api/client";
 import { dispatchOrigins } from "../api/origins";
 import {
+  agentMessagesQuery,
   artifactBlocksQuery,
   artifactQueryOptions,
+  askThreadQuery,
   dashboardRepliesQuery,
   decisionChangesQuery,
   documentReadQuery,
@@ -63,6 +65,7 @@ import type {
   ArchitectureSource,
   Artifact,
   ArtifactBlock,
+  AskRead,
   AuthenticatedUser,
   GraphReferences,
   HandoffSummary,
@@ -71,13 +74,16 @@ import type {
   IssueCheckResults,
   IssueCoverage,
   IssueDetails,
+  LandingInboxOpenedReads,
   LandingIssuePage,
   LandingResponse,
   LandingShell,
+  MessageRead,
   MyRepliesResponse,
   Priorities,
 } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
+import { issueAsk } from "../features/inbox/inbox-fixture";
 import { askRecord } from "../features/issue-page/composer-fixture";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
 import { agentsQuery } from "../features/refs/agent-registry";
@@ -85,6 +91,7 @@ import { referenceRouteFromHref } from "../features/refs/routes";
 import { replyRow } from "../features/threads/replies-fixture";
 import { settle } from "./fake-clock";
 import { graphNode, graphNodeFields } from "./graph-fixture";
+import { messageCorrectionFields } from "./message-fixture";
 
 /** The project document the document landing opens, and the artifact it names. */
 const projectDocument: Artifact = {
@@ -141,6 +148,53 @@ const threads: MyRepliesResponse = {
   rows: [],
   total: 2,
 };
+
+/** An ask's thread as `GET /api/v1/asks/{id}` answers it: the ask, and a thread with nothing in it
+ *  yet. */
+const askThread: AskRead = {
+  answers: [],
+  ask: issueAsk({ id: "ask-thread" }),
+  claimant: null,
+  edits: [],
+  followers: [],
+  replies: [],
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+
+/** A message the reader sent session `s1`, with the session's reply under it, as a session's
+ *  conversations and an issue's message threads list it: on no issue for an Agent row's thread,
+ *  and on `issueKey` for an issue message thread. */
+function conversation(issueKey: string | null): MessageRead {
+  const message: MessageRead["message"] = {
+    author: { id: "alice", kind: "user" },
+    body: "Where does CORE-2 stand?",
+    broadcast_id: null,
+    created_at: "2026-09-09T00:00:00Z",
+    deliveries: [],
+    id: "message-1",
+    in_reply_to: null,
+    issue_key: issueKey,
+    reply_block: null,
+    target: "session:s1",
+    ...messageCorrectionFields(),
+  };
+  return {
+    message,
+    replies: [
+      {
+        ...message,
+        author: { id: "s1", kind: "session" },
+        body: "CORE-2 waits on review.",
+        id: "message-2",
+        in_reply_to: message.id,
+        target: null,
+      },
+    ],
+  };
+}
 
 /** The reader's unread threads of the issue the issue landing opens: one comment thread
  *  somebody else has written in since the reader read it. */
@@ -306,6 +360,7 @@ function readsBehindTheLanding() {
       unsettled: false,
       version: 2,
     }),
+    getAsk: spyOn(api, "getAsk").mockResolvedValue(askThread),
     getCredentialPending: spyOn(api, "getCredentialPending").mockResolvedValue(null),
     getDocumentRead: spyOn(api, "getDocumentRead").mockResolvedValue({
       artifact_id: specArtifact.id,
@@ -337,6 +392,7 @@ function readsBehindTheLanding() {
       node: graphNode({ id: "artifact-read-again", kind: "artifact" }),
     }),
     listAgents: spyOn(api, "listAgents").mockResolvedValue([]),
+    listAgentMessages: spyOn(api, "listAgentMessages").mockResolvedValue([]),
     listArtifactAsks: spyOn(api, "listArtifactAsks").mockResolvedValue([]),
     listArtifactComments: spyOn(api, "listArtifactComments").mockResolvedValue([]),
     listComments: spyOn(api, "listComments").mockResolvedValue([]),
@@ -687,7 +743,7 @@ test("a board landing seeds the project's open issues, its asks, its sources and
 
 test("an inbox landing seeds the threads the Inbox lists", async () => {
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(
-    landing({ inbox: { opened: null, threads } })
+    landing({ inbox: { opened: null, opened_reads: null, threads } })
   );
   const reads = readsBehindTheLanding();
   const client = dashboardClient();
@@ -704,6 +760,137 @@ test("an inbox landing seeds the threads the Inbox lists", async () => {
     getLanding.mockRestore();
     reads.restore();
     client.clear();
+  }
+});
+
+/** The part of an Inbox landing that reads nothing, over which each row below sets its reads. */
+function openedReads(reads: Partial<LandingInboxOpenedReads>): LandingInboxOpenedReads {
+  return {
+    agent_messages: null,
+    artifact: null,
+    artifact_id: null,
+    ask_thread: null,
+    asks: null,
+    blocks: null,
+    comments: null,
+    document_asks: null,
+    issue: null,
+    issue_key: null,
+    messages: null,
+    session_id: null,
+    text: null,
+    ...reads,
+  };
+}
+
+// The landing names the row the Inbox's reading column opens and carries what the column reads
+// of it (`page.inbox.opened_reads`), so the column draws the row from the landing and its own
+// reads - the live editor's admission read, the names a body cites - go out with the page's
+// first. Each kind of row is a landing of its own here, read into a client of its own, and every
+// read is made through the factory the column's own reader mounts: none of them goes out.
+test("an inbox landing seeds what the reading column reads of the row it opens", async () => {
+  const reads = readsBehindTheLanding();
+  const clients: QueryClient[] = [];
+  const landed = async (opened: string, part: LandingInboxOpenedReads): Promise<QueryClient> => {
+    const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+      landing({ inbox: { opened, opened_reads: part, threads } })
+    );
+    const client = dashboardClient();
+    clients.push(client);
+    try {
+      await client.fetchQuery({
+        ...whoAmIQuery(),
+        queryFn: ({ client: on }) => readLanding(on, "/"),
+      });
+    } finally {
+      getLanding.mockRestore();
+    }
+    return client;
+  };
+  const text = { markdown: "# Spec\n", token: "t-1", unsettled: false, version: 1 };
+  try {
+    // A question written as a decision block of the issue's spec: the issue, the spec under the
+    // keys the column and the live document read it by, and the issue's asks, which the
+    // document's decision blocks are drawn from (`features/inbox/PaneDocument.tsx`).
+    const decision = await landed(
+      "ask-a",
+      openedReads({
+        artifact: specArtifact,
+        artifact_id: specArtifact.id,
+        asks: openAsks,
+        blocks: planBlocks,
+        issue,
+        issue_key: "CORE-1",
+        text,
+      })
+    );
+    expect(await decision.fetchQuery(issueQuery("CORE-1"))).toEqual(issue);
+    expect(await decision.fetchQuery(artifactQueryOptions(specArtifact.id))).toEqual(specArtifact);
+    expect(await decision.fetchQuery(liveTextQueryOptions(specArtifact.id))).toEqual(text);
+    expect(await decision.fetchQuery(artifactBlocksQuery(specArtifact.id))).toEqual(planBlocks);
+    expect(await decision.fetchQuery(ownerAsksQuery({ issue: "CORE-1" }))).toEqual(openAsks);
+
+    // A comment thread on the issue: the issue and its whole comment list
+    // (`features/inbox/ThreadBody.tsx`).
+    const commented = await landed(
+      "reply:comment-root",
+      openedReads({ comments: [comment], issue, issue_key: "CORE-1" })
+    );
+    expect(await commented.fetchQuery(issueQuery("CORE-1"))).toEqual(issue);
+    expect(await commented.fetchQuery(ownerCommentsQuery({ issue: "CORE-1" }))).toEqual([comment]);
+
+    // An issue message thread: the issue and its message threads.
+    const messaged = await landed(
+      "reply:message-1",
+      openedReads({ issue, issue_key: "CORE-1", messages: [conversation("CORE-1")] })
+    );
+    expect(await messaged.fetchQuery(issueMessagesQuery("CORE-1"))).toEqual([
+      conversation("CORE-1"),
+    ]);
+
+    // An ask's thread, under the ask's own id (`features/inbox/ThreadPane.tsx`).
+    const asked = await landed("reply:ask-thread", openedReads({ ask_thread: askThread }));
+    expect(await asked.fetchQuery(askThreadQuery("ask-thread"))).toEqual(askThread);
+
+    // An Agent row: its session's conversations.
+    const sent = await landed(
+      "agent:message-1",
+      openedReads({ agent_messages: [conversation(null)], session_id: "s1" })
+    );
+    expect(await sent.fetchQuery(agentMessagesQuery("s1"))).toEqual([conversation(null)]);
+
+    // A comment thread in a project document that names no anchor: the document by its address,
+    // which the thread finds its id by (`useProjectArtifact`), and the document's own comments.
+    const inDocument = await landed(
+      "reply:document-root",
+      openedReads({ artifact: projectDocument, artifact_id: projectDocument.id, comments: [] })
+    );
+    expect(
+      await inDocument.fetchQuery(projectArtifactQuery({ project: "CORE", slug: "rollout-md" }))
+    ).toEqual(projectDocument);
+    expect(
+      await inDocument.fetchQuery(ownerCommentsQuery({ artifact: projectDocument.id }))
+    ).toEqual([]);
+
+    // A comment anchored in a project document the column opens: the document and its own asks.
+    const anchored = await landed(
+      "reply:anchored-root",
+      openedReads({
+        artifact: projectDocument,
+        artifact_id: projectDocument.id,
+        blocks: [],
+        comments: [],
+        document_asks: [],
+        text,
+      })
+    );
+    expect(await anchored.fetchQuery(liveTextQueryOptions(projectDocument.id))).toEqual(text);
+    expect(await anchored.fetchQuery(ownerAsksQuery({ artifact: projectDocument.id }))).toEqual([]);
+
+    expect(reads.whatWentOut()).toEqual([]);
+  } finally {
+    reads.restore();
+    for (const client of clients) client.clear();
   }
 });
 

@@ -1226,6 +1226,20 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MessageInput, "session id is required")
 		return
 	}
+	result, err := s.loadAgentMessages(r.Context(), actor, sessionID, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, result)
+}
+
+// loadAgentMessages is one session's stored conversations as GET
+// /api/v1/agents/{session_id}/messages answers them: the direct messages and the issue messages
+// sent to sessionID, each a thread with its deliveries and every reply, read for who and carrying
+// whether it holds a reply who has not read. listAgentMessages answers it, and the Inbox's landing
+// carries it for an Agent row its reading column opens (landingInboxOpenedReads).
+func (s *server) loadAgentMessages(ctx context.Context, who model.Actor, sessionID string, trees bool) ([]messageRead, error) {
 	// Newest activity first: a conversation moves up when anyone replies anywhere in it, so the
 	// newest one the Agents page opens on is the one that last moved, not the one last started.
 	// The window is the 50 that moved last, plus every conversation holding a reply this viewer
@@ -1234,7 +1248,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	// window can never disagree. Bounding it would reopen LEGION-301's defect at a higher
 	// threshold - a reply counted, never shown, and then marked read by a watermark that only
 	// moves forward.
-	result, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`,
+	return s.readAgentConversations(ctx, who, agentConversationRootsCTE+`,
 		ranked as (
 			select *, row_number() over (order by moved desc, id desc) as rank from roots
 		)
@@ -1242,12 +1256,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		from ranked
 		where rank <= 50 or unread
 		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, result)
+	`, unreadDirectRepliesArgs(who.ID, &sessionID), trees)
 }
 
 // readAgentConversations runs query, a read of agentConversationRootsCTE's roots selecting

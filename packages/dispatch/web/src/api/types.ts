@@ -204,6 +204,7 @@ export type {
   KnownSession,
   LandingBoardPage,
   LandingDocumentPage,
+  LandingInboxOpenedReads,
   LandingInboxPage,
   LandingIssueDocument,
   LandingIssuePage,

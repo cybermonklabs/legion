@@ -109,10 +109,10 @@ type inboxBand struct {
 	rows []inboxPickRow
 }
 
-// inboxOpenRow answers the id of the row the Inbox at narrowing opens in its reading column for
-// viewer, the caller's login, at now, or "" where it opens none. asks are the shell's inbox
-// (loadInbox) and threads the caller's threads of the list narrowing shows (readMyReplies in the
-// state that list reads).
+// inboxOpenRow answers the row the Inbox at narrowing opens in its reading column for viewer, the
+// caller's login, at now, or the zero row, whose id is "", where it opens none. asks are the
+// shell's inbox (loadInbox) and threads the caller's threads of the list narrowing shows
+// (readMyReplies in the state that list reads); the row answered points into them.
 //
 // The page makes this pick for itself, from the same rows, by the rule of features/inbox/
 // inbox-list.ts and features/inbox/pane-selection.ts's columnDefaultRow in the dashboard, so this
@@ -123,7 +123,7 @@ type inboxBand struct {
 // order of every locale for the keys and logins a list holds but for a few that sort letters of
 // their own (aa in Danish, say). A time the page cannot read throws its sort, which draws no list,
 // so where one may be compared this answers no row.
-func inboxOpenRow(viewer string, now time.Time, asks []inboxAsk, threads []model.MyReplyRow, narrowing inboxNarrowing) string {
+func inboxOpenRow(viewer string, now time.Time, asks []inboxAsk, threads []model.MyReplyRow, narrowing inboxNarrowing) inboxPickRow {
 	nowMilli := now.UnixMilli()
 	collator := collate.New(language.Und)
 	// Who the list is for: the address's selection, and the reader alone where it names none.
@@ -142,7 +142,7 @@ func inboxOpenRow(viewer string, now time.Time, asks []inboxAsk, threads []model
 	} else {
 		sort := cmp.Or(narrowing.sort, inboxSorts[0])
 		if !inboxSortRows(rows, sort, viewer, collator) {
-			return ""
+			return inboxPickRow{}
 		}
 		bands = inboxGroupRows(rows, cmp.Or(narrowing.group, inboxGroupBys[0]), viewer, nowMilli, collator)
 	}
@@ -154,7 +154,12 @@ func inboxOpenRow(viewer string, now time.Time, asks []inboxAsk, threads []model
 	for _, key := range folds {
 		folded[key] = true
 	}
-	return inboxColumnPick(bands, folded, narrowing.dismissed, narrowing.item)
+	opened := inboxColumnPick(bands, folded, narrowing.dismissed, narrowing.item)
+	index := slices.IndexFunc(rows, func(row inboxPickRow) bool { return row.id == opened })
+	if index < 0 {
+		return inboxPickRow{}
+	}
+	return rows[index]
 }
 
 // inboxCandidateRows is every row the list could hold before its five fields narrow it: the asks

@@ -27628,6 +27628,138 @@
         ],
         "type": "object"
       },
+      "LandingInboxOpenedReads": {
+        "properties": {
+          "agent_messages": {
+            "items": {
+              "$ref": "#/components/schemas/MessageRead"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "artifact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactWithTrees"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artifact_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ask_thread": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AskRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asks": {
+            "items": {
+              "$ref": "#/components/schemas/IssueAskRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactBlock"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "comments": {
+            "items": {
+              "$ref": "#/components/schemas/CommentWithTrees"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "document_asks": {
+            "items": {
+              "$ref": "#/components/schemas/AskWithTrees"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "issue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/MessageRead"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "text": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "issue_key",
+          "artifact_id",
+          "session_id",
+          "issue",
+          "artifact",
+          "text",
+          "blocks",
+          "asks",
+          "document_asks",
+          "comments",
+          "messages",
+          "ask_thread",
+          "agent_messages"
+        ],
+        "type": "object"
+      },
       "LandingInboxPage": {
         "properties": {
           "opened": {
@@ -27635,6 +27767,16 @@
             "type": [
               "null",
               "string"
+            ]
+          },
+          "opened_reads": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LandingInboxOpenedReads"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "threads": {
@@ -27650,7 +27792,8 @@
         },
         "required": [
           "threads",
-          "opened"
+          "opened",
+          "opened_reads"
         ],
         "type": "object"
       },

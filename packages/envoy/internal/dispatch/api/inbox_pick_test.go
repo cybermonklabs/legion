@@ -73,7 +73,7 @@ func TestInboxOpenRowMatchesTheSharedTable(t *testing.T) {
 			if entry.Opened != nil {
 				want = *entry.Opened
 			}
-			if got := inboxOpenRow(entry.Viewer, entry.Now, entry.Asks, entry.Threads, read.inbox); got != want {
+			if got := inboxOpenRow(entry.Viewer, entry.Now, entry.Asks, entry.Threads, read.inbox).id; got != want {
 				t.Errorf("GET %s opens %q, want %q", target, got, want)
 			}
 		})

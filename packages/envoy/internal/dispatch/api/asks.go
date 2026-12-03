@@ -1076,70 +1076,75 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	read, err := s.loadAskRead(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	WriteJSON(w, http.StatusOK, read)
+}
+
+// loadAskRead is the read behind GET /api/v1/asks/{id}: the ask id names, beside its thread - its
+// replies, the wordings it went through, every answer it was given, its followers and whom it
+// reaches - all of it read for who, and at a cut with what askFieldsAtTheCut and threadsAtTheCut
+// name left out. trees is what the request asked for (wantsDisplayTrees). getAsk answers it, and
+// the Inbox's landing carries it for an ask's thread its reading column opens
+// (landingInboxOpenedReads).
+func (s *server) loadAskRead(ctx context.Context, who model.Actor, id string, trees bool) (askRead, error) {
+	ask, err := s.loadAsk(ctx, s.deps.Store.Pool, id)
+	if err != nil {
+		return askRead{}, err
+	}
 	// The ask read is the one caller that serialises the count; the write paths load the row
 	// only to check its owner and answer from their own re-read, so they do not pay for it. The
 	// same goes for the part ids of its options and of its answer, and its part revision.
-	if err := attachAskReadFields(r.Context(), s.deps.Store.Pool, who, []*model.Ask{&ask}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := attachAskReadFields(ctx, s.deps.Store.Pool, who, []*model.Ask{&ask}); err != nil {
+		return askRead{}, err
 	}
 	// At a cut the read leaves out what the records at the cut do not give of the ask
 	// (askFieldsAtTheCut), and of its thread what threadsAtTheCut names. askFieldsAtTheCut answers
 	// whether no record gives the block id of the ask's anchor at the cut, which anchorAtTheCut
 	// takes to leave out the place of the ask's block.
-	trees := wantsDisplayTrees(r)
-	_, atCut := asof.CutFrom(r.Context())
+	_, atCut := asof.CutFrom(ctx)
 	var undatedBlocks map[string]bool
 	if atCut {
-		undatedBlocks, err = s.askFieldsAtTheCut(r.Context(), []model.Ask{ask}, func(int) string { return "/ask" }, trees)
+		undatedBlocks, err = s.askFieldsAtTheCut(ctx, []model.Ask{ask}, func(int) string { return "/ask" }, trees)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return askRead{}, err
 		}
 	}
-	if !anchorAtTheCut(r.Context(), ask.Anchor, "/ask", undatedBlocks[ask.ID]) {
-		ask.AnchorPosition, err = s.anchorBlock(r.Context(), ask.Anchor)
+	if !anchorAtTheCut(ctx, ask.Anchor, "/ask", undatedBlocks[ask.ID]) {
+		ask.AnchorPosition, err = s.anchorBlock(ctx, ask.Anchor)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return askRead{}, err
 		}
 	}
-	replies, err := s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
+	replies, err := s.loadReplyChain(ctx, s.deps.Store.Pool, who, "ask_id", ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return askRead{}, err
 	}
-	edits, err := s.loadAskEdits(r.Context(), s.deps.Store.Pool, ask.ID)
+	edits, err := s.loadAskEdits(ctx, s.deps.Store.Pool, ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return askRead{}, err
 	}
-	answers, err := s.loadAskAnswers(r.Context(), s.deps.Store.Pool, ask.ID)
+	answers, err := s.loadAskAnswers(ctx, s.deps.Store.Pool, ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return askRead{}, err
 	}
-	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, ask.ID)
+	followers, err := asks.Followers(ctx, s.deps.Store.Pool, ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return askRead{}, err
 	}
-	reaches, err := s.loadAskReaches(r.Context(), []string{ask.ID})
+	reaches, err := s.loadAskReaches(ctx, []string{ask.ID})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return askRead{}, err
 	}
 	// The single-ask read is a thread with the ask beside it, so it and every Inbox or ask-list
 	// thread serialise through one definition and carry the same keys.
 	//
 	// The ask, its replies, the wordings it went through and every answer it was given are one
 	// read of the table: the whole page the dashboard draws from this route in one query.
-	reader := s.readDisplayTrees(r.Context(), trees)
+	reader := s.readDisplayTrees(ctx, trees)
 	read := askRead{askThread: askThread{
 		Replies:   shapedComments(replies, reader),
 		Edits:     askEditReads(edits, reader),
@@ -1151,12 +1156,11 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	read.Ask.shape(reader)
 	reader.resolve()
 	if atCut {
-		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if err := s.threadsAtTheCut(ctx, []*askThread{&read.askThread}, []string{""}, trees); err != nil {
+			return askRead{}, err
 		}
 	}
-	WriteJSON(w, http.StatusOK, read)
+	return read, nil
 }
 
 // loadAskEdits reads every rewording of an ask back from its ask.edited events,

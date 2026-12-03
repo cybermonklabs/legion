@@ -73,10 +73,12 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	// read and the threads part carries a row rather than the empty list.
 	createThreadComment(t, handler, issue.Key,
 		map[string]any{"body": "a reply alice has not read", "reply_to": root.ID}, "bob")
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
-		map[string]any{"question": "Does the landing carry this ask?"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
+	asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
+		map[string]any{"question": "Does the landing carry this ask?"}, "alice")
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", asked.Code, asked.Body.String())
 	}
+	question := decodeBody[model.Ask](t, asked).ID
 	// The plan, Verification and decisions documents, each a part of its own blocks, with a result
 	// recorded against the Verification document's check and a Change asked of the decisions
 	// document's one decision, so the results part and the decision changes part each carry a row.
@@ -87,15 +89,12 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 	decisions := uploadDocument(t, handler, owner, "decisions.md", "## Read every document\n\nThe landing reads every document's blocks.\n")
-	createThreadComment(t, handler, issue.Key, map[string]any{
+	change := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body":   "Change this decision.",
 		"anchor": map[string]any{"artifact": decisions.Artifact.Slug, "quote": "The landing reads every document's blocks."},
 	}, "alice")
 	// A message on the issue, so the messages part carries a thread rather than the empty list.
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
-		map[string]any{"body": "a message the landing carries"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
-	}
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "a message the landing carries"}, "alice")
 	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state",
 		map[string]any{"pinned": true}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("pin issue: status=%d body=%s", response.Code, response.Body.String())
@@ -332,6 +331,107 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		if answered, held := landing.Page[member]; held && string(answered) != "null" {
 			t.Errorf("an issue landing's page.%s = %s, want null", member, answered)
 		}
+	}
+
+	// The Inbox's landing carries what its reading column reads of the row it opens
+	// (page.inbox.opened_reads): each field what its route answers, each id the one that route's
+	// path names, and every field the row's column does not read null. Each row is opened by the
+	// address's item, among every person's rows: a question written as a decision block of the
+	// spec, which opens the spec; alice's comment anchored in the decisions document, which opens
+	// that document; her message on the issue; her ask, as its thread; and her message to ses-1.
+	// Somebody else writes in each thread after the issue's landing above, which is what puts the
+	// thread in her Inbox. A question in no document reads nothing beyond its row.
+	specBlocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet,
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	if len(specBlocks) == 0 {
+		t.Fatalf("the spec %s has no block to write a decision as", issue.PrimaryArtifactID)
+	}
+	decided := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
+		map[string]any{"question": "Which block does the landing open?"}, "alice")
+	if decided.Code != http.StatusCreated {
+		t.Fatalf("create the decision's ask: status=%d body=%s", decided.Code, decided.Body.String())
+	}
+	decision := decodeBody[model.Ask](t, decided).ID
+	// Tied to the spec's first block as TestLandingCarriesTheTextInTheFormItsRequestReads ties an
+	// ask to its block: settlement, which indexes a document's ask blocks, never runs here.
+	if _, err := database.Pool.Exec(context.Background(), `
+		update asks set block_id = $2, block_artifact_id = $3 where id = $1
+	`, decision, specBlocks[0].ID, issue.PrimaryArtifactID); err != nil {
+		t.Fatalf("write the decision's ask as the spec's first block: %v", err)
+	}
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "Changed as asked.", "reply_to": change.ID}, "bob")
+	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "a reply to alice's message", "in_reply_to": message.ID}, "bob")
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "It carries the ask.", "ask_id": question}, "bob")
+	sent := postAgentMessage(t, handler, "ses-1", map[string]any{"body": "Does the landing read this conversation?", "delivery": "btw"}, "alice")
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("message ses-1: status=%d body=%s", sent.Code, sent.Body.String())
+	}
+	direct := decodeBody[model.Message](t, sent).ID
+	if replied := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+direct+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "ses-1"}, "attempt": 1, "body": "It does.",
+	}); replied.Code != http.StatusCreated {
+		t.Fatalf("ses-1 answers alice: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	issueRoute, specRoute := "/api/v1/issues/"+issue.Key, "/api/v1/artifacts/"+issue.PrimaryArtifactID
+	decisionsRoute := "/api/v1/artifacts/" + decisions.Artifact.ID
+	for _, opened := range []struct {
+		name, item string
+		// keys are the ids the part names, and routes the route each field it reads stands in
+		// for; every other member of the part is null.
+		keys, routes map[string]string
+	}{
+		{"a question written as a decision block", decision,
+			map[string]string{"issue_key": issue.Key, "artifact_id": issue.PrimaryArtifactID},
+			map[string]string{
+				"issue": issueRoute, "artifact": specRoute, "text": specRoute + "/text", "blocks": specRoute + "/blocks",
+				"asks": issueRoute + "/asks?state=all",
+			}},
+		{"a comment thread anchored in a document", "reply:" + change.ID,
+			map[string]string{"issue_key": issue.Key, "artifact_id": decisions.Artifact.ID},
+			map[string]string{
+				"issue": issueRoute, "artifact": decisionsRoute, "text": decisionsRoute + "/text", "blocks": decisionsRoute + "/blocks",
+				"asks": issueRoute + "/asks?state=all", "comments": issueRoute + "/comments",
+			}},
+		{"a message thread", "reply:" + message.ID,
+			map[string]string{"issue_key": issue.Key},
+			map[string]string{"issue": issueRoute, "messages": issueRoute + "/messages"}},
+		{"an ask's thread", "reply:" + question, nil,
+			map[string]string{"ask_thread": "/api/v1/asks/" + question}},
+		{"an agent's thread", "agent:" + direct,
+			map[string]string{"session_id": "ses-1"},
+			map[string]string{"agent_messages": "/api/v1/agents/ses-1/messages"}},
+	} {
+		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "assignee": {"everyone"}, "item": {opened.item}}.Encode()
+		inbox := readLanding(t, handler, target).partOf(t, "inbox")
+		if want := strconv.Quote(opened.item); string(inbox["opened"]) != want {
+			t.Fatalf("GET %s: page.inbox.opened = %s, want %s, %s", target, inbox["opened"], want, opened.name)
+		}
+		reads := membersOf(t, "page.inbox.opened_reads ("+opened.name+")", inbox["opened_reads"])
+		for _, member := range slices.Concat(slices.Collect(maps.Keys(opened.keys)), slices.Collect(maps.Keys(opened.routes))) {
+			if _, held := reads[member]; !held {
+				t.Errorf("page.inbox.opened_reads (%s) holds no %s", opened.name, member)
+			}
+		}
+		for _, member := range slices.Sorted(maps.Keys(reads)) {
+			part := fmt.Sprintf("page.inbox.opened_reads.%s (%s)", member, opened.name)
+			if key, named := opened.keys[member]; named {
+				if string(reads[member]) != strconv.Quote(key) {
+					t.Errorf("%s = %s, want %q", part, reads[member], key)
+				}
+				continue
+			}
+			if route, read := opened.routes[member]; read {
+				assertSameJSON(t, part, reads[member], getBody(t, handler, route))
+				continue
+			}
+			if string(reads[member]) != "null" {
+				t.Errorf("%s = %s, want null: the column does not read it for this row", part, reads[member])
+			}
+		}
+	}
+	plain := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "assignee": {"everyone"}, "item": {question}}.Encode()
+	if reads := readLanding(t, handler, plain).partOf(t, "inbox")["opened_reads"]; string(reads) != "null" {
+		t.Errorf("GET %s: page.inbox.opened_reads = %s, want null: the column draws a question in no document from its row", plain, reads)
 	}
 }
 
@@ -952,10 +1052,11 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 
 // A part whose route would answer a not-found - an issue key that is no issue, a slug that is no
 // document of the project, a filename two documents of the project share, a slug that names a
-// file, which has no text and no blocks - is left null and written to no log: the routes the
-// landing stands in for answer each of these as the caller's own miss and log none of them, and a
-// warn line an operator reads must be a read that failed. A part that did fail is still named,
-// which the last case proves with a listener that refuses its interests list.
+// file, which has no text and no blocks, a document the row the Inbox opens names that is gone -
+// is left null and written to no log: the routes the landing stands in for answer each of these as
+// the caller's own miss and log none of them, and a warn line an operator reads must be a read
+// that failed. A part that did fail is still named, which the last case proves with a listener
+// that refuses its interests list.
 func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	records := &logtest.Recorder{}
@@ -1020,6 +1121,43 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a document the Inbox's open row names that is gone", func(t *testing.T) {
+		issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nA document that goes away.\n")
+		root := createThreadComment(t, handler, issue.Key, map[string]any{
+			"body": "Look here.", "anchor": map[string]any{"artifact": "spec", "quote": "A document that goes away."},
+		}, "alice")
+		createThreadComment(t, handler, issue.Key, map[string]any{"body": "Looked.", "reply_to": root.ID}, "bob")
+		// The anchor is pointed at a document no artifact is, as one deleted since: no route
+		// deletes a document a comment is anchored in, so the row is written straight.
+		const gone = "00000000-0000-4000-8000-000000000404"
+		if _, err := database.Pool.Exec(context.Background(), `
+			update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1
+		`, root.ID, gone); err != nil {
+			t.Fatalf("point the anchor at a gone document: %v", err)
+		}
+		mark := len(records.Records())
+		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "item": {"reply:" + root.ID}}.Encode()
+		inbox := readLanding(t, handler, target).partOf(t, "inbox")
+		reads := membersOf(t, "page.inbox.opened_reads", inbox["opened_reads"])
+		if string(reads["artifact_id"]) != strconv.Quote(gone) {
+			t.Fatalf("GET %s: page.inbox.opened_reads.artifact_id = %s, want the gone document %s", target, reads["artifact_id"], gone)
+		}
+		for _, member := range []string{"artifact", "text", "blocks"} {
+			if string(reads[member]) != "null" {
+				t.Errorf("GET %s: page.inbox.opened_reads.%s = %s, want null", target, member, reads[member])
+			}
+		}
+		// The thread's issue and its comments are read all the same.
+		for _, member := range []string{"issue", "comments"} {
+			if string(reads[member]) == "null" {
+				t.Errorf("GET %s: page.inbox.opened_reads.%s is null, want what its route answers", target, member)
+			}
+		}
+		if named, _ := landingWarnings(records.Records()[mark:]); len(named) > 0 {
+			t.Errorf("GET %s warned of %v, want no warning: the artifact route answers a gone document 404 and logs nothing", target, named)
+		}
+	})
 
 	t.Run("a listener that refuses", func(t *testing.T) {
 		listener.mu.Lock()

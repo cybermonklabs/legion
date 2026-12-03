@@ -54,6 +54,8 @@ import type {
   IssueDetails,
   LandingBoardPage,
   LandingDocumentPage,
+  LandingInboxOpenedReads,
+  LandingInboxPage,
   LandingIssueDocument,
   LandingIssuePage,
   LandingResponse,
@@ -635,7 +637,9 @@ export const dashboardRepliesQuery = (key: string) =>
   });
 
 /** One session's stored conversations: the direct messages and issue messages sent to it, with
- *  their replies. The Agents page row and the live view read this one key. */
+ *  their replies. The Agents page row, the live view and an Agent row of the Inbox
+ *  (`features/inbox/ThreadBody.tsx`) read this one key, which the Inbox's landing seeds for the
+ *  row its reading column opens. */
 export const agentMessagesQuery = (sessionId: string) =>
   queryOptions({
     queryKey: ["agents", sessionId, "messages"],
@@ -1151,9 +1155,7 @@ export async function readLanding(
   const { board, document, inbox, issue } = answer.page;
   if (issue !== null && read.key !== undefined) seedIssuePage(client, read.key, issue);
   if (board !== null && read.project !== undefined) seedBoardPage(client, read.project, board);
-  if (inbox !== null && inbox.threads !== null) {
-    client.setQueryData(inboxThreadsQuery().queryKey, inbox.threads);
-  }
+  if (inbox !== null) seedInboxPage(client, inbox);
   if (document !== null && read.project !== undefined && read.slug !== undefined) {
     seedDocumentPage(client, { project: read.project, slug: read.slug }, document);
   }
@@ -1327,6 +1329,74 @@ function seedBoardPage(client: QueryClient, project: string, page: LandingBoardP
       projectArchitectureSourcesQuery(project).queryKey,
       page.architecture_sources
     );
+  }
+}
+
+/** The Inbox page: the threads it lists, and what its reading column reads of the row it opens. */
+function seedInboxPage(client: QueryClient, page: LandingInboxPage): void {
+  if (page.threads !== null) client.setQueryData(inboxThreadsQuery().queryKey, page.threads);
+  // A Dispatch from before this part leaves it out, which reads here as null.
+  const opened = page.opened_reads ?? null;
+  if (opened !== null) seedInboxOpenedReads(client, opened);
+}
+
+/**
+ * What the Inbox's reading column reads of the row the Inbox opens (`page.inbox.opened`), each
+ * read under the key its reader takes from that key's factory, at the issue, the document and the
+ * session the part names. Seeded, the column draws the row from the landing, and what it still
+ * reads - the live editor's own admission read of the document's text, which nothing seeded may
+ * stand for (`seedDocument`), and the names a body cites - goes out with the page's first reads
+ * rather than once these reads have answered on their own routes. Which reads a row makes is the
+ * column's (`features/inbox/ReadingPane.tsx`, `PaneDocument.tsx`, `ThreadPane.tsx` and
+ * `ThreadBody.tsx`); a read the row does not make is null in the part, and is not seeded.
+ */
+function seedInboxOpenedReads(client: QueryClient, reads: LandingInboxOpenedReads): void {
+  const { artifact_id: artifactId, issue_key: issueKey, session_id: sessionId } = reads;
+  // The issue the row is on (`issueQuery`), which the document the column opens, a comment
+  // thread and a message thread each read.
+  if (issueKey !== null && reads.issue !== null) {
+    client.setQueryData(issueQuery(issueKey).queryKey, reads.issue);
+  }
+  const artifact = reads.artifact;
+  if (artifact !== null) {
+    // The document the column opens, under the keys the live document and the column read it by.
+    seedDocument(client, artifact, reads.text, reads.blocks);
+    // A project document is read by its address too: a thread in one that names no anchor finds
+    // the document's id that way before it reads anything under it (`useProjectArtifact`).
+    const route = documentRoute(artifact);
+    if (route.kind === "document") {
+      client.setQueryData(
+        projectArtifactQuery({ project: route.project, slug: route.slug }).queryKey,
+        artifact
+      );
+    }
+  }
+  // The asks of the owner of the document the column opens (`ownerAsksQuery`), which its decision
+  // blocks are drawn from: the issue's where the row is on one, else the project document's.
+  if (issueKey !== null && reads.asks !== null) {
+    client.setQueryData(ownerAsksQuery({ issue: issueKey }).queryKey, reads.asks);
+  }
+  if (artifactId !== null && reads.document_asks !== null) {
+    client.setQueryData(ownerAsksQuery({ artifact: artifactId }).queryKey, reads.document_asks);
+  }
+  // A comment thread's owner's whole list (`ownerCommentsQuery`): the issue's where the thread is
+  // on one, else its project document's.
+  const owner =
+    issueKey !== null ? { issue: issueKey } : artifactId !== null ? { artifact: artifactId } : null;
+  if (owner !== null && reads.comments !== null) {
+    client.setQueryData(ownerCommentsQuery(owner).queryKey, reads.comments);
+  }
+  // A message thread's issue's threads (`issueMessagesQuery`).
+  if (issueKey !== null && reads.messages !== null) {
+    client.setQueryData(issueMessagesQuery(issueKey).queryKey, reads.messages);
+  }
+  // An ask's thread, under the thread's id, which is its ask's (`askThreadQuery`).
+  if (reads.ask_thread !== null) {
+    client.setQueryData(askThreadQuery(reads.ask_thread.ask.id).queryKey, reads.ask_thread);
+  }
+  // An Agent row's session's conversations (`agentMessagesQuery`).
+  if (sessionId !== null && reads.agent_messages !== null) {
+    client.setQueryData(agentMessagesQuery(sessionId).queryKey, reads.agent_messages);
   }
 }
 

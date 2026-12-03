@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -122,11 +123,45 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			return response
 		}
 	}
-	answers := map[string]struct {
+	// openedReads is GET /api/v1/landing for the Inbox opened on alice's thread item, held to the
+	// part that carries what its reading column reads of that thread (page.inbox.opened_reads)
+	// alone: the shell's inbox carries the ask's thread too, and would stand in for a part that
+	// lost it.
+	openedReads := func(item string) func(*testing.T, int) *httptest.ResponseRecorder {
+		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "item": {item}}.Encode()
+		return func(t *testing.T, pass int) *httptest.ResponseRecorder {
+			t.Helper()
+			response := get(target)(t, pass)
+			if response.Code != http.StatusOK {
+				return response
+			}
+			var landing struct {
+				Page struct {
+					Inbox struct {
+						Opened      json.RawMessage `json:"opened"`
+						OpenedReads json.RawMessage `json:"opened_reads"`
+					} `json:"inbox"`
+				} `json:"page"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &landing); err != nil {
+				t.Fatalf("pass %d, decode GET %s: %v", pass, target, err)
+			}
+			if opened := landing.Page.Inbox.Opened; string(opened) != strconv.Quote(item) {
+				t.Fatalf("pass %d, GET %s: page.inbox.opened = %s, want %q", pass, target, opened, item)
+			}
+			part := httptest.NewRecorder()
+			part.WriteHeader(response.Code)
+			_, _ = part.Write(landing.Page.Inbox.OpenedReads)
+			return part
+		}
+	}
+	// answerRead is one read of an answer, held to the replies it carries.
+	type answerRead struct {
 		read func(t *testing.T, pass int) *httptest.ResponseRecorder
 		// carries is the fixture's replies the read gives the block of, in each pass.
 		carries func(pass int) []string
-	}{
+	}
+	answers := map[string]answerRead{
 		"POST /api/v1/issues/{key}/comments 201":        {repeat("comment"), always("comment")},
 		"POST /api/v1/artifacts/{id}/comments 201":      {repeat("document"), always("document")},
 		"POST /api/v1/comments/{id}/reply 201":          {repeat("callback"), always("callback")},
@@ -179,6 +214,18 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		// route's loader. A landing of the issue at any other tab holds no reply beyond these.
 		"GET /api/v1/landing 200": {get("/api/v1/landing?page=issue&tab=conversation&key=" + f.issue), always("comment", "callback", "ask")},
 	}
+	// also are further reads of an answer of answers, each held to the replies it carries as the
+	// answer's own row is. The Inbox's landing carries what its reading column reads of the thread
+	// it opens (inbox.opened_reads), each read through its route's loader: the issue's comments
+	// for alice's comment thread, the issue's messages for her message thread, and the ask's
+	// thread for the ask she replied to.
+	also := map[string][]answerRead{
+		"GET /api/v1/landing 200": {
+			{openedReads("reply:" + f.posts["comment"]), always("comment", "callback")},
+			{openedReads("reply:" + f.posts["message"]), always("message", "session")},
+			{openedReads("reply:" + f.posts["ask"]), always("ask")},
+		},
+	}
 
 	found := map[string]bool{}
 	for _, declared := range routeRegistry {
@@ -210,6 +257,11 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	for _, listed := range append(slices.Collect(maps.Keys(answers)), slices.Collect(maps.Keys(replyQuoteAnswerExceptions))...) {
 		if !found[listed] {
 			t.Errorf("%s is listed here, and is no answer a route declaration says can hold a reply_block", listed)
+		}
+	}
+	for listed := range also {
+		if _, read := answers[listed]; !read {
+			t.Errorf("%s has further reads here, and is no row of this test", listed)
 		}
 	}
 
@@ -264,20 +316,25 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			deleteIssueMessage(t, handler, f.posts["message"], "alice")
 		}
 		for _, answer := range slices.Sorted(maps.Keys(answers)) {
-			row := answers[answer]
 			status, _ := strconv.Atoi(answer[strings.LastIndex(answer, " ")+1:])
-			response := row.read(t, pass)
-			if response.Code != status {
-				t.Fatalf("pass %d, %s: status=%d body=%s", pass, answer, response.Code, response.Body.String())
-			}
-			for _, name := range row.carries(pass) {
-				step := fmt.Sprintf("pass %d, %s, the %s reply", pass, answer, name)
-				if pass == 1 && deleted[f.replies[name].answers] {
-					requireQuoted(t, step, response.Body.Bytes(), reply(name), unquoted)
-					requireBlockMark(t, step, response.Body.Bytes(), reply(name), "deleted_at")
-					continue
+			for index, row := range append([]answerRead{answers[answer]}, also[answer]...) {
+				read := answer
+				if index > 0 {
+					read = fmt.Sprintf("%s, read %d", answer, index+1)
 				}
-				requireQuoted(t, step, response.Body.Bytes(), reply(name), kept)
+				response := row.read(t, pass)
+				if response.Code != status {
+					t.Fatalf("pass %d, %s: status=%d body=%s", pass, read, response.Code, response.Body.String())
+				}
+				for _, name := range row.carries(pass) {
+					step := fmt.Sprintf("pass %d, %s, the %s reply", pass, read, name)
+					if pass == 1 && deleted[f.replies[name].answers] {
+						requireQuoted(t, step, response.Body.Bytes(), reply(name), unquoted)
+						requireBlockMark(t, step, response.Body.Bytes(), reply(name), "deleted_at")
+						continue
+					}
+					requireQuoted(t, step, response.Body.Bytes(), reply(name), kept)
+				}
 			}
 		}
 		if pass == 1 {
