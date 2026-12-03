@@ -18,8 +18,9 @@
 # each heading line `### <id>: ...` whose id starts `F-` or `P-`. Each id must have exactly one row;
 # a row whose entry is in neither document is refused.
 #
-# Each row: `answer` and `evidence` are not empty; a rejected answer (its `answer` begins "reject")
-# must carry `rejected_by`, a `dispatch://<KEY>/comment/<uuid>` link. Each holder of the form
+# Each row: `answer` and `evidence` are not empty; a rejected answer (its `answer` or
+# `parent_answer` begins "reject") must carry `rejected_by`, a `dispatch://<KEY>/comment/<uuid>`
+# link. Each holder of the form
 # `dispatch://<KEY>/spec#b-<block>` must name a block that that spec holds: the spec's approved
 # version is read from its `Approval: approved v<n>` line (`dispatch read --issue <KEY> --artifact
 # spec`), the newest version when there is no such line, and that version must hold the opener line
@@ -87,45 +88,51 @@ fi
 
 # ---- the ids --------------------------------------------------------------------------------
 
-# doc_ids_of KEY ARTIFACT: the F-/P- entry ids of one document at version 2, in document order.
+# doc_ids_of ARTIFACT: append ARTIFACT's F-/P- entry ids (version 2) to doc_ids and is_doc_id, in
+# document order. The read is at the top level, so a failed read exits 2 (not a quiet empty list).
 doc_ids_of() {
-  local key=$1 artifact=$2 out
-  if ! out=$(dispatch doc-read --issue "$key" --artifact "$artifact" --version 2 2>&1); then
-    die_read "dispatch doc-read --issue $key --artifact $artifact --version 2 failed: $out"
+  local artifact=$1 out id
+  if ! out=$(dispatch doc-read --issue "$issue" --artifact "$artifact" --version 2 2>&1); then
+    die_read "dispatch doc-read --issue $issue --artifact $artifact --version 2 failed: $out"
   fi
-  grep -oE '^### [FP]-[A-Za-z0-9_-]+' <<<"$out" | sed 's/^### //'
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    doc_ids+=("$id")
+    is_doc_id[$id]=1
+  done < <(grep -oE '^### [FP]-[A-Za-z0-9_-]+' <<<"$out" | sed 's/^### //')
 }
 
 declare -a doc_ids=()
 declare -A is_doc_id=()
-while IFS= read -r id; do
-  [ -n "$id" ] || continue
-  doc_ids+=("$id")
-  is_doc_id[$id]=1
-done < <(doc_ids_of "$issue" findings-md; doc_ids_of "$issue" proposals-md)
+doc_ids_of findings-md
+doc_ids_of proposals-md
 
 # ---- the rows -------------------------------------------------------------------------------
 
 declare -A row_count=() row_index=()
-declare -a row_entries=()
-mapfile -t row_entries < <(jq -r '.[].entry // ""' <<<"$table_json")
+declare -a row_entries=() noentry=()
+mapfile -t row_entries < <(jq -r '.[] | .entry // ""' <<<"$table_json")
 i=0
 for entry in "${row_entries[@]}"; do
-  row_count[$entry]=$(( ${row_count[$entry]:-0} + 1 ))
-  row_index[$entry]=$i
+  if [ -z "$entry" ]; then
+    noentry+=("$i")
+  else
+    row_count[$entry]=$(( ${row_count[$entry]:-0} + 1 ))
+    row_index[$entry]=$i
+  fi
   i=$(( i + 1 ))
 done
 
 # ---- holder checks --------------------------------------------------------------------------
 
-declare -A spec_version_cache=() spec_doc_cache=() artifact_doc_cache=()
+declare -A spec_doc_cache=() artifact_doc_cache=()
 
-# spec_doc KEY: the markdown of KEY's approved spec version (its newest when no approval line),
-# cached per key. Prints the document; a failed read exits 2.
+# spec_doc KEY: set DOC to the markdown of KEY's approved spec version (its newest when no approval
+# line), cached per key. A failed read exits 2.
 spec_doc() {
-  local key=$1 read_out ver doc
+  local key=$1 read_out ver
   if [ -n "${spec_doc_cache[$key]+set}" ]; then
-    printf '%s' "${spec_doc_cache[$key]}"
+    DOC=${spec_doc_cache[$key]}
     return 0
   fi
   if ! read_out=$(dispatch read --issue "$key" --artifact spec 2>&1); then
@@ -133,80 +140,82 @@ spec_doc() {
   fi
   ver=$(grep -oE 'Approval: approved v[0-9]+' <<<"$read_out" | head -1 | grep -oE '[0-9]+$' || true)
   if [ -n "$ver" ]; then
-    if ! doc=$(dispatch doc-read --issue "$key" --artifact spec --version "$ver" 2>&1); then
-      die_read "dispatch doc-read --issue $key --artifact spec --version $ver failed: $doc"
+    if ! DOC=$(dispatch doc-read --issue "$key" --artifact spec --version "$ver" 2>&1); then
+      die_read "dispatch doc-read --issue $key --artifact spec --version $ver failed: $DOC"
     fi
   else
-    if ! doc=$(dispatch doc-read --issue "$key" --artifact spec 2>&1); then
-      die_read "dispatch doc-read --issue $key --artifact spec failed: $doc"
+    if ! DOC=$(dispatch doc-read --issue "$key" --artifact spec 2>&1); then
+      die_read "dispatch doc-read --issue $key --artifact spec failed: $DOC"
     fi
   fi
-  spec_doc_cache[$key]=$doc
-  printf '%s' "$doc"
+  spec_doc_cache[$key]=$DOC
 }
 
-# artifact_doc KEY SLUG: the markdown of KEY's newest version of artifact SLUG, cached per pair.
+# artifact_doc KEY SLUG: set DOC to the markdown of KEY's newest version of artifact SLUG, cached
+# per pair. A failed read exits 2.
 artifact_doc() {
-  local key=$1 slug=$2 ck=$1$'\x1f'$2 doc
+  local key=$1 slug=$2 ck=$1$'\x1f'$2
   if [ -n "${artifact_doc_cache[$ck]+set}" ]; then
-    printf '%s' "${artifact_doc_cache[$ck]}"
+    DOC=${artifact_doc_cache[$ck]}
     return 0
   fi
-  if ! doc=$(dispatch doc-read --issue "$key" --artifact "$slug" 2>&1); then
-    die_read "dispatch doc-read --issue $key --artifact $slug failed: $doc"
+  if ! DOC=$(dispatch doc-read --issue "$key" --artifact "$slug" 2>&1); then
+    die_read "dispatch doc-read --issue $key --artifact $slug failed: $DOC"
   fi
-  artifact_doc_cache[$ck]=$doc
-  printf '%s' "$doc"
+  artifact_doc_cache[$ck]=$DOC
 }
 
-# check_holder HOLDER: empty when the holder names a block or entry that is held, else the reason.
+# check_holder HOLDER: set REASON empty when the holder names a block or entry that is held, else
+# to the reason.
 check_holder() {
-  local holder=$1 key block slug entry doc
+  local holder=$1 key block slug entry
+  REASON=
   if [[ $holder =~ ^dispatch://([A-Z0-9][A-Z0-9-]*)/spec#b-(.+)$ ]]; then
     key=${BASH_REMATCH[1]}; block=${BASH_REMATCH[2]}
-    doc=$(spec_doc "$key")
-    if grep '^:' <<<"$doc" | grep -qF -e "{#${block}}" -e "{#${block} "; then
+    spec_doc "$key"
+    if grep '^:' <<<"$DOC" | grep -qF -e "{#${block}}" -e "{#${block} "; then
       return 0
     fi
-    printf 'holder %s names no block the %s spec holds' "$holder" "$key"
+    REASON="holder $holder names no block the $key spec holds"
     return 0
   fi
   if [[ $holder =~ ^dispatch://([A-Z0-9][A-Z0-9-]*)/artifact/([^#]+)#(.+)$ ]]; then
     key=${BASH_REMATCH[1]}; slug=${BASH_REMATCH[2]}; entry=${BASH_REMATCH[3]}
-    doc=$(artifact_doc "$key" "$slug")
-    if grep -qE "^### ${entry}([^A-Za-z0-9_-]|\$)" <<<"$doc"; then
+    artifact_doc "$key" "$slug"
+    if grep -qE "^### ${entry}([^A-Za-z0-9_-]|\$)" <<<"$DOC"; then
       return 0
     fi
-    printf 'holder %s names no entry the %s/%s document holds' "$holder" "$key" "$slug"
+    REASON="holder $holder names no entry the $key/$slug document holds"
     return 0
   fi
-  printf 'holder %s is of no known form' "$holder"
+  REASON="holder $holder is of no known form"
 }
 
 # ---- per-id checks --------------------------------------------------------------------------
 
-# row_problems ID: the faults of the single row of ID, one per line (none means the row is good).
+# row_problems ID: append the faults of the single row of ID to the global problems array (none
+# means the row is good).
 row_problems() {
-  local id=$1 idx=${row_index[$id]} answer evidence parent rejected_by holder reason
+  local idx=${row_index[$1]} answer evidence parent rejected_by holder
   answer=$(jq -r ".[$idx].answer // \"\"" <<<"$table_json")
   evidence=$(jq -r ".[$idx].evidence // \"\"" <<<"$table_json")
   parent=$(jq -r ".[$idx].parent_answer // \"\"" <<<"$table_json")
   rejected_by=$(jq -r ".[$idx].rejected_by // \"\"" <<<"$table_json")
-  [ -n "${answer//[[:space:]]/}" ] || printf 'answer is empty\n'
-  [ -n "${evidence//[[:space:]]/}" ] || printf 'evidence is empty\n'
+  [ -n "${answer//[[:space:]]/}" ] || problems+=("answer is empty")
+  [ -n "${evidence//[[:space:]]/}" ] || problems+=("evidence is empty")
   case ${answer,,}$'\n'${parent,,} in
     reject* | *$'\n'reject*)
       if [ -z "${rejected_by//[[:space:]]/}" ]; then
-        printf 'rejected answer has no rejected_by\n'
+        problems+=("rejected answer has no rejected_by")
       elif ! [[ $rejected_by =~ ^dispatch://[A-Z0-9][A-Z0-9-]*/comment/[0-9a-fA-F-]+$ ]]; then
-        printf 'rejected_by is not a dispatch://<KEY>/comment/<uuid> link: %s\n' "$rejected_by"
+        problems+=("rejected_by is not a dispatch://<KEY>/comment/<uuid> link: $rejected_by")
       fi
       ;;
   esac
   while IFS= read -r holder; do
     [ -n "$holder" ] || continue
-    reason=$(check_holder "$holder")
-    [ -z "$reason" ] || printf '%s\n' "$reason"
+    check_holder "$holder"
+    [ -z "$REASON" ] || problems+=("$REASON")
   done < <(jq -r ".[$idx].holders[]? // empty" <<<"$table_json")
 }
 
@@ -225,7 +234,8 @@ for id in "${doc_ids[@]}"; do
     wrong=$(( wrong + 1 ))
     continue
   fi
-  mapfile -t problems < <(row_problems "$id")
+  problems=()
+  row_problems "$id"
   if [ "${#problems[@]}" -eq 0 ]; then
     printf '%s: ok\n' "$id"
   else
@@ -235,10 +245,14 @@ for id in "${doc_ids[@]}"; do
   fi
 done
 
-# A row whose entry is in neither document is refused.
+# A row whose entry is in neither document is refused; a row with no entry is reported by its index.
 for entry in "${!row_count[@]}"; do
   [ -z "${is_doc_id[$entry]+set}" ] || continue
   printf '%s: row entry is in neither findings nor proposals\n' "$entry"
+  wrong=$(( wrong + 1 ))
+done
+for idx in "${noentry[@]}"; do
+  printf 'row %d: has no entry\n' "$idx"
   wrong=$(( wrong + 1 ))
 done
 

@@ -3,8 +3,9 @@
 # PATH answers every handoff-read, doc-read and read call from fixture files this test writes, so no
 # call reaches a server; the keys and ids are made up (ACME-1). It covers one case each: a passing
 # table; a missing id; a doubled id; a row with no evidence; a row naming an absent spec block
-# (#b-r-nonesuch); a rejected row with no rejected_by; and the default read of the table from the
-# implement handoff. Each case asserts the exit status and the line that names the fault.
+# (#b-r-nonesuch); a rejected row with no rejected_by; the default read of the table from the
+# implement handoff; a failed read (which exits 2); and a row with no entry (reported by its index).
+# Each case asserts the exit status and the line that names the fault.
 #
 # Run it with `bash loadtest/answers-check.test.sh` from packages/envoy.
 set -uo pipefail
@@ -21,6 +22,7 @@ bin=$tmp/bin
 mkdir -p "$fix" "$bin"
 
 fails=0
+# shellcheck disable=SC2059 # $1 is the caller's printf format string, filled by the rest of $@
 fail() { printf 'FAIL: '; printf "$@"; printf '\n'; fails=$(( fails + 1 )); }
 pass() { printf 'PASS: %s\n' "$1"; }
 
@@ -42,17 +44,25 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
+FAKE_FAIL=${FAKE_FAIL-}
 : "$issue" "$version" "$phase"
 case $sub in
-  handoff-read) cat "$FIX/handoff.txt" ;;
+  handoff-read)
+    [ "$FAKE_FAIL" != handoff ] || { echo "fake dispatch: handoff-read forced failure" >&2; exit 1; }
+    cat "$FIX/handoff.txt" ;;
   read)
     [ "$artifact" = spec ] || { echo "fake dispatch: no read for artifact $artifact" >&2; exit 2; }
+    [ "$FAKE_FAIL" != spec-read ] || { echo "fake dispatch: spec read forced failure" >&2; exit 1; }
     cat "$FIX/spec-read.txt" ;;
   doc-read)
     case $artifact in
-      findings-md) cat "$FIX/findings.txt" ;;
+      findings-md)
+        [ "$FAKE_FAIL" != findings ] || { echo "fake dispatch: findings read forced failure" >&2; exit 1; }
+        cat "$FIX/findings.txt" ;;
       proposals-md) cat "$FIX/proposals.txt" ;;
-      spec) cat "$FIX/spec.txt" ;;
+      spec)
+        [ "$FAKE_FAIL" != spec-doc ] || { echo "fake dispatch: spec doc read forced failure" >&2; exit 1; }
+        cat "$FIX/spec.txt" ;;
       *) echo "fake dispatch: no doc for artifact $artifact" >&2; exit 2 ;;
     esac ;;
   *) echo "fake dispatch: no subcommand $sub" >&2; exit 2 ;;
@@ -136,6 +146,9 @@ jq -c '[.[] | if .entry == "F-acme-01" then .holders = ["dispatch://ACME-1/spec#
 # A table whose P-acme-01 row is rejected but carries no rejected_by.
 jq -c '[.[] | if .entry == "P-acme-01" then (.answer = "rejected" | .parent_answer = "reject" | .rejected_by = null) else . end]' <<<"$pass_rows" >"$fix/rejected.json"
 
+# A table with a fourth row that has no entry (entry null).
+jq -c '. + [{entry: null, parent_answer: "x", answer: "x", evidence: "x", holders: [], rejected_by: null}]' <<<"$pass_rows" >"$fix/noentry.json"
+
 export FIX=$fix
 
 # ---- the cases ------------------------------------------------------------------------------
@@ -170,6 +183,18 @@ assert "a rejected row with no rejected_by is refused" 1 "rejected answer has no
   -- --issue ACME-1 --table "$fix/rejected.json"
 assert "the default table is read from the implement handoff" 0 "answers-check: 3 ids, 0 wrong" \
   -- --issue ACME-1
+
+# A failed read exits 2 (the header's promise), not a quiet "0 ids, 0 wrong" nor a wrong row.
+export FAKE_FAIL=findings
+assert "a failed findings read exits 2, not a clean 0 ids" 2 "dispatch doc-read --issue ACME-1 --artifact findings-md --version 2 failed" \
+  -- --issue ACME-1 --table "$fix/pass.json"
+export FAKE_FAIL=spec-read
+assert "a failed spec read in a holder check exits 2, not a wrong row" 2 "dispatch read --issue ACME-1 --artifact spec failed" \
+  -- --issue ACME-1 --table "$fix/pass.json"
+unset FAKE_FAIL
+# A row with no entry is reported by its index, not silently dropped.
+assert "a row with no entry is reported by its index" 1 "row 3: has no entry" \
+  -- --issue ACME-1 --table "$fix/noentry.json"
 
 if [ "$fails" -ne 0 ]; then
   printf '%s: %d case(s) failed\n' "answers-check.test" "$fails" >&2

@@ -17,7 +17,7 @@ spec:
   publishNotReadyAddresses: false
   selector:
     dispatch-loadtest/run: __RUN_ID__
-    dispatch-loadtest/role: __DISPATCH_NAME__
+    dispatch-loadtest/role: __DISPATCH_ROLE__
   ports:
     - name: metrics
       port: 6062

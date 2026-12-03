@@ -45,8 +45,8 @@ jobs:
     # No cache is restored in a job that holds a credential.
     cache-mode: none
     env:
-      # .github/scripts/repo-paths.sh's envoy_image, and the merge window worker's beside it,
-      # written out here: this job runs no script.
+      # .github/scripts/repo-paths.sh's envoy_image, the merge window worker's envoy image beside it,
+      # and the loadtest image, all written out here: this job runs no script.
       IMAGE: ghcr.io/${{ github.repository }}/${{ matrix.image }}
       LEGS: ${{ matrix.legs }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}

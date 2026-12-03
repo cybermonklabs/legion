@@ -74,7 +74,7 @@ spec:
                 secretKeyRef:
                   name: __DSN_SECRET_NAME__
                   key: __DSN_INSTANCE_KEY__
-            # @end
+          # @end
           resources:
             requests:
               cpu: "8"
