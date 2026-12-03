@@ -348,7 +348,7 @@ it read the message is handed it in turn, with the same keep time. When the time
 session taking it, the listener stores an expiry notice for Dispatch with the send's own dedupe
 key and the keep time (below), and sends no dead letter. A repeat of the send's key while its
 message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
-keeps the message for one hour, as before.
+keeps the message for one hour on the role's default lane.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the
 publish, it is refused `409`, with nothing handed off and nothing kept.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
@@ -541,7 +541,7 @@ selector, so without it an `unresponsive` session is a `404` that still names th
 `GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, in the same rows and under the
 same selector, and leaves out an id that names no session it would list. It takes at most 200
 distinct ids (`listenerwire.MaxSessionQueryIDs`), and refuses more with `400` naming the bound and
-`ids`.
+`ids`, and a request that sends `ids` more than once with `400` naming `ids`.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:

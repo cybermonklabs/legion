@@ -1,7 +1,8 @@
 kind: Added
 body: |-
   `GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, at most 200 distinct ids
-  (`listenerwire.MaxSessionQueryIDs`); more are refused `400` naming the bound and `ids`.
+  (`listenerwire.MaxSessionQueryIDs`); more are refused `400` naming the bound and `ids`, and so is
+  a request that sends `ids` more than once.
   `GET /v1/interests/?subject=<subject>` now answers each interest with only its topics that match
   the subject, by the rule of live delivery, and leaves out an interest with none;
   `GET /v1/interests/<session_id>?subject=<subject>` narrows one session's topics the same way.
@@ -16,8 +17,8 @@ body: |-
   with the message's dedupe key and `keep_for`. The kept copy, each frame stored for a holder and
   each takeover's copy carry the keep time and the send's key in the headers `Envoy-Keep-For` and
   `Envoy-Keep-Key`. A role publish also takes `connected_only`, refused `409` with nothing kept when
-  no live session holds the role. A request without these fields keeps the one-hour keep of before,
-  on the role's one kept lane. Dispatch sends `keep_for` only once every shared listener runs this
+  no live session holds the role. A request without these fields keeps the one-hour keep on the
+  role's default lane. Dispatch sends `keep_for` only once every shared listener runs this
   build: an earlier listener copies a frame in a takeover without its keep time.
 time: 2026-12-02T03:23:36Z
 custom:

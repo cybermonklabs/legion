@@ -29,32 +29,4 @@ bunx --package @biomejs/biome@2.5.15 biome format --write internal/dispatch/envo
 
 Omit `--out` to write beside the script, or name another output directory. New captures get new event IDs and times. The script copies the response bodies to the output directory only after all five checks pass, and exits non-zero naming the first check that failed. Biome changes only the whitespace between the listener's tokens, so each body decodes to the same values the listener answered.
 
-## HTTP commands used by `capture.sh`
-
-The script sets `listener_url` from the listener's log; `shared_token` and `dispatch_token` are created afresh for that run, and each request reads its bearer from a header file in `work`, its private temporary directory (`shared.header` and `dispatch.header`, each one `Authorization: Bearer <token>` line written with the shell's `printf`), so no token is in a command line. The remaining values used below are:
-
-```bash
-A=ses_fixture_a
-B=ses_fixture_b
-subject=notifications.dispatch.issue.T-1.marker
-publish='{"topic":"notifications.role.fixture-vacant","message":"For the next fixture role holder","source":"dispatch","idempotency_key":"fixture-keep","keep_for":"3h"}'
-```
-
-```bash
-curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
-  "$listener_url/v1/sessions?ids=$A,$B" -o "$work/sessions-by-ids.json" || fail 'capture sessions-by-ids.json'
-
-curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
-  "$listener_url/v1/interests/?subject=$subject" -o "$work/interests-by-subject.json" || fail 'capture interests-by-subject.json'
-
-curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/shared.header" \
-  "$listener_url/v1/interests/$A?subject=$subject" -o "$work/interest-of-session-by-subject.json" || fail 'capture interest-of-session-by-subject.json'
-
-kept=$(curl -q -fsS --noproxy '*' --max-time 10 -H @"$work/dispatch.header" -H 'Content-Type: application/json' \
-  --data "$publish" "$listener_url/v1/messages/publish" -o "$work/publish-kept-for.json" -w '%{http_code}') || fail "publish-kept-for.json: expected 202, got $kept"
-
-# --fail-with-body preserves the expected HTTP error's JSON, unlike -f.
-refused=$(curl -q -sS --fail-with-body --noproxy '*' --max-time 10 -H @"$work/shared.header" -H 'Content-Type: application/json' \
-  --data "$publish" "$listener_url/v1/messages/publish" -o "$work/publish-kept-for-refused.json" -w '%{http_code}') \
-  || [[ $? == 22 ]] || fail 'capture publish-kept-for-refused.json'
-```
+`capture.sh` holds each HTTP request the capture makes and the check on each answer. Each request reads its bearer from a header file in the run's private temporary directory, so no token is on a command line.
