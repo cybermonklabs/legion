@@ -1,0 +1,56 @@
+[
+  {
+    "engine": "editing",
+    "reading": "engine_render",
+    "id": "corpus:marks",
+    "error": "reads back otherwise"
+  },
+  {
+    "engine": "editing",
+    "reading": "engine_render",
+    "id": "corpus:overlapping-marks",
+    "error": "reads back otherwise"
+  },
+  {
+    "engine": "editing",
+    "reading": "md",
+    "id": "corpus-display:directive-opener-inside-32-directives",
+    "error": "Error: line 33: a typed block opens inside 32 typed blocks; a document nests at most 32 typed blocks"
+  },
+  {
+    "engine": "editing",
+    "reading": "md",
+    "id": "corpus-display:typed-block-the-schema-refuses",
+    "error": "Error: typed block \"callout\" attribute \"kind\" must be one of note, warning, got \"bogus\""
+  },
+  {
+    "engine": "editing",
+    "reading": "md",
+    "id": "corpus-display:unknown-directive",
+    "error": "Error: unknown typed block \"mystery\" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)"
+  },
+  {
+    "engine": "editing",
+    "reading": "md",
+    "id": "corpus-display:unknown-directive-crlf",
+    "error": "Error: unknown typed block \"mystery\" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)"
+  },
+  {
+    "engine": "editing",
+    "reading": "md",
+    "id": "corpus-display:unknown-directive-lone-cr",
+    "error": "Error: unknown typed block \"mystery\" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)"
+  },
+  {
+    "engine": "editing",
+    "reading": "md",
+    "id": "corpus-display:unsupported-directive-lines",
+    "error": "Error: line 1: leaf directives (::name) are not supported"
+  },
+  {
+    "engine": "editing",
+    "reading": "render",
+    "id": "corpus-display:unknown-directive-lone-cr",
+    "error": "Error: unknown typed block \"mystery\" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)"
+  }
+]

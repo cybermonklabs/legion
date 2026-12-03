@@ -3,6 +3,7 @@
 # the browser editor's engine, and the head judged against the base (differential_test.go).
 #
 #   bash differential.sh --base <rev> [--head <rev>] [--corpus <file.jsonl|dir>]... [--generated [--corpora-only]] [--out <dir>] [--rendering-reported]
+#   bash differential.sh --base <rev> [--head <rev>] [--out <dir>] --write-refusals
 #
 # --base and --head are git revisions of this repository (a jj commit id is one); --head defaults
 # to the working tree. The in-repo corpus (testdata/corpus/*.md and testdata/corpus-display/*.md)
@@ -10,6 +11,18 @@
 # directory, ids prefixed with the file's name. It prints the counts and exits non-zero when
 # any GATE count is above zero. With --rendering-reported, churn, engine-tree churn and lost
 # fixed points are REPORTED instead of gating. Every flagged document is in <out>/report.jsonl.
+#
+# Every document read is judged (differential_gate_test.go says how): <out>/sources.tsv holds one
+# `<prefix>\t<count>` line for corpus, corpus-display and each --corpus file (its name less
+# .jsonl), the documents this script put in <out>/corpus.jsonl, and the comparison prints
+# `JUDGED <prefix> <n>` for each and fails where one differs. Each engine's refusals, and the
+# editing engine's read-backs of gate (b), pass where testdata/engine-exceptions.json lists them:
+# the working tree's file judges the inputs, the head's renderings and the read-backs, and the
+# base's (<out>/base-engine-exceptions.json, or the working tree's where the base has none) the
+# base's renderings. --write-refusals is that file's one writer: it reads the in-repository corpus
+# alone, writes every refusal of every reading and every read-back of gate (b) of the head's side
+# to the working tree's file, and then runs the comparison against it. The comparison's
+# environment is <out>/compare.env, to source to run <out>/head.test again.
 #
 # --generated adds the generated shapes. Each generator of the table below (generators) writes
 # <out>/generated/<family>.jsonl, <family> being its file's name less -corpus.ts, and that
@@ -19,13 +32,16 @@
 # --generated, exits 0 once the generated files pass that check, before any build. Every run
 # first prints the commit and tree it reads and the base it was given, then each phase's time.
 #
-# Two of its gates are not base-against-head: the cross-reader gates, which hold Go's display read
+# Four of its gates are not base-against-head. The cross-reader gates hold Go's display read
 # (ReadForDisplay) against the browser's engines over the head alone. The display read does not
 # exist at every revision, and this script copies only differential_test.go into the base
 # revision, so the base has nothing to compare; and the question those two gates answer is not
 # whether the head moved but whether Go and the browser read one text the same way, which is what
 # the display read is for. The read-only engine reads what DisplayLatest must read
-# (engine-readonly.jsonl), and the editing engine what DisplayVersion must.
+# (engine-readonly.jsonl), and the editing engine what DisplayVersion must. The read-back gates
+# (a) and (b) hold the editing engine's readings of the head's render and engine_render against
+# the trees they were rendered from: both revisions' renderings are read with the head's engine,
+# so a wrong reading of a rendering costs both the same and no base-against-head gate sees it.
 #
 # Needs go, bun and jq, and `bun install` run in the repository.
 set -euo pipefail
@@ -35,7 +51,7 @@ pmdoc=$(dirname "$gen")
 repo=$(git -C "$gen" rev-parse --show-toplevel)
 base="" head="" out="" rendering_reported=0
 corpora=()
-generated=0 corpora_only=0
+generated=0 corpora_only=0 write_refusals=0
 while [ $# -gt 0 ]; do
   case $1 in
     --base) base=$2; shift 2 ;;
@@ -45,11 +61,13 @@ while [ $# -gt 0 ]; do
     --rendering-reported) rendering_reported=1; shift ;;
     --generated) generated=1; shift ;;
     --corpora-only) corpora_only=1; shift ;;
+    --write-refusals) write_refusals=1; shift ;;
     *) echo "differential.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$base" ] || { echo "differential.sh: --base <rev> is required" >&2; exit 2; }
 [ "$corpora_only" = 0 ] || [ "$generated" = 1 ] || { echo "differential.sh: --corpora-only needs --generated" >&2; exit 2; }
+[ "$write_refusals" = 0 ] || { [ "${#corpora[@]}" = 0 ] && [ "$generated" = 0 ]; } || { echo "differential.sh: --write-refusals reads the in-repository corpus alone: no --corpus or --generated" >&2; exit 2; }
 echo "differential.sh: reads $(git -C "$repo" rev-parse HEAD) tree $(git -C "$repo" rev-parse 'HEAD^{tree}') base $base" >&2
 # took <phase>: prints the seconds since the previous phase ended.
 phase=$SECONDS
@@ -122,17 +140,23 @@ if [ "$generated" = 1 ]; then
   corpora+=("$out/generated")
 fi
 
-corpus=$out/corpus.jsonl
+# corpus.jsonl, and sources.tsv: each file's prefix and the count of documents it put there.
+corpus=$out/corpus.jsonl sources=$out/sources.tsv
 : > "$corpus"
+: > "$sources"
 for directory in corpus corpus-display; do
+  count=0
   for file in "$pmdoc/testdata/$directory"/*.md; do
     jq -Rsc --arg id "$directory:$(basename "$file" .md)" '{id: $id, md: .}' "$file" >> "$corpus"
+    count=$((count + 1))
   done
+  printf '%s\t%s\n' "$directory" "$count" >> "$sources"
 done
 for path in "${corpora[@]}"; do
   if [ -d "$path" ]; then files=("$path"/*.jsonl); else files=("$path"); fi
   for file in "${files[@]}"; do
-    jq -c --arg file "$(basename "$file" .jsonl)" '{id: ($file + ":" + (.id | tostring)), md: .md}' "$file" >> "$corpus"
+    count=$(jq -c --arg file "$(basename "$file" .jsonl)" '{id: ($file + ":" + (.id | tostring)), md: .md}' "$file" | tee -a "$corpus" | wc -l)
+    printf '%s\t%s\n' "$(basename "$file" .jsonl)" "$count" >> "$sources"
   done
 done
 echo "corpus: $(wc -l < "$corpus") documents in $out" >&2
@@ -203,16 +227,40 @@ for side in base head; do
 done
 waitAll "${pids[@]}"
 took "render reads"
+# Each revision's engine-exceptions.json: the working tree's, as the corpus is the working tree's,
+# and the base's own, or the working tree's where the base has none.
+exceptions=$pmdoc/testdata/engine-exceptions.json
+base_exceptions=$out/base-engine-exceptions.json
+exceptions_at=packages/envoy/internal/dispatch/pmdoc/testdata/engine-exceptions.json
+if git -C "$repo" cat-file -e "$base:$exceptions_at" 2> /dev/null; then
+  git -C "$repo" show "$base:$exceptions_at" > "$base_exceptions"
+else
+  base_exceptions=$exceptions
+fi
+echo "differential.sh: engine exceptions: $exceptions judges the inputs and the head, $base_exceptions the base" >&2
+compare_env=(
+  "PMDOC_DIFF_CORPUS=$corpus" "PMDOC_DIFF_ENGINE=$out/engine.jsonl" "PMDOC_DIFF_BASE=$out/base.jsonl" "PMDOC_DIFF_HEAD=$out/head.jsonl"
+  "PMDOC_DIFF_BASE_ENGINE=$out/base-engine.jsonl" "PMDOC_DIFF_HEAD_ENGINE=$out/head-engine.jsonl"
+  "PMDOC_DIFF_ENGINE_READONLY=$out/engine-readonly.jsonl"
+  "PMDOC_DIFF_SOURCES=$sources"
+  "PMDOC_DIFF_ENGINE_EXCEPTIONS=$exceptions" "PMDOC_DIFF_BASE_ENGINE_EXCEPTIONS=$base_exceptions"
+  "PMDOC_DIFF_RENDERING_REPORTED=$rendering_reported"
+  "PMDOC_DIFF_REPORT=$out/report.jsonl"
+)
+# The comparison's environment, so that a run of "$out/head.test" -test.run
+# '^TestDifferentialCompare$' after sourcing it compares the same files again.
+printf 'export %q\n' "${compare_env[@]}" > "$out/compare.env"
+if [ "$write_refusals" = 1 ]; then
+  env "${compare_env[@]}" "PMDOC_DIFF_WRITE_EXCEPTIONS=$exceptions" \
+    "$out/head.test" -test.run '^TestDifferentialCompare$' -test.count=1 -test.timeout=0 \
+    2>&1 | tee "$out/write-refusals.log"
+  took "refusals write"
+fi
 # The comparison is the whole point of the run, and a head binary that holds no judgment runs no
 # test here and still exits 0 (`testing: warning: no tests to run`), so the driver reads its
 # output: no gate line is a failure, whatever the test binary's status.
 compare=0
-PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/engine.jsonl PMDOC_DIFF_BASE=$out/base.jsonl PMDOC_DIFF_HEAD=$out/head.jsonl \
-  PMDOC_DIFF_BASE_ENGINE=$out/base-engine.jsonl PMDOC_DIFF_HEAD_ENGINE=$out/head-engine.jsonl \
-  PMDOC_DIFF_ENGINE_READONLY=$out/engine-readonly.jsonl \
-  PMDOC_DIFF_RENDERING_REPORTED=$rendering_reported \
-  PMDOC_DIFF_REPORT=$out/report.jsonl \
-  "$out/head.test" -test.run '^TestDifferentialCompare$' -test.count=1 -test.timeout=0 \
+env "${compare_env[@]}" "$out/head.test" -test.run '^TestDifferentialCompare$' -test.count=1 -test.timeout=0 \
   2>&1 | tee "$out/compare.log" || compare=$?
 took comparison
 if ! grep -q '^GATE ' "$out/compare.log"; then

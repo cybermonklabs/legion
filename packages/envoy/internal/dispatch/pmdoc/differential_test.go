@@ -4,10 +4,13 @@ package pmdoc
 // reads every document, renders what it read and what the browser editor's engine read, and reads
 // each rendering back; the engine reads the same renderings; then the head judges the base against
 // itself. This file is the reading, which both revisions run: the driver copies it into the base
-// revision, so it uses only what every revision since the write-path read-back check has. The
-// judgment, which runs in the head's binary alone and asks this revision's own errors, is
+// revision, so it uses only what every revision since ParseWritten (#2519) has. The judgment,
+// which runs in the head's binary alone and asks this revision's own errors, is
 // differential_gate_test.go, which the driver does not copy. Both tests skip unless the driver
 // sets their inputs.
+//
+// TestDifferentialDump writes one line for each document (diffDump) to PMDOC_DIFF_OUT, and fails
+// when a write, the flush or the close of that file fails, so a dump that exits 0 is whole.
 
 import (
 	"bufio"
@@ -25,11 +28,13 @@ type diffDump struct {
 	// Tree is what Parse reads the document as, block ids dropped; Parse is its refusal.
 	Tree  json.RawMessage `json:"tree,omitempty"`
 	Parse string          `json:"parse,omitempty"`
-	// Write is ParseForWrite's refusal: what an upload of the document is answered. Whether that
+	// Write is ParseWritten's refusal: what an upload of the document is answered. Whether that
 	// refusal is of the rendering the document would be stored as is read from the error itself,
 	// by the head's own binary at the comparison (refusesItsRendering), since the dump is written
-	// by each revision's binary and a refusal's sentence is no contract.
-	Write string `json:"write,omitempty"`
+	// by each revision's binary and a refusal's sentence is no contract. Written is the markdown
+	// the write stores (WrittenReadBack.Markdown), absent where the write refuses.
+	Write   string  `json:"write,omitempty"`
+	Written *string `json:"written,omitempty"`
 	// Render is Tree's rendering, the markdown the document is stored as, and ReadsBack whether
 	// Parse reads it back as Tree.
 	Render    *string `json:"render"`
@@ -45,7 +50,8 @@ type diffDump struct {
 	EngineReadsBack bool    `json:"engine_reads_back"`
 	// Display and DisplayVersion are what the display read reads the document as in its two
 	// modes, block ids dropped, at a revision that has one (diffDisplayRead); a revision without
-	// one leaves both out, and the cross-reader gates it answers are skipped there.
+	// one, or a read that panicked, leaves both out. The cross-reader gates read the head's alone,
+	// and fail on a document whose head dump holds neither where its display read did not panic.
 	Display        json.RawMessage `json:"display,omitempty"`
 	DisplayVersion json.RawMessage `json:"display_version,omitempty"`
 	// Panics names each step that panicked, recovered or not.
@@ -119,10 +125,11 @@ func diffStep(dump *diffDump, name string, step func() error) (err error) {
 // Go's schema refused what the engine read, which is not the engine failing to read. The engine's
 // reading is compared as it stands: both readers hold a mark on text alone, never on an inline
 // leaf, as the browser editor's store (y-prosemirror) does, so FromJSON refuses a reading carrying
-// one on a leaf, and TestDifferentialCompare counts that document under `engine reading Go's
-// schema refuses`, which gates, rather than under `engine cannot read`, which counts an engine
-// throw and is reported alone. Each short table body row is padded to its header's width as Parse
-// pads it, the documented canonicalisation. No revision is judged by these.
+// one on a leaf, and TestDifferentialCompare counts that reading under a schema gate (`engine
+// reading Go's schema refuses`, or its read-only engine's), rather than as the engine's refusal
+// ({err}) or as no reading at all (a nil reading, or one with neither pm nor err), which this
+// answers as (nil, false) alike. Each short table body row is padded to its header's width as
+// Parse pads it, the documented canonicalisation. No revision is judged by these.
 func diffRead(reading *diffReading) (*Node, bool) {
 	if reading == nil || reading.Err != "" || reading.PM == nil {
 		return nil, false
@@ -178,16 +185,17 @@ func TestDifferentialDump(t *testing.T) {
 	}
 	sources := openDiffLines(t, "PMDOC_DIFF_CORPUS")
 	engine := openDiffLines(t, "PMDOC_DIFF_ENGINE")
-	out, err := os.Create(os.Getenv("PMDOC_DIFF_OUT"))
+	path := os.Getenv("PMDOC_DIFF_OUT")
+	out, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A typed block's id is written in its markdown, so each step mints ids from a counter
 	// restarted for it, and two runs of one revision write the same bytes.
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
+	// Closes the file when the test stops early; a whole run closes it below and reads the error.
 	defer out.Close()
 	writer := bufio.NewWriterSize(out, 1<<20)
-	defer writer.Flush()
 	for {
 		var source struct{ ID, MD string }
 		if !sources.next(t, &source) {
@@ -207,7 +215,13 @@ func TestDifferentialDump(t *testing.T) {
 			dump.Parse = err.Error()
 		}
 		SetBlockIDGenerator(counterBlockIDs())
-		if err := diffStep(&dump, "write", func() error { _, err := ParseForWrite(source.MD, nil); return err }); err != nil {
+		if err := diffStep(&dump, "write", func() error {
+			_, written, err := ParseWritten(source.MD, nil)
+			if err == nil {
+				dump.Written = &written.Markdown
+			}
+			return err
+		}); err != nil {
 			dump.Write = err.Error()
 		}
 		if tree != nil {
@@ -230,7 +244,15 @@ func TestDifferentialDump(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writer.Write(append(line, '\n'))
+		if _, err := writer.Write(append(line, '\n')); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatalf("%s: %v", path, err)
 	}
 }
 
