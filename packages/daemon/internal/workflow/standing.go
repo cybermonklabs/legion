@@ -76,7 +76,7 @@ func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Stand
 func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 	repo, err := issue.Repository()
 	if err != nil {
-		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, RoleFor(issue.Phase), nil)}
+		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, "", nil)}
 	}
 	return Standing{workingCopy: workingCopyAt(name, repo, RoleFor(issue.Phase), dir)}
 }
