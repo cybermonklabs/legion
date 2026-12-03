@@ -5,8 +5,8 @@
 -- projection of them, in the write's own transaction after its event, through graphstore. The four
 -- trigger functions that wrote those projections before it stay for a write a build of the release
 -- before this one makes during a roll, or after a rollback: each now returns at once for a write
--- this release marked, the marker set in the very insert or update the trigger fires on, and keeps
--- today's behaviour for any other. The backfill gives an older build's write its tuples once.
+-- this release marked, the marker written in its side table right before the insert or update the
+-- trigger fires on, and keeps today's behaviour for any other. The backfill gives an older build's write its tuples once.
 --
 --   user_threads_comment   the comment's row of comment_tuples_stored (20261116124447), which
 --                          every writer of this release writes right before its insert into

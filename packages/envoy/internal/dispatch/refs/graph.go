@@ -358,16 +358,36 @@ func blockRepliesArm(owner ItemKind) string {
 func keyedReplyTupleArm(owner ItemKind) string {
 	replies := repliesFrom(owner)
 	tables, _ := replies.tables()
-	node, join, stored := "x", "join comment_tuples_stored cts on cts.comment_id = x.id", " and cts.tuples_stored"
-	if replies == ItemMessage {
-		node, join, stored = "mn", "join message_nodes mn on mn.message_id = x.id", ""
-	}
-	return `select '` + string(replies) + `', ` + node + `.node_address, '` + graphstore.TupleRepliesTo + `', '` + owner.BlockKind() + `', x.replies_to_block, newest.at, newest.legacy_source_seq
+	marker := replyStoreMarker(replies)
+	return `select '` + string(replies) + `', ` + marker.node + `.node_address, '` + graphstore.TupleRepliesTo + `', '` + owner.BlockKind() + `', x.replies_to_block, newest.at, newest.legacy_source_seq
 				from ` + tables.items + ` x
-				` + join + `
-				` + newestTuple(node+`.node_kind`, node+`.node_address`, `'`+graphstore.TupleRepliesTo+`'`, `'`+BlockNodeKind+`'`, `x.replies_to_block`) + `
-				where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and ` + node + `.node_kind = '` + string(replies) + `'` + stored + ` and newest.asserted
-				and ` + storeNodeStands(node+`.node_kind`, node+`.node_address`)
+				` + marker.join + `
+				` + newestTuple(marker.node+`.node_kind`, marker.node+`.node_address`, `'`+graphstore.TupleRepliesTo+`'`, `'`+BlockNodeKind+`'`, `x.replies_to_block`) + `
+				where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and ` + marker.node + `.node_kind = '` + string(replies) + `'` + marker.stored + ` and newest.asserted
+				and ` + storeNodeStands(marker.node+`.node_kind`, marker.node+`.node_address`)
+}
+
+// replyMarker describes how a reply kind stores its node and stored-pointers marker for the
+// keyed reply arms (blockRepliesArm and keyedReplyTupleArm).
+type replyMarker struct {
+	node, join, stored string
+	notStored          func(alias string) string
+}
+
+func replyStoreMarker(replies ItemKind) replyMarker {
+	if replies == ItemMessage {
+		return replyMarker{
+			node:      "mn",
+			join:      "join message_nodes mn on mn.message_id = x.id",
+			notStored: messageHasNoNode,
+		}
+	}
+	return replyMarker{
+		node:      "x",
+		join:      "join comment_tuples_stored cts on cts.comment_id = x.id",
+		stored:    " and cts.tuples_stored",
+		notStored: pointersNotStored,
+	}
 }
 
 // repliesPrefix is the test of the block a reply names that tells a reply to a block of an item
@@ -389,10 +409,7 @@ func repliesPrefix(owner ItemKind) string {
 // from the comment's node; a message's replies are the store's from the moment its message_nodes
 // row names its node (messageHasNoNode).
 func repliesNotStored(replies ItemKind, alias string) string {
-	if replies == ItemComment {
-		return pointersNotStored(alias)
-	}
-	return messageHasNoNode(alias)
+	return replyStoreMarker(replies).notStored(alias)
 }
 
 // repliesToABlockOf is true of a graph_edges row alias that is the replies_to edge of a reply of

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -244,9 +245,7 @@ func readCitations(ctx context.Context, tx pgx.Tx, askID string, maker model.Act
 	rows, err := tx.Query(ctx, `
 		select kind, to_kind, to_id, created_at, source_seq from refs
 		where from_kind = $1 and from_id = $2 and octet_length(to_id) <= $3
-		  and not exists (select 1 from ref_tuples_stored rts
-		                  where rts.from_kind = refs.from_kind and rts.from_id = refs.from_id
-		                    and rts.to_kind = refs.to_kind and rts.to_id = refs.to_id)
+		  and `+refs.RefNotStored("refs")+`
 	`, graphstore.KindAsk, askID, graphstore.MaxAddressBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read the citations of ask %s: %w", askID, err)

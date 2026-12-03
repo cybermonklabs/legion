@@ -77,10 +77,10 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
 		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
 		// The Dismissed view has no count: its total is the page it answers (listMyReplies).
-		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed", "user_threads", ""},
+		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed_replied", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
-			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed", "user_threads", "",
+			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed_replied", "user_threads", "",
 		},
 		// The Inbox's own states read the person's live roots off the index that holds no dismissed
 		// root, so they read no mark (myAgentLiveRoot). The Dismissed view reads the person's marks

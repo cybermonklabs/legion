@@ -101,11 +101,12 @@ func askOpenedOf(alias string) string {
 // key column read as text, the key the walk starts after, the write of one batch inside its
 // transaction, and the count of the rows it still owes.
 type inboxPass struct {
-	kind      string
-	batch     string
-	start     []string
-	write     func(ctx context.Context, tx pgx.Tx, keys [][]string) (inboxWrote, error)
-	remaining string
+	kind        string
+	batch       string
+	queuedBatch string
+	start       []string
+	write       func(ctx context.Context, tx pgx.Tx, keys [][]string) (inboxWrote, error)
+	remaining   string
 }
 
 // inboxWrote is what one batch wrote: the rows it marked, and the nodes and tuples it handed the
@@ -445,9 +446,10 @@ const (
 // node in message_nodes.
 func messagesPass() inboxPass {
 	return inboxPass{
-		kind:  messagesKind,
-		batch: `select m.id::text ` + messagesOwed + ` and m.id > $1::uuid order by m.id limit $2`,
-		start: []string{zeroUUID},
+		kind:        messagesKind,
+		batch:       `select m.id::text ` + messagesOwed + ` and m.id > $1::uuid order by m.id limit $2`,
+		queuedBatch: messagesQueuedBatch(messagesOwedRows),
+		start:       []string{zeroUUID},
 		write: func(ctx context.Context, tx pgx.Tx, keys [][]string) (inboxWrote, error) {
 			return writeMessages(ctx, tx, column(keys, 0))
 		},
@@ -645,9 +647,10 @@ const commentPointersKind = "comment_pointers"
 // event that stored it, dated at its created_at; and sets its tuples_stored.
 func commentPointersPass() inboxPass {
 	return inboxPass{
-		kind:  commentPointersKind,
-		batch: `select c.id::text ` + commentPointersOwed + ` and c.id > $1::uuid order by c.id limit $2`,
-		start: []string{zeroUUID},
+		kind:        commentPointersKind,
+		batch:       `select c.id::text ` + commentPointersOwed + ` and c.id > $1::uuid order by c.id limit $2`,
+		queuedBatch: commentsQueuedBatch(commentPointersOwedRows),
+		start:       []string{zeroUUID},
 		write: func(ctx context.Context, tx pgx.Tx, keys [][]string) (inboxWrote, error) {
 			return writeOwnedCommentPointers(ctx, tx, column(keys, 0))
 		},
@@ -895,31 +898,9 @@ func rollPasses() []inboxPass {
 			pass.write = commentAttempts.writeAttemptsAndSessions
 		case messageAttempts.table:
 			pass.write = messageAttempts.writeAttemptsAndSessions
-		case publishedDeliveriesKind:
-			// kept for one release: events-published-owed
-			pass.batch, pass.remaining = publishedDeliveriesQueuedBatch, publishedDeliveriesQueued
-		case messagesKind:
-			pass.batch, pass.remaining = messagesQueuedBatch(messagesOwedRows), messagesQueued(messagesOwedRows)
-		case pastBoundMessages.kind:
-			pass.batch, pass.remaining = messagesQueuedBatch(pastBoundMessagesRows), messagesQueued(pastBoundMessagesRows)
-		case commentPointersKind:
-			pass.batch, pass.remaining = commentsQueuedBatch(commentPointersOwedRows), commentsQueued(commentPointersOwedRows)
-		case pastBoundComments.kind:
-			pass.batch, pass.remaining = commentsQueuedBatch(pastBoundCommentsRows), commentsQueued(pastBoundCommentsRows)
-		default:
-			for _, kind := range inboxItemKinds {
-				switch pass.kind {
-				case kind.blocks:
-					pass.batch, pass.remaining = kind.blocksQueuedBatch(), kind.blocksQueued()
-				case kind.links:
-					pass.batch, pass.remaining = kind.linksQueuedBatch(), kind.linksQueued()
-				case kind.citationsKind():
-					pass.batch, pass.remaining = kind.citationsQueuedBatch(), kind.citationsQueued()
-				default:
-					continue
-				}
-				break
-			}
+		}
+		if pass.queuedBatch != "" {
+			pass.batch = pass.queuedBatch
 		}
 		passes = append(passes, pass)
 	}
@@ -1202,12 +1183,12 @@ func writeCommentPointers(ctx context.Context, tx pgx.Tx, ids []string, causes [
 // statement that marks a batch of them, by id ($1), which takes the rows still owed `for no key
 // update` in ascending id, as every writer of these rows takes them after their owners; and the
 // statement that takes a batch, by id ($1), off the queue the block-index tick's catch-up reads the
-// table's owed rows through, "" for a table that catch-up reads by its marker.
+// table's owed rows through, and the queued batch read rollPasses substitutes for batch.
 // kept for one release: user-threads-triggers
 type pastBoundTable struct {
 	kind, table, alias, owners, owed, mark string
 	// kept for one release: inbox-roll-catch-up
-	dequeue string
+	queuedBatch, dequeue string
 }
 
 // pastBoundComments are the comments rows an older build wrote that no pointer pass takes and
@@ -1229,8 +1210,9 @@ var pastBoundComments = pastBoundTable{
 	insert into comment_tuples_stored (comment_id, threads_recorded)
 	select id, true from held
 	on conflict (comment_id) do update set threads_recorded = true`,
-	owed:    `from comments c` + pastBoundCommentsRows,
-	dequeue: dequeueOwedComments,
+	owed:        `from comments c` + pastBoundCommentsRows,
+	queuedBatch: commentsQueuedBatch(pastBoundCommentsRows),
+	dequeue:     dequeueOwedComments,
 }
 
 // pastBoundCommentsRows is pastBoundComments.owed after the comments row it reads, c: the
@@ -1258,8 +1240,9 @@ var pastBoundMessages = pastBoundTable{
 	insert into message_nodes (message_id, threads_recorded)
 	select id, true from held
 	on conflict (message_id) do update set threads_recorded = true`,
-	owed:    `from messages m` + pastBoundMessagesRows,
-	dequeue: dequeueOwedMessages,
+	owed:        `from messages m` + pastBoundMessagesRows,
+	queuedBatch: messagesQueuedBatch(pastBoundMessagesRows),
+	dequeue:     dequeueOwedMessages,
 }
 
 // pastBoundMessagesRows is pastBoundMessages.owed after the messages row it reads, m: its row of
@@ -1282,16 +1265,17 @@ var pastBoundMessagesRows = `
 // kept for one release: user-threads-triggers
 func pastBoundRowsPass(table pastBoundTable) inboxPass {
 	return inboxPass{
-		kind:      table.kind,
-		batch:     `select ` + table.alias + `.id::text ` + table.owed + ` and ` + table.alias + `.id > $1::uuid order by ` + table.alias + `.id limit $2`,
-		start:     []string{zeroUUID},
-		write:     table.markRecorded,
-		remaining: table.owed,
+		kind:        table.kind,
+		batch:       `select ` + table.alias + `.id::text ` + table.owed + ` and ` + table.alias + `.id > $1::uuid order by ` + table.alias + `.id limit $2`,
+		queuedBatch: table.queuedBatch,
+		start:       []string{zeroUUID},
+		write:       table.markRecorded,
+		remaining:   table.owed,
 	}
 }
 
 // markRecorded takes the owner rows of the rows of table the keys name, then marks those of them
-// still owed recorded (pastBoundRowsPass), and takes them off the table's queue, where it has one.
+// still owed recorded (pastBoundRowsPass), and takes them off the table's queue.
 func (table pastBoundTable) markRecorded(ctx context.Context, tx pgx.Tx, keys [][]string) (inboxWrote, error) {
 	ids := column(keys, 0)
 	if err := lockOwnersOf(ctx, tx, table.owners, ids); err != nil {
@@ -1302,10 +1286,8 @@ func (table pastBoundTable) markRecorded(ctx context.Context, tx pgx.Tx, keys []
 		return inboxWrote{}, fmt.Errorf("mark a batch of %s past the store's bound recorded: %w", table.table, err)
 	}
 	// kept for one release: inbox-roll-catch-up
-	if table.dequeue != "" {
-		if _, err := tx.Exec(ctx, table.dequeue, ids); err != nil {
-			return inboxWrote{}, fmt.Errorf("take a batch of %s past the store's bound off the queue of what an older build wrote: %w", table.table, err)
-		}
+	if _, err := tx.Exec(ctx, table.dequeue, ids); err != nil {
+		return inboxWrote{}, fmt.Errorf("take a batch of %s past the store's bound off the queue of what an older build wrote: %w", table.table, err)
 	}
 	return inboxWrote{rows: tag.RowsAffected()}, nil
 }
@@ -1542,9 +1524,10 @@ func itemBlocksPass(kind inboxItemKind) inboxPass {
 		batch: `select b.` + kind.column + `::text, b.block_id ` + kind.blocksOwed() + `
 			and (b.` + kind.column + `, b.block_id) > ($1::uuid, $2)
 			order by b.` + kind.column + `, b.block_id limit $3`,
-		start:     []string{zeroUUID, ""},
-		write:     kind.writeBlocks,
-		remaining: kind.blocksOwed(),
+		queuedBatch: kind.blocksQueuedBatch(),
+		start:       []string{zeroUUID, ""},
+		write:       kind.writeBlocks,
+		remaining:   kind.blocksOwed(),
 	}
 }
 
@@ -1696,9 +1679,10 @@ func itemLinksPass(kind inboxItemKind) inboxPass {
 		batch: `select r.` + kind.column + `::text, r.block_id, r.to_kind, r.to_id, r.kind ` + kind.linksOwed() + `
 			and (r.` + kind.column + `, r.block_id, r.to_kind, r.to_id, r.kind) > ($1::uuid, $2, $3, $4, $5)
 			order by r.` + kind.column + `, r.block_id, r.to_kind, r.to_id, r.kind limit $6`,
-		start:     []string{zeroUUID, "", "", "", ""},
-		write:     kind.writeLinks,
-		remaining: kind.linksOwed(),
+		queuedBatch: kind.linksQueuedBatch(),
+		start:       []string{zeroUUID, "", "", "", ""},
+		write:       kind.writeLinks,
+		remaining:   kind.linksOwed(),
 	}
 }
 
@@ -1834,9 +1818,10 @@ func itemCitationsPass(kind inboxItemKind) inboxPass {
 		batch: `select r.from_id, r.to_kind, r.to_id ` + kind.citationsOwed() + `
 			and (r.from_id, r.to_kind, r.to_id) > ($1, $2, $3)
 			order by r.from_id, r.to_kind, r.to_id limit $4`,
-		start:     []string{"", "", ""},
-		write:     kind.writeCitations,
-		remaining: kind.citationsOwed(),
+		queuedBatch: kind.citationsQueuedBatch(),
+		start:       []string{"", "", ""},
+		write:       kind.writeCitations,
+		remaining:   kind.citationsOwed(),
 	}
 }
 

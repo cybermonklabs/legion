@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/failpoint"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -95,7 +96,7 @@ func threadOf(ctx context.Context, tx pgx.Tx, w Write) (thread, error) {
 // messageWalk is threadOf's walk up a message's replies_to chain, a common-table expression walk
 // of the steps from $1, at depth $5, over the message kind $2 and the relation $3, at most $4
 // deep, whose deepest step is the root.
-const messageWalk = `
+var messageWalk = `
 		with recursive walk(id, depth) as (
 			select $1::text, $5::int
 			union all
@@ -113,9 +114,13 @@ const messageWalk = `
 				) stored on true
 				left join lateral (
 					select m.in_reply_to::text as id
-					from messages m
-					left join message_nodes mn on mn.message_id = m.id
-					where m.id = walk.id::uuid and mn.node_kind is null
+					from (
+						select m.id, m.in_reply_to
+						from messages m
+						where m.id = walk.id::uuid
+						offset 0
+					) m
+					where ` + refs.MessageHasNoNode("m") + `
 				) older on true
 			) up
 			where walk.depth < $4 and up.id is not null
@@ -179,7 +184,7 @@ func threadHeld(ctx context.Context, tx pgx.Tx, w Write) (thread, error) {
 // $5, over the message kind $2 and the relation $3, at most $4 deep (messageWalk), and the root's
 // row `for no key update` in a subquery of its own, so the statement answers the root the walk
 // reached beside whether its row was there to lock, which threadHeld refuses the write without.
-const RootWalkLockStatement = messageWalk + `,
+var RootWalkLockStatement = messageWalk + `,
 		root as (select id from walk order by depth desc limit 1)
 		select root.id, exists (select 1 from messages m where m.id = root.id::uuid for no key update)
 		from root`

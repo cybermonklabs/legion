@@ -93,11 +93,12 @@ var (
 // (publishedDeliveriesQueued).
 func publishedDeliveriesPass() inboxPass {
 	return inboxPass{
-		kind:      publishedDeliveriesKind,
-		batch:     `select e.id::text ` + publishedDeliveriesOwed + ` and e.id > $1::text::bigint order by e.id limit $2`,
-		start:     []string{"0"},
-		write:     writePublishedDeliveries,
-		remaining: publishedDeliveriesOwed,
+		kind:        publishedDeliveriesKind,
+		batch:       `select e.id::text ` + publishedDeliveriesOwed + ` and e.id > $1::text::bigint order by e.id limit $2`,
+		queuedBatch: publishedDeliveriesQueuedBatch,
+		start:       []string{"0"},
+		write:       writePublishedDeliveries,
+		remaining:   publishedDeliveriesOwed,
 	}
 }
 

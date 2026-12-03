@@ -448,7 +448,7 @@ func recordedSessions(authors, messagesNamed string) string {
 // MessagesNameTheirNode is the predicate over a messages row m that says the row names its node,
 // in message_nodes (migration 20261116114515): what every reader of this release binds, and what
 // no reader of a database before that migration may name (recordedSessions).
-const MessagesNameTheirNode = `exists (select 1 from message_nodes mn where mn.message_id = m.id and mn.node_kind is not null)`
+var MessagesNameTheirNode = refs.MessageHasNode("m")
 
 // readMessagesNamed reads whether message_nodes exists, which migration 20261116114515 creates
 // beside the inbox's other tables and columns. The sizing is taken on a database those migrations

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 // heldRelations are the 28 relations that production's long reads hold below the migration
@@ -49,10 +50,9 @@ var heldRelations = []string{
 	"issue_component_members",
 }
 
-// admittedView is not in heldRelations: long reads leave the view free (a sample of 3,000 on
-// 2026-12-03 found it free in 66.5% of samples, with gaps up to 9.2 s), so `create or replace
-// view graph_edges` taking ACCESS EXCLUSIVE on it is admitted by name for the five restatements
-// in expectedGraphEdgesRestatements below.
+// admittedView is not in heldRelations: long reads leave the view free above the census's cut,
+// so `create or replace view graph_edges` taking ACCESS EXCLUSIVE on it is admitted by name for
+// the five restatements in expectedGraphEdgesRestatements below.
 const admittedView = "graph_edges"
 
 // expectedGraphEdgesRestatements are the exact five audited migrations admitted to take a granted
@@ -135,7 +135,6 @@ func (f lockFinding) String() string {
 type migrationLock struct {
 	OID      uint32
 	Relation string
-	RelKind  string
 	Mode     string
 	Granted  bool
 }
@@ -403,29 +402,13 @@ func auditMigrationLocksUnderReader(ctx context.Context, connString string, migr
 	observedGranted := map[observedLockKey]migrationLock{}
 	if migration.NonTransactional {
 		// A concurrent index build releases its ShareUpdateExclusiveLock before ExecNonTransactional
-		// returns. Install a ddl_command_end trigger on the migrator connection to record each
-		// created index's target table OID (as pgmigratetest.CheckTouchedTablesAgainstLocks does)
-		// so the audit reports the real lock rather than claiming none.
-		if _, err := migrator.Exec(ctx, `
-			create temp table one_inbox_lock_audit_targets (relation oid);
-			create function pg_temp.one_inbox_lock_audit_targets() returns event_trigger language plpgsql as $body$
-			begin
-				insert into one_inbox_lock_audit_targets
-				select i.indrelid from pg_event_trigger_ddl_commands() d
-				join pg_index i on i.indexrelid = d.objid where d.classid = 'pg_class'::regclass;
-			end $body$;
-			create event trigger one_inbox_lock_audit_targets on ddl_command_end when tag in ('CREATE INDEX')
-			execute function pg_temp.one_inbox_lock_audit_targets()`); err != nil {
+		// returns. Record each created index's target table OID via pgmigratetest's ddl_command_end
+		// trigger so the audit reports the real lock rather than claiming none.
+		cleanup, err := pgmigratetest.InstallConcurrentIndexAudit(ctx, migrator)
+		if err != nil {
 			return result, fmt.Errorf("install concurrent index audit for %s: %w", migration.Name, err)
 		}
-		defer func() {
-			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), auditCleanupTimeout)
-			defer cleanCancel()
-			_, _ = migrator.Exec(cleanCtx, `
-				drop event trigger if exists one_inbox_lock_audit_targets;
-				drop function if exists pg_temp.one_inbox_lock_audit_targets();
-				drop table if exists one_inbox_lock_audit_targets`)
-		}()
+		defer cleanup()
 		go func() {
 			execDone <- pgmigrate.ExecNonTransactional(execCtx, migrator, migration, nil)
 		}()
@@ -523,16 +506,11 @@ poll:
 		for _, row := range observedGranted {
 			finalRows = append(finalRows, row)
 		}
-		targetRows, err := migrator.Query(ctx, `select distinct relation from one_inbox_lock_audit_targets`)
+		oids, err := pgmigratetest.ReadConcurrentIndexTargets(ctx, migrator)
 		if err != nil {
 			return result, fmt.Errorf("read concurrent index targets for %s: %w", migration.Name, err)
 		}
-		defer targetRows.Close()
-		for targetRows.Next() {
-			var oid uint32
-			if err := targetRows.Scan(&oid); err != nil {
-				return result, fmt.Errorf("scan concurrent index target for %s: %w", migration.Name, err)
-			}
+		for _, oid := range oids {
 			if name, existed := existedBefore[oid]; existed {
 				finalRows = append(finalRows, migrationLock{
 					OID:      oid,
@@ -541,9 +519,6 @@ poll:
 					Granted:  true,
 				})
 			}
-		}
-		if err := targetRows.Err(); err != nil {
-			return result, fmt.Errorf("read concurrent index targets for %s: %w", migration.Name, err)
 		}
 	}
 	result.Locks = filterExistingLocksAboveRowExclusive(finalRows, existedBefore)
@@ -636,7 +611,7 @@ func lockRelationsAccessShare(ctx context.Context, tx pgx.Tx, relations []string
 // readBackendRelationLocks reads every relation lock of backend pid in public, granted or not.
 func readBackendRelationLocks(ctx context.Context, conn *pgx.Conn, pid int32) ([]migrationLock, error) {
 	rows, err := conn.Query(ctx, `
-		select c.oid, c.relname::text, c.relkind::text, l.mode, l.granted
+		select c.oid, c.relname::text, l.mode, l.granted
 		from pg_locks l
 		join pg_class c on c.oid = l.relation
 		where l.pid = $1
@@ -649,7 +624,7 @@ func readBackendRelationLocks(ctx context.Context, conn *pgx.Conn, pid int32) ([
 	var locks []migrationLock
 	for rows.Next() {
 		var lock migrationLock
-		if err := rows.Scan(&lock.OID, &lock.Relation, &lock.RelKind, &lock.Mode, &lock.Granted); err != nil {
+		if err := rows.Scan(&lock.OID, &lock.Relation, &lock.Mode, &lock.Granted); err != nil {
 			return nil, err
 		}
 		locks = append(locks, lock)

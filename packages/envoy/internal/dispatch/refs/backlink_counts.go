@@ -269,24 +269,34 @@ const backlinkSeen = "$3"
 // deleted, which neither answers.
 func rowNamesNoNode(column string) string { return column + ` is null` }
 
-// messageHasNoNode is the arm's own test that a messages row at alias names no node in
-// message_nodes (migration 20261116114515), so the table's arm answers it.
-func messageHasNoNode(alias string) string {
+// MessageHasNoNode is the predicate over a messages row at alias that says the row names no node
+// in message_nodes (migration 20261116114515).
+func MessageHasNoNode(alias string) string {
 	return `not exists (select 1 from message_nodes mn where mn.message_id = ` + alias + `.id and mn.node_kind is not null)`
 }
+
+// MessageHasNode is the predicate over a messages row at alias that says the row names its node in
+// message_nodes (migration 20261116114515).
+func MessageHasNode(alias string) string {
+	return `exists (select 1 from message_nodes mn where mn.message_id = ` + alias + `.id and mn.node_kind is not null)`
+}
+
+func messageHasNoNode(alias string) string { return MessageHasNoNode(alias) }
 
 // A comment's pointers - what it replies to, what it answers, the block it names - are told
 // apart the same way by a marker of the comment's own rather than by its node, because a comment
 // names its node whether its pointers are tuples or not (migration 20261116124447): its row of
 // comment_tuples_stored, which holds tuples_stored where the store holds its pointers.
-// pointersNotStored is the arm's own test that the comments row at alias is one whose pointers the
+// CommentPointersNotStored is the test that the comments row at alias is one whose pointers the
 // store does not hold, which the table's arm answers, and pointersStored what the store's reading
 // adds to its probe of that row (projectionCarries), so a tuple counts only while the comment's
 // row of comment_tuples_stored holds tuples_stored. graph_edges carries both tests the same way
 // (migration 20261126045002).
-func pointersNotStored(alias string) string {
+func CommentPointersNotStored(alias string) string {
 	return `not exists (select 1 from comment_tuples_stored cts where cts.comment_id = ` + alias + `.id and cts.tuples_stored)`
 }
+
+func pointersNotStored(alias string) string { return CommentPointersNotStored(alias) }
 
 var pointersStored = projectionTest{
 	join:  ` join comment_tuples_stored cts on cts.comment_id = projected.id`,
@@ -541,10 +551,22 @@ func mustItemTables(kind ItemKind) itemTables {
 	return tables
 }
 
+// ItemBlockHasNoNode is the predicate over a block row of kind at alias that says the row has no
+// row in its block-nodes side table (migration 20261116140000).
+func ItemBlockHasNoNode(kind ItemKind, alias string) string {
+	return itemBlockHasNoNode(mustItemTables(kind), alias)
+}
+
 // itemBlockHasNoNode is the arm's own test that an item block row at alias has no row in its
 // block-nodes side table (migration 20261116140000), so the table's arm answers it.
 func itemBlockHasNoNode(tables itemTables, alias string) string {
 	return `not exists (select 1 from ` + tables.blockNodes + ` bn where bn.` + tables.item + ` = ` + alias + `.` + tables.item + ` and bn.block_id = ` + alias + `.block_id)`
+}
+
+// ItemLinkHasNoNode is the predicate over a block-link row of kind at alias that says the row has
+// no row in its link-nodes side table (migration 20261116140000).
+func ItemLinkHasNoNode(kind ItemKind, alias string) string {
+	return itemLinkHasNoNode(mustItemTables(kind), alias)
 }
 
 // itemLinkHasNoNode is the arm's own test that an item block link row at alias has no row in its
@@ -906,14 +928,16 @@ func citationCarries(alias string) string {
 		offset 0)`
 }
 
-// refNotStored is the test that the refs row at alias is one whose citation the store does not
+// RefNotStored is the test that the refs row at alias is one whose citation the store does not
 // hold, which the refs arm answers: it has no row of ref_tuples_stored (migration 20261116135959).
 // The view's refs arm carries the same test (migration 20261126045003).
-func refNotStored(alias string) string {
+func RefNotStored(alias string) string {
 	return `not exists (select 1 from ref_tuples_stored rts
 		where rts.from_kind = ` + alias + `.from_kind and rts.from_id = ` + alias + `.from_id
 			and rts.to_kind = ` + alias + `.to_kind and rts.to_id = ` + alias + `.to_id)`
 }
+
+func refNotStored(alias string) string { return RefNotStored(alias) }
 
 // itemLinkCarries is projectionCarries for a link of an item's block, whose side-table row in the
 // kind's link-nodes table names the block's node, with the block's own row standing at a position.

@@ -1715,14 +1715,12 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 			  on p.block_id = ins.block_id and p.kind = ins.kind and p.to_kind = ins.to_kind and p.to_id = ins.to_id
 			where p.stated
 			on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
+			returning `+tables.item+`, block_id, to_kind, to_id, kind
 		)
-		delete from `+tables.refNodesOwed+`
-		where `+tables.item+` = $1::uuid
-		  and (block_id, kind, to_kind, to_id) in (
-		      select p.block_id, p.kind, p.to_kind, p.to_id
-		      from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::boolean[]) as p (block_id, kind, to_kind, to_id, stated)
-		      where p.stated
-		  )
+		delete from `+tables.refNodesOwed+` o
+		using named n
+		where o.`+tables.item+` = n.`+tables.item+` and o.block_id = n.block_id
+		  and o.to_kind = n.to_kind and o.to_id = n.to_id and o.kind = n.kind
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing, i.linkNamed, BlockNodeKind)
 	var owedBlocks, owedToKinds, owedToIDs, owedKinds []string
 	for index, pair := range pairs {

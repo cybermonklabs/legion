@@ -84,12 +84,15 @@ var myRepliesOwner = `
 // each statement below reads its own index. A prepared statement reaches a generic plan after five
 // executions, so the parameter would cost every Inbox read a scan of every row of the caller's.
 //
-// "Dismissed" is exactly `dismissed_at is not null`: user_threads_record clears the mark when
-// somebody else writes again (migration 20261105093501), so no read compares the two marks.
+// "Dismissed" is `replied_at is not null and dismissed_at is not null`, the predicate of
+// user_threads_dismissed_replied (migration 20261123085248): every dismissed thread the Inbox
+// state could list, and no thread dismissed by a person's own write with no reply from anyone else.
+// user_threads_record clears the mark when somebody else writes again (migration 20261105093501),
+// so no read compares the two marks.
 var (
 	myRepliesUnread    = myRepliesOwner + ` and u.unread`
 	myRepliesInbox     = myRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`
-	myRepliesDismissed = myRepliesOwner + ` and u.dismissed_at is not null`
+	myRepliesDismissed = myRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is not null`
 )
 
 // myRepliesDismissedCursor resumes a Dismissed page where the last one ended ($5 the dismissal
