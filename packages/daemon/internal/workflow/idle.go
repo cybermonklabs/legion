@@ -44,7 +44,8 @@ const (
 	// IdleHoldInTurn: a claim of the pod has a process in a turn, starting or stopping, or one
 	// whose launch is not yet known.
 	IdleHoldInTurn
-	// IdleHoldDelivery: a task, notice, message or start waits for delivery to a role of the pod.
+	// IdleHoldDelivery: a task, notice, message or start waits for delivery to a role of the pod;
+	// a start that waits for its pod, built before its role, is none (pods.StartWaitsForPodSQL).
 	IdleHoldDelivery
 	// IdleHoldBackgroundWork: a live role's session reported background work of its own running.
 	IdleHoldBackgroundWork
@@ -85,7 +86,8 @@ const (
 	// IdleHoldOvertaken: the pod was given work after its release was marked — a claim of it was
 	// started or resumed, or holds a process, at any of the release's role stops or at its
 	// teardown, or, at the first of the stops, before any role process was stopped, a task,
-	// notice, message or start reached a role of the pod — so that row cancelled the release
+	// notice, message or start reached a role of the pod, a start that waits for its pod excepted
+	// — so that row cancelled the release
 	// and the roles go on in the same pod. It is one hold wherever the release read it, because
 	// it is one thing that happened (store.ReleaseCauseOvertaken).
 	IdleHoldOvertaken
@@ -134,7 +136,8 @@ const (
 	// hold as two across the records written before and after it.
 	IdleHoldUnownedSuspensionHolds
 	// IdleHoldUnownedDelivery: a task, notice, message or start waits for delivery to a role of
-	// the pod, and the delivery is what brings a role back into it.
+	// the pod, and the delivery is what brings a role back into it. A start that waits for its pod
+	// is none, since the next pod serves it.
 	IdleHoldUnownedDelivery
 	// IdleHoldUnownedTreeNotLive: the issue or its tree root has left the workflow, or one of
 	// them lingers. Such a pod is a close's to stop, as it is for the idle rule
@@ -330,7 +333,8 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //
 //   - no task, notice, message or start waits for delivery to a role of the pod, but a start
 //     queued for news alone, or a worker start that waits for an admission slot its issue does not
-//     hold, each of which wakes the claim a release suspends when it runs (pods.IdleView.Waiting);
+//     hold, each of which wakes the claim a release suspends when it runs, and a start that waits
+//     for its pod (pods.IdleView.Waiting);
 //
 //   - each live role's session reported, after its last turn, that it runs no background work. A
 //     claim with no report, or one whose report predates its last turn, is never released: that
@@ -430,8 +434,9 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	// not yet delivered owes its phase here too. No reminder comes to a claim that owes nothing,
 	// and the silence sweep does not nudge a role whose completion stands, so a past-due wake such
 	// a claim reported would hold the pod until the issue left its phase.
+	open := IdleOpenSteps(view)
 	for _, c := range view.Claims {
-		if !c.Live() || !idlePhaseOpen(view, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
+		if !c.Live() || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
 			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergeForwardHeld, c.MergedInMerging) {
 			continue
 		}
@@ -833,13 +838,31 @@ func idleStateReleasable(c pods.IdleClaim) bool {
 	return false
 }
 
-// idlePhaseOpen is whether the claim is the worker of the issue's open phase (OpenPhaseRole),
-// serving the current generation as the owed answer reads the run a claim serves
-// (pods.IdleClaim.ServingGeneration, supervise.Claim.ServingAt): the one shape of claim whose
-// phase reminder holds a pod. A retro after a close arms the reminder too (api's owedBy owes "the
-// retro after the close of <KEY>"), but its issue is done, so OpenPhaseRole names no role and its
-// reminder holds no pod: its agent is released once its turn ends, for a message to its role to
-// wake it.
-func idlePhaseOpen(view pods.IdleView, c pods.IdleClaim) bool {
-	return OpenPhaseRole(view.Phase) == c.Role && c.ServingGeneration == view.Generation
+// IdleOpenSteps is the steps of view's issue that take work (OpenStepsOf of the running steps the
+// view reads with the issue, pods.StepStanding, read as the issue's own record reads them,
+// record.IssueStanding).
+func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
+	return OpenStepsOf(record.IssueStanding(view.Issue, view.StepStanding))
+}
+
+// idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
+// current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
+// supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. The worker
+// of a step is the claim the record gives its role's step (record.WorkerClaim over the role's
+// phases row, pods.IdleView.Phases): the claim the row names while it runs a step, and the role's
+// own token otherwise. A reminder due on another claim of that role holds no pod. A retro after
+// a close arms the reminder too (api's owedBy owes "the retro after the close of
+// <KEY>"), but its issue is done, so it has no step that takes work (OpenStepsOf) and its reminder
+// holds no pod: its agent is released once its turn ends, for a message to its role to wake it.
+func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
+	if c.ServingGeneration != view.Generation {
+		return false
+	}
+	if _, ok := openStepIn(open, c.Role); !ok {
+		return false
+	}
+	row := view.Phases[c.Role]
+	worker, err := record.WorkerClaim(view.Project, view.Issue, c.Role,
+		[]record.PhaseRow{{Issue: view.Issue, Role: c.Role, Claim: row.Claim, StepTask: row.StepTask}})
+	return err == nil && worker == c.Token
 }

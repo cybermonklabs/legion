@@ -89,7 +89,9 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 	}) {
 		t.Errorf("the slow projects hold %d messages of the window, want %d: %d waiting on each runner and one held each", held, window, stateMaxWaiting)
 	}
-	if holds := rig.logRecords(heldLine); len(holds) != slow {
+	// The window counts a held message from its delivery, and the intake logs heldLine only once
+	// its hand-back is made (deliver): the count can be in place a moment before the line is.
+	if holds := rig.awaitLogRecords(heldLine, slow); len(holds) != slow {
 		t.Errorf("%d messages went back to the stream, want one for each slow project: %v", len(holds), holds)
 	}
 	for i, daemon := range daemons {
@@ -228,7 +230,8 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 	if served := daemon.served(); served != 1 {
 		t.Errorf("INFRA's daemon served %d reads while its starting read was held, want that read alone: a message past the cap made a read beside the runner", served)
 	}
-	if holds := rig.logRecords(heldLine); len(holds) != 1 || holds[0]["seq"] != float64(31) || holds[0]["reason"] != ReadReasonGap {
+	// The window counted 31 from its delivery; heldLine follows its hand-back (deliver).
+	if holds := rig.awaitLogRecords(heldLine, 1); len(holds) != 1 || holds[0]["seq"] != float64(31) || holds[0]["reason"] != ReadReasonGap {
 		t.Errorf("the messages sent back = %v, want the first message past the cap, at 31, once, holding the gap read", holds)
 	}
 	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonGap}) || c.readHolder == nil || c.readHolds != 1 ||

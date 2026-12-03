@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -40,15 +41,16 @@ import (
 // token mints and every page together: the route is read inside a role's turn and inside the
 // reviewer's gate, and a read that runs out is a failed read the next one repairs.
 // githubapp.RequestTimeout bounds one call at twice this, so the bound is the context's
-// (ciReadBound).
+// (ciReadBound), which runs on the server's clock.
 const ciReadDeadline = 10 * time.Second
 
-// ciReadBound is ctx bounded by ciReadDeadline, the bound of each read of GitHub a results read
-// makes: the reads of every head together (readCIHeads), and each head's read inside it
-// (readCIRuns). A var so a test can end a bound on an event of its own, once the reads it waits
-// for have ended, and never on a clock a stopped scheduler runs past.
-var ciReadBound = func(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, ciReadDeadline)
+// ciReadBound is ctx bounded by ciReadDeadline on c, the server's clock (s.clock(): Deps.Clock,
+// the real clock in production), the bound of each read of GitHub a results read makes: the reads
+// of every head together (readCIHeads), and each head's read inside it (readCIRuns). A var so a
+// test can end a bound on an event of its own, once the reads it waits for have ended, and never
+// on a clock a stopped scheduler runs past.
+var ciReadBound = func(ctx context.Context, c clock.Clock) (context.Context, context.CancelFunc) {
+	return c.WithTimeout(ctx, ciReadDeadline)
 }
 
 // ciHeadReadConcurrency is how many heads' check runs one results read reads at one time: the
@@ -487,7 +489,7 @@ type ciHeadRead struct {
 // CI checks map of its repository, the map at its index in maps, gives them, each by the App that
 // map gives it (ciWantedApps). Each answer is at the index of its head.
 func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, maps []cichecks.Map) []ciHeadRead {
-	ctx, cancel := ciReadBound(ctx)
+	ctx, cancel := ciReadBound(ctx, s.clock())
 	defer cancel()
 	reads := make([]ciHeadRead, len(heads))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -650,7 +652,7 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, apps 
 	if err != nil {
 		return nil, nil, fmt.Errorf("the pull request row's %w", err)
 	}
-	ctx, cancel := ciReadBound(ctx)
+	ctx, cancel := ciReadBound(ctx, s.clock())
 	defer cancel()
 	runs, leftOut, err := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, apps)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {

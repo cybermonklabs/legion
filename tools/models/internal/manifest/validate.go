@@ -554,7 +554,7 @@ type property struct {
 	temporal, goTest           bool
 	depths                     []string
 }
-type fault struct{ violates, stage, timeout string }
+type fault struct{ name, violates, stage, timeout string }
 
 func (p property) routing() Property {
 	goTest := ""
@@ -753,7 +753,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, v.error(field+".patch", err.Error())
 		}
-		faults = append(faults, fault{violates: name, stage: f.text("stage"), timeout: f.text("timeout")})
+		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage"), timeout: f.text("timeout")})
 	}
 	return faults, nil
 }
@@ -847,7 +847,7 @@ func QuintImportsOutside(root, dir string) ([]OutsideImport, error) {
 		}
 		for _, match := range quintImport.FindAllStringSubmatch(string(source), -1) {
 			if match[1] == "" {
-				continue // A comment.
+				continue
 			}
 			target := filepath.Join(filepath.Dir(file), match[1])
 			if !strings.HasSuffix(target, ".qnt") {

@@ -94,8 +94,6 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 		"BROKER_MEMORY_SECRETS_FILE=" + store.path,
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
-		// Nothing is left in flight when the test ends, so the broker exits at once.
-		"BROKER_DRAIN_SECONDS=0",
 	}, personPodMapping...)})
 	base := "http://" + broker.Addr
 	if refused := recordsWith(broker.Boot, policy.RefusedMessage, nil); len(refused) != 0 {
@@ -230,7 +228,6 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 			"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
 			"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 			"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile,
-			"BROKER_DRAIN_SECONDS=0",
 		}, personPodMapping...)})
 		requireHealthy(t, broker.Addr)
 		broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})

@@ -23,10 +23,10 @@ const Pipeline = "pipeline schema 1"
 type Row struct {
 	Model, Property, Stage string
 	Verdict                verdict.Verdict
-	AwaitingTLC            bool // A simulation pass that needs an exhaustive result.
+	AwaitingTLC            bool
 	Backend, Bounds, Seed  string
 	Elapsed                *time.Duration
-	Go                     *GoTime // A go test command's build and test run, within Elapsed.
+	Go                     *GoTime
 	Fault, Family          string
 	Shard, Shards          int
 }
@@ -243,6 +243,7 @@ func (r Run) events(yield func(event) bool) {
 			allPass, failed := true, false
 			hasPass := false
 			var elapsed time.Duration
+			var calls []*time.Duration
 			for _, row := range testRows {
 				// Fault rows are printed later, but still count toward this property's end.
 				if row.Fault == "" && !rowEvents(test, row, yield) {
@@ -254,7 +255,10 @@ func (r Run) events(yield func(event) bool) {
 					hasPass = hasPass || status == verdict.Pass
 					failed = failed || status == verdict.Fail
 				}
-				if row.Elapsed != nil {
+				// The rows of one checker call share its time, as the faults of one fault module call
+				// do, so the property's end counts the call once rather than once per row.
+				if row.Elapsed != nil && !slices.Contains(calls, row.Elapsed) {
+					calls = append(calls, row.Elapsed)
 					elapsed += *row.Elapsed
 				}
 			}
