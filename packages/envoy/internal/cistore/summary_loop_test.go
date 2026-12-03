@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -125,7 +126,9 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 	}{
 		{"settled", ready(func(st *State) { st.SettledEmitted = true; st.EmittedCount = 1 }), debounce, []verdict{verdictIdle}},
 		{"not ready", ready(func(st *State) { st.Checks["build"] = Check{Name: "build", CheckRunID: 700, Status: "in_progress"} }), debounce, []verdict{verdictWait, verdictStuck}},
-		{"not ready and unstamped", ready(unstamped, func(st *State) { st.Suites["9002"] = Suite{ID: "9002", AppID: githubActionsAppID, Status: "queued"} }), debounce, []verdict{verdictWait, verdictStuck}},
+		{"not ready and unstamped", ready(unstamped, func(st *State) {
+			st.Suites["9002"] = Suite{ID: "9002", AppID: contracts.GithubActionsAppID, Status: "queued"}
+		}), debounce, []verdict{verdictWait, verdictStuck}},
 		{"another App's empty suite beside the finished run", ready(func(st *State) {
 			st.Suites["9003"] = Suite{ID: "9003", AppID: "5789269", Status: "queued"}
 		}), debounce, []verdict{verdictWait, verdictAttempt}},
