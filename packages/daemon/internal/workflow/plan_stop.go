@@ -84,7 +84,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return nil, err
 	}
-	// A stop that puts the issue in held is one of the three moves into held, so its hold begins
+	// A stop that puts the issue in held is one of the four moves into held, so its hold begins
 	// now (holdBegan), unless the issue stood held already, as one a failed claim holds does: its
 	// hold keeps the moment it began. The stop of one task while another runs holds no issue and
 	// dates none.

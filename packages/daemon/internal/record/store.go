@@ -157,14 +157,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
 // stands. Its second-last column is the time the issue's hold began (Hold.Since), read off
-// issue_holds, which only the engine's three moves into held write (MarkHoldBegan: a failed
-// claim's hold, the stop of a task and a parent's hold before its retro); scanIssue keeps it for a
-// held issue alone, so the lookup runs for a held issue alone too. Its last column is no column
-// of issues: it is the read of the issue's running steps from the plan rows of its generation
-// (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads as
-// Issue.Running. So issueColumns is no constant, and each statement that selects it is a package
-// variable built once (issueByKeySQL and those beside each reader below), never text built again
-// at every call.
+// issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
+// hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
+// issue held for another task's hold); scanIssue keeps it for a held issue alone, so the lookup
+// runs for a held issue alone too. Its last column is no column of issues: it is the read of the
+// issue's running steps from the plan rows of its generation (pods.RunningColumn), one row for each
+// task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
+// each statement that selects it is a package variable built once (issueByKeySQL and those beside
+// each reader below), never text built again at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), claim_left, ` +
@@ -626,13 +626,13 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 
 // MarkHoldBegan records at as when key's hold began (Hold.Since), the time the slots reading
 // dates a held holder by. It is the one writer of issue_holds, and its callers are the engine's
-// three moves of an issue into held from a phase that is not held (workflow's holdBegan): a
-// failed claim's hold (claimFailed), the stop of a task (stopTask) and a parent's hold before its
-// retro (holdBeforeRetro), each in the transaction that writes the hold. A later hold of the same
-// issue replaces the time, so the row always dates the hold the issue stands in, and a hold's end
-// deletes nothing, since an issue that is not held never reads the row (issueColumns). The row
-// goes with its issue (issue_holds' foreign key), and a key with no record has no row to hold and
-// fails the write.
+// four moves of an issue into held from a phase that is not held (workflow's holdBegan): a failed
+// claim's hold (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
+// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
+// (arrive), each in the transaction that writes the hold. A later hold of the same issue replaces
+// the time, so the row always dates the hold the issue stands in, and a hold's end deletes nothing,
+// since an issue that is not held never reads the row (issueColumns). The row goes with its issue
+// (issue_holds' foreign key), and a key with no record has no row to hold and fails the write.
 func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into issue_holds (issue, held_at) values ($1, $2)
 		on conflict (issue) do update set held_at = excluded.held_at`, key, at); err != nil {
