@@ -26,6 +26,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_ASKS_HEADER,
+  type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_UPLOAD_SOURCE_FIELD,
@@ -818,6 +819,12 @@ export function artifactVersionPath(owner: ArtifactOwner, slug: string, version:
   });
 }
 
+type BrowserArtifactUploadInput = CreateArtifactInput &
+  (
+    | { readonly file: Blob; readonly uploadSource?: typeof DISPATCH_FILE_PICKER_UPLOAD_SOURCE }
+    | { readonly file?: undefined; readonly uploadSource?: never }
+  );
+
 /** What an upload carries: the JSON body the document gives the three artifact routes for text
  *  written in the browser and for a title typed with nothing under it, and a multipart form - the
  *  body those same routes take as `multipart/form-data` - for a file picked, pasted or dropped.
@@ -825,7 +832,7 @@ export function artifactVersionPath(owner: ArtifactOwner, slug: string, version:
  *  the name alone. An upload that names the base it replaces carries it either way, as the field
  *  `precondition`, which the form sends as the object's JSON text. */
 function artifactUploadBody(
-  input: CreateArtifactInput
+  input: BrowserArtifactUploadInput
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
   if (input.file === undefined) {
     return {
@@ -1844,7 +1851,7 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/artifacts", { key }, { unlinked });
   }
 
-  uploadArtifact(owner: ArtifactOwner, input: CreateArtifactInput, bounds: WriteBounds) {
+  uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
     const body = artifactUploadBody(input);
     if ("issue" in owner) {
       return this.post("/api/v1/issues/{key}/artifacts", { key: owner.issue }, body, bounds);

@@ -122,7 +122,6 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import { DISPATCH_UPLOAD_SOURCE_FIELD } from "@legion/contracts/dispatch-api-limits";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
@@ -3773,8 +3772,6 @@ export class DispatchClient {
     if (input.precondition !== undefined)
       form.set("precondition", JSON.stringify(input.precondition));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
-    if (input.uploadSource !== undefined)
-      form.set(DISPATCH_UPLOAD_SOURCE_FIELD, input.uploadSource);
     form.set("file", input.file, input.name);
     return this.#form(path, form, row, key);
   }

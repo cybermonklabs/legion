@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  TypeScript callers can mark a file upload with `uploadSource: DISPATCH_FILE_PICKER_UPLOAD_SOURCE`.
-  `DispatchClient` sends the marker as `upload_source=file-picker` in the multipart form.
-  Dispatch uses it only for session artifact uploads. The CLI has no flag for this field.
-time: 2026-12-03T08:29:42Z
-custom:
-    Issue: pr6901
