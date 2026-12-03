@@ -224,8 +224,9 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 //
 // It is the one statement of that rule, and its one reader embeds this text: the value each write
 // of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
-// record and the idle view read no role of it: they read each running step of the issue
-// (RunningColumn).
+// record reads that stored value back (record.Issue.ObservedStepRole), the step role the state
+// route serves and the state events compare, and computes none; its running steps and the idle
+// view read each running step of the issue (RunningColumn).
 func StepRoleSQL(key, generation string) string {
 	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position

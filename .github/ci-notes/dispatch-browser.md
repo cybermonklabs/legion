@@ -14,7 +14,7 @@ first sections below.
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
 with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request,
 dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `full-ci` or `lane:dispatch_browser`, and dispatch-references with the references lane
+labelled `lane:dispatch_browser`, and dispatch-references with the references lane
 on a pull request that changes what the reference rows test and whose run does not run that full
 lane. No workflow calls it on a schedule. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
@@ -1189,9 +1189,9 @@ the binaries job's server and broker and no browser row of the shard and alone l
 
 A recording is a snapshot of a server that keeps moving, so the stubbed rows the shard legs
 replay rest on this, and the full lane is where it runs: the merge group meets it on the tree a
-change lands as, and a pull request carrying `full-ci` or `lane:dispatch_browser` meets it
-before then. It stood as a job of a scheduled workflow of its own, dispatch-browser-nightly.yaml,
-until this lane took it, and that workflow is gone.
+change lands as, and a pull request carrying `lane:dispatch_browser` meets it before then. It
+stood as a job of a scheduled workflow of its own, dispatch-browser-nightly.yaml, until this
+lane took it, and that workflow is gone.
 
 The comparison reads the status of each route and nothing else - never a body's values and
 never its shape - which is the third of four guards, each watching what the others cannot: the
