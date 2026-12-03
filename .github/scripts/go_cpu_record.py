@@ -22,20 +22,20 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py rule --table <file.json> [--method spearman|pearson]
     go_cpu_record.py postgres-packages [--root <dir>]
 
-The jobs counted are those of dispatch://INFRA-6312's plan (D11), by the names the jobs API gives
-(COUNTED_JOBS): legs 1-5, alone, race-impossible, skip counter and natslive of `envoy-go`, the
-aggregator `envoy-go / envoy-go`, and `envoy-go-checks / envoy-go-checks`. A job-run counts when
-its conclusion is `success`; every other job-run is listed with its conclusion. A job-run's wall is
-its `completed_at` less its `started_at`, in seconds, which leaves out the time it queued.
+`spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
+counter and natslive) and `envoy-go-checks / envoy-go-checks`, by the jobs API names in
+COUNTED_JOBS. A job-run counts when its conclusion is `success`; every other job-run is listed
+with its conclusion. A job-run's wall is its `completed_at` less its `started_at`, in seconds,
+which leaves out the time it queued.
 
 `spread` and `factors` read, through gh, each run (`gh api repos/cybermonklabs/legion/actions/
 runs/<id>`: its head_sha, run_attempt and created_at) and every page of 30 of the jobs of its
 first attempt (`.../runs/<id>/attempts/1/jobs?per_page=30&page=<n>`, until the pages hold the
-run's total_count; a run holds about 111 jobs, and the aggregator is on page 4). Both refuse,
-with exit 2 and the reason, before they read any run's jobs: fewer than five runs or a run given
-twice (a spread over fewer runs says little, and the same run twice is no second run); runs whose
-head_sha differ, naming each run and its sha (the spread is that of one commit); and a run whose
-run_attempt is not 1 (the reader reads attempt 1's jobs, and a re-run is a run of its own).
+run's total_count). Both refuse, with exit 2 and the reason, before they read any run's jobs:
+fewer than five runs or a run given twice (a spread over fewer runs says little, and the same
+run twice is no second run); runs whose head_sha differ, naming each run and its sha (the
+spread is that of one commit); and a run whose run_attempt is not 1 (the reader reads attempt 1's
+jobs, and a re-run is a run of its own).
 `factors` refuses the same, because its bar is the median spread of the same runs.
 
 `spread` prints, for each counted job in COUNTED_JOBS' order, n (its successful job-runs), their
@@ -119,8 +119,8 @@ out a package whose median is 0; the postgres_ and other_ columns are the same t
 the packages that `postgres-packages` finds use Postgres under --root, and over the others, a
 package with no directory there being in neither. So a wait on Postgres shows as
 postgres_package_wall rising while postgres_package_cpu does not. A Go job-run whose artifact gives
-no row has each ratio UNKNOWN and is listed under `artifacts not read` with the reason; the
-aggregator and envoy-go-checks keep no artifact, so theirs are UNKNOWN and not listed.
+no row has each ratio UNKNOWN and is listed under `artifacts not read` with the reason.
+`envoy-go-checks` keeps no CPU artifact, so its ratios are UNKNOWN and it is not listed.
 
 `cpu` reads the CPU record of one run: each job of GO_JOBS (legs 1-5, alone, race-impossible, skip
 counter and natslive). It downloads each one's
@@ -197,9 +197,9 @@ A failed-jobs rerun also lists copies of jobs that already passed under new ids.
 end match, the smallest id owns the log and artifact. The selected job's id and attempt are
 reported together.
 
-`roundtrips` reads the nine envoy-go jobs and their aggregator. Each Postgres package's CPU row
-is matched first to a top-level events file by package and start time, then to the skip counter's control step if
-no events match. The row gives its CPU window, package wall, CPU seconds, service and whether
+`roundtrips` reads the nine envoy-go jobs. Each Postgres package's CPU row is matched first to a
+top-level events file by package and start time, then to the skip counter's control step if no
+events match. The row gives its CPU window, package wall, CPU seconds, service and whether
 another package used that service for at least a tenth of its window. The service's `pg/` file
 gives idle and delayed bursts, load percentiles and the hop between `localhost` and `container`.
 A window with no sample uses the last sample before it and the first after it if either is
@@ -308,7 +308,7 @@ JOBS_PAGE = 30
 MIN_RUNS = 5
 UNKNOWN = "UNKNOWN"
 
-# The jobs counted (D11), in the order the tables print them, by the names the jobs API gives.
+# The jobs counted, in the order the tables print them, by the names the jobs API gives.
 COUNTED_JOBS = (
     "envoy-go / envoy-go (leg 1)",
     "envoy-go / envoy-go (leg 2)",
@@ -319,12 +319,10 @@ COUNTED_JOBS = (
     "envoy-go / envoy-go (race-impossible)",
     "envoy-go / envoy-go (skip counter)",
     "envoy-go / envoy-go (natslive)",
-    "envoy-go / envoy-go",
     "envoy-go-checks / envoy-go-checks",
 )
 # The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
 GO_JOBS = COUNTED_JOBS[:9]
-GO_AGGREGATOR = COUNTED_JOBS[len(GO_JOBS)]
 ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
 SKIP_COUNTER_STEP = "Test the database skip counter"
 PG_STAT_INVOCATION = "race-impossible-internal-dispatch-api-pg-stat"
@@ -2866,14 +2864,12 @@ def roundtrips_runs(args: argparse.Namespace) -> dict[str, list[dict]]:
 def read_trip_arms(runs: dict[str, list[dict]], packages: PostgresPackages, scratch: Path) -> dict[str, list[dict]]:
     arms = {}
     for arm, arm_runs in runs.items():
-        entries = job_runs(arm_runs, names=(*GO_JOBS, GO_AGGREGATOR))
+        entries = job_runs(arm_runs, names=GO_JOBS)
         for entry in entries:
             if not entry["id"] or entry["conclusion"] == "skipped":
                 raise MissingEvidence(f"run {entry['run']['id']}: missing {entry['name']} ({entry['conclusion']})")
         first = None
         for entry in entries:
-            if entry["name"] == GO_AGGREGATOR:
-                continue
             label = f"run {entry['run']['id']}, {entry['name']} ({entry['id']})"
             try:
                 found = fetch(entry["run"]["id"], entry["id"], scratch,
@@ -2900,19 +2896,18 @@ def read_trip_arms(runs: dict[str, list[dict]], packages: PostgresPackages, scra
 def arm_trip_jobs(entries: list[dict]) -> dict[str, list[dict]]:
     jobs = defaultdict(list)
     for entry in entries:
-        if "trip" in entry:
-            jobs[entry["name"]].append(entry)
+        jobs[entry["name"]].append(entry)
     return jobs
 
 
 def check_trip_inventory(arms: dict[str, list[dict]]) -> None:
     """Every comparable job-run must contribute the same set of stable row keys."""
-    reference = {entry["name"]: entry for entry in arms["runs"] if "trip" in entry
-                 and entry["run"] == arms["runs"][0]["run"]}
+    reference = {entry["name"]: entry for entry in arms["runs"]
+                 if entry["run"] == arms["runs"][0]["run"]}
     for arm, entries in arms.items():
         for entry in entries:
-            job, trip = entry["name"], entry.get("trip")
-            if trip is None or arm == "alone_runs" and job != ALONE_JOB:
+            job, trip = entry["name"], entry["trip"]
+            if arm == "alone_runs" and job != ALONE_JOB:
                 continue
             expected = reference[job]
             first = expected["trip"]
@@ -3178,14 +3173,11 @@ def print_trip_runs(arms: dict[str, list[dict]], verdicts: dict[str, str]) -> No
     for arm, entries in arms.items():
         arm = arm.replace("_", "-")
         for entry in entries:
-            run, job, job_id, trip = entry["run"], entry["name"], entry["id"], entry.get("trip")
+            run, job, job_id, trip = entry["run"], entry["name"], entry["id"], entry["trip"]
             prefix = [arm, str(run["id"]), job, str(job_id)]
             jobs.append([*prefix, job_attempt(entry["job"]),
-                         trip.mode if trip else "-", run["head_sha"], entry["conclusion"], number(entry["wall"]),
-                         number(trip.cpu_s) if trip else "-"])
+                         trip.mode, run["head_sha"], entry["conclusion"], number(entry["wall"]), number(trip.cpu_s)])
             figures[arm, "job", job, "wall_s"].append(entry["wall"])
-            if trip is None:
-                continue
             figures[arm, "job", job, "cpu_s"].append(trip.cpu_s)
             for key, row in trip.rows.items():
                 binary = row.invocation_row
@@ -3293,7 +3285,7 @@ def roundtrips_command(args: argparse.Namespace) -> int:
         table("roundtrips method", ("check", "where", "figures", "result"), checks)
     if failed:
         print("method invalid")
-        verdicts = {key: "method invalid" for entries in arms.values() for entry in entries if "trip" in entry
+        verdicts = {key: "method invalid" for entries in arms.values() for entry in entries
                     for key in entry["trip"].rows}
     else:
         verdicts = {row.key: row.verdict for row in estimates}

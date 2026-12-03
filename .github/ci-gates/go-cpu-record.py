@@ -7,7 +7,7 @@ GATE = gate("go_cpu_record", GO_CPU_RECORD_JOB, reads=reads(
     (f"{SCRIPTS}/go-cpu-runner.py", "the row classes and the row reader go_cpu_record.py loads from it"),
     (f"{SCRIPTS}/go_build_tags.py", "the script imports go_skips_dir from it, the one copy of which directories go passes over"),
     (f"{SCRIPTS}/testdata/go-cpu/**", "the harness's fixtures: the runs, the jobs pages, the log excerpts and the artifacts its stand-in gh serves"),
-    (".github/workflows/ci-job-envoy-go.yaml", "case R0 compares the reader's job names with the Postgres jobs and their aggregator declared in this workflow"),
+    (".github/workflows/ci-job-envoy-go.yaml", "case R0 compares the reader's job names with the Postgres jobs declared in this workflow"),
     (f"{ENVOY}/**/go.mod", "the reader uses go.mod for its import path and skips nested modules"),
     (f"{ENVOY}/**/*.go", "roundtrips and factors follow test imports through the live Envoy module's Go sources"),
 ) + CI_SELF, workflow=CI)

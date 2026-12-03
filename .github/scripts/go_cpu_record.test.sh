@@ -42,11 +42,11 @@
 #       conclusion, created_at, started_at, completed_at, runner_name} + (if (.name |
 #       test("^envoy-go / |^envoy-go-checks / ")) then {steps: [.steps[]? | {name, number,
 #       status, conclusion, started_at, completed_at}]} else {steps: []} end)]}'
-#     for n = 1 and 2 of the six runs: each run's 111 jobs, 100 on page 1 and 11 on page 2, where
-#     the aggregator `envoy-go / envoy-go` is; and for n = 1 of run 46131638614, whose 68 jobs fit
-#     one page. They were captured 100 to a page; the stand-in serves them 30 to a page, as the
-#     reader asks, a run's files taken in page order with their total_count: the six runs' 111
-#     jobs on pages 1 to 4, the aggregator on page 4, and run 46131638614's 68 on pages 1 to 3.
+#     For each of the six runs, the fixtures hold 111 jobs: 100 on page 1 and 11 on page 2.
+#     Run 46131638614's 68 jobs fit on one captured page.
+#     The stand-in serves the captured jobs 30 to a page, as the reader asks: four pages for
+#     each of the six runs and three for run 46131638614.
+#     The fixtures still hold `envoy-go / envoy-go`; the reader ignores it.
 #     Only the envoy-go lane's jobs keep their steps, to keep the fixtures small; every other job
 #     has an empty list. Run 46084080784's jobs are not kept: `spread` refuses its set before it
 #     reads any run's jobs.
@@ -126,11 +126,11 @@
 # The constructed runs use the delay lines from the captured race-impossible logs.
 #
 # roundtrips-captured.tar.xz holds the nine instrumented runs of 66fc8ed92b9e, all with
-# every-job=true (ids and modes in R5). The jobs API pages filter to the nine Go jobs and their
-# aggregator, keeping every attempt and only the chosen execution's steps. From each downloaded
-# go-test-events-<id> artifact, the archive keeps selected test/outside CPU rows, their
-# package events, and each invocation's first and last timed event (time and action only
-# if the package is not kept); the default skip counter also keeps one nested control excerpt.
+# every-job=true (ids and modes in R5). The pages keep every attempt of the nine Go jobs and
+# the old aggregator, which the reader ignores, and only the chosen execution's steps.
+# From each downloaded go-test-events-<id> artifact, the archive keeps selected test/outside
+# CPU rows, their package events, and each invocation's first and last timed event (time and
+# action only if the package is not kept); the default skip counter keeps one nested control excerpt.
 # The serial, batch, sleep and mixed bursts are whole. Concurrent keeps nearest ranks at 2.5%
 # intervals, including p50 and p90. Load keeps every 25th point within 15 s of a kept CPU window,
 # both neighbors of an empty window, short windows whole and nearest ranks at 2.5% intervals
@@ -208,7 +208,6 @@ leg2="envoy-go / envoy-go (leg 2)"
 leg4="envoy-go / envoy-go (leg 4)"
 checks="envoy-go-checks / envoy-go-checks"
 skips="envoy-go / envoy-go (skip counter)"
-aggregator="envoy-go / envoy-go"
 
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" << 'EOF'
@@ -468,17 +467,16 @@ check "envoy-go-checks: 403, 525.5 and 650 s, 47.0 %" "$(is "$(pick spread "job=
 check "with the job ids of each one's min and max" "$(is "$(pick spread "job=$leg1" min_job max_job)|$(pick spread "job=$leg4" min_job max_job)|$(pick spread "job=$checks" min_job max_job)" $'140647678558\t140646999944|140647678439\t140646999777|140646999273\t140647677367')"
 min4=$(pick spread "job=$leg4" min_job)
 check "leg 4's min job-run is listed with its wall, which is completed_at − started_at of its job id in the fixture" "$(is "$(pick job-runs "id=$min4" job conclusion wall_s)" "$leg4"$'\tsuccess\t'"$(fixture_wall "$min4")")"
-check "every job-run listed: the 11 counted jobs of each of the six runs" "$(is "$(pick job-runs "conclusion=success" id | wc -l):$(pick job-runs "conclusion=failure" id | wc -l)" 54:12)"
+check "every job-run listed: the 10 counted jobs of each of the six runs" "$(is "$(pick job-runs "conclusion=success" id | wc -l):$(pick job-runs "conclusion=failure" id | wc -l)" 54:6)"
 spread_ids=$(pick job-runs "conclusion=success" id && pick job-runs "conclusion=failure" id)
 
-echo "case S5: the jobs that failed in all six runs have no spread, and spread exits 1 naming them"
+echo "case S5: the skip counter has no spread, and spread exits 1 naming only that job"
 check "the skip counter: no successful job-run and no spread, six failures" "$(is "$(pick spread "job=$skips" n min_s median_s max_s spread min_job max_job not_counted)" $'0\t-\t-\t-\t-\t-\t-\tfailure 6')"
-check "the aggregator the same" "$(is "$(pick spread "job=$aggregator" n spread not_counted)" $'0\t-\tfailure 6')"
-check "each of their six job-runs is listed with its conclusion" "$(is "$(pick job-runs "job=$skips" conclusion | uniq -c | tr -s ' '):$(pick job-runs "job=$aggregator" conclusion | uniq -c | tr -s ' ')" ' 6 failure: 6 failure')"
-check "the aggregator of run 46040397906 is 140656851170, on page 4 of its jobs" "$(is "$(pick job-runs "id=140656851170" run job conclusion)" $'46040397906\tenvoy-go / envoy-go\tfailure')"
+check "each of its six job-runs is listed with its conclusion" "$(is "$(pick job-runs "job=$skips" conclusion | uniq -c | tr -s ' ')" ' 6 failure')"
 check "it read pages 1 to 4 of each run's jobs, 30 to a page, once each, and no fifth" "$(is "$(sed -n '\|/jobs|p' <<< "$calls" | sort)" "$(for run in "${six[@]}"; do for page in 1 2 3 4; do echo "api repos/cybermonklabs/legion/actions/runs/$run/attempts/1/jobs?per_page=30&page=$page"; done; done | sort)")"
 check "it exits 1" "$(is "$status" 1)"
-check "naming the two jobs with fewer than five successful job-runs, and no other" "$(is "$(grep -c 'fewer than five' <<< "$err"):$(contains "$err" "$skips (0)"):$(contains "$err" "$aggregator (0)"):$(contains "$err" "$leg1")" 1:true:true:false)"
+check "it names only the skip counter, not the former aggregator" \
+  "$(is "$err" "go_cpu_record.py spread: fewer than five successful job-runs, too few for a spread to compare a change against: $skips (0)")"
 
 read_run factors --runs "${six[@]}"
 factors_status=$status
@@ -490,7 +488,7 @@ check "the job served 140585658657's excerpt: northcentralus and that job's work
 check "a job whose log gh does not have: each of its log's factors UNKNOWN" "$(is "$(pick factors id=140647302735 region worker_id image_version model cpus probe_one busy postgres_cpu cache_kind)" $'UNKNOWN\tUNKNOWN\tUNKNOWN\tUNKNOWN\tUNKNOWN\tUNKNOWN\tUNKNOWN\tUNKNOWN\tUNKNOWN')"
 check "job 140647302858's wall and d: 448 s over leg 2's median of 459 s, less 1" "$(is "$(pick factors id=140647302858 conclusion wall_s d)" $'success\t448\t-0.0240')"
 check "its queue time: its started_at less its run's created_at, 17:23:04 less 17:15:33" "$(is "$(pick factors id=140647302858 queue_s)" 451)"
-check "it read the log of each of the 66 counted job-runs, each with --allow-escape-sequences" "$(is "$(count_calls '^api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/[0-9]*/logs$'):$(count_calls /logs)" 66:66)"
+check "it read the log of each of the 60 counted job-runs, each with --allow-escape-sequences" "$(is "$(count_calls '^api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/[0-9]*/logs$'):$(count_calls /logs)" 60:60)"
 check "and of no other job" "$(is "$(sed -n 's|.*/actions/jobs/\([0-9]*\)/logs$|\1|p' <<< "$calls" | sort)" "$(sort <<< "$spread_ids")")"
 check "it says which logs it could not read, and why" "$(is "$(pick 'logs not read' id=140647302735 why)" 'gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/140647302735/logs exited 1: gh: Not Found (HTTP 404)')"
 check "and leaves nothing in its temporary directory" "$(is "$left" "")"
@@ -501,7 +499,7 @@ check "job 140647302858: a restore-key hit, and the key it restored" "$(is "$(pi
 check "the hand-made log: a miss, which restored no key" "$(is "$(pick factors "id=$miss" cache_kind cache_key)" $'miss\tnone')"
 check "the probe job's excerpt, which restored no cache: UNKNOWN" "$(is "$(pick factors "id=$northcentral" cache_kind cache_key)" $'UNKNOWN\tUNKNOWN')"
 check "the restore step's seconds are those of the jobs fixture's Run actions/cache/restore step" "$(is "$(pick factors id=140647302858 cache_restore_s)" "$(fixture_step 140647302858 'Run actions/cache/restore')")"
-check "the region's statistic over all job-runs leaves out the 63 whose log gave none" "$(is "$(pick 'statistics: all job-runs, whole wall, Spearman' factor=region n left_out values)" $'3\t63\t2')"
+check "the region's statistic over all job-runs leaves out the 57 whose log gave none" "$(is "$(pick 'statistics: all job-runs, whole wall, Spearman' factor=region n left_out values)" $'3\t57\t2')"
 check "and over the successful ones, the 51 of 54" "$(is "$(pick 'statistics: successful job-runs, whole wall, Spearman' factor=region n left_out)" $'3\t51')"
 check "every branch has its statistics and a verdict" "$(is "$(grep -c '^== statistics: ' <<< "$out"):$(grep -c '^cause: ' <<< "$out")" 8:8)"
 check "a Go job-run whose artifact gh does not have: each of its six per-package ratios UNKNOWN" "$(is "$(pick factors id=140647302858 package_cpu package_wall postgres_package_cpu postgres_package_wall other_package_cpu other_package_wall)" $'UNKNOWN\tUNKNOWN\tUNKNOWN\tUNKNOWN\tUNKNOWN\tUNKNOWN')"
@@ -848,19 +846,16 @@ check "factors with a --root that holds no go.mod exits 2" "$(is "$status" 2)"
 check "naming that --root" "$(contains "$err" "$noroot")"
 check "and prints no decision" "$(is "$(grep -c '^cause: ' <<< "$out" || true)" 0)"
 
-echo "case R0: the nine probed names and their aggregator come from the workflow"
+echo "case R0: the nine probed job names match the workflow's Postgres jobs"
 workflow="$script_dir/../workflows/ci-job-envoy-go.yaml"
 workflow_names=$(yq -o=json '.jobs' "$workflow" | jq -r '
-  . as $jobs
-  | (to_entries[] | select(.value.services.postgres) | .value
-    | if .strategy.matrix.leg then .name as $name | .strategy.matrix.leg[]
-      | . as $leg | $name | sub("\\$\\{\\{ matrix\\.leg \\}\\}"; ($leg | tostring)) else .name end),
-    ($jobs["envoy-go"] | select((.needs | sort) == ([$jobs | to_entries[] | select(.value.services.postgres) | .key] | sort))
-      | .name // "envoy-go")' | sed -n '/^envoy-go/p')
+  .[] | select(.services.postgres)
+  | if .strategy.matrix.leg then .name as $name | .strategy.matrix.leg[]
+    | . as $leg | $name | sub("\\$\\{\\{ matrix\\.leg \\}\\}"; ($leg | tostring)) else .name end')
 actual_names=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
-print(*r.GO_JOBS, r.GO_AGGREGATOR, sep="\n")')
-check "both inventories have the same nine job names and their one aggregator" \
+print(*r.GO_JOBS, sep="\n")')
+check "both inventories have the same nine job names" \
   "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
 
 echo "case R1: roundtrips selects executions, and keeps invocation, service and exact window"
@@ -869,7 +864,7 @@ captured="$work/roundtrips-captured"
 mkdir "$captured"
 python3 -m tarfile --filter data -e "$fixtures/roundtrips-captured.tar.xz" "$captured"
 rt_names=("envoy-go (leg 1)" "envoy-go (leg 2)" "envoy-go (leg 3)" "envoy-go (leg 4)" "envoy-go (leg 5)"
-  "envoy-go (alone)" "envoy-go (race-impossible)" "envoy-go (skip counter)" "envoy-go (natslive)" "envoy-go")
+  "envoy-go (alone)" "envoy-go (race-impossible)" "envoy-go (skip counter)" "envoy-go (natslive)")
 race="envoy-go / envoy-go (race-impossible)"
 helper="$leg2:half-bound:internal/cipher/helper"
 api=internal/dispatch/api
@@ -976,7 +971,6 @@ rt_run() {
       .started_at="2026-12-02T10:10:00Z" | .completed_at="2026-12-02T10:11:00Z")] + . |
     {total_count:length,jobs:.}' > "$rt/jobs-$run-all-p1.json"
   for i in "${!rt_names[@]}"; do
-    (( i < 9 )) || break
     id=$(rt_job "$run" "$i")
     art="$rt/artifacts/go-test-events-$id"
     mkdir -p "$art"/{cpu,pg}
@@ -1081,8 +1075,8 @@ check "leg 2 uses the real rerun job; the carried-over leg 1 uses the original j
     $'9100121\t2\tsuccess|9100100\t1')"
 check "only jobs?filter=all is read, and neither the failed nor the carried-over artifact is requested" \
   "$(is "$(count_calls '/jobs[?]filter=all&per_page=30&page=1$'):$(count_calls /attempts/):$(count_calls 'go-test-events-91001\(01\|40\)')" 1:0:0)"
-check "the aggregator's attempt, conclusion and wall are shown" \
-  "$(is "$(pick 'roundtrips jobs' "job=$aggregator" attempt conclusion wall_s)" $'1\tsuccess\t480')"
+check "a run without the former aggregator exits 0 and lists all nine jobs" \
+  "$(is "$status:$(pick 'roundtrips jobs' run=91001 job)" "0:$(printf 'envoy-go / %s\n' "${rt_names[@]}")")"
 check "the indirect cipher helper counts, wall is Elapsed, CPU is user plus system, and no non-Postgres package is listed" \
   "$(is "$(pick 'roundtrips rows' "key=$helper" wall_s cpu_s start end shared)|$(pick 'roundtrips rows' package=internal/fold key)" \
     $'10\t1.5\t1796207600.000001\t1796207602.000001\tshared|')"
@@ -1270,10 +1264,11 @@ jq -c '.jobs |= map(select(.name | endswith("(natslive)") | not)) | .total_count
 rt_refuses 'missing envoy-go / envoy-go (natslive)' --runs 91001
 mv "$work/with-natslive" "$page"
 cp "$page" "$work/one-page"
-jq -c '{total_count:31,jobs:(.jobs[:11]+[range(11;30)|{id:.,name:("unrelated "+tostring)}])}' "$work/one-page" > "$page"
-jq -c '{total_count:31,jobs:[.jobs[11]]}' "$work/one-page" > "$rt/jobs-91001-all-p2.json"
+jq -c '.jobs[:-1] as $jobs | {total_count:31,jobs:($jobs+[range(($jobs|length);30)|{id:.,name:("unrelated "+tostring)}])}' \
+  "$work/one-page" > "$page"
+jq -c '{total_count:31,jobs:[.jobs[-1]]}' "$work/one-page" > "$rt/jobs-91001-all-p2.json"
 read_with "$rt" roundtrips --runs 91001
-check "all-attempt jobs reads a second page for the aggregator, but no third" \
+check "all-attempt jobs finds natslive on the second page and reads no third page" \
   "$(is "$status:$(count_calls '/jobs[?]filter=all&per_page=30&page=[12]$'):$(count_calls '/jobs[?]filter=all&per_page=30&page=3$')" 0:2:0)"
 rm "$rt/jobs-91001-all-p2.json"
 mv "$work/one-page" "$page"

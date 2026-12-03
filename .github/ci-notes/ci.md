@@ -3192,7 +3192,7 @@ ran while it was one of the test job's.
 
 ## The go-cpu-record job, and the Envoy reads it took off the test filter
 
-The reader harness compares its list of jobs with `ci-job-envoy-go.yaml` and follows Go imports in the live Envoy module.
+The reader harness compares the nine jobs read by `roundtrips` with the Postgres jobs in `ci-job-envoy-go.yaml` and follows Go imports in the live Envoy module.
 When it was a step of `test`, the step gate's reads made the whole job run for Envoy files that the other harnesses never read.
 Now `go_cpu_record` selects the harness's own job from its gate's reads, including the Envoy source and module files.
 The steps live in `ci.yaml`, already an input to every job, so moving them adds no reusable workflow and does not tie this job's filter to another job's steps.

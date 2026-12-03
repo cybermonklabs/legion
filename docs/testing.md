@@ -1810,7 +1810,7 @@ python3 .github/scripts/go_cpu_record.py coverage --run <run id>
 `cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row.
 `coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
 `python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
-`python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` reports idle and loaded Postgres round trips by service and test invocation.
+`python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` reads the nine `envoy-go` jobs with a Postgres service and reports idle and loaded round trips by service and test invocation.
 The docstring in [`.github/scripts/go_cpu_record.py`](../.github/scripts/go_cpu_record.py) describes how `roundtrips` selects job executions, measures binding and checks the controls.
 
 The rows hold each binary's arguments, directory, times and exit status, and not its output.
