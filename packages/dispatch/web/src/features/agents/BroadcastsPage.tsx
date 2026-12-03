@@ -69,9 +69,10 @@ export function BroadcastsPage(): ReactNode {
               <p className={`min-w-0 break-words px-3 pt-3 text-xs ${textMutedOnCanvas}`}>
                 <AgentName actor={sent.author} />
               </p>
-              {/* Below `xl` every link is `inline-flex` with centred items (styles.css's touch
-                  rule, unlayered, so it beats `block` and `items-*`): the row stacks its two lines
-                  explicitly and each stretches to the row's width. */}
+              {/* Below 1280 px, where a pointer of the device is coarse, the unlayered touch
+                  rule in `styles.css` makes the link `inline-flex` with centred items, overriding
+                  `block` and `items-*`. The row stacks its two lines explicitly and each
+                  stretches to the row's width. */}
               <ReferenceHostIs host="control">
                 <Link
                   className="flex w-full flex-col px-3 pt-1 pb-3"

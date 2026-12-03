@@ -163,8 +163,8 @@ func TestIssueAskEventsKeepDeletedAnchorDocumentReadable(t *testing.T) {
 	ask := decodeBody[struct {
 		ID string `json:"id"`
 	}](t, created)
-	// The deletes run in one transaction under the owner's lock and then the room's, the locks
-	// every writer of a document takes in that order, as the handler's settlement of this
+	// The deletes run in one transaction under the owner's lock and then the room's, the order in
+	// which a transaction that takes both locks takes them, as the handler's settlement of this
 	// document (armed by the anchored ask's write) does: the deletes then wait for that
 	// settlement or it reads the row gone, as removeArtifact's do.
 	ctx := context.Background()
