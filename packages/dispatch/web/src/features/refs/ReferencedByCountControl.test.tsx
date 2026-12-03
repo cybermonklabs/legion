@@ -150,7 +150,9 @@ interface MountedSurface {
   readonly user: UserEvent;
   control(): HTMLButtonElement;
   countBox(): HTMLElement;
-  deliverNotice(): void;
+  /** Delivers a `backlink_count` frame: a first frame carrying `count` (a number or `null`), or,
+   *  where `count` is left out, a notice, which carries none. */
+  deliverNotice(count?: number | null): void;
   openLiveSocket(): string;
   restore(): void;
 }
@@ -217,11 +219,16 @@ function mountSurface(surface: Surface, issueKey = ISSUE_KEY): MountedSurface {
     return frame.sub;
   };
 
-  const deliverNotice = (): void => {
+  const deliverNotice = (count?: number | null): void => {
     const sub = subId ?? openLiveSocket();
     const socket = sockets.latest();
     act(() => {
-      socket.receive({ issue: issueKey, sub, type: "backlink_count" });
+      socket.receive({
+        issue: issueKey,
+        sub,
+        type: "backlink_count",
+        ...(count === undefined ? {} : { count }),
+      });
     });
   };
 
@@ -631,7 +638,8 @@ describe("ReferencedByCountControlStates", () => {
     try {
       await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
 
-      // Subscribe-start backlink_count frame arrives while the initial GET is still in flight.
+      // A subscribe-start frame that carries no count (an older server's) arrives while the
+      // initial GET is still in flight.
       mounted.deliverNotice();
       await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
       expect(signals[0]?.aborted).toBe(true);
@@ -792,6 +800,161 @@ describe("ReferencedByCountControlStates", () => {
       expect(getIssue.mock.calls.length).toBe(callsBeforeHide + 1);
       expectControlState(surface, mounted, 7);
       expect(boxSignature(surface, mounted)).toEqual(beforeBox);
+    } finally {
+      mounted.unmount();
+      mounted.restore();
+      getIssue.mockRestore();
+    }
+  });
+
+  // The subscription's first frame carries the reader's stored count: the page reads the issue
+  // again only where that count is none or differs from the number it shows.
+  test.each(SURFACES)("FirstFrameShowsTheCount (%s)", async (surface) => {
+    const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithCount(5));
+    const mounted = mountSurface(surface);
+    try {
+      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (5)"));
+      const reads = getIssue.mock.calls.length;
+
+      mounted.deliverNotice(5);
+      await act(settle);
+      expect(getIssue.mock.calls.length).toBe(reads);
+      expectControlState(surface, mounted, 5);
+    } finally {
+      mounted.unmount();
+      mounted.restore();
+      getIssue.mockRestore();
+    }
+  });
+
+  test.each(SURFACES)("FirstFrameOtherCount (%s)", async (surface) => {
+    let answer = 5;
+    const getIssue = spyOn(api, "getIssue").mockImplementation(async () => issueWithCount(answer));
+    const mounted = mountSurface(surface);
+    try {
+      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (5)"));
+      const beforeBox = boxSignature(surface, mounted);
+      const reads = getIssue.mock.calls.length;
+
+      // A count that moved between the page's read and its subscription is drawn.
+      answer = 8;
+      mounted.deliverNotice(8);
+      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (8)"));
+      await act(settle);
+      expect(getIssue.mock.calls.length).toBe(reads + 1);
+      expectControlState(surface, mounted, 8);
+      expect(boxSignature(surface, mounted)).toEqual(beforeBox);
+    } finally {
+      mounted.unmount();
+      mounted.restore();
+      getIssue.mockRestore();
+    }
+  });
+
+  test.each(SURFACES)("FirstFrameNoCountStored (%s)", async (surface) => {
+    // A null count is no number to compare: the page reads again, as it does with no count at
+    // all, even where it shows none either.
+    const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithCount(null));
+    const mounted = mountSurface(surface);
+    try {
+      await waitFor(() => expect(mounted.control()).toBeInTheDocument());
+      expectControlState(surface, mounted, null);
+      const reads = getIssue.mock.calls.length;
+
+      mounted.deliverNotice(null);
+      await waitFor(() => expect(getIssue.mock.calls.length).toBe(reads + 1));
+      await act(settle);
+      expect(getIssue.mock.calls.length).toBe(reads + 1);
+      expectControlState(surface, mounted, null);
+    } finally {
+      mounted.unmount();
+      mounted.restore();
+      getIssue.mockRestore();
+    }
+  });
+
+  test.each(SURFACES)("FrameWithoutCount (%s)", async (surface) => {
+    // A notice, or a first frame from a server that sends no count, reads again whatever the page
+    // shows.
+    const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithCount(5));
+    const mounted = mountSurface(surface);
+    try {
+      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (5)"));
+      const reads = getIssue.mock.calls.length;
+
+      mounted.deliverNotice();
+      await waitFor(() => expect(getIssue.mock.calls.length).toBe(reads + 1));
+      await act(settle);
+      expect(getIssue.mock.calls.length).toBe(reads + 1);
+      expectControlState(surface, mounted, 5);
+    } finally {
+      mounted.unmount();
+      mounted.restore();
+      getIssue.mockRestore();
+    }
+  });
+
+  for (const settled of [6, 2] as const) {
+    test.each(SURFACES)(
+      `FirstFrameDuringInitialGet, the GET answering ${settled} (%s)`,
+      async (surface) => {
+        const initial = Promise.withResolvers<IssueDetails>();
+        const signals: (AbortSignal | undefined)[] = [];
+        const getIssue = spyOn(api, "getIssue").mockImplementation((_key, options) => {
+          signals.push(options?.signal);
+          return signals.length === 1 ? initial.promise : Promise.resolve(issueWithCount(6));
+        });
+        const mounted = mountSurface(surface);
+        try {
+          await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
+
+          // The first frame says 6 while the initial GET is in flight: that read is neither
+          // cancelled nor joined by another, and is compared once it settles.
+          mounted.deliverNotice(6);
+          await act(settle);
+          expect(getIssue).toHaveBeenCalledTimes(1);
+          expect(signals[0]?.aborted).toBe(false);
+
+          await act(async () => {
+            initial.resolve(issueWithCount(settled));
+          });
+          // Settled on the frame's count, it is read no more; settled on another, once more.
+          const reads = settled === 6 ? 1 : 2;
+          await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(reads));
+          await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (6)"));
+          await act(settle);
+          expect(getIssue).toHaveBeenCalledTimes(reads);
+          expectControlState(surface, mounted, 6);
+        } finally {
+          mounted.unmount();
+          mounted.restore();
+          getIssue.mockRestore();
+        }
+      }
+    );
+  }
+
+  test.each(SURFACES)("ResumeHiddenPageFirstFrameShowsTheCount (%s)", async (surface) => {
+    const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithCount(3));
+    const mounted = mountSurface(surface);
+    try {
+      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (3)"));
+      mounted.openLiveSocket();
+      const reads = getIssue.mock.calls.length;
+
+      // A first frame held while the page is hidden is compared when the page resumes.
+      act(() => {
+        hideTab();
+        focusManager.setFocused(false);
+      });
+      mounted.deliverNotice(3);
+      act(() => {
+        showTab();
+        focusManager.setFocused(true);
+      });
+      await act(settle);
+      expect(getIssue.mock.calls.length).toBe(reads);
+      expectControlState(surface, mounted, 3);
     } finally {
       mounted.unmount();
       mounted.restore();

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,12 +39,13 @@ const backlinkQuietWhy = "a frame the relay did not send leaves no state on the 
 	"and the socket's server does real network I/O, which synctest cannot wait on"
 
 // backlinkRelayRig is a live socket server over a database of its own, with this build's count
-// definition registered and a worker of it the test passes itself, as no test server runs the mark
-// loop. Its relay redials within milliseconds, reads again within milliseconds of a failed read, and
-// dials through a switch the test turns off (down) and on, recording each connection it dials
-// (dials), so a test breaks its listener by ending that connection's backend. Every read of the
-// relay's scans runs through onScan where a row sets one, as the relay's aroundScan, and is counted
-// once it has returned (scanned).
+// definition registered and held by the process (Deps.BacklinkCounts), so a first frame carries
+// the reader's stored count as the issue read answers it, and a worker of it the test passes
+// itself, as no test server runs the mark loop. Its relay redials within milliseconds, reads again
+// within milliseconds of a failed read, and dials through a switch the test turns off (down) and
+// on, recording each connection it dials (dials), so a test breaks its listener by ending that
+// connection's backend. Every read of the relay's scans runs through onScan where a row sets one,
+// as the relay's aroundScan, and is counted once it has returned (scanned).
 type backlinkRelayRig struct {
 	*liveSocketRig
 	relay      *backlinkCountRelay
@@ -72,6 +75,9 @@ func newBacklinkRelayRig(t *testing.T, options testServerOptions) *backlinkRelay
 	definition, ok := identity.Current()
 	if !ok {
 		t.Fatal("the process registered no count definition over a database its own build migrated")
+	}
+	if options.backlinkCounts == nil {
+		options.backlinkCounts = identity
 	}
 	rig := &backlinkRelayRig{
 		liveSocketRig: newLiveSocketRig(t, options, nil),
@@ -277,6 +283,31 @@ func (r *backlinkRelayRig) makePrivate(t *testing.T, project, owner string) {
 	}
 }
 
+// reserve reserves issue's node for its author, alice, through the test hook a rig made with
+// testHooks serves, so a count of an issue it references holds a part of alice's own.
+func (r *backlinkRelayRig) reserve(t *testing.T, issue string) {
+	t.Helper()
+	if reserved := dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/_test/node-visibility", map[string]string{
+		"kind": "issue", "id": issue, "visibility": "author",
+	}, "alice"); reserved.Code != http.StatusNoContent {
+		t.Fatalf("reserve %s for its author: status=%d body=%s", issue, reserved.Code, reserved.Body.String())
+	}
+}
+
+// storedCount is reader's referenced_by_count of issue as GET /api/v1/issues/{key} answers it
+// on handler in the stored form, as JSON: a number, or null for none.
+func storedCount(t *testing.T, handler http.Handler, issue, reader string) string {
+	t.Helper()
+	path := withCountForm("/api/v1/issues/"+issue, "stored")
+	response := dispatchRequest(t, handler, http.MethodGet, path, nil, reader)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s: status=%d body=%s", path, reader, response.Code, response.Body.String())
+	}
+	return string(decodeBody[struct {
+		ReferencedByCount json.RawMessage `json:"referenced_by_count"`
+	}](t, response).ReferencedByCount)
+}
+
 // backlinkSubscribe is a page's subscribe frame for issue's backlink_count view.
 func backlinkSubscribe(t *testing.T, sub, issue string) LiveSubscribe {
 	t.Helper()
@@ -287,22 +318,65 @@ func backlinkSubscribe(t *testing.T, sub, issue string) LiveSubscribe {
 	return LiveSubscribe{Type: "subscribe", Sub: sub, View: LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveBacklinkCountView, Issue: raw}}}
 }
 
-// backlinkCount is the next frame but a heartbeat, which must be sub's backlink_count frame of
-// issue.
+// backlinkCount is the next frame but a heartbeat, which must be sub's backlink_count notice of
+// issue, which carries no count member.
 func (c *socketClient) backlinkCount(t *testing.T, sub, issue string) {
 	t.Helper()
-	frame := c.next(t, "a backlink_count frame of "+sub)
-	count, ok := frame.(LiveBacklinkCount)
-	if !ok || count != liveBacklinkCount(sub, issue) {
-		t.Fatalf("frame = %+v, want %+v", frame, liveBacklinkCount(sub, issue))
+	frame := c.next(t, "a backlink_count notice of "+sub)
+	notice, ok := frame.(LiveBacklinkCount)
+	if !ok || notice != liveBacklinkCount(sub, issue, nil) {
+		t.Fatalf("frame = %+v, want %+v", frame, liveBacklinkCount(sub, issue, nil))
 	}
 }
 
-// subscribeBacklink subscribes c to issue's backlink_count view as sub and takes its first frame.
+// subscribeBacklink subscribes c to issue's backlink_count view as sub and takes its first frame,
+// which carries a count member.
 func (c *socketClient) subscribeBacklink(t *testing.T, sub, issue string) {
 	t.Helper()
 	c.send(t, backlinkSubscribe(t, sub, issue))
-	c.backlinkCount(t, sub, issue)
+	frame := c.next(t, "the first backlink_count frame of "+sub)
+	first, ok := frame.(LiveBacklinkCount)
+	if !ok || first != liveBacklinkCount(sub, issue, &first.Count.stored) {
+		t.Fatalf("frame = %+v, want the first frame of %s for %s, which carries a count member", frame, sub, issue)
+	}
+}
+
+// backlinkMembers is the next frame but a heartbeat, which must be a backlink_count frame, by its
+// members as the socket wrote them.
+func (c *socketClient) backlinkMembers(t *testing.T, what string) map[string]json.RawMessage {
+	t.Helper()
+	for {
+		data := c.take(t, what)
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(data, &members); err != nil {
+			t.Fatalf("%s: a frame that is not a JSON object: %.200s: %v", what, data, err)
+		}
+		switch string(members["type"]) {
+		case `"heartbeat"`:
+			continue
+		case `"backlink_count"`:
+			return members
+		}
+		t.Fatalf("%s: a frame that is no backlink_count frame: %.200s", what, data)
+	}
+}
+
+// requireBacklinkFrame holds members, a backlink_count frame, to sub's frame of issue carrying
+// count, the count member as JSON, or no count member where count is "": a first frame carries
+// one, a number or null, and a notice none.
+func requireBacklinkFrame(t *testing.T, members map[string]json.RawMessage, sub, issue, count string) {
+	t.Helper()
+	want := map[string]string{"type": `"backlink_count"`, "sub": strconv.Quote(sub), "issue": strconv.Quote(issue)}
+	if count != "" {
+		want["count"] = count
+	}
+	got := map[string]string{}
+	for name, value := range members {
+		got[name] = string(value)
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the frame's members are %v, want %v", got, want)
+	}
 }
 
 // TestBacklinkCountView holds the notice of spec R6 on the live socket: a subscription to an
@@ -516,6 +590,181 @@ func TestBacklinkCountView(t *testing.T) {
 	})
 }
 
+// TestTheFirstFrameCarriesTheReadersCount holds spec v16's R6 on the live socket: a backlink_count
+// subscription's first frame carries the subscribing reader's stored count of the issue as GET
+// /api/v1/issues/{key} answers it for that reader in the stored form - the issue's empty part and
+// the reader's own part, never another author's - or null where none is stored or the process
+// holds no definition; every frame after it, a notice, carries no count member.
+func TestTheFirstFrameCarriesTheReadersCount(t *testing.T) {
+	t.Parallel()
+
+	// Alice's count holds her own part, a child issue reserved for her, and bob's does not.
+	t.Run("each-readers-own-part", func(t *testing.T) {
+		t.Parallel()
+		rig := newBacklinkRelayRig(t, testServerOptions{testHooks: true})
+		createReferenceAPIProject(t, rig.handler, "ACME")
+		target := rig.issue(t, "ACME", "Counted target", nil)
+		host := rig.issue(t, "ACME", "Discussion host", nil)
+		rig.cite(t, host, target)
+		rig.reserve(t, rig.issue(t, "ACME", "Private child", map[string]any{"parent": target}))
+		rig.settle(t)
+		parts := refstest.StoredBacklinkParts(t, rig.database.Pool, target, rig.definition)
+		own := 0
+		for part, count := range parts {
+			if part != "" {
+				own = count
+			}
+		}
+		if len(parts) != 2 || parts[""] == 0 || own == 0 {
+			t.Fatalf("the definition stores %s's parts %v, want the cite's empty part and alice's own part", target, parts)
+		}
+		wants := map[string]string{"alice": strconv.Itoa(parts[""] + own), "bob": strconv.Itoa(parts[""])}
+		clients := map[string]*socketClient{}
+		for _, reader := range []string{"alice", "bob"} {
+			if got := storedCount(t, rig.handler, target, reader); got != wants[reader] {
+				t.Fatalf("control: %s's stored read of %s answers %s, want %s", reader, target, got, wants[reader])
+			}
+			clients[reader] = rig.dial(t, asUser(reader))
+			clients[reader].send(t, backlinkSubscribe(t, "b", target))
+			requireBacklinkFrame(t, clients[reader].backlinkMembers(t, reader+"'s first frame"), "b", target, wants[reader])
+		}
+		rig.listening(t)
+		rig.cite(t, host, target)
+		rig.settle(t)
+		for _, reader := range []string{"alice", "bob"} {
+			requireBacklinkFrame(t, clients[reader].backlinkMembers(t, reader+"'s notice"), "b", target, "")
+		}
+	})
+
+	// An issue its definition stores no count of: the first frame's count is null.
+	t.Run("none-stored", func(t *testing.T) {
+		t.Parallel()
+		rig := newBacklinkRelayRig(t, testServerOptions{})
+		createReferenceAPIProject(t, rig.handler, "ACME")
+		target := rig.issue(t, "ACME", "Never counted", nil)
+		rig.settle(t)
+		if _, err := rig.database.Pool.Exec(context.Background(), `delete from issue_backlink_counts where issue_key = $1`, target); err != nil {
+			t.Fatalf("take %s's counts out: %v", target, err)
+		}
+		if got := storedCount(t, rig.handler, target, "alice"); got != "null" {
+			t.Fatalf("control: the stored read of %s answers %s, want null", target, got)
+		}
+		client := rig.dial(t, asUser("alice"))
+		client.send(t, backlinkSubscribe(t, "b", target))
+		requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame"), "b", target, "null")
+		rig.listening(t)
+		rig.recount(t, target)
+		requireBacklinkFrame(t, client.backlinkMembers(t, "the notice of the first count stored"), "b", target, "")
+	})
+
+	// A process that holds no definition answers no stored count, its first frame's included,
+	// though another process's definition stores one.
+	t.Run("no-definition", func(t *testing.T) {
+		t.Parallel()
+		rig := newBacklinkRelayRig(t, testServerOptions{})
+		createReferenceAPIProject(t, rig.handler, "ACME")
+		target := rig.issue(t, "ACME", "Counted target", nil)
+		rig.settle(t)
+		if got := storedCount(t, rig.handler, target, "alice"); got == "null" {
+			t.Fatalf("control: the stored read of %s on the process that holds the definition answers null, want its count", target)
+		}
+		bare := secondProcessHandler(t, rig.database)
+		if got := storedCount(t, bare, target, "alice"); got != "null" {
+			t.Fatalf("the stored read of %s on a process that holds no definition answers %s, want null", target, got)
+		}
+		served := httptest.NewServer(bare)
+		t.Cleanup(served.Close)
+		client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(served.URL, "http")+"/ws/live", asUser("alice")).servedBy(rig.database).read()
+		client.send(t, backlinkSubscribe(t, "b", target))
+		requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame"), "b", target, "null")
+	})
+}
+
+// TestASubscriptionIsRegisteredBeforeItsFirstFrameReads holds spec v16's R6 "the server registers
+// the subscription first and then sends its first frame": a count stored while a subscription
+// stands at the test hooks' hold (POST /api/v1/_test/backlink-subscribe-hold), joined to the relay
+// and before its reads, is the count its first frame carries, and the subscription is sent no
+// notice of it after. The hold stops one subscription, the next of its issue, and one that ends
+// while it stands there stands there no more and leaves the relay.
+func TestASubscriptionIsRegisteredBeforeItsFirstFrameReads(t *testing.T) {
+	t.Parallel()
+	rig := newBacklinkRelayRig(t, testServerOptions{testHooks: true})
+	createReferenceAPIProject(t, rig.handler, "ACME")
+	target := rig.issue(t, "ACME", "Counted target", nil)
+	host := rig.issue(t, "ACME", "Discussion host", nil)
+	rig.settle(t)
+	const hook = "/api/v1/_test/backlink-subscribe-hold"
+	call := func(method string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		path := hook
+		if body == nil {
+			path += "?issue=" + target
+		}
+		return dispatchRequest(t, rig.handler, method, path, body, "alice")
+	}
+	arm := func() {
+		t.Helper()
+		if armed := call(http.MethodPost, map[string]string{"issue": target}); armed.Code != http.StatusNoContent {
+			t.Fatalf("POST %s: status=%d body=%s", hook, armed.Code, armed.Body.String())
+		}
+	}
+	standing := func(want bool) {
+		t.Helper()
+		testwait.UntilPolling(t, 5*time.Millisecond, "GET "+hook+" to answer held "+strconv.FormatBool(want)+" (what it answered)", func() (bool, bool) {
+			response := call(http.MethodGet, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", hook, response.Code, response.Body.String())
+			}
+			held := decodeBody[backlinkSubscribeHoldState](t, response).Held
+			return held, held == want
+		})
+	}
+	release := func() {
+		t.Helper()
+		if released := call(http.MethodDelete, nil); released.Code != http.StatusNoContent {
+			t.Fatalf("DELETE %s: status=%d body=%s", hook, released.Code, released.Body.String())
+		}
+	}
+
+	arm()
+	if again := call(http.MethodPost, map[string]string{"issue": target}); again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), apicode.PauseArmed.V1Name()) {
+		t.Fatalf("a second POST %s while the hold is armed: status=%d body=%s, want 409 %s", hook, again.Code, again.Body.String(), apicode.PauseArmed.V1Name())
+	}
+	before := storedCount(t, rig.handler, target, "alice")
+	client := rig.dial(t, asUser("alice"))
+	client.send(t, backlinkSubscribe(t, "b", target))
+	standing(true)
+	// It stands registered: the relay holds it, and listens for its issue's counts.
+	rig.subscriptions(t, 1)
+	rig.listening(t)
+	rig.cite(t, host, target)
+	rig.settle(t)
+	after := storedCount(t, rig.handler, target, "alice")
+	if after == before {
+		t.Fatalf("the cite left %s's stored count at %s, want it moved", target, before)
+	}
+	client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a subscription held between its registration and its reads")
+	release()
+	requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame, once released"), "b", target, after)
+	client.quiet(t, backlinkQuiet, backlinkQuietWhy, "the count the first frame carried")
+	standing(false)
+
+	// The hold stops the next subscription of its issue alone, and one that ends while it stands
+	// there leaves it and the relay.
+	arm()
+	other := rig.dial(t, asUser("bob"))
+	other.send(t, backlinkSubscribe(t, "held", target))
+	standing(true)
+	client.send(t, backlinkSubscribe(t, "passing", target))
+	requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame of a subscription after the held one"), "passing", target, after)
+	rig.subscriptions(t, 3)
+	other.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "held"})
+	standing(false)
+	rig.subscriptions(t, 2)
+	release()
+	other.quiet(t, backlinkQuiet, backlinkQuietWhy, "a subscription that ended while it stood held")
+}
+
 // TestBacklinkCountRecovery holds the recovery of spec R6: a count whose notification the relay's
 // listener could not hear, stored while it had no connection or at the edge of its LISTEN, reaches
 // each subscription after the next LISTEN, with no reconnect of the socket and nothing moved of the
@@ -643,15 +892,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig := newBacklinkRelayRig(t, testServerOptions{testHooks: true})
 		createReferenceAPIProject(t, rig.handler, "ACME")
 		target := rig.issue(t, "ACME", "Counted target", nil)
-		reserve := func(key string) {
-			t.Helper()
-			if reserved := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/_test/node-visibility", map[string]string{
-				"kind": "issue", "id": key, "visibility": "author",
-			}, "alice"); reserved.Code != http.StatusNoContent {
-				t.Fatalf("reserve %s for its author: status=%d body=%s", key, reserved.Code, reserved.Body.String())
-			}
-		}
-		reserve(rig.issue(t, "ACME", "First private child", map[string]any{"parent": target}))
+		rig.reserve(t, rig.issue(t, "ACME", "First private child", map[string]any{"parent": target}))
 		rig.settle(t)
 		before := refstest.StoredBacklinkParts(t, rig.database.Pool, target, rig.definition)
 		client := rig.dial(t, asUser("alice"))
@@ -659,7 +900,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.listening(t)
 		rig.scans(t, 1)
 		rig.breakListener(t)
-		reserve(rig.issue(t, "ACME", "Second private child", map[string]any{"parent": target}))
+		rig.reserve(t, rig.issue(t, "ACME", "Second private child", map[string]any{"parent": target}))
 		rig.settle(t)
 		after := refstest.StoredBacklinkParts(t, rig.database.Pool, target, rig.definition)
 		if len(before) != 2 || len(after) != 2 || after[""] != before[""] {

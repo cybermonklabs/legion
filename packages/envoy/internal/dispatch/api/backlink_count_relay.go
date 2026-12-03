@@ -26,8 +26,12 @@ import (
 // whichever definition counted it, notifies refs.BacklinkCountsChannel at its commit with the issue,
 // the definition and the generation it stored, and the relay here sends every subscription of that
 // issue on every socket of this process one frame (LiveBacklinkCount), which carries no count. The
-// page reads the issue again for the number. The frame is no event of the issue, and moves no cursor
-// of the event feed: the count is no write anyone made, and the issue's history gains nothing.
+// page reads the issue again for the number. A subscription's first frame is the one that carries
+// a count: it is sent once the subscription has joined the relay, so no count stored after it is
+// missed, and carries the subscribing reader's stored count of the issue as the issue read answers
+// it for that reader, or none, so a page whose number is that count reads nothing more. The frame
+// is no event of the issue, and moves no cursor of the event feed: the count is no write anyone
+// made, and the issue's history gains nothing.
 //
 // Only a reader who may read the issue is sent a frame. A subscribe checks the socket's caller
 // (access.Resolve over the credential the upgrade kept) sees the issue's project
@@ -101,8 +105,8 @@ type backlinkCountRelay struct {
 	// false, so no Add can follow the Wait in wait.
 	running sync.WaitGroup
 
-	// mu guards closed, generation, hold, and every generation's and subscription's state the
-	// comments below name as guarded.
+	// mu guards closed, generation, hold, subscribeHolds, and every generation's, subscription's
+	// and subscribe hold's state the comments below name as guarded.
 	mu sync.Mutex
 	// closed is set by wait: the lifetime has ended and no generation starts again.
 	closed bool
@@ -110,6 +114,9 @@ type backlinkCountRelay struct {
 	generation *backlinkRelayGeneration
 	// hold is the armed hold of the scans, nil while none is armed (holdScans).
 	hold *backlinkScanHold
+	// subscribeHolds is each armed hold of an issue's next subscription, by the issue
+	// (holdSubscribe); nil until the first is armed.
+	subscribeHolds map[string]*backlinkSubscribeHold
 }
 
 // backlinkRelayGeneration is one run of the relay. Its listener and its worker run on a context of
@@ -153,6 +160,16 @@ type backlinkScanHold struct {
 	release  chan struct{}
 }
 
+// backlinkSubscribeHold is the test hooks' hold of one issue's next subscription (holdSubscribe):
+// the first subscription of the issue to join after it is armed takes it, and waits there, joined
+// and before its reads, until release closes or the subscription ends.
+type backlinkSubscribeHold struct {
+	release chan struct{}
+	// taken is set, with the relay's mu, once a subscription took the hold, and standing while that
+	// subscription waits there.
+	taken, standing bool
+}
+
 // newBacklinkCountRelay is s's relay. Nothing runs and no connection is held until the first
 // subscription starts a generation on lifetime.
 func newBacklinkCountRelay(s *server, lifetime context.Context) *backlinkCountRelay {
@@ -178,10 +195,10 @@ func (s *server) startBacklinkCountView(ctx context.Context, stream liveStreamer
 
 // follow is one backlink_count subscription's whole life: it returns once the subscription has
 // ended, on its own or because ctx did. It checks the caller's right to the issue, and refuses an
-// issue it may not read with NOT_FOUND; otherwise it joins the relay, reads its position, sends its
-// first frame, and then one frame each time the relay owes it one. A read that fails is read again
-// after the relay's retry wait, so a database that does not answer delays the first frame rather
-// than ending the subscription.
+// issue it may not read with NOT_FOUND; otherwise it joins the relay, reads its position and the
+// reader's stored count, sends its first frame, which carries that count, and then one notice each
+// time the relay owes it one. A read that fails is read again after the relay's retry wait, so a
+// database that does not answer delays the first frame rather than ending the subscription.
 func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, subscription *backlinkCountSub) {
 	may, ok := retried(ctx, r, "check a backlink_count subscriber's right to its issue", func() (bool, error) {
 		return r.server.mayReadBacklinkCount(ctx, subscription.caller, subscription.issue)
@@ -198,8 +215,15 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 		return
 	}
 	defer leave()
-	// Read after the join: a count that commits after the read is owed to the subscription by its
-	// notification or by the next scan, and one that commits before it is in the read.
+	// The test hooks' hold of the issue's next subscription stands here, joined and before its
+	// reads (holdSubscribe).
+	if !r.waitSubscribeHold(ctx, subscription) {
+		return
+	}
+	// Both reads come after the join, the generations first: a count that commits after the
+	// generations' read is owed to the subscription by its notification or by the next scan, and
+	// one that commits before it is in both reads, so the count the first frame carries is never
+	// older than the position the subscription is placed at.
 	position, ok := retried(ctx, r, "read the backlink count generations of a subscribed issue", func() (backlinkGenerations, error) {
 		stored, err := readBacklinkGenerations(ctx, r.server.deps.Store.Pool, []string{subscription.issue})
 		return stored[subscription.issue], err
@@ -207,18 +231,44 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 	if !ok {
 		return
 	}
+	definition, count, ok := r.subscribedCount(ctx, subscription)
+	if !ok {
+		return
+	}
 	r.place(subscription, position)
-	frame := liveBacklinkCount(subscription.sub, subscription.issue)
+	first := liveBacklinkCount(subscription.sub, subscription.issue, &count)
+	if stream.SendWait(ctx, first) != nil {
+		return
+	}
+	slog.Info("dispatch: backlink count subscribed", "process", r.process(), "issue", subscription.issue,
+		"count", first.Count, "generation", position[definition])
+	notice := liveBacklinkCount(subscription.sub, subscription.issue, nil)
 	for {
-		if stream.SendWait(ctx, frame) != nil {
-			return
-		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-subscription.send:
 		}
+		if stream.SendWait(ctx, notice) != nil {
+			return
+		}
 	}
+}
+
+// subscribedCount reads the first frame's count: the subscriber's stored count of its issue, read
+// as the issue read reads it for that reader (readIssueParts), the issue's empty part plus the
+// reader's own part under the process's definition, which it answers beside the count. A process
+// that holds no definition reads nothing, and answers none under no definition. ok is false once
+// ctx has ended.
+func (r *backlinkCountRelay) subscribedCount(ctx context.Context, subscription *backlinkCountSub) (definition string, count refs.StoredBacklinkCount, ok bool) {
+	held, holds := r.server.backlinkDefinition()
+	if !holds {
+		return "", refs.StoredBacklinkCount{}, true
+	}
+	count, ok = retried(ctx, r, "read a backlink_count subscriber's stored count of its issue", func() (refs.StoredBacklinkCount, error) {
+		return refs.ReadStoredBacklinkCount(ctx, r.server.deps.Store.Pool, subscription.issue, held.ID, subscription.caller.Recorded())
+	})
+	return held.ID, count, ok
 }
 
 // retried answers read's answer, reading again after the relay's retry wait for each failure in a
@@ -642,6 +692,67 @@ func (r *backlinkCountRelay) waitHold(ctx context.Context) bool {
 		return true
 	}
 	hold.stood.Do(func() { close(hold.standing) })
+	select {
+	case <-hold.release:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// holdSubscribe arms the hold of issue's next backlink_count subscription on this process: the
+// first to join the relay from now on waits there, registered and before it reads the issue's
+// generations and its reader's count, until releaseSubscribe of issue. ok is false while a hold of
+// issue is armed already.
+func (r *backlinkCountRelay) holdSubscribe(issue string) (ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.subscribeHolds[issue] != nil {
+		return false
+	}
+	if r.subscribeHolds == nil {
+		r.subscribeHolds = map[string]*backlinkSubscribeHold{}
+	}
+	r.subscribeHolds[issue] = &backlinkSubscribeHold{release: make(chan struct{})}
+	return true
+}
+
+// subscribeHeld reports whether a subscription of issue waits at its armed hold now.
+func (r *backlinkCountRelay) subscribeHeld(issue string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hold := r.subscribeHolds[issue]
+	return hold != nil && hold.standing
+}
+
+// releaseSubscribe lets the subscription the hold of issue stopped go on, and disarms the hold;
+// with none armed it does nothing.
+func (r *backlinkCountRelay) releaseSubscribe(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if hold := r.subscribeHolds[issue]; hold != nil {
+		close(hold.release)
+		delete(r.subscribeHolds, issue)
+	}
+}
+
+// waitSubscribeHold stops subscription at the armed hold of its issue, where one is armed that no
+// subscription took yet, until it is released, and answers false once ctx has ended first, which
+// leaves the hold taken and no longer standing.
+func (r *backlinkCountRelay) waitSubscribeHold(ctx context.Context, subscription *backlinkCountSub) bool {
+	r.mu.Lock()
+	hold := r.subscribeHolds[subscription.issue]
+	if hold == nil || hold.taken {
+		r.mu.Unlock()
+		return true
+	}
+	hold.taken, hold.standing = true, true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		hold.standing = false
+		r.mu.Unlock()
+	}()
 	select {
 	case <-hold.release:
 		return true

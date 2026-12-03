@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
@@ -1061,7 +1062,8 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // a page subscribing afterwards gets (applying the delta to the first gives its body, but for the
 // freshness a delta never carries), a freshness verdict, an error, the event feed's start, one of
 // its events and its end, an agent view's responder verdict, the one agent frame whose data
-// Dispatch writes itself, and a backlink_count view's frame. It writes a `legion` view's snapshot
+// Dispatch writes itself, and a backlink_count view's first frame, which carries the reader's
+// count, and a notice after it, which carries none. It writes a `legion` view's snapshot
 // and delta as well (liveLegionBoard), which carry the board's issues map: the delta sends the
 // entry whose stored row moved, whole, null for the entry that left, and the header and the
 // columns that moved, and no entry whose values only grew with the clock. `go test
@@ -1132,11 +1134,12 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 			Type: "error", Sub: "timeline-1", Code: "DELIVERY_NOT_CONFIGURED",
 			Message: "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
 		},
-		"events_start.json":   liveEventsStart("events-1", 41, true),
-		"event.json":          event,
-		"ended.json":          liveEnded("events-1", liveEndedBehind),
-		"agent.json":          liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
-		"backlink-count.json": liveBacklinkCount("backlink-count-1", "ACME-1"),
+		"events_start.json":         liveEventsStart("events-1", 41, true),
+		"event.json":                event,
+		"ended.json":                liveEnded("events-1", liveEndedBehind),
+		"agent.json":                liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"backlink-count.json":       liveBacklinkCount("backlink-count-1", "ACME-1", nil),
+		"backlink-count-first.json": liveBacklinkCount("backlink-count-1", "ACME-1", &refs.StoredBacklinkCount{Count: 3, Stored: true}),
 	}
 	for name, frame := range frames {
 		got, err := json.MarshalIndent(frame, "", "  ")

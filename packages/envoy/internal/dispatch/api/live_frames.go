@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"hash/fnv"
+	"log/slog"
 	"reflect"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The Go mirror of packages/contracts/src/dispatch-api.ts's Live* and DeliveryLive* frames: what an
@@ -20,7 +23,8 @@ import (
 // GET route's body and a revision per key), then only deltas: list items by id, map entries by
 // key, counts two levels deep, and the other fields whole. The events view is the event feed,
 // event by event, the agent view one session's live conversation, and the backlink_count view one
-// frame each time one issue's stored count of what references it moves (backlink_count_relay.go).
+// issue's stored count of what references it as the subscription starts, then one frame each time
+// that count moves (backlink_count_relay.go).
 
 // The five delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
 // three answer the Delivery and Pipeline pages' bodies; the fourth is the Legion board of one
@@ -207,18 +211,69 @@ type LiveAgentFrame struct {
 }
 
 // LiveBacklinkCount says the stored count of what references Issue moved, under some definition
-// of the count: the page subscribed as Sub reads the issue again for the number. It carries no
-// count, so no frame can show a reader a number of a count it may not read, and it is no event: it
-// moves no cursor of the event feed. A backlink_count subscription is sent one as it starts, too.
+// of the count, or that the subscription Sub has just started. A subscription's first frame, sent
+// once the subscription is registered with the relay, carries Count: the subscribing reader's
+// stored count of the issue, as GET /api/v1/issues/{key} answers it for that reader, or null where
+// none is stored, so a page whose number is that count reads nothing more. Every later frame, a
+// notice, carries no count member at all, so no notice can show a reader a number of a count it may
+// not read: the page reads the issue again for the number. It is no event: it moves no cursor of
+// the event feed.
 type LiveBacklinkCount struct {
-	Type  string `json:"type"`
-	Sub   string `json:"sub"`
-	Issue string `json:"issue"`
+	Type  string                 `json:"type"`
+	Sub   string                 `json:"sub"`
+	Issue string                 `json:"issue"`
+	Count liveBacklinkFrameCount `json:"count,omitzero"`
 }
 
-// liveBacklinkCount is sub's frame for issue.
-func liveBacklinkCount(sub, issue string) LiveBacklinkCount {
-	return LiveBacklinkCount{Type: liveBacklinkCountView, Sub: sub, Issue: issue}
+// liveBacklinkFrameCount is a backlink_count frame's count member: on the first frame (sent) the
+// reader's stored count, a number, or null where none is stored; on a notice no member, which
+// omitzero leaves out (IsZero).
+type liveBacklinkFrameCount struct {
+	sent   bool
+	stored refs.StoredBacklinkCount
+}
+
+// IsZero reports a frame that carries no count member: a notice.
+func (c liveBacklinkFrameCount) IsZero() bool { return !c.sent }
+
+// MarshalJSON writes the member a first frame carries: the number, or null where none is stored.
+func (c liveBacklinkFrameCount) MarshalJSON() ([]byte, error) {
+	if !c.stored.Stored {
+		return []byte("null"), nil
+	}
+	return strconv.AppendInt(nil, int64(c.stored.Count), 10), nil
+}
+
+// UnmarshalJSON reads a member the frame carries, null or a number, so a frame decodes as a page
+// reads it; a frame with no member leaves the zero value, a notice's.
+func (c *liveBacklinkFrameCount) UnmarshalJSON(data []byte) error {
+	var count *int
+	if err := json.Unmarshal(data, &count); err != nil {
+		return err
+	}
+	*c = liveBacklinkFrameCount{sent: true}
+	if count != nil {
+		c.stored = refs.StoredBacklinkCount{Count: *count, Stored: true}
+	}
+	return nil
+}
+
+// LogValue is the member as the relay's line names it: the number, or none.
+func (c liveBacklinkFrameCount) LogValue() slog.Value {
+	if !c.stored.Stored {
+		return slog.StringValue("none")
+	}
+	return slog.IntValue(c.stored.Count)
+}
+
+// liveBacklinkCount is sub's frame for issue: its first, which carries first, the reader's stored
+// count of the issue, or, where first is nil, a notice, which carries no count.
+func liveBacklinkCount(sub, issue string, first *refs.StoredBacklinkCount) LiveBacklinkCount {
+	frame := LiveBacklinkCount{Type: liveBacklinkCountView, Sub: sub, Issue: issue}
+	if first != nil {
+		frame.Count = liveBacklinkFrameCount{sent: true, stored: *first}
+	}
+	return frame
 }
 
 // LiveEnded says Dispatch ended the subscription Sub: it fell behind ("behind"), or the relay

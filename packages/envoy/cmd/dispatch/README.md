@@ -6641,6 +6641,22 @@ Each item below names a path with its method and identity, then its purpose.
 
   Close every open live socket on every process with 4001 (`max age`); not mounted otherwise.
 
+- `/api/v1/_test/backlink-subscribe-hold` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Take `{"issue": "<key>"}` and hold this process's next `backlink_count` subscription of the issue once it has joined the backlink count relay, registered for every count stored from then on, and before it reads the issue's generations and its caller's stored count for its first frame, so a browser test can commit a count between the two;
+  `204` once armed, `409 PAUSE_ARMED` while a hold of the issue is armed already.
+  Not mounted otherwise.
+
+- `/api/v1/_test/backlink-subscribe-hold?issue=<key>` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Whether a subscription of the issue stands at this process's hold now: `{"held": true}` or `{"held": false}`; a subscription that ended while it stood there stands there no more.
+  Not mounted otherwise.
+
+- `/api/v1/_test/backlink-subscribe-hold?issue=<key>` (DELETE; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Let the held subscription of the issue go on to its reads and its first frame, and disarm the hold; `204` whether or not one was held.
+  Not mounted otherwise.
+
 - `/api/v1/agents/{session_id}/stream/_test/publish` (POST; cookie, trusted header, or bearer; needs the `person` scope; `DISPATCH_TEST_HOOKS=1`)
 
   Feed every process's in-memory agent relay;
@@ -6677,9 +6693,11 @@ Each item below names a path with its method and identity, then its purpose.
   Dispatch never refuses a `legion_issue` view for a project that names no daemon: its body then says `configured` `false`.
   A well-formed view has one refusal, an `error` frame with the route's code `NOT_FOUND`, for a key that names no issue.
   A `backlink_count` view, `{kind: "backlink_count", issue}`, names one issue and nothing else and takes no resume; a frame that names anything else is `INVALID_FRAME`, and an issue that is not there and one the caller may not read are refused `NOT_FOUND` alike.
-  Its frames, `{type: "backlink_count", sub, issue}`, carry no count: the page reads `GET /api/v1/issues/{key}` again for the number.
-  One is sent at the subscribe and one at each count of the issue a worker of any build stores (`dispatch_backlink_counts`), whatever process counted it, each after a fresh check of the caller's right to the issue; a frame is no event, so the event feed and the issue's history gain nothing.
-  After each `LISTEN` the process's relay reads every subscribed issue's stored generations and sends each subscription one that moved, so a count stored while its listener was down still reaches the page; a read that fails is read again with backoff, and each frame sent is logged `msg="dispatch: backlink count notice" process=<id> issue=<key> sockets=<n> at=<time>`.
+  The relay registers the subscription first and then sends its first frame, `{type: "backlink_count", sub, issue, count}`, whose `count` is the caller's stored count of the issue as `GET /api/v1/issues/{key}?referenced_by_count=stored` answers it for that caller (the issue's count everyone may read plus the caller's own part, never another author's), or `null` where none is stored or the process holds no count definition; the page reads the issue again only when that is `null` or differs from the number it shows.
+  Every later frame, `{type: "backlink_count", sub, issue}`, carries no count: the page reads `GET /api/v1/issues/{key}` again for the number.
+  One is sent at each count of the issue a worker of any build stores (`dispatch_backlink_counts`), whatever process counted it, each after a fresh check of the caller's right to the issue; a frame is no event, so the event feed and the issue's history gain nothing.
+  A count stored between the registration and the first frame's reads is in the first frame's count, and one stored after the subscription read the issue's generations is also sent in a later frame.
+  After each `LISTEN` the process's relay reads every subscribed issue's stored generations and sends each subscription one that moved, so a count stored while its listener was down still reaches the page; a read that fails is read again with backoff, each first frame is logged `msg="dispatch: backlink count subscribed" process=<id> issue=<key> count=<n|none> generation=<g>` (`g` the generation the process's definition stores of the issue, 0 for none), and each later frame sent is logged `msg="dispatch: backlink count notice" process=<id> issue=<key> sockets=<n> at=<time>`.
   An events subscription resumes after a decimal event id;
   its `events_start` says `replay_complete: true` when that id is at or below the log's head and the gap fits the replay's bounds (at most 256 events whose frames total at most 1 MiB), so every event after it is replayed before it goes live and a client may skip the refresh it would owe the gap, and `false` with no resume, past either bound, or above the head (a log that was reset).
   An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;

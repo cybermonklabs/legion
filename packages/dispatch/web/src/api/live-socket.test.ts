@@ -1410,15 +1410,19 @@ test("an agent error frame reaches onUnavailable and is not retried", () => {
 });
 
 /** An issue's backlink count notice as a page keeps one: `notices` counts the frames Dispatch
- *  sent it, `refusals` holds each error frame it was refused with. */
+ *  sent it, `counts` holds the count each carried as the handler was given it, and `refusals`
+ *  holds each error frame it was refused with. */
 function backlinkCountView() {
+  const counts: (number | null | undefined)[] = [];
   const refusals: { code: string; message: string }[] = [];
   const view = {
+    counts,
     notices: 0,
     refusals,
     handlers: {
-      onNotice: () => {
+      onNotice: (count: number | null | undefined) => {
         view.notices += 1;
+        counts.push(count);
       },
       onRefused: (code: string, message: string) => {
         refusals.push({ code, message });
@@ -1455,13 +1459,16 @@ test("a backlink_count frame calls its subscription's handler", () => {
     expect(one).not.toHaveProperty("resume");
     expect(one.sub).not.toBe(two.sub);
 
-    // Each frame is one notice to its own subscription, and carries no count: the page reads the
-    // issue again for the number.
-    socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1" });
+    // Each frame reaches its own subscription's handler with its count as Dispatch sent it: a
+    // subscription's first frame carries the reader's stored count, a number or null for none, and
+    // a notice carries none, on which the page reads the issue again for the number.
+    socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1", count: 3 });
     expect([first.notices, second.notices]).toEqual([1, 0]);
     socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1" });
-    socket.receive({ type: "backlink_count", sub: two.sub, issue: "ACME-2" });
+    socket.receive({ type: "backlink_count", sub: two.sub, issue: "ACME-2", count: null });
     expect([first.notices, second.notices]).toEqual([2, 1]);
+    expect(first.counts).toEqual([3, undefined]);
+    expect(second.counts).toEqual([null]);
     expect(first.refusals).toEqual([]);
 
     // Leaving one view unsubscribes it alone, and a frame in flight for it reaches nobody.

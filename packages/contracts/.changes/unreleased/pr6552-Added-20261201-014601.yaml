@@ -4,7 +4,10 @@ body: |-
   `referenced_by_count=stored` where no count is stored yet, which the OpenAPI document declares
   with the query's two forms, `stored` and `stored_or_live`. The live socket's union gains the
   `backlink_count` view (`{kind: "backlink_count", issue}`) and its frame
-  (`{type: "backlink_count", sub, issue}`), which carries no count.
+  (`{type: "backlink_count", sub, issue, count?}`): the subscription's first frame carries the
+  reader's stored count of the issue (`count`, a number, or null where none is stored), every
+  later frame carries no count, and a page reads the issue again only when that count is null,
+  absent or differs from the number it shows.
 time: 2026-12-01T01:46:01Z
 custom:
     Issue: pr6552

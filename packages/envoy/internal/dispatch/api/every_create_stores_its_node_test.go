@@ -384,6 +384,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,
 	"POST /api/v1/_test/backlink-claim-hold":                               noObject,
+	"POST /api/v1/_test/backlink-subscribe-hold":                           noObject,
 	"POST /api/v1/_test/node-visibility":                                   noObject,
 	"POST /api/v1/_test/reindex-owed":                                      noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,

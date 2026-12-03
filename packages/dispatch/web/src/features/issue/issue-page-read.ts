@@ -1,4 +1,10 @@
-import { focusManager, type QueryStatus, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  focusManager,
+  type Query,
+  type QueryStatus,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   createContext,
   createElement,
@@ -11,6 +17,7 @@ import {
 import type { IssuePageCountForm } from "../../api/issue-cache";
 import { liveSocketFor } from "../../api/live-socket";
 import { issuePageQuery, issueQuery } from "../../api/queries";
+import type { IssueDetails } from "../../api/types";
 
 /** The issue page that currently owns the React subtree: its issue key and the
  *  `referenced_by_count` form it sends (`stored_or_live` on today's page, `stored` on the new
@@ -45,12 +52,16 @@ export function useIssueRead(key: string | undefined, options?: IssueReadOptions
 }
 
 /**
- * Subscribes the open issue page to its issue's `backlink_count` live view and refetches active
- * page entries for that issue at once on every frame — the subscribe-start frame included —
- * bypassing the event refresh scheduler's once-a-second limit and cancelling any older fetch in
- * flight. While the page is hidden (`!focusManager.isFocused()`), a received notice is held and
- * refetched immediately when the page resumes. A refused view (denied/unknown issue, or an older
- * build during a roll) leaves the page on the event feed's refreshes.
+ * Subscribes the open issue page to its issue's `backlink_count` live view and reads the page's
+ * active entries for that issue again at once on its frames, bypassing the event refresh
+ * scheduler's once-a-second limit and cancelling any older fetch in flight. The subscription's
+ * first frame carries the reader's stored count: an entry whose shown `referenced_by_count` is
+ * that number is not read again, an entry that shows another is, and an entry whose read is in
+ * flight is compared once that read settles. A frame whose count is `null` (none stored) or absent
+ * (a notice, or a first frame from a build that sends no count) reads every active entry again.
+ * While the page is hidden (`!focusManager.isFocused()`), the latest frame received is held and
+ * applied when the page resumes. A refused view (denied/unknown issue, or an older build during a
+ * roll) leaves the page on the event feed's refreshes.
  */
 function useBacklinkCountNotice(issueKey: string | undefined): void {
   const queryClient = useQueryClient();
@@ -58,42 +69,78 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
   useEffect(() => {
     if (issueKey === undefined) return;
     let active = true;
-    // Set while a notice waits for the hidden page to come back.
+    // Counts the frames applied, so a comparison waiting for a read in flight is dropped once a
+    // later frame has been applied after it.
+    let applied = 0;
+    // Set while a frame waits for the hidden page to come back, beside the latest frame's count.
     let unfocus: (() => void) | undefined;
+    let heldCount: number | null | undefined;
 
-    const refetchNow = () => {
-      if (!active) return;
-      const queries = queryClient.getQueryCache().findAll({
+    const pageQueries = () =>
+      queryClient.getQueryCache().findAll({
         queryKey: ["issue", issueKey, "page"],
         type: "active",
       });
-      for (const query of queries) {
-        // TanStack Query's `fetch(..., { cancelRefetch: true })` skips cancellation while
-        // `dataUpdatedAt === 0` (an initial GET in flight), and `await query.cancel()` waits for
-        // the cancelled promise to settle. Calling `query.cancel` synchronously aborts the old
-        // signal and resets `fetchStatus` to `"idle"` immediately so `query.fetch` starts a fresh
-        // request at once without waiting on the stalled one.
-        if (query.state.fetchStatus !== "idle") {
-          void query.cancel({ revert: true, silent: true });
+
+    const readAgain = (query: Query) => {
+      // TanStack Query's `fetch(..., { cancelRefetch: true })` skips cancellation while
+      // `dataUpdatedAt === 0` (an initial GET in flight), and `await query.cancel()` waits for
+      // the cancelled promise to settle. Calling `query.cancel` synchronously aborts the old
+      // signal and resets `fetchStatus` to `"idle"` immediately so `query.fetch` starts a fresh
+      // request at once without waiting on the stalled one.
+      if (query.state.fetchStatus !== "idle") {
+        void query.cancel({ revert: true, silent: true });
+      }
+      void query.fetch(undefined, { cancelRefetch: true }).catch(() => undefined);
+    };
+
+    const refetchNow = () => {
+      for (const query of pageQueries()) readAgain(query);
+    };
+
+    const readUnlessShown = (query: Query, count: number) => {
+      const shown = query.state.data as IssueDetails | undefined;
+      if (shown?.referenced_by_count !== count) readAgain(query);
+    };
+
+    const apply = (count: number | null | undefined) => {
+      if (!active) return;
+      applied += 1;
+      if (typeof count !== "number") {
+        refetchNow();
+        return;
+      }
+      const frame = applied;
+      for (const query of pageQueries()) {
+        const inFlight = query.state.fetchStatus === "idle" ? undefined : query.promise;
+        if (inFlight === undefined) {
+          readUnlessShown(query, count);
+          continue;
         }
-        void query.fetch(undefined, { cancelRefetch: true }).catch(() => undefined);
+        // The read in flight writes its answer before this runs (TanStack Query's own handler of
+        // the promise was added first); a read a later frame cancelled leaves it to that frame.
+        const settled = () => {
+          if (active && applied === frame) readUnlessShown(query, count);
+        };
+        void inFlight.then(settled, settled);
       }
     };
 
-    const onNotice = () => {
+    const onNotice = (count: number | null | undefined) => {
       if (!active) return;
       if (!focusManager.isFocused()) {
+        heldCount = count;
         unfocus ??= focusManager.subscribe((focused) => {
           if (!focused) return;
           unfocus?.();
           unfocus = undefined;
-          refetchNow();
+          apply(heldCount);
         });
         return;
       }
       unfocus?.();
       unfocus = undefined;
-      refetchNow();
+      apply(count);
     };
 
     const unsubscribe = liveSocketFor(queryClient).subscribeBacklinkCount(issueKey, {

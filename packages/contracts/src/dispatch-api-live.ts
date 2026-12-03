@@ -92,11 +92,14 @@ export interface AgentLiveView {
   /** The session's id, a UUID. */
   readonly session_id: string;
 }
-/** One issue's count of what references it, as Dispatch keeps it in the background: a
- *  `backlink_count` frame at once, and one each time a count of the issue is stored, which carries
- *  no count. The page reads the issue again for the number. It names its issue and nothing else,
- *  and takes no resume. Dispatch refuses an issue that does not exist and one the socket's caller
- *  may not read alike, `NOT_FOUND`; a build that predates the view refuses it `INVALID_FRAME`. */
+/** One issue's count of what references it, as Dispatch keeps it in the background. Dispatch
+ *  registers the subscription first and then sends its first `backlink_count` frame, which carries
+ *  the reader's stored count of the issue (`count`), as `GET /api/v1/issues/{key}` answers it for
+ *  that reader, or `null` where none is stored; then one frame each time a count of the issue is
+ *  stored, which carries no count, so the page reads the issue again for the number. It names its
+ *  issue and nothing else, and takes no resume. Dispatch refuses an issue that does not exist and
+ *  one the socket's caller may not read alike, `NOT_FOUND`; a build that predates the view refuses
+ *  it `INVALID_FRAME`. */
 export interface BacklinkCountLiveView {
   readonly kind: "backlink_count";
   /** The issue's key. */
@@ -227,13 +230,19 @@ export type LiveAgentFrame =
   | LiveAgentEvent<"replay", unknown>
   | LiveAgentEvent<"frame", unknown>;
 /** The stored count of what references `issue` moved, under some definition of the count, or the
- *  subscription `sub` has just started: the page reads the issue again for the number. It carries
- *  no count, and is no event: it moves no cursor of the event feed, and the issue's history gains
- *  nothing. */
+ *  subscription `sub` has just started. It is no event: it moves no cursor of the event feed, and
+ *  the issue's history gains nothing. */
 export interface LiveBacklinkCount {
   readonly type: "backlink_count";
   readonly sub: string;
   readonly issue: string;
+  /** On the subscription's first frame only: the reader's stored count of the issue, as
+   *  `GET /api/v1/issues/{key}` answers it for that reader, read once the subscription is
+   *  registered, or `null` where none is stored, so a page that shows that number reads nothing
+   *  more. Absent from every later frame (a notice), on which the page reads the issue again for
+   *  the number, and from every frame of a server that predates it, whose first frame the page
+   *  reads the issue again on as well. */
+  readonly count?: number | null;
 }
 /** Dispatch ended this one subscription: it fell behind (`behind`), or the relay dropped the
  *  viewer (`dropped`). The page subscribes it again at once. */
