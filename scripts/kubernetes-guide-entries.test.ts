@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { GIT_DEADLINE, git, OLD } from "./kubernetes-guide-test-fixtures.ts";
 import { GUIDE, STUBBED, splitGuide } from "./kubernetes-rollback-layout.ts";
 
 const SCRIPT = resolve(import.meta.dir, "kubernetes-guide-entries.ts");
@@ -14,59 +15,6 @@ afterEach(async () => {
     scratchDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))
   );
 });
-
-/** A guide as docs/kubernetes.md writes one: a topic, a release's rollback section, the phase
- * entry's block with its ledger of later ways back and its list of the migrations above it. */
-const OLD = `# Legion on Kubernetes
-
-### Idle release
-
-An issue pod that no role is using is released.
-
-#### Rolling back idle release
-
-Re-pin the earlier image, then see [Idle release](#idle-release).
-The next release's own steps are in [Rolling back the release that records each step](#rolling-back-the-release-that-records-each-step).
-
-#### Rolling back the release that records each step
-
-Run this, as [the e2e README](../scripts/e2e/README.md) says:
-
-\`\`\`sql
--- [not a link](#idle-release)
-delete from outbox where kind = 'step_record';
-\`\`\`
-
-### Pinning a release that drops what a running pod still uses
-
-The test runs no way back but the two blocks.
-A rollback of a store that #4903's release migrated runs the way back in the header of \`20990101000002_second.up.sql\` first.
-\`20990101000001_first.up.sql\`, of #5278's release, carries no way back.
-
-To roll a release at contract 94 back to contract 87, stop the daemon.
-The migrations recorded above this one are these.
-20990101000001_first adds a column and touches none of the six, so the block holds over it.
-20990101000002_second adds a table and touches none of the six.
-So the block holds over it, and a rollback past it takes the steps of [its section](#rolling-back-the-release-that-records-each-step).
-The \`20261111225552\` is the identifier of \`20261111225552_phase_entry.up.sql\`.
-`;
-
-/** The deadline of a test that runs git and the command several times: one that hangs, not a
- * measure of their speed, which on a loaded runner passed bun's default 5 s. */
-const GIT_DEADLINE = 60_000;
-
-/** git, in `cwd`, failing loudly. */
-function git(cwd: string, ...args: string[]) {
-  const result = Bun.spawnSync(
-    ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
-    { cwd }
-  );
-  return {
-    exitCode: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
-  };
-}
 
 test(
   "the command writes the split into the tree it is run in and names each file",
@@ -519,7 +467,7 @@ test(
 );
 
 test(
-  "the carry reads both heads of an open multi-head merge",
+  "the carry refuses an open multi-head merge",
   async () => {
     const repo = await scratchRepo("open-octopus");
     for (const [branch, from, to] of [
@@ -926,6 +874,67 @@ test(
     const staged = git(directory, "diff", "--cached", "--no-renames", "--name-status", "-z").stdout;
     expect(staged).not.toContain(`D\0${legacySection}\0`);
     expect(staged).not.toContain(`D\0${legacyMigration}\0`);
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "the carry restores an inline edit and its cross-page link in canonical migration pages",
+  async () => {
+    const firstMigration = "20990101000003_third";
+    const secondMigration = "20990101000004_fourth";
+    const firstTitle = "Rolling back a carried release";
+    const secondTitle = "Rolling back a related carried release";
+    const firstAnchor = "rolling-back-a-carried-release";
+    const secondAnchor = "rolling-back-a-related-carried-release";
+    const firstBody = `Undo this release, then see [the other rollback](#${secondAnchor}).`;
+    const branchBody = `Undo this release on the branch, then see [the other rollback](#${secondAnchor}).`;
+    const secondBody = "Undo the related release.";
+    const base = OLD.replace(
+      "### Pinning a release that drops what a running pod still uses",
+      `#### ${firstTitle}\n\n${firstBody}\n\n#### ${secondTitle}\n\n${secondBody}\n\n### Pinning a release that drops what a running pod still uses`
+    ).replace(
+      IDENTIFIER,
+      `${firstMigration} adds a third column.\n${secondMigration} adds a fourth column.\n${IDENTIFIER}`
+    );
+    const repo = await scratchRepo("canonical-destinations");
+    await repo.commit(base, "base has inline carried procedures");
+
+    git(repo.directory, "checkout", "-q", "-b", "canonical");
+    repo.split("canonical split");
+    const firstPage = `docs/rollbacks/${firstMigration}.md`;
+    const secondPage = `docs/rollbacks/${secondMigration}.md`;
+    const firstSection = `docs/rollbacks/sections/${firstAnchor}.md`;
+    const secondSection = `docs/rollbacks/sections/${secondAnchor}.md`;
+    const link = `[the other rollback](${secondMigration}.md#${secondAnchor})`;
+    const canonicalFirst = `# ${firstTitle}\n\nUndo this release, then see ${link}.\n`;
+    await Bun.write(
+      join(repo.directory, firstPage),
+      `${(await repo.read(firstPage)).trimEnd()}\n\n${canonicalFirst}`
+    );
+    await Bun.write(
+      join(repo.directory, secondPage),
+      `${(await repo.read(secondPage)).trimEnd()}\n\n${await repo.read(secondSection)}`
+    );
+    await rm(join(repo.directory, firstSection));
+    await rm(join(repo.directory, secondSection));
+    git(repo.directory, "add", "-A");
+    git(repo.directory, "commit", "-q", "-m", "canonical migration pages");
+
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    await repo.commit(base.replace(firstBody, branchBody), "branch edits inline procedure");
+    expect(git(repo.directory, "merge", "-q", "--no-commit", "canonical").exitCode).toBe(1);
+
+    const carried = repo.carry();
+
+    expect(carried.exitCode).toBe(0);
+    const staged = git(repo.directory, "show", `:${firstPage}`).stdout;
+    expect(staged).toContain(`Undo this release on the branch, then see ${link}.`);
+    const related = git(repo.directory, "show", `:${secondPage}`).stdout;
+    expect(related).toContain(`# ${secondTitle}\n\n${secondBody}`);
+    expect(git(repo.directory, "ls-files", "-u", "--", GUIDE, "docs/rollbacks").stdout).toBe("");
+    expect(await Bun.file(join(repo.directory, firstSection)).exists()).toBe(false);
+    expect(await Bun.file(join(repo.directory, secondSection)).exists()).toBe(false);
   },
   GIT_DEADLINE
 );

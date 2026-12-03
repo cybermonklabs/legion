@@ -71,7 +71,7 @@ test("the Kubernetes doc holds no rollback section's text: the split moves nothi
   const layout = splitGuide(guide);
   expect(
     [...layout.files.keys()],
-    "run `bun scripts/kubernetes-guide-entries.ts --carry` after merging main"
+    "run `bun scripts/kubernetes-guide-entries.ts` to move an inline section"
   ).toEqual([]);
   expect(layout.guide).toBe(guide);
 });
@@ -95,8 +95,7 @@ test("historical guide anchors retain their checked-in procedure destinations", 
       /^#### (.+)\n\nThis section is a file of its own: \[`[^`]+`\]\((rollbacks\/[^#]+)#([^)]+)\)\.$/gm
     )
   );
-  expect(pointers).toHaveLength(52);
-  expect(STUBBED.size).toBe(52);
+  expect(pointers).toHaveLength(STUBBED.size);
   const links = new Map(
     pointers.map(([, heading, file, fragment]) => [heading, { file, fragment }])
   );

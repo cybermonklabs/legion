@@ -8,10 +8,11 @@ const MIGRATIONS_DIR = "docs/rollbacks";
 const LEGACY_ROLLBACK_DIR = "docs/kubernetes/rollback";
 const LEGACY_MIGRATIONS_DIR = "docs/kubernetes/migrations";
 
-/** The guide after the split, and each file the split writes, by its path from the root. */
+/** The guide after the split, each file it writes, and any occupied generated page it must refuse. */
 export interface Layout {
   guide: string;
   files: Map<string, string>;
+  conflicts?: Set<string>;
   removed?: ReadonlySet<string>;
 }
 
@@ -171,6 +172,11 @@ function fenced(lines: string[]): boolean[] {
   });
 }
 
+/** A blank line and a fenced line both terminate prose spans in the guide. */
+function blankOrFenced(line: string, inFence: boolean): boolean {
+  return inFence || line.trim() === "";
+}
+
 /** Find explicit first-line links to procedures in the migration list. */
 function inlineProcedureOwners(
   lines: string[],
@@ -286,64 +292,112 @@ function fallbackSectionPath(
     : `${MIGRATIONS_DIR}/${migration}.md`;
 }
 
-/** Resolve each section exactly once: an explicit pointer, an existing page heading, then evidence. */
+/** A guide snapshot whose rollback destinations contribute to one carry's shared map. */
+export interface RollbackSnapshot {
+  guide: string;
+  pages: ReadonlyMap<string, string | undefined>;
+  includeLegacy?: boolean;
+  source?: string;
+}
+
+function isCanonicalRollbackPage(path: string): boolean {
+  return /^docs\/rollbacks\/(?:[^/]+|sections\/[^/]+)\.md$/.test(path);
+}
+
+function isCanonicalDestination(path: string): boolean {
+  return path !== `${MIGRATIONS_DIR}/README.md` && isCanonicalRollbackPage(path);
+}
+
+function legacyRollbackAnchor(path: string): string | undefined {
+  const match = new RegExp(`^${LEGACY_ROLLBACK_DIR}/([^/]+)\\.md$`).exec(path);
+  return match?.[1];
+}
+
+/**
+ * Resolve one canonical destination for every section in one carry before any side is normalized.
+ * A canonical pointer or a matching canonical page heading is authority; independent authorities
+ * that choose different paths are refused instead of letting a fallback discard either side.
+ */
+export function resolveCanonicalDestinations(
+  snapshots: readonly RollbackSnapshot[]
+): Map<string, string> {
+  const anchors = new Set<string>();
+  const knownMigrations = new Set<string>();
+  const linkedMigrations = new Map<string, string>();
+  const authorities = new Map<string, { path: string; source: string; page: boolean }>();
+  const addAuthority = (anchor: string, path: string, source: string, page: boolean) => {
+    if (!isCanonicalDestination(path)) {
+      throw new Error(`${GUIDE}: ${source} names ${path} as #${anchor}'s canonical destination`);
+    }
+    const before = authorities.get(anchor);
+    if (before === undefined || before.path === path) {
+      authorities.set(anchor, { path, source, page });
+      return;
+    }
+    if (before.page && page) {
+      throw new Error(`${GUIDE}: two pages, ${before.path} and ${path}, name #${anchor}`);
+    }
+    throw new Error(
+      `${GUIDE}: canonical destinations for #${anchor} disagree: ${before.path} (${before.source}) and ${path} (${source})`
+    );
+  };
+  for (const snapshot of snapshots) {
+    const lines = snapshot.guide.split("\n");
+    const inFence = fenced(lines);
+    const sections = rollbackSections(lines, inFence, snapshot.includeLegacy);
+    const source = snapshot.source ?? "a carry input";
+    for (const section of sections) {
+      anchors.add(section.anchor);
+      if (section.pointer !== undefined) {
+        addAuthority(section.anchor, section.pointer, `${source}'s guide`, false);
+      }
+    }
+    for (const migration of snapshot.guide.match(/\b\d{14}_[A-Za-z0-9_]+/g) ?? []) {
+      knownMigrations.add(migration);
+    }
+    for (const [anchor, migration] of inlineProcedureOwners(
+      lines,
+      inFence,
+      snapshot.includeLegacy
+    )) {
+      const before = linkedMigrations.get(anchor);
+      if (before === undefined || migration < before) linkedMigrations.set(anchor, migration);
+    }
+    for (const path of snapshot.pages.keys()) {
+      const migration = migrationAt(path);
+      if (migration !== undefined) knownMigrations.add(migration);
+      const anchor = legacyRollbackAnchor(path);
+      if (anchor !== undefined) anchors.add(anchor);
+    }
+  }
+  for (const snapshot of snapshots) {
+    const source = snapshot.source ?? "a carry input";
+    for (const [path, text] of snapshot.pages) {
+      if (text === undefined || !isCanonicalRollbackPage(path)) continue;
+      for (const line of text.split("\n")) {
+        const title = /^# (.+)$/.exec(line)?.[1];
+        if (title === undefined) continue;
+        const anchor = anchorOf(title);
+        if (anchors.has(anchor)) addAuthority(anchor, path, `${source}'s ${path}`, true);
+      }
+    }
+  }
+  return new Map(
+    [...anchors].map((anchor) => [
+      anchor,
+      authorities.get(anchor)?.path ??
+        fallbackSectionPath(anchor, knownMigrations, linkedMigrations),
+    ])
+  );
+}
+
+/** Resolve the destinations for one normal split or carry-side normalization. */
 function sectionDestinations(
   guide: string,
   pages: ReadonlyMap<string, string | undefined> = new Map(),
   includeLegacy: boolean = false
 ): Map<string, string> {
-  const lines = guide.split("\n");
-  const inFence = fenced(lines);
-  const sections = rollbackSections(lines, inFence, includeLegacy);
-  const knownMigrations = new Set([
-    ...(guide.match(/\b\d{14}_[A-Za-z0-9_]+/g) ?? []),
-    ...[...pages.keys()]
-      .map(migrationAt)
-      .filter((migration): migration is string => migration !== undefined),
-  ]);
-  const linkedMigrations = inlineProcedureOwners(lines, inFence, includeLegacy);
-  const sectionAnchors = new Set(sections.map(({ anchor }) => anchor));
-  const pagesByHeading = new Map<string, string>();
-  for (const [path, text] of pages) {
-    if (text === undefined || path.startsWith("docs/kubernetes/")) continue;
-    for (const line of text.split("\n")) {
-      const title = /^# (.+)$/.exec(line)?.[1];
-      if (title === undefined) continue;
-      const anchor = anchorOf(title);
-      if (!sectionAnchors.has(anchor)) continue;
-      const before = pagesByHeading.get(anchor);
-      if (before !== undefined && before !== path) {
-        throw new Error(`${GUIDE}: two pages, ${before} and ${path}, name #${anchor}`);
-      }
-      pagesByHeading.set(anchor, path);
-    }
-  }
-  const destinations = new Map<string, string>();
-  const used = new Map<string, string>();
-  const addDestination = (anchor: string, path: string) => {
-    const before = used.get(path);
-    if (before !== undefined && before !== anchor) {
-      throw new Error(`${GUIDE} maps #${before} and #${anchor} to ${path}`);
-    }
-    destinations.set(anchor, path);
-    used.set(path, anchor);
-  };
-  for (const section of sections) {
-    addDestination(
-      section.anchor,
-      section.pointer ??
-        pagesByHeading.get(section.anchor) ??
-        fallbackSectionPath(section.anchor, knownMigrations, linkedMigrations)
-    );
-  }
-  for (const path of pages.keys()) {
-    if (!path.startsWith(`${LEGACY_ROLLBACK_DIR}/`)) continue;
-    const anchor = path.slice(LEGACY_ROLLBACK_DIR.length + 1, -3);
-    if (!destinations.has(anchor)) {
-      addDestination(anchor, fallbackSectionPath(anchor, knownMigrations, linkedMigrations));
-    }
-  }
-  return destinations;
+  return resolveCanonicalDestinations([{ guide, pages, includeLegacy }]);
 }
 
 /** The canonical path for one legacy page, using the section destinations already resolved. */
@@ -358,8 +412,8 @@ function canonicalLegacyPath(
   if (path.startsWith(`${LEGACY_MIGRATIONS_DIR}/`)) {
     return { path: `${MIGRATIONS_DIR}/${posix.basename(path)}` };
   }
-  if (path.startsWith(`${LEGACY_ROLLBACK_DIR}/`)) {
-    const anchor = path.slice(LEGACY_ROLLBACK_DIR.length + 1, -3);
+  const anchor = legacyRollbackAnchor(path);
+  if (anchor !== undefined) {
     const destination = destinations.get(anchor);
     if (destination === undefined) {
       throw new Error(`${GUIDE}: no destination for legacy rollback page ${path}`);
@@ -456,9 +510,33 @@ export function splitGuide(
   stubbed: ReadonlySet<string> = STUBBED,
   pages: ReadonlyMap<string, string | undefined> = new Map()
 ): Layout {
-  const { layout, strays } = splitGuideLeavingStrays(guide, stubbed, pages);
+  const destinations = sectionDestinations(guide, pages);
+  const { layout, strays } = splitGuideWithDestinations(guide, stubbed, destinations);
   if (strays.length > 0) throw new Error(`${GUIDE}: ${strayRefusal(strays)}`);
+  relinkCanonicalPages(layout, pages, destinations);
   return layout;
+}
+
+/** Preserve and relink the canonical pages a normal split read before it writes the layout. */
+function relinkCanonicalPages(
+  layout: Layout,
+  pages: ReadonlyMap<string, string | undefined>,
+  destinations: ReadonlyMap<string, string>
+): void {
+  for (const [path, text] of pages) {
+    if (text === undefined) continue;
+    if (!isCanonicalRollbackPage(path)) {
+      throw new Error(`${GUIDE}: normal split reads no non-canonical rollback page ${path}`);
+    }
+    const normalized = relinked(text, path, destinations, path, destinations);
+    const generated = layout.files.get(path);
+    if (generated !== undefined && generated !== normalized) {
+      layout.conflicts ??= new Set();
+      layout.conflicts.add(path);
+    } else if (generated !== undefined || normalized !== text) {
+      layout.files.set(path, normalized);
+    }
+  }
 }
 
 /** Why each of `strays` is refused, and the ways out, after the file it stands in. */
@@ -586,8 +664,8 @@ function writeMovedSections(
   return procedures;
 }
 
-/** The refusal region ends at a level-three-or-higher heading or a bold procedure title after
- * the list. */
+/** The refusal region spans the ledger's and list's prose paragraphs, then ends at a level-three
+ * heading or a bold procedure title after the list. */
 function refusalRegion(
   kept: readonly string[],
   keptFence: readonly boolean[],
@@ -595,11 +673,11 @@ function refusalRegion(
   listAt: number,
   listEnd: number
 ): readonly [number, number] {
-  const blank = (i: number) => kept[i].trim() === "" || keptFence[i];
   const anchors = [ledgerAt, listAt].filter((at) => at >= 0);
   const anchorAt = anchors.length > 0 ? Math.min(...anchors) : -1;
   let start = anchorAt < 0 ? kept.length : anchorAt;
-  while (start > 0 && start < kept.length && !blank(start - 1)) start--;
+  while (start > 0 && start < kept.length && !blankOrFenced(kept[start - 1], keptFence[start - 1]))
+    start--;
   let end = kept.length;
   for (let i = anchorAt + 1; anchorAt >= 0 && i < kept.length; i++) {
     const level = keptFence[i] ? undefined : HEADING.exec(kept[i])?.[1].length;
@@ -614,7 +692,8 @@ function refusalRegion(
   return [start, end];
 }
 
-/** Move the migration list and later-way-back ledger while exposing stray migration-shaped lines. */
+/** Move the ledger's paragraph after its marker and the list between its marker and identifier,
+ * while exposing migration-shaped lines elsewhere in those prose spans. */
 function moveLedgerAndList(
   kept: readonly string[],
   keptFence: readonly boolean[],
@@ -625,9 +704,13 @@ function moveLedgerAndList(
   const listAt = kept.findIndex(
     (line, i) => !keptFence[i] && (line === LIST_OPENING || line === LIST_POINTER)
   );
-  const blank = (i: number) => kept[i].trim() === "" || keptFence[i];
   let ledgerEnd = ledgerAt;
-  if (ledgerAt >= 0) while (ledgerEnd + 1 < kept.length && !blank(ledgerEnd + 1)) ledgerEnd++;
+  while (
+    ledgerEnd >= 0 &&
+    ledgerEnd + 1 < kept.length &&
+    !blankOrFenced(kept[ledgerEnd + 1], keptFence[ledgerEnd + 1])
+  )
+    ledgerEnd++;
   const listEnd =
     listAt < 0
       ? -1
@@ -752,9 +835,9 @@ export function normalizeRollbackLayout(
   pages: ReadonlyMap<string, string | undefined>,
   rev: string,
   atCommit: boolean,
-  edited: boolean
+  edited: boolean,
+  destinations: ReadonlyMap<string, string> = sectionDestinations(guide, pages, true)
 ): Layout {
-  const destinations = sectionDestinations(guide, pages, true);
   const normalizedGuide = normalizeLegacyGuide(guide, destinations);
   let layout: Layout;
   try {
@@ -785,12 +868,15 @@ export function normalizeRollbackLayout(
     if (text === undefined) continue;
     const legacy = canonicalLegacyPath(path, destinations);
     const destination = legacy?.path ?? path;
+    if (legacy === undefined && !isCanonicalRollbackPage(path)) {
+      throw new Error(`${rev} has a carry page outside the canonical rollback layout: ${path}`);
+    }
+    if (!isCanonicalRollbackPage(destination)) {
+      throw new Error(`${rev} maps ${path} outside the canonical rollback layout: ${destination}`);
+    }
     if (legacy !== undefined) removed.add(path);
     const normalized = relinked(text, destination, destinations, path, destinations);
-    if (
-      path.startsWith(`${LEGACY_ROLLBACK_DIR}/`) &&
-      posix.dirname(destination) === MIGRATIONS_DIR
-    ) {
+    if (legacyRollbackAnchor(path) !== undefined && posix.dirname(destination) === MIGRATIONS_DIR) {
       procedures.push([destination, normalized]);
     } else {
       put(destination, normalized, path);
@@ -807,6 +893,11 @@ export function normalizeRollbackLayout(
       throw new Error(`${rev}'s ${path} has no migration entry before its rollback section`);
     }
     files.set(path, `${entry.trimEnd()}\n\n${procedure}`);
+  }
+  for (const path of layout.files.keys()) {
+    if (!isCanonicalRollbackPage(path)) {
+      throw new Error(`${rev} generates a page outside the canonical rollback layout: ${path}`);
+    }
   }
   const clashes: string[] = [];
   for (const [path, text] of layout.files) {

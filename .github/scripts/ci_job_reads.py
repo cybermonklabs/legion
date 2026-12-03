@@ -2865,6 +2865,7 @@ GUIDE_LAYOUT_READS = reads(
     ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
     ("scripts/kubernetes-guide-entries.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
     ("scripts/kubernetes-rollback-layout.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
+    ("scripts/kubernetes-guide-test-fixtures.ts", at(TOOLING_JOB, GUIDES_STEP)),
 ) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
     ("scripts/kubernetes-guide-entries.ts", "`scripts/kubernetes-guide-entries.test.ts#SCRIPT` runs the guide conversion and carry command"),

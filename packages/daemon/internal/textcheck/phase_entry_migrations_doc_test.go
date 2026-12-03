@@ -105,6 +105,8 @@ func TestTheGuideRefusesLinesBetweenTheRollbackPointerAndPhaseIdentifier(t *test
 		{"a hidden entry after a same-line comment pointer", phaseEntryListText("<!-- note -->", "<!-- "+filedEntry+" -->"), true, nil},
 		{"a legacy inline entry", phaseEntryListText("", filedEntry), true, nil},
 		{"a legacy inline entry inside an HTML comment", phaseEntryListText("", "<!-- "+filedEntry+" -->"), true, nil},
+		{"no rollback-directory pointer", phaseEntryListEnd + "`20261111225552_phase_entry.up.sql`.\n", true, errNoMigrationDirectoryPointer},
+		{"two rollback-directory pointers", phaseEntryListText("", phaseEntryListOpening), true, errMigrationDirectoryPointerTwice},
 		{"a hidden rollback-directory pointer", phaseEntryListText("<!--\n", "-->"), true, errHidden},
 	} {
 		list, err := readMigrationList(map[string]string{
@@ -175,15 +177,6 @@ func TestTheMigrationPagesRequireOneRollbackFilePerMigration(t *testing.T) {
 		{"an unknown migration named in the entry", map[string]string{
 			wayBackGuide: guide, listedPage: listedEntry, filedPage: filedEntry + "Reverse " + gone + " first.\n",
 		}, []string{filedPage, gone}},
-		{"a missing directory pointer", map[string]string{
-			wayBackGuide: phaseEntryListEnd, listedPage: listedEntry, filedPage: filedEntry,
-		}, []string{wayBackGuide}},
-		{"two directory pointers", map[string]string{
-			wayBackGuide: phaseEntryListText("", phaseEntryListOpening), listedPage: listedEntry, filedPage: filedEntry,
-		}, []string{wayBackGuide}},
-		{"a hidden directory pointer", map[string]string{
-			wayBackGuide: phaseEntryListText("<!--\n", "-->"), listedPage: listedEntry, filedPage: filedEntry,
-		}, []string{wayBackGuide}},
 	} {
 		var faults []string
 		list, err := readMigrationList(tc.pages)
@@ -318,8 +311,16 @@ func (l migrationList) reverseCheck(above, all []string) []string {
 	return faults
 }
 
-// errHidden is why a check refuses a guide pointer or identifier only an HTML comment holds.
-var errHidden = errors.New("only an HTML comment holds it, and the rendered guide shows none of it")
+var (
+	// errNoMigrationDirectoryPointer is why a check refuses a guide with no visible pointer to the
+	// migration directory.
+	errNoMigrationDirectoryPointer = errors.New("no visible migration-directory pointer")
+	// errMigrationDirectoryPointerTwice is why a check refuses a guide that names the directory
+	// twice, so the operator has no one place from which to take the following identifier.
+	errMigrationDirectoryPointerTwice = errors.New("more than one visible migration-directory pointer")
+	// errHidden is why a check refuses a guide pointer or identifier only an HTML comment holds.
+	errHidden = errors.New("only an HTML comment holds it, and the rendered guide shows none of it")
+)
 
 // readMigrationGuide checks the guide's pointer to the migration files. The span from that
 // pointer to the phase-entry identifier is empty, so the guide cannot become a second source of
@@ -332,7 +333,8 @@ func readMigrationGuide(text string) error {
 			continue
 		}
 		if start >= 0 {
-			return fmt.Errorf("%s opens the migration directory twice, at lines %d and %d", wayBackGuide, start+1, i+1)
+			return fmt.Errorf("%s opens the migration directory twice, at lines %d and %d: %w",
+				wayBackGuide, start+1, i+1, errMigrationDirectoryPointerTwice)
 		}
 		start = i
 	}
@@ -340,25 +342,13 @@ func readMigrationGuide(text string) error {
 		return fmt.Errorf("%s's migration-directory pointer %q: %w", wayBackGuide, phaseEntryListOpening, errHidden)
 	}
 	if start < 0 {
-		return fmt.Errorf("%s carries no migration-directory pointer %q", wayBackGuide, phaseEntryListOpening)
+		return fmt.Errorf("%s carries no migration-directory pointer %q: %w",
+			wayBackGuide, phaseEntryListOpening, errNoMigrationDirectoryPointer)
 	}
 	isEnd := func(line string) bool { return strings.HasPrefix(line, phaseEntryListEnd) }
 	end := slices.IndexFunc(lines[start+1:], isEnd)
-	rawStart := -1
-	for i, line := range written {
-		if !strings.Contains(line, phaseEntryListOpening) {
-			continue
-		}
-		visiblePrefix := visibleMarkdown(strings.Join(written[:i+1], "\n"))
-		if slices.Contains(strings.Split(visiblePrefix, "\n"), phaseEntryListOpening) {
-			rawStart = i
-			break
-		}
-	}
-	if rawStart < 0 {
-		return fmt.Errorf("%s cannot locate its visible migration-directory pointer in the written guide", wayBackGuide)
-	}
-	rawEnd := slices.IndexFunc(written[rawStart+1:], isEnd)
+	// visibleMarkdown blanks hidden text in place, so start indexes the same raw line in written.
+	rawEnd := slices.IndexFunc(written[start+1:], isEnd)
 	if end < 0 && rawEnd >= 0 {
 		return fmt.Errorf("%s's phase-entry identifier opening %q: %w", wayBackGuide, phaseEntryListEnd, errHidden)
 	}
@@ -366,9 +356,9 @@ func readMigrationGuide(text string) error {
 		return fmt.Errorf("%s carries no phase-entry identifier opening %q after its migration-directory pointer",
 			wayBackGuide, phaseEntryListEnd)
 	}
-	if rawEnd != 0 {
+	if end != 0 {
 		return fmt.Errorf("%s carries %d lines between its migration-directory pointer and phase-entry identifier; "+
-			"write each migration entry in its rollback file", wayBackGuide, rawEnd)
+			"write each migration entry in its rollback file", wayBackGuide, end)
 	}
 	return nil
 }

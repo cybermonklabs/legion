@@ -9,10 +9,10 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 `bun scripts/semantic-line-breaks.ts docs/kubernetes.md` checks the layout, and `--write` fixes it.
 
 Migration entries and moved `Rolling back …` sections are in [Rollback files](rollbacks/README.md).
-Each migration above the phase entry has an entry in its own file.
-Migration pages can link to a shared procedure and carry supplemental rollback instructions; a procedure without a migration entry belongs under [`docs/rollbacks/sections/`](rollbacks/sections/).
+Each migration above the phase entry has an entry in its own file, named `<14 digits>_<words>`.
+Migration pages can link to a shared procedure and carry supplemental rollback instructions; a moved `Rolling back …` or `Rolling out and rolling back …` section that is not part of a migration page belongs under [`docs/rollbacks/sections/`](rollbacks/sections/).
 Historical guide headings preserve existing anchors and link to moved procedures.
-The split does not move all inline rollback prose or require a new guide heading for every procedure.
+Other inline rollback prose and general guide references remain in the guide.
 To move an inline `Rolling back …` section, run `bun scripts/kubernetes-guide-entries.ts`.
 After merging main into a branch with old-split rollback edits, run `bun scripts/kubernetes-guide-entries.ts --carry`.
 It stages clean carry changes and leaves conflicts for manual resolution.

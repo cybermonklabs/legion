@@ -2,52 +2,14 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GIT_DEADLINE, git, OLD, STUBS } from "./kubernetes-guide-test-fixtures.ts";
 import {
   GUIDE,
   type Layout,
   normalizeRollbackLayout,
+  resolveCanonicalDestinations,
   splitGuide,
 } from "./kubernetes-rollback-layout.ts";
-
-/** A guide with procedures, a later-way-back ledger and an inline migration list. */
-const OLD = `# Legion on Kubernetes
-
-### Idle release
-
-An issue pod that no role is using is released.
-
-#### Rolling back idle release
-
-Re-pin the earlier image, then see [Idle release](#idle-release).
-The next release's own steps are in [Rolling back the release that records each step](#rolling-back-the-release-that-records-each-step).
-
-#### Rolling back the release that records each step
-
-Run this, as [the e2e README](../scripts/e2e/README.md) says:
-
-\`\`\`sql
--- [not a link](#idle-release)
-delete from outbox where kind = 'step_record';
-\`\`\`
-
-### Pinning a release that drops what a running pod still uses
-
-The test runs no way back but the two blocks.
-A rollback of a store that #4903's release migrated runs the way back in the header of \`20990101000002_second.up.sql\` first.
-\`20990101000001_first.up.sql\`, of #5278's release, carries no way back.
-
-To roll a release at contract 94 back to contract 87, stop the daemon.
-The migrations recorded above this one are these.
-20990101000001_first adds a column and touches none of the six, so the block holds over it.
-20990101000002_second adds a table and touches none of the six.
-So the block holds over it, and a rollback past it takes the steps of [its section](#rolling-back-the-release-that-records-each-step).
-The \`20261111225552\` is the identifier of \`20261111225552_phase_entry.up.sql\`.
-`;
-
-const STUBS = new Set([
-  "Rolling back idle release",
-  "Rolling back the release that records each step",
-]);
 
 const scratchDirectories: string[] = [];
 
@@ -56,20 +18,6 @@ afterEach(async () => {
     scratchDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))
   );
 });
-
-const GIT_DEADLINE = 60_000;
-
-function git(cwd: string, ...args: string[]) {
-  const result = Bun.spawnSync(
-    ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
-    { cwd }
-  );
-  return {
-    exitCode: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
-  };
-}
 
 function pointer(path: string, anchor: string): string {
   return `This section is a file of its own: [\`${path}\`](${path.slice("docs/".length)}#${anchor}).`;
@@ -83,6 +31,82 @@ function guide(title: string, body: string): string {
 ${body}
 `;
 }
+
+test("a carry destination map takes a canonical pointer over fallback ownership", () => {
+  const title = "Rolling back idle release";
+  const anchor = "rolling-back-idle-release";
+  const destination = "docs/rollbacks/sections/canonical-idle-release.md";
+
+  const destinations = resolveCanonicalDestinations([
+    { guide: guide(title, "Stop the daemon."), pages: new Map() },
+    { guide: guide(title, pointer(destination, anchor)), pages: new Map() },
+  ]);
+
+  expect(destinations.get(anchor)).toBe(destination);
+});
+
+test("a carry destination map refuses distinct canonical pointers for one anchor", () => {
+  const title = "Rolling back idle release";
+  const anchor = "rolling-back-idle-release";
+
+  expect(() =>
+    resolveCanonicalDestinations([
+      {
+        guide: guide(title, pointer("docs/rollbacks/sections/first-idle-release.md", anchor)),
+        pages: new Map(),
+      },
+      {
+        guide: guide(title, pointer("docs/rollbacks/sections/second-idle-release.md", anchor)),
+        pages: new Map(),
+      },
+    ])
+  ).toThrow("canonical destinations");
+});
+
+test("two read-only pointers may name one canonical page", () => {
+  const first = "Rolling back idle release";
+  const second = "Rolling back the release that records each step";
+  const destination = "docs/rollbacks/sections/shared-procedure.md";
+  const input = `# Legion on Kubernetes
+
+#### ${first}
+
+${pointer(destination, "rolling-back-idle-release")}
+
+#### ${second}
+
+${pointer(destination, "rolling-back-the-release-that-records-each-step")}
+`;
+
+  const layout = splitGuide(input);
+
+  expect(layout.guide).toBe(input);
+  expect([...layout.files]).toEqual([]);
+});
+
+test("a plain split relinks a canonical page snapshot to its moved procedure", () => {
+  const title = "Rolling back idle release";
+  const anchor = "rolling-back-idle-release";
+  const destination = "docs/rollbacks/20261120210000_issue_release_committed.md";
+  const related = "docs/rollbacks/sections/related.md";
+  const page = `# Related
+
+See [the rollback](../../kubernetes.md#${anchor}).
+`;
+
+  const layout = splitGuide(
+    guide(title, pointer(destination, anchor)),
+    new Set([title]),
+    new Map([[related, page]])
+  );
+
+  expect(layout.files.get(related)).toBe(
+    `# Related
+
+See [the rollback](../20261120210000_issue_release_committed.md#${anchor}).
+`
+  );
+});
 
 test("a section pointer is its destination when primary history would choose a migration page", () => {
   const title = "Rolling back idle release";

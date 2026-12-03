@@ -1,17 +1,15 @@
 // Converts the Kubernetes rollback guide to its canonical layout.
 //
-// Each migration entry above the phase entry becomes
-// docs/rollbacks/<migration>.md. A rollback procedure goes after its owning migration's entry,
-// or in docs/rollbacks/sections/<heading-anchor>.md when no above-phase daemon migration owns it.
-// The guide retains each heading and a link to that destination.
+// Each migration entry above the phase entry goes in docs/rollbacks/<migration>.md.
+// A section uses its pointer's destination, then a page with its heading, then an
+// inferred migration owner or a page under docs/rollbacks/sections/.
+// Historical headings keep their pointers. A new standalone section lives only in its own page.
 //
-// `--carry` normalizes the inline guide, the temporary docs/kubernetes/{migrations,rollback}/
-// split, and the canonical layout at each side of a three-way merge before it merges them. It
-// refuses different content for one canonical destination, stages clean output and deletions, and
-// leaves conflicts unmerged.
+// `--carry` normalizes the inline guide, former split and canonical layout against one map
+// before merging. It stages clean changes and tracked deletions and leaves conflicts unmerged.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -20,6 +18,8 @@ import {
   guideBaseForCarry,
   type Layout,
   normalizeRollbackLayout,
+  type RollbackSnapshot,
+  resolveCanonicalDestinations,
   STUBBED,
   splitGuide,
   splitGuideLeavingStrays,
@@ -27,6 +27,7 @@ import {
 } from "./kubernetes-rollback-layout.ts";
 
 const CARRY_SCOPE = [GUIDE, "docs/kubernetes/", "docs/rollbacks/"] as const;
+const CARRY_PAGE_SCOPE = CARRY_SCOPE.slice(1);
 
 /** `path` at `rev` in the repository at `root`, or undefined where `rev` holds no such file. */
 function shown(root: string, rev: string, path: string): string | undefined {
@@ -64,34 +65,41 @@ function merged(
   }
 }
 
-/**
- * The canonical layout at `rev`: inline guide content, temporary split pages and canonical pages
- * become one set of canonical paths. Conflicting sources for one destination are refused.
- * `edited` identifies the branch side where stray migration-shaped guide lines are refused.
- */
-function layoutAt(root: string, rev: string, atCommit: boolean, edited: boolean): Layout {
+/** Read one carry side before resolving its shared canonical destinations. */
+function snapshotAt(root: string, rev: string): RollbackSnapshot {
   const guide = shown(root, rev, GUIDE);
   if (guide === undefined) throw new Error(`${rev} holds no ${GUIDE}`);
   const listed = spawnSync(
     "git",
-    [
-      "-C",
-      root,
-      "ls-tree",
-      "-r",
-      "-z",
-      "--name-only",
-      rev,
-      "--",
-      "docs/kubernetes/",
-      "docs/rollbacks/",
-    ],
+    ["-C", root, "ls-tree", "-r", "-z", "--name-only", rev, "--", ...CARRY_PAGE_SCOPE],
     { encoding: "utf8" }
   );
   if (listed.status !== 0) throw new Error(`git ls-tree ${rev}: ${listed.stderr}`);
   const paths = listed.stdout.split("\0").filter(Boolean);
-  const pages = new Map(paths.map((path) => [path, shown(root, rev, path)]));
-  return normalizeRollbackLayout(guide, pages, rev, atCommit, edited);
+  return {
+    guide,
+    pages: new Map(paths.map((path) => [path, shown(root, rev, path)])),
+    includeLegacy: true,
+    source: rev,
+  };
+}
+
+/** Normalize one snapshot under the destination map shared by all carry sides. */
+function layoutAt(
+  snapshot: RollbackSnapshot,
+  rev: string,
+  atCommit: boolean,
+  edited: boolean,
+  destinations: ReadonlyMap<string, string>
+): Layout {
+  return normalizeRollbackLayout(
+    snapshot.guide,
+    snapshot.pages,
+    rev,
+    atCommit,
+    edited,
+    destinations
+  );
 }
 /** Whether `rev` names a commit in the repository at `root`. */
 function exists(root: string, rev: string): boolean {
@@ -140,7 +148,8 @@ async function carry(root: string): Promise<boolean> {
     encoding: "utf8",
   });
   const bases = found.stdout.split("\n").filter(Boolean);
-  if (found.status !== 0 || bases.length !== 1) {
+  const baseRevision = bases[0];
+  if (found.status !== 0 || bases.length !== 1 || baseRevision === undefined) {
     throw new Error(
       `${sides[0]} and ${sides[1]} have ${bases.length} merge bases (${bases.join(", ") || found.stderr.trim()}), ` +
         "and the carry merges over one: carry the guide by hand"
@@ -153,19 +162,7 @@ async function carry(root: string): Promise<boolean> {
     const { tree } = mergeTree(root, sides);
     const differ = spawnSync(
       "git",
-      [
-        "-C",
-        root,
-        "diff",
-        "--name-only",
-        "-z",
-        tree,
-        "HEAD",
-        "--",
-        GUIDE,
-        "docs/kubernetes/",
-        "docs/rollbacks/",
-      ],
+      ["-C", root, "diff", "--name-only", "-z", tree, "HEAD", "--", ...CARRY_SCOPE],
       { encoding: "utf8" }
     );
     if (differ.status !== 0) throw new Error(`git diff ${tree} HEAD: ${differ.stderr.trim()}`);
@@ -180,9 +177,13 @@ async function carry(root: string): Promise<boolean> {
       );
     }
   }
-  const [base, ours, theirs] = [bases[0], ...sides].map((rev, i) =>
-    layoutAt(root, rev, atCommit, i === 1)
-  );
+  const baseSnapshot = snapshotAt(root, baseRevision);
+  const oursSnapshot = snapshotAt(root, sides[0]);
+  const theirsSnapshot = snapshotAt(root, sides[1]);
+  const destinations = resolveCanonicalDestinations([baseSnapshot, oursSnapshot, theirsSnapshot]);
+  const base = layoutAt(baseSnapshot, baseRevision, atCommit, false, destinations);
+  const ours = layoutAt(oursSnapshot, sides[0], atCommit, true, destinations);
+  const theirs = layoutAt(theirsSnapshot, sides[1], atCommit, false, destinations);
   const paths = new Set([
     GUIDE,
     ...base.files.keys(),
@@ -192,6 +193,13 @@ async function carry(root: string): Promise<boolean> {
     ...(ours.removed ?? []),
     ...(theirs.removed ?? []),
   ]);
+  for (const path of paths) {
+    const legacyDeletion =
+      base.removed?.has(path) === true ||
+      ours.removed?.has(path) === true ||
+      theirs.removed?.has(path) === true;
+    assertCarryOutputPath(path, legacyDeletion);
+  }
   refuseLocalCarryEdits(root, paths, atCommit, sides);
   const indexedPaths = indexedCarryPaths(root);
   const guideBase = guideBaseForCarry(base, ours, theirs);
@@ -210,7 +218,9 @@ async function carry(root: string): Promise<boolean> {
           : layout.files.get(path);
     const versions = [path === GUIDE ? guideBase : of(base), of(ours), of(theirs)] as const;
     const result = merged(sides, ...versions);
-    planned.push({ path, ...result, versions });
+    if (result.conflict || result.text !== undefined || indexedPaths.has(path)) {
+      planned.push({ path, ...result, versions });
+    }
   }
   for (const { path, text, conflict } of planned) {
     if (path !== GUIDE || conflict || text === undefined) continue;
@@ -221,15 +231,14 @@ async function carry(root: string): Promise<boolean> {
       );
     }
   }
+  const beforeWrites = await snapshotOutputs(
+    root,
+    planned.map(({ path }) => path)
+  );
+  await persistOutputs(root, planned, beforeWrites, true);
   const cleanPaths: string[] = [];
-  for (const { path, text, conflict } of planned) {
-    if (text === undefined) {
-      await rm(join(root, path), { force: true });
-    } else {
-      await mkdir(dirname(join(root, path)), { recursive: true });
-      await writeFile(join(root, path), text);
-    }
-    if (!conflict && (text !== undefined || indexedPaths.has(path))) cleanPaths.push(path);
+  for (const { path, conflict } of planned) {
+    if (!conflict) cleanPaths.push(path);
   }
   if (cleanPaths.length > 0) stageClean(root, cleanPaths);
   for (const { path, conflict, versions } of planned) {
@@ -361,13 +370,97 @@ function refuseLocalCarryEdits(
   }
 }
 
-/** The text of the file at `path`, or undefined where there is none. */
-async function held(path: string): Promise<string | undefined> {
+const CANONICAL_ROLLBACK_PAGE = /^docs\/rollbacks\/(?:[^/]+|sections\/[^/]+)\.md$/;
+const LEGACY_CARRY_PAGE = /^docs\/kubernetes\/(?:migrations|rollback)\/[^/]+\.md$/;
+
+interface Output {
+  path: string;
+  text?: string;
+}
+
+function isCanonicalRollbackPage(path: string): boolean {
+  return CANONICAL_ROLLBACK_PAGE.test(path);
+}
+
+function assertNormalOutputPath(path: string): void {
+  if (path === GUIDE || isCanonicalRollbackPage(path)) return;
+  throw new Error(`the guide split would write outside the canonical rollback layout: ${path}`);
+}
+
+function assertCarryOutputPath(path: string, legacyDeletion: boolean): void {
+  if (
+    path === GUIDE ||
+    isCanonicalRollbackPage(path) ||
+    (legacyDeletion && LEGACY_CARRY_PAGE.test(path))
+  )
+    return;
+  throw new Error(`the guide carry would write outside the canonical rollback layout: ${path}`);
+}
+
+/** The text of a regular output file, or undefined where it is absent. */
+async function held(root: string, path: string): Promise<string | undefined> {
+  if (!(await outputDirectory(root, dirname(path), false))) return undefined;
+  const location = join(root, path);
   try {
-    return await readFile(path, "utf8");
+    const status = await lstat(location);
+    if (!status.isFile()) throw new Error(`${path} is not a regular file`);
+    return await readFile(location, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
+  }
+}
+
+async function outputDirectory(root: string, relative: string, create: boolean): Promise<boolean> {
+  let directory = root;
+  for (const part of [".", ...relative.split("/")]) {
+    if (part !== ".") directory = join(directory, part);
+    try {
+      if (!(await lstat(directory)).isDirectory())
+        throw new Error(`${directory} is not a directory`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (!create) return false;
+      await mkdir(directory);
+      if (!(await lstat(directory)).isDirectory())
+        throw new Error(`${directory} is not a directory`);
+    }
+  }
+  return true;
+}
+
+async function snapshotOutputs(
+  root: string,
+  paths: Iterable<string>
+): Promise<Map<string, string | undefined>> {
+  const snapshots = new Map<string, string | undefined>();
+  for (const path of paths) snapshots.set(path, await held(root, path));
+  return snapshots;
+}
+
+/** Verify every input snapshot before persisting any output. */
+async function persistOutputs(
+  root: string,
+  outputs: readonly Output[],
+  snapshots: ReadonlyMap<string, string | undefined>,
+  carry: boolean
+): Promise<void> {
+  for (const { path, text } of outputs) {
+    if (carry) assertCarryOutputPath(path, text === undefined);
+    else assertNormalOutputPath(path);
+    if (!snapshots.has(path)) throw new Error(`no content snapshot was read for ${path}`);
+    if ((await held(root, path)) !== snapshots.get(path)) {
+      throw new Error(`${path} changed after the guide layout was read; nothing was written`);
+    }
+  }
+  for (const { path, text } of outputs) {
+    const location = join(root, path);
+    if (text === undefined) {
+      if ((await held(root, path)) !== undefined) await rm(location);
+      continue;
+    }
+    await outputDirectory(root, dirname(path), true);
+    await writeFile(location, text);
   }
 }
 
@@ -375,17 +468,20 @@ async function held(path: string): Promise<string | undefined> {
 async function canonicalRollbackPages(root: string): Promise<Map<string, string>> {
   const pages = new Map<string, string>();
   for (const directory of ["docs/rollbacks", "docs/rollbacks/sections"]) {
-    let names: string[];
+    if (!(await outputDirectory(root, directory, false))) continue;
     try {
-      names = await readdir(join(root, directory));
+      const entries = await readdir(join(root, directory), { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.name.endsWith(".md")) continue;
+        if (!entry.isFile()) throw new Error(`${directory}/${entry.name} is not a regular file`);
+        const path = `${directory}/${entry.name}`;
+        const text = await held(root, path);
+        if (text === undefined) throw new Error(`${path} disappeared while the guide was read`);
+        pages.set(path, text);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
-    }
-    for (const name of names) {
-      if (!name.endsWith(".md")) continue;
-      const path = `${directory}/${name}`;
-      pages.set(path, await readFile(join(root, path), "utf8"));
     }
   }
   return pages;
@@ -405,30 +501,30 @@ async function main() {
     );
     return;
   }
-  const layout = splitGuide(
-    await readFile(join(root, GUIDE), "utf8"),
-    STUBBED,
-    await canonicalRollbackPages(root)
-  );
-  // Every file is checked before any is written, so a refusal leaves the tree as it was.
-  const clashes: string[] = [];
-  for (const [path, text] of layout.files) {
-    const before = await held(join(root, path));
-    if (before !== undefined && before !== text) clashes.push(path);
-  }
-  if (clashes.length > 0) {
+  const guide = await held(root, GUIDE);
+  if (guide === undefined) throw new Error(`${GUIDE} is absent`);
+  const pages = await canonicalRollbackPages(root);
+  const layout = splitGuide(guide, STUBBED, pages);
+  if (layout.conflicts !== undefined && layout.conflicts.size > 0) {
     throw new Error(
-      `${GUIDE} holds the text of ${clashes.join(", ")}, and each of those files already holds other ` +
+      `${GUIDE} holds the text of ${[...layout.conflicts].join(", ")}, and each of those files already holds other ` +
         "text, so nothing was written. Where a merge of main left this file's old sections in it, as a " +
         "merge that did not stop can, run --carry: at the merge commit it made, or while the merge is " +
         "open; else move the text into each file by hand"
     );
   }
-  for (const [path, text] of [[GUIDE, layout.guide] as const, ...layout.files]) {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), text);
-    process.stdout.write(`${path}\n`);
+  const outputs: Output[] = [
+    { path: GUIDE, text: layout.guide },
+    ...[...layout.files].map(([path, text]) => ({ path, text })),
+  ];
+  const snapshots = new Map<string, string | undefined>();
+  snapshots.set(GUIDE, guide);
+  for (const [path, text] of pages) snapshots.set(path, text);
+  for (const { path } of outputs) {
+    if (!snapshots.has(path)) snapshots.set(path, undefined);
   }
+  await persistOutputs(root, outputs, snapshots, false);
+  for (const { path } of outputs) process.stdout.write(`${path}\n`);
 }
 
 if (import.meta.main) {
