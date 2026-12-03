@@ -9,6 +9,7 @@ The React single-page application. Its new-issue dialog lists the related items 
 Dispatch loads Datadog Browser Real User Monitoring when the dashboard shell provides its runtime settings.
 It records signed-in use only and identifies the person by the login from `/auth/whoami`.
 It names each view by its route pattern, not by the address of the open issue or session.
+Its version tag uses the lower-case browser build ID; `context.web_build` keeps the exact entry chunk name that Dispatch logs.
 It records no session replay, masks page text and removes the query and fragment from reported addresses.
 It posts batches to Dispatch's `/api/v2/rum/forward`, not to Datadog from the browser.
 

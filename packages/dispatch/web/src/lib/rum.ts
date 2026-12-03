@@ -92,6 +92,7 @@ export function loadRum(config: RumConfig, sdkUrl: string): void {
   loading = true;
   void import(/* @vite-ignore */ sdkUrl)
     .then(({ datadogRum }: typeof import("./dispatch-rum-sdk")) => {
+      const build = runningBuild();
       datadogRum.init({
         ...config,
         beforeSend: scrubRumEvent,
@@ -108,8 +109,10 @@ export function loadRum(config: RumConfig, sdkUrl: string): void {
         trackResources: true,
         trackUserInteractions: true,
         trackViewsManually: true,
-        version: runningBuild() || undefined,
+        version: build.toLowerCase() || undefined,
       });
+      // Datadog's version tag cannot preserve case. Keep the exact request-log build as well.
+      if (build !== "") datadogRum.setGlobalContextProperty("web_build", build);
       sdk = datadogRum;
       if (login === undefined) return;
       consent(login);

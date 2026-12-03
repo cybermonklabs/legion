@@ -45,6 +45,7 @@ let initialPath: string;
 let firstVisit = true;
 let navigationPress: { readonly at: number; path: string } | undefined;
 let elementObserver: PerformanceObserver | undefined;
+let eventObserver: PerformanceObserver | undefined;
 const drawings = new Set<(entry: ElementPaint) => void>();
 const presses = new Set<(entry: EventPaint) => void>();
 
@@ -63,17 +64,20 @@ export function observeBrowserTimings(): void {
   }
   if (PerformanceObserver.supportedEntryTypes.includes("event")) {
     const eventOptions = { durationThreshold: 16, type: "event" };
-    new PerformanceObserver((list) => {
-      for (const entry of list.getEntries() as EventPaint[]) {
-        for (const press of presses) press(entry);
-      }
-    }).observe(eventOptions);
+    eventObserver = new PerformanceObserver((list) => acceptPresses(list.getEntries()));
+    eventObserver.observe(eventOptions);
   }
 }
 
 function acceptDraws(entries: PerformanceEntry[]): void {
   for (const entry of entries as ElementPaint[]) {
     for (const draw of drawings) draw(entry);
+  }
+}
+
+function acceptPresses(entries: PerformanceEntry[]): void {
+  for (const entry of entries as EventPaint[]) {
+    for (const press of presses) press(entry);
   }
 }
 
@@ -276,18 +280,21 @@ export function timePanelPress(name: PressName, event: MouseEvent, opening: bool
       timing = entry;
     }
   };
-  const cancelDraw = waitForDraw(route, started, document, PRESS_TARGETS[name], (draw) => {
-    // Event Timing is delivered after presentation and may follow Element Timing's callback.
-    window.setTimeout(() => {
-      clearTimeout(expire);
-      presses.delete(match);
-      if (!stillHere(route)) return;
+  const cancelDraw = waitForDraw(
+    route,
+    started,
+    document,
+    PRESS_TARGETS[name],
+    (draw) => {
+      // Finish at the draw so a quick navigation does not lose an already painted result.
+      for (const entry of (eventObserver?.takeRecords() ?? []) as EventPaint[]) match(entry);
       rumMark(name, {
         ...draw.context,
         duration_ms: draw.at - started,
         ...(timing === undefined
           ? {}
           : {
+              event_duration_ms: timing.duration,
               input_delay_ms: timing.processingStart - timing.startTime,
               presentation_ms: Math.max(
                 0,
@@ -299,17 +306,12 @@ export function timePanelPress(name: PressName, event: MouseEvent, opening: bool
           ? {}
           : { issue_key: route.issueKey }),
       });
-    }, 64);
-  });
-  // These controls' first results use text or rows already held by the page. Reads a newly
-  // opened panel starts for its later content do not delay the first result.
-  const expire = setTimeout(() => presses.delete(match), 15_000);
+    },
+    () => presses.delete(match)
+  );
+  // Each first result uses content the page already holds, so it waits for no request.
   presses.add(match);
-  cancelPress = () => {
-    cancelDraw();
-    clearTimeout(expire);
-    presses.delete(match);
-  };
+  cancelPress = cancelDraw;
 }
 
 interface SendTiming {

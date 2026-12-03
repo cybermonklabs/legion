@@ -158,7 +158,7 @@ export function HeaderDetails({
             >
               <dt
                 className={`w-32 shrink-0 text-sm font-medium ${textMutedOnSurface}`}
-                elementtiming="issue-details-result"
+                {...{ elementtiming: "issue-details-result" }}
               >
                 {row.label}
               </dt>
