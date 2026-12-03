@@ -364,8 +364,8 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 }
 
 // A completion of a retro the issue has left is refused HANDOFF_NOT_CURRENT_PHASE and records
-// nothing: the retro is no step of the task, so R2 holds the completion to the retro it was of,
-// which the move left, and the retro writes no handoff for the completion to name. In
+// nothing: the retro is no step of the task, and a completion counts only for the step it is of, so
+// the completion is held to the retro the move left, and the retro writes no handoff to name. In
 // `implementer tester` the implementer runs step 1 and the retro; after step 2's pass starts the
 // retro, a move back to testing leaves it, and the implementer's retro turn completing is refused
 // HANDOFF_NOT_CURRENT_PHASE. It is told apart from the completion of a step a move left mid-run,
@@ -393,7 +393,7 @@ func TestACompletionOfALeftRetroIsNotCurrentPhase(t *testing.T) {
 	if at := issueOf(t, pool, engine, root.Key); at.Phase != phase.Testing {
 		t.Fatalf("premise: after the move back %s stands in %s, want testing", root.Key, at.Phase)
 	}
-	before := reportedOf(t, pool, engine, root.Key, claim.RoleImplementer, true)
+	before := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{retroRow.StepTask, 0}]
 
 	result := apply("retro-late", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: retro,
 		Entry: retroRow.Entry, Summary: "the retro turn", Commit: "head"})
@@ -401,7 +401,7 @@ func TestACompletionOfALeftRetroIsNotCurrentPhase(t *testing.T) {
 	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 		t.Fatalf("the implementer's retro completion after the move back to testing = %+v, want 409 HANDOFF_NOT_CURRENT_PHASE", result.Refusal)
 	}
-	if after := reportedOf(t, pool, engine, root.Key, claim.RoleImplementer, true); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the refused retro completion changed the implementer's report:\n want %+v\n got  %+v", before, after)
+	if after := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{retroRow.StepTask, 0}]; !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused retro completion changed the retro row:\n want %+v\n got  %+v", before, after)
 	}
 }

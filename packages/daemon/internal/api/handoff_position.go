@@ -23,9 +23,8 @@ import (
 // pull request is what finishes the phase (record.MergedInMerging), and for the merge forward that
 // holds the asking role (record.MergeForwardHolds) — its production check, nil while none was ever
 // opened, and the record of its newest run that holds a retro Legion opened after the issue's
-// close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. The owed route
-// reads a role's row where the task stands from these (roleRow), the completion route the run of a
-// completion (run).
+// close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. A role's row
+// where the task stands reads from these (roleRow), and a completion's run reads from them (run).
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -41,8 +40,8 @@ type completionPosition struct {
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
-// and the phase the issue stands in, by the rule of record.RoleRowAt). The owed route reads from it
-// the phase entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row no start has
+// and the phase the issue stands in, by the rule of record.RoleRowAt). From it come the phase
+// entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row no start has
 // stamped) and whether the row records its completion of that phase (record.PhaseRow.Completed). p
 // holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
@@ -61,12 +60,12 @@ type completingRun struct {
 }
 
 // run is the run role's completion serving entry is of (record.CompletionRow): where role works
-// the place the task stands at (works), its row there, so a role that stands at two steps is held
-// to the entry of the step it works and a turn of its other step is told apart; otherwise the row
-// of the entry it serves, so a late report of either of its steps is held to that step's run and
-// keyed by that step's place.
-func (p completionPosition) run(role claim.Role, entry int64, works bool) completingRun {
-	row := record.CompletionRow(p.rows, role, entry, works, p.task, p.at, p.steps, record.StandsAt(*p.issue))
+// the issue's phase (Issue.Works), its row where the task stands, so a role that stands at two
+// steps is held to the entry of the step it works and a turn of its other step is told apart;
+// otherwise the row of the entry it serves, so a late report of either of its steps is held to
+// that step's run and keyed by that step's place.
+func (p completionPosition) run(role claim.Role, entry int64) completingRun {
+	row := record.CompletionRow(p.rows, *p.issue, role, entry, p.task, p.at, p.steps)
 	run := completingRun{row: row, otherStepsEntry: record.OtherStepsEntry(p.rows, row)}
 	if record.StandsTwice(role, p.steps) {
 		run.place = record.RunPlace(row, p.at, p.steps)

@@ -5,9 +5,9 @@ body: |-
     ran before keeps its key; the entry fences judge a completion on the row of the step its entry
     serves, so a turn of the role's other step is refused `409 HANDOFF_STALE_ENTRY` and a late
     completion of its later step is held to that step. A move back to a phase that runs at two places
-    of the task reaches the nearest earlier one, a failed step returns the task by place, and a
-    deciding review's commit is written onto the role's other review-step rows, so the reviewer's next
-    round at either step is named its newest reviewed commit.
+    of the task reaches the nearest earlier one, a failed step returns the task by place, and a step's
+    row carries the role's newest reviewed commit when that step's entry raises it, so a reviewer at
+    two steps names, at either, the newest commit its reviews read.
 time: 2026-12-03T06:00:29Z
 custom:
     Issue: INFRA-4377

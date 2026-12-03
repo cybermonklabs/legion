@@ -2771,7 +2771,7 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 	}
 	clause := gave + " while " + holds
 	for _, reason := range reasons {
-		clause += behindClause[reason]
+		clause += string(reason)
 	}
 	return clause
 }
@@ -2781,17 +2781,12 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 // entry served is of another of the role's steps or its retro, or of a run of this step the task
 // left for one of them (behindOtherStep). A completion carries the reasons that hold of it, and
 // BehindEntryClause adds the clause of each.
-type behindReason int
+type behindReason string
 
 const (
-	behindMovedBack behindReason = iota
-	behindOtherStep
+	behindMovedBack behindReason = ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
+	behindOtherStep behindReason = ", and the entry this completion serves is of another of this role's steps or its retro, or of a run of this step that the task left for one of them, whose work is not the work the task stands at now, so no verdict on either head answers for it"
 )
-
-var behindClause = map[behindReason]string{
-	behindMovedBack: ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it",
-	behindOtherStep: ", and the entry this completion serves is of another of this role's steps or its retro, or of a run of this step that the task left for one of them, whose work is not the work the task stands at now, so no verdict on either head answers for it",
-}
 
 // StaleEntry is the 409 HANDOFF_STALE_ENTRY refusal of a completion of a phase entry the issue's
 // phase has moved past: the role was given this phase's work again — the issue left the phase and

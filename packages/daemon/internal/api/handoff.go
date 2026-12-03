@@ -292,8 +292,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// works the issue's phase, its row where the task stands, and otherwise the row of the entry it
 	// serves, so a turn of a role's other step is told apart and a late report of its later step is
 	// held to that step's run.
-	works := issue.Works(grant.Role)
-	run := position.run(grant.Role, entry, works)
+	run := position.run(grant.Role, entry)
 	if refusal := intake.EntryFence(*issue, grant.Role, entry, run.row, run.otherStepsEntry, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return

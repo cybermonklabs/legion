@@ -1265,6 +1265,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 
 // stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
 // run and now the role's row now (record.PhaseRowOf): the row every read of role where w's task
+// stands reads (roleRowIn), as it was found. The row the role's step there wrote in its earlier
 // runs (record.RowOfTheStep) takes from now the record the role named last, since a return to an
 // earlier step of the role comes after the role named a record at a later one, and the next
 // completion must name one written anew (HANDOFF_NOT_NEW), and the commit the role's reviews read

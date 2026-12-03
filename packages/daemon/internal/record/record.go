@@ -1075,9 +1075,8 @@ func (i Issue) StepIsOf(role claim.Role) bool {
 }
 
 // Works says whether role works the phase the issue stands in: role's phase is the issue's
-// (phase.Of), and at step the running step there is role's (StepIsOf). The completion route's fence
-// and the workflow's judge one rule by it — whether a completion is of the run where the task
-// stands or of one the role has left — so both read the same answer.
+// (phase.Of), and at step the running step there is role's (StepIsOf). It is the one rule for
+// whether a completion is of the run where the task stands or of one the role has left.
 func (i Issue) Works(role claim.Role) bool {
 	return phase.Of(role, i.Phase) == i.Phase && i.StepIsOf(role)
 }

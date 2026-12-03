@@ -128,7 +128,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 // A role that stands at two steps and is stopped at its later one. In `implementer checker reviewer
 // checker` the checker runs steps 2 and 4, and the owner stops task a at step 4. The report of step
 // 4 is the late report of the run the stop ended (lateReport reads the run by Walk.runPlace, the
-// step the report is of, not the role's first step), answered TASK_STOPPED. The report of step 2, a
+// step the report is of), answered TASK_STOPPED. The report of step 2, a
 // run the task left while the checker works the stopped step 4, is taken as a left phase and moves
 // nothing (leftItsPhase).
 func TestALateReportOfARoleStoppedAtItsLaterStep(t *testing.T) {
@@ -169,6 +169,13 @@ func TestALateReportOfARoleStoppedAtItsLaterStep(t *testing.T) {
 		}
 		if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
 			t.Fatalf("task a after the report of step 2 = %+v, want %+v as it stood", after, task)
+		}
+		rows := rolesRows(t, pool, root.Key, "checker")
+		if step2 := rows[rowStep{"a", 2}]; step2.HandoffRecord != "check-2" {
+			t.Fatalf("step 2's row after its report = %+v, want check-2 recorded, the step the report is of", step2)
+		}
+		if step4 := rows[rowStep{"a", 4}]; step4.HandoffRecord == "check-2" || step4.Completed() {
+			t.Fatalf("step 4's row after step 2's report = %+v, want it still unreported, the run the stop ended", step4)
 		}
 	})
 }

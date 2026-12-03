@@ -46,7 +46,8 @@ func reviewsAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, id int64, state
 
 // agentRReviewsAtStepFourAndReturns walks `implementer:a reviewer:r tester reviewer:r` of LEGION-208
 // with deciding reviews of the reviewer's own: step 2 approves firstRead, step 4 requests changes at
-// secondRead, and the task returns to step 1 and walks to step 2 again. It answers step 2's row.
+// secondRead, and the task returns to step 1 and walks to step 2 again. At step 4's first entry it
+// checks the round names firstRead, step 2's commit carried to the step; then answers step 2's row.
 func agentRReviewsAtStepFourAndReturns(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.PhaseRow {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -60,6 +61,10 @@ func agentRReviewsAtStepFourAndReturns(t *testing.T, pool *pgxpool.Pool, engine 
 	standsAt(t, pool, firstRead)
 	completesAs(t, pool, engine, claim.RoleTester, agentToken(t, "tester"), "test", 1, firstRead)
 	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(4))
+	if four := rolesRows(t, pool, root.Key, claim.RoleReviewer)[rowStep{"a", 4}]; !strings.HasSuffix(four.EntryTask, reviewround.Sentences(firstRead, four.Entry)) {
+		t.Fatalf("step 4's first round task = %q, want it to end %q, step 2's reviewed commit carried to the step's first run (phaseHandoff.onto)",
+			four.EntryTask, reviewround.Sentences(firstRead, four.Entry))
+	}
 	reviewsAs(t, pool, engine, 2, "changes_requested", secondRead, "ses-r")
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 	standsAt(t, pool, secondRead)
