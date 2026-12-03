@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // MintFailedMessage is logged, at ERROR, each time a type secret's minter fails a release,
@@ -1818,6 +1819,20 @@ func (m *Machine) RecordKind(ctx context.Context, recordID string) (string, erro
 	var kind string
 	err := m.Store.Pool.QueryRow(ctx, `select kind from credential_requests where id=$1`, recordID).Scan(&kind)
 	return kind, err
+}
+
+// RelayedRecordKind reads the kind for a relayed decision. The broker's own approval page
+// uses RecordKind instead, since that page does not decide box-approve requests.
+func (m *Machine) RelayedRecordKind(ctx context.Context, recordID string) (string, error) {
+	kind, err := m.RecordKind(ctx, recordID)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return kind, err
+	}
+	var found bool
+	if err := m.Store.Pool.QueryRow(ctx, `select true from person_signin_approve_requests where id=$1`, recordID).Scan(&found); err != nil {
+		return "", err
+	}
+	return wire.KindPersonSignInApprove, nil
 }
 
 // JudgeHolds reports whether the model judge holds the request of a credential-request record now:

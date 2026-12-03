@@ -703,14 +703,18 @@ func machineFilePath(t *testing.T) string {
 // loggedInBroker builds a Broker against f, logs it in against the fake's default "issued"
 // outcome, and waits for the credential to install, so a test can exercise Enroll/Renew/Revoke
 // without exercising Login itself. Each tune runs on the Broker before it logs in, so a field
-// it sets — a clock of the row's own, say — is set before any goroutine of the broker reads it;
-// where that clock is a fake, the login's first poll waits on it, and this moves it there
-// (fireFirstPoll).
+// it sets — a clock of the row's own, say — is set before any goroutine of the broker reads it.
+// Where no tune sets a clock, the Broker runs on a fake of its own that starts at the wall
+// clock's now. The login's first poll waits on that clock, and this moves it there once the
+// login has armed it (fireFirstPoll).
 func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*Broker)) *Broker {
 	t.Helper()
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, operator), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
 	for _, apply := range tune {
 		apply(b)
+	}
+	if b.Clock == nil {
+		b.Clock = clocktest.New(time.Now())
 	}
 	t.Cleanup(b.Close)
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
@@ -725,9 +729,9 @@ func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*
 // testwait's margin before the test binary's deadline, so a host too loaded to reach cond within a
 // fixed span is not a failure: with a span of 5 s, a test process frozen 12 s at a time failed
 // TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs here, though the helper did what the test
-// waited for. A login's first token poll comes a second after its device authorization (the
-// interval the fake names), on the Broker's clock, so a row that waits for an issued login waits
-// for that poll; where the Broker runs on a fake, the row moves it there first (fireFirstPoll).
+// waited for. A login's first token poll waits the interval the fake names on the Broker's clock,
+// so a row that waits here for an issued login of a Broker on a fake clock moves that clock to the
+// poll first (fireFirstPoll).
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	waitUpTo(t, cond, "the condition the row waits on")
@@ -743,28 +747,116 @@ func fireArmedAt(t *testing.T, fake *clocktest.Fake, at time.Time, what string) 
 	fake.Set(at)
 }
 
+// moveTo moves fake to at, firing every timer due by then, and returns the deadlines that were
+// pending as the move began and lie after at: the ones the move leaves pending, which awaitOnFake
+// compares a later reading with. The reading and the start of the move are one hold of the fake's
+// lock (clocktest.Fake.SetWhen), so no timer is armed between the two.
+func moveTo(fake *clocktest.Fake, at time.Time) []time.Time {
+	armed, _ := fake.SetWhen(func(time.Time, []time.Time) (time.Time, bool) { return at, true })
+	var left []time.Time
+	for _, deadline := range armed {
+		if deadline.After(at) {
+			left = append(left, deadline)
+		}
+	}
+	return left
+}
+
+// awaitOnFake waits through the shared wait (testwait.Until) until done reports true, and returns
+// what done read then. It is for a row that waits for a fact the code reaches while fake stands
+// still. before is the deadlines pending on fake when the row last read or moved it: moveTo's
+// result, or a reading of fake.Armed(). Where the code does not reach that fact and arms another
+// wait on fake instead, a retry, nothing in the row moves fake, and the row would wait until the
+// test binary's deadline. So while done reads false, a deadline pending on fake that before does
+// not hold, each deadline counted as often as it is pending, and that expected does not accept
+// fails the row at once. expected accepts the waits the row knows the code arms on fake and leaves
+// to run out, such as a register's own; a nil expected accepts none.
+//
+// Each reading takes fake's deadlines first and done's reading second. The code arms its later
+// waits only once the fact done reads holds: installCredential records the issued login before
+// watchExpiry arms its timers, and setEnrolledAt sets a session enrolled
+// before renewLoop arms its renew (registry.go:358-369, server.go:1564-1580). So a wait the
+// reading finds armed before done is read is one whose fact done then reads. done runs on the
+// test goroutine (testwait.Until), so it may fail the row itself.
+func awaitOnFake(t *testing.T, fake *clocktest.Fake, what string, before []time.Time, expected func(at time.Time) bool, done func() (string, bool)) string {
+	t.Helper()
+	left := make(map[int64]int, len(before))
+	for _, at := range before {
+		left[at.UnixNano()]++
+	}
+	return testwait.Until(t, what, func() (string, bool) {
+		armed := fake.Armed()
+		reading, held := done()
+		if held {
+			return reading, true
+		}
+		seen := make(map[int64]int, len(armed))
+		var unfired []time.Time
+		for _, at := range armed {
+			key := at.UnixNano()
+			seen[key]++
+			if seen[key] > left[key] && (expected == nil || !expected(at)) {
+				unfired = append(unfired, at)
+			}
+		}
+		if len(unfired) > 0 {
+			t.Fatalf("waiting for %s: the code armed a wait on the fake clock, due at %v, that nothing in this row fires, while %s; pending on the fake: %v; the fake at %v",
+				what, unfired, reading, armed, fake.Now())
+		}
+		return reading, false
+	})
+}
+
 // fakeBrokerPollInterval is the device authorization's interval the fake broker names
 // ("interval": 1): the wait before each token poll of a login (loginWait).
 const fakeBrokerPollInterval = time.Second
 
-// fireFirstPoll moves b's own clock (Broker.Clock), where it is a fake, to the first token poll of
-// the login b has just begun against the fake broker, which loginWait arms on that clock the
-// interval after the moment the fake stands at, and so lets that poll run. A row calls it after
-// Login, since nothing else moves that wait on a fake; where b's clock is not a fake, the wait
-// runs out by itself and this returns at once.
+// fireFirstPoll is fireFirstPollAfter for a login against the fake broker, at the interval the
+// fake names (fakeBrokerPollInterval): it moves the Broker's fake to the login's first token poll
+// and returns once that poll has settled the login.
 func fireFirstPoll(t *testing.T, b *Broker) {
+	t.Helper()
+	fireFirstPollAfter(t, b, fakeBrokerPollInterval)
+}
+
+// fireFirstPollAfter moves b's own clock (Broker.Clock), where it is a fake, to the first token
+// poll of the login b has begun, which loginWait arms on that clock interval after the moment the
+// fake stands at, interval being the one the login's broker names, and returns once that poll has
+// settled the login: its state is no longer pending. A row calls it after Login, since nothing
+// else moves that wait on a fake. A poll that leaves the login pending (a transport error, an
+// outage, authorization_pending, slow_down) makes pollLogin wait again on the same fake
+// (loginWait), and nothing in the row fires that wait, so the row fails at once, naming it
+// (awaitOnFake). Another login wait lasts at most what is left of the code's lifetime
+// (pollLogin's min(wait, left)), less than deviceCodeLifetimeBound, so a deadline that far or
+// farther past the poll is no login wait: the refresh loop's first wait, which a Broker that
+// Start ran arms from a goroutine of its own (Broker.Start's refreshLoop), a day out by default
+// (defaultRefreshEvery) and an hour where a row sets it. Where b's clock is not a fake, the wait
+// runs out by itself and this returns at once.
+func fireFirstPollAfter(t *testing.T, b *Broker, interval time.Duration) {
 	t.Helper()
 	fake, ok := b.Clock.(*clocktest.Fake)
 	if !ok {
 		return
 	}
-	fireArmedAt(t, fake, fake.Now().Add(fakeBrokerPollInterval), "the login's first token poll, the interval the fake broker names")
+	at := fake.Now().Add(interval)
+	fake.AwaitArmedAt(t, "the login's first token poll, the "+interval.String()+" interval its broker names", at)
+	before := moveTo(fake, at)
+	noLoginWait := func(deadline time.Time) bool { return !deadline.Before(at.Add(deviceCodeLifetimeBound)) }
+	awaitOnFake(t, fake, "the login's first token poll to settle the login", before, noLoginWait, func() (string, bool) {
+		ls := b.login.Load()
+		return fmt.Sprintf("the login reads %q, reason %q", ls.State, ls.Reason), ls.State != "pending"
+	})
 }
+
+// deviceCodeLifetimeBound is the longest a device code lives: cipherclient.BoundDeviceAuth holds
+// a login's code to an hour (internal/cipherclient/device.go, mostDeviceLifetime), and a login's
+// poll waits no longer than what is left of it.
+const deviceCodeLifetimeBound = time.Hour
 
 func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t) // records the login request object; issues on the first poll
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	code, err := b.Login(context.Background(), "example-host-devbox")
 	if err != nil || !regexp.MustCompile(`^[A-Z2-9]{4}-[A-Z2-9]{4}$`).MatchString(code) {
@@ -774,6 +866,7 @@ func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {
 	if err != nil || ro.LoginHint != "ada@example.com" || ro.Details[0].Type != "launcher_credential" || ro.Details[0].Identifier != "example-host-devbox" {
 		t.Fatalf("request object: %+v %v", ro, err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	sess, _ := newSession(1234, 77, "h:1234:77", "", nil, nil)
 	if _, _, err := b.EnrollIdentity(context.Background(), sess.identity()); err != nil {
@@ -799,7 +892,7 @@ func TestNoCredentialAndExpiredCredentialBothNameTheLoginCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	f := newFakeBroker(t)
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	sess, _ := newSession(1, 1, "h:1:1", "", nil, nil)
 
@@ -810,6 +903,7 @@ func TestNoCredentialAndExpiredCredentialBothNameTheLoginCommand(t *testing.T) {
 	if _, err := b.Login(context.Background(), "example-host-devbox"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	if _, _, err := b.EnrollIdentity(context.Background(), sess.identity()); err != nil {
 		t.Fatalf("a fresh credential must enroll: %v", err)
@@ -862,6 +956,7 @@ func TestALateRejectionOfAnOldCredentialLeavesTheNewLoginAlone(t *testing.T) {
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.cred.Load() != old && b.LoginStatus().State == "issued" })
 	fresh := b.cred.Load()
 
@@ -900,6 +995,7 @@ func TestLoginStatusReadsARefusalWithTheClearThatCausedIt(t *testing.T) {
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "denied" })
 	read := make(chan loginState, 1)
 	reader := make(chan uint64, 1)
@@ -940,6 +1036,7 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 	held := b.cred.Load()
 	f.mu.Lock()
 	f.loginOutcome = "pending"
+	pollsBefore := f.devicePolls
 	f.mu.Unlock()
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
@@ -954,12 +1051,18 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 	f.mu.Lock()
 	f.loginOutcome = "denied"
 	f.mu.Unlock()
-	// pollLogin polls again a second after the pending poll, the interval the fake names, on its
-	// own wait (loginWait), which this row asserts nothing of: the row waits for the denial that
-	// poll brings.
-	waitFor(t, func() bool { return b.login.Load().State != "pending" })
+	// The re-login's one token poll waits the interval the fake names on the Broker's fake
+	// (loginWait), and the row fires it only now, once it has set denied: the pending reads above
+	// came before any poll, and the row reads the denial that one poll brings.
+	fireFirstPoll(t, b)
 	if got := b.LoginStatus(); got.State != "denied" || got.Refused || got.CredentialHeld {
 		t.Fatalf("that re-login once denied: %+v, want denied, not refused, no credential", got)
+	}
+	f.mu.Lock()
+	polls := f.devicePolls - pollsBefore
+	f.mu.Unlock()
+	if polls != 1 {
+		t.Fatalf("the re-login polled the token endpoint %d times; want the one poll the row fires once it has set denied", polls)
 	}
 }
 
@@ -969,7 +1072,7 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 func TestDeniedAndExpiredLoginsSurfaceTheirState(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 
 	f.mu.Lock()
@@ -978,6 +1081,7 @@ func TestDeniedAndExpiredLoginsSurfaceTheirState(t *testing.T) {
 	if _, err := b.Login(context.Background(), "host-a"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "denied" })
 	ro1, err := record.VerifyRequestObject(f.lastLoginRequest, f.srv.URL, time.Minute, time.Now())
 	if err != nil {
@@ -990,6 +1094,7 @@ func TestDeniedAndExpiredLoginsSurfaceTheirState(t *testing.T) {
 	if _, err := b.Login(context.Background(), "host-b"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "expired" })
 	if b.LoginStatus().Refused {
 		t.Fatal("a pending login nobody approved in time is expired, not a refused credential")

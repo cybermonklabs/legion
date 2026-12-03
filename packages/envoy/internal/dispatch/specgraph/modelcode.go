@@ -9,7 +9,8 @@ import (
 	"strings"
 )
 
-const modelManifestPath = "tests/models/manifest.json"
+// ModelManifestPath is the path of the models manifest relative to the repository root.
+const ModelManifestPath = "tests/models/manifest.json"
 
 var (
 	modelID      = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
@@ -31,7 +32,7 @@ type RunnerCode map[string]CodeTests
 func (r RunnerCode) Find(t Test) (int, error) {
 	code := r[t.Runner]
 	if code == nil {
-		return 0, fmt.Errorf("%w: runner %q", ErrSelector, Cut(t.Runner))
+		return 0, runnerSelectorError(t.Runner)
 	}
 	return code.Find(t)
 }
@@ -45,47 +46,27 @@ type ModelCode struct {
 }
 
 type manifestModel struct {
-	ID         string   `json:"id"`
-	Dir        string   `json:"dir"`
-	Code       []string `json:"code"`
+	ID         string `json:"id"`
 	Properties []struct {
 		Name string `json:"name"`
 	} `json:"properties"`
-	Faults []struct {
-		Patch string `json:"patch"`
-	} `json:"faults"`
-	Inputs []struct {
-		Path string `json:"path"`
-	} `json:"inputs"`
-	GoTests []struct {
-		Module  string `json:"module"`
-		Package string `json:"package"`
-	} `json:"go_tests"`
 }
 
 // Find returns 1 for a property the manifest names, 0 if it does not name it, and an error if
 // the selector or the manifest cannot be read.
 func (m *ModelCode) Find(t Test) (int, error) {
-	model, err := m.find(t)
-	if model != nil {
-		return 1, nil
-	}
-	return 0, err
-}
-
-func (m *ModelCode) find(t Test) (*manifestModel, error) {
 	if t.Runner != "models" {
-		return nil, fmt.Errorf("%w: runner %q", ErrSelector, Cut(t.Runner))
+		return 0, runnerSelectorError(t.Runner)
 	}
 	model, property, err := ParseModelSelector(t.Selector)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	if m.models == nil && m.readErr == nil {
 		m.models, m.readErr = readModelManifest(m.Dir)
 	}
 	if m.readErr != nil {
-		return nil, m.readErr
+		return 0, m.readErr
 	}
 	for i := range m.models {
 		row := &m.models[i]
@@ -94,15 +75,15 @@ func (m *ModelCode) find(t Test) (*manifestModel, error) {
 		}
 		for _, p := range row.Properties {
 			if p.Name == property {
-				return row, nil
+				return 1, nil
 			}
 		}
 	}
-	return nil, nil
+	return 0, nil
 }
 
 func readModelManifest(dir string) ([]manifestModel, error) {
-	path := filepath.Join(dir, modelManifestPath)
+	path := filepath.Join(dir, ModelManifestPath)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("specgraph: %w", err)
