@@ -573,11 +573,18 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 	// the way out and the rows after it measure their windows too.
 	release := p.holdBlockIndexLease(t)
 	defer release()
+	// The window's output is read from the end of a collection's report, asked for once the lease
+	// is held, and not from the output's length: the server's standard error reaches the output
+	// through a pipe that os/exec copies on a goroutine of its own, so the line of a block-index
+	// pass that gave the lease back before it was taken here could land after a length read here,
+	// and the guard below took that pass for one inside the window (CI job 139074268771). The
+	// report comes down the same pipe after such a line (collect), and its collection gives the
+	// server's free heap back first, as start's did before it read the idle.
+	_, written := p.collect(t)
 	// Writing 5 to clear_refs resets the peak (VmHWM) to the memory resident now.
 	if err := os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", p.command.Process.Pid), []byte("5"), 0); err != nil {
 		t.Fatalf("reset the server's peak memory: %v", err)
 	}
-	written := p.output.Len()
 	during()
 	requireNoBlockIndexPass(t, p.outputFrom(written))
 	return p.resident(t, "VmHWM") - p.idle
