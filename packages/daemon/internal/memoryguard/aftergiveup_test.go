@@ -2,6 +2,7 @@ package memoryguard
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -466,27 +467,79 @@ func TestMemoryGuardAfterAGiveUpForgetsItsBasesOnceTheReadingFallsBelowTheMark(t
 	grower := stepCommand(300, 100*mib)
 	pod.add(agent(3*gib), grower, stepCommand(301, 50*mib))
 	h := afterGiveUp(t, pod, protect("tester", 100), nil)
-	if h.g.stopTable == nil || len(h.g.stopSizes) != 2 || h.g.stopLow != 3500*mib {
+	if h.g.stop.table == nil || len(h.g.stop.sizes) != 2 || h.g.stop.low != 3500*mib {
 		t.Fatalf("at the give-up the guard keeps the table %p, the sizes %v and the lowest reading %d, want its table, the 2 sizes it read and %d",
-			h.g.stopTable, h.g.stopSizes, h.g.stopLow, 3500*mib)
+			h.g.stop.table, h.g.stop.sizes, h.g.stop.low, 3500*mib)
 	}
 
 	readAndTick(h, 3390*mib)
-	if h.g.stopTable != nil || len(h.g.stopSizes) != 0 || h.g.stopLow != 0 {
+	if h.g.stop.table != nil || len(h.g.stop.sizes) != 0 || h.g.stop.low != 0 {
 		t.Fatalf("below the mark the guard keeps the table %p, the sizes %v and the lowest reading %d of the give-up, want none",
-			h.g.stopTable, h.g.stopSizes, h.g.stopLow)
+			h.g.stop.table, h.g.stop.sizes, h.g.stop.low)
 	}
 	pod.resize(&grower, 160*mib)
 	readAndTick(h, 3500*mib)
 	h.requireKilled()
-	if stopped := h.log.with("stopped "); len(stopped) != 1 || h.g.stopSizes[procKey{pid: 300, start: 3000}] != 160*mib {
+	if stopped := h.log.with("stopped "); len(stopped) != 1 || h.g.stop.sizes[procKey{pid: 300, start: 3000}] != 160*mib {
 		t.Fatalf("the stopped lines are %q and the give-up's size of pid 300 is %d, want the first give-up's line alone and %d, the new give-up's",
-			stopped, h.g.stopSizes[procKey{pid: 300, start: 3000}], 160*mib)
+			stopped, h.g.stop.sizes[procKey{pid: 300, start: 3000}], 160*mib)
 	}
 
 	pod.resize(&grower, 190*mib)
 	readAndTick(h, 3500*mib+oneStep)
 	h.requireKilled()
+}
+
+// A step after a give-up whose kill is not sent keeps none of the step's reads: the guard stays
+// given up, lets go of the sizes the step read and of the stay's first table it set, and keeps the
+// give-up, its lowest reading, its sizes and its table, so the next step decides on reads of its
+// own. At the step pid 301 has grown by 50 MiB since the give-up and is chosen, and it ends before
+// its kill; two readings less than a step above the lowest read nothing. Pids 500 and 400 start
+// then, and the next step, at the urgent share, ends pid 500, the largest, which lingers through
+// the next reading. Once it has exited, the urgent reading of the wait holds pid 400, flat and of
+// 300 MiB, which no step's assessment read before that next step: the stay's first table, that
+// step's, lists it, so it did not start during the stay, and the guard does not end it. Were the
+// first step's table kept as the stay's, pid 400 would count as started during the stay and end.
+func TestMemoryGuardAfterAGiveUpKeepsNoSizeOfAStepWhoseKillIsNotSent(t *testing.T) {
+	pod := newFakePod(t)
+	grown := stepCommand(301, 50*mib)
+	pod.add(agent(3*gib), stepCommand(300, 150*mib), grown)
+	h := afterGiveUp(t, pod, protect("tester", 100), func(h *harness) {
+		h.signal.onOpen = func(pid int) {
+			if pid == grown.pid {
+				// Pid 301 ends between the step's assessment and its kill.
+				pod.remove(pid)
+			}
+		}
+		// A killed process lingers until the test has it exit.
+		h.signal.onKill = func(int) bool { return false }
+	})
+	giveUp := h.g.stop.table
+	pod.resize(&grown, 100*mib)
+
+	readAndTick(h, 3500*mib+oneStep)
+	readAndTick(h, 3510*mib)
+	readAndTick(h, 3520*mib)
+	h.requireKilled()
+	if len(h.g.sizes) != 0 || h.g.stayTable != nil {
+		t.Errorf("after the step whose kill was not sent the guard keeps the sizes %v and the stay's first table %p, want none", h.g.sizes, h.g.stayTable)
+	}
+	want := map[procKey]uint64{{pid: 300, start: 3000}: 150 * mib, {pid: 301, start: 3010}: 50 * mib}
+	if h.g.phase != stopped || h.g.stop.table != giveUp || h.g.stop.low != 3500*mib || !maps.Equal(h.g.stop.sizes, want) {
+		t.Errorf("after the step whose kill was not sent the guard is in phase %d and keeps the table %p, the lowest reading %d and the sizes %v, want it stopped with the give-up's table %p, %d and %v",
+			h.g.phase, h.g.stop.table, h.g.stop.low, h.g.stop.sizes, giveUp, 3500*mib, want)
+	}
+
+	largest, flat := stepCommand(500, 500*mib), stepCommand(400, 300*mib)
+	pod.add(largest, flat)
+	readAndTick(h, 3700*mib)
+	h.requireKilled(largest.pid)
+	readAndTick(h, 3700*mib)
+	h.requireKilled(largest.pid)
+	h.signal.exit(largest.pid)
+	pod.remove(largest.pid)
+	readAndTick(h, 3700*mib)
+	h.requireKilled(largest.pid)
 }
 
 // INFRA-7466 R7 holds in an issue pod alone: a guard that is no issue pod's (Config.IssuePod false,
@@ -510,9 +563,9 @@ func TestMemoryGuardThatIsNoIssuePodsActsAsBeforeAfterAGiveUp(t *testing.T) {
 		pod.resize(&grower, 100*mib+uint64(i+1)*100*mib)
 		readAndTick(h, reading)
 	}
-	if got := loopReads(reads()) - atGiveUp; got != 0 || h.g.stopTable != nil || len(h.g.stopSizes) != 0 {
+	if got := loopReads(reads()) - atGiveUp; got != 0 || h.g.stop.table != nil || len(h.g.stop.sizes) != 0 {
 		t.Fatalf("after the give-up the guard's loop read %d smaps and keeps the give-up's table %p and sizes %v, want none of them",
-			got, h.g.stopTable, h.g.stopSizes)
+			got, h.g.stop.table, h.g.stop.sizes)
 	}
 	h.requireKilled()
 	if stopped := h.log.with("stopped "); len(stopped) != 1 {

@@ -134,15 +134,15 @@ const (
 	processesTail  = " named=%d rest_count=%d rest_bytes=%d unread=%d left_out=%d no_role=%s roles=%s processes=%s"
 )
 
-// The processesLine's trigger, what started its scan (INFRA-7466 R2): triggerHour, a new high of
-// the hour 1% of the limit above the high its last hour scan started at (hour), and an hour in which
-// no hour scan finished (closeWindow); triggerBand, the first reading of a stay at or above the
-// band's start and then one in each bandScanEvery while the stay lasts (startScans); triggerKill,
-// the first kill of a rise that was sent, once its lines are written (decide), and the first kill
-// of a step after a give-up (actAfterStop); triggerStopped, a stopped line the guard wrote, after
-// its reads (stopRise). The guest watch's guestProcessesLine
-// (INFRA-7466 R4) has two of them: triggerHour beside each of its hour lines (Guest.closeWindow),
-// and triggerKill after each process the guest kernel killed, named or not (Guest.writeOwed).
+// The processesLine's trigger, what started its scan: triggerHour, a new high of the hour 1% of the
+// limit above the high its last hour scan started at (hour), and an hour in which no hour scan
+// finished (closeWindow); triggerBand, the first reading of a stay at or above the band's start and
+// then one in each bandScanEvery while the stay lasts (startScans); triggerKill, the first kill of a
+// rise or of a step after a give-up that was sent, once its lines are written (decideReading);
+// triggerStopped, a stopped line the guard wrote, after its reads (stopRise). The guest watch's
+// guestProcessesLine has two of them: triggerHour beside each of its hour lines
+// (Guest.closeWindow), and triggerKill after each process the guest kernel killed, named or not
+// (Guest.writeOwed).
 const (
 	triggerHour    = "hour"
 	triggerBand    = "band"

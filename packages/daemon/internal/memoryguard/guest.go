@@ -620,7 +620,7 @@ func (g *Guest) look() (*Table, map[int]Class) {
 		g.logf(guestOffLine, fmt.Sprintf("cannot list the processes in %s: %v", g.proc, err))
 		return nil, nil
 	}
-	classes := g.classes(t)
+	classes := g.classify.classes(t)
 	g.score(t, classes)
 	return t, classes
 }
@@ -1067,7 +1067,7 @@ func (g *Guest) writeProcesses(trigger string, window, now time.Time) {
 // line names or adds to a sum; and each pid whose stat t could not read (Table.unread), which no
 // status read reaches, as the guard's scan counts them (sizeEvery).
 func (g *Guest) sizeAll(t *Table) (ps []scannedProcess, unread int) {
-	classes := g.classes(t)
+	classes := g.classify.classes(t)
 	ps = make([]scannedProcess, 0, len(t.byPID))
 	for pid, p := range t.byPID {
 		if g.processesStatusRead != nil {
@@ -1088,14 +1088,6 @@ func (g *Guest) sizeAll(t *Table) (ps []scannedProcess, unread int) {
 	unread += t.unlistedUnread()
 	rankScanned(ps)
 	return ps, unread
-}
-
-// classes is the classifier's answer for t, or none.
-func (g *Guest) classes(t *Table) map[int]Class {
-	if g.classify == nil {
-		return nil
-	}
-	return g.classify(t)
 }
 
 // readStatus reads pid's /proc/<pid>/status into the watch's buffer, keeps the buffer and returns
