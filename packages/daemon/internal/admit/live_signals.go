@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -374,13 +373,9 @@ func providerUnheld(minutes record.ProviderMinutes, before time.Time) string {
 // (blockers.SlotsReading, record.HolderStateOf): one judgement of the line over this
 // transaction's reads, and the holders' claims.
 //
-// The holders' claims are read under a savepoint of tx (tx.Begin), released once they are read,
-// as tickRead reads the tick's slots reading. A failed statement aborts the transaction it runs
-// in, so where that read fails the savepoint is rolled back, which leaves tx as the pass left it,
-// and idleHolders answers no holders and that read's error in unread: the pass that reads the idle
-// share then goes on, admitting by the other signals and the cap. A savepoint that does not open,
-// roll back or release leaves tx in a state idleHolders cannot tell, so that error is its own and
-// the fact rolls back, as tickRead's is.
+// The holders' claims are read under a savepoint, by slotHolders' rule: where that read fails,
+// idleHolders answers no holders and the read's error in unread, and the pass that reads the idle
+// share goes on, admitting by the other signals and the cap.
 func (a *Admission) idleHolders(ctx context.Context, tx pgx.Tx, at time.Time) (holders int, idleSince []time.Time, unread, err error) {
 	issues, slots, facts, err := a.reread(ctx, tx)
 	if err != nil {
@@ -391,19 +386,9 @@ func (a *Admission) idleHolders(ctx context.Context, tx pgx.Tx, at time.Time) (h
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return 0, nil, nil, fmt.Errorf("open the savepoint the slot holders' claims are read under: %w", err)
-	}
-	_, held, err := a.slotHolders(ctx, savepoint, blockers.SlotsInputs{Cap: a.cap, Issues: issues, Slots: own, Rows: rows, Facts: facts, Line: line})
-	if err != nil {
-		if ended := savepoint.Rollback(ctx); ended != nil {
-			return 0, nil, nil, errors.Join(err, fmt.Errorf("roll back the savepoint of the slot holders' claims whose read failed: %w", ended))
-		}
-		return 0, nil, err, nil
-	}
-	if err := savepoint.Commit(ctx); err != nil {
-		return 0, nil, nil, fmt.Errorf("release the savepoint of the slot holders' claims: %w", err)
+	_, held, unread, err := a.slotHolders(ctx, tx, blockers.SlotsInputs{Cap: a.cap, Issues: issues, Slots: own, Rows: rows, Facts: facts, Line: line})
+	if err != nil || unread != nil {
+		return 0, nil, unread, err
 	}
 	for _, holder := range held {
 		if holder.State == record.HolderIdle && holder.Since != nil {

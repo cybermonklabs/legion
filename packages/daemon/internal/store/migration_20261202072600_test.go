@@ -98,19 +98,14 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	// the lanes run (except task_branch, added here, and queue_timeline_read, inserted later into
 	// outbox_kinds by 20261203151000_outbox_kind_queue_timeline_read) and each kind of the close
 	// wait, which no lane runs.
-	var kinds []record.OutboxKind
-	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
-	}
-	kinds = append(kinds, verifyingOutboxKinds...)
 	var before []string
-	for _, kind := range kinds {
+	for _, kind := range append(laneKinds(), verifyingOutboxKinds...) {
 		if err := queue(string(kind)); err == nil {
 			before = append(before, string(kind))
 		}
 	}
-	for _, kind := range kinds {
-		if kind != record.OutboxKindTaskBranch && kind != record.OutboxKindQueueTimelineRead && !slices.Contains(before, string(kind)) {
+	for _, kind := range append(laneKinds(record.OutboxKindTaskBranch, record.OutboxKindQueueTimelineRead), verifyingOutboxKinds...) {
+		if !slices.Contains(before, string(kind)) {
 			t.Fatalf("the check before the migration refuses a %s row, want every kind of the release before admitted: the fixture is not that release's database (admitted: %v)", kind, before)
 		}
 	}
@@ -256,14 +251,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	// Every kind of 20261201223438's list: each kind the lanes run but task_branch and
 	// queue_timeline_read (inserted later by 20261203151000_outbox_kind_queue_timeline_read), and
 	// the three of the close wait.
-	kinds := slices.Clone(verifyingOutboxKinds)
-	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
-	}
-	for _, kind := range kinds {
-		if kind == record.OutboxKindTaskBranch || kind == record.OutboxKindQueueTimelineRead {
-			continue
-		}
+	for _, kind := range append(laneKinds(record.OutboxKindTaskBranch, record.OutboxKindQueueTimelineRead), verifyingOutboxKinds...) {
 		if err := queue(string(kind)); err != nil {
 			t.Errorf("queue a %s row after the way back: %v, want every kind of 20261201223438's list admitted", kind, err)
 		}

@@ -29,29 +29,20 @@
 --     read of the input failed, so a failed boot read of the merge queue reads absent with its
 --     reason rather than as an empty queue.
 --
--- The outbox kind that reads a pull request's timeline after a queue move, queue_timeline_read,
--- is inserted into outbox_kinds by 20261203151000_outbox_kind_queue_timeline_read. This migration
--- writes neither outbox_kinds nor outbox_kind_check, so its way back and its roll forward leave
--- both as they stand.
---
 -- Every time is written from GitHub's timeline or the daemon's clock, never by a column default.
 --
 -- The migration adds two tables and adds one defaulted column to signal_inputs, changing nothing
--- an earlier release reads. An earlier release neither reads queue_events or queue_progress nor
--- runs queue_timeline_read rows.
+-- an earlier release reads. An earlier release reads neither queue_events nor queue_progress.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon that shares the database stopped and before
--- the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Deleting
--- queue_timeline_read rows removes any row an earlier release has no lane for (harmless and
--- idempotent after 20261203151000_outbox_kind_queue_timeline_read's way back, which runs first);
--- dropping queue_events, queue_progress and read_error, deleting the queue row of signal_inputs
--- and deleting this version row lets the roll-forward apply this migration anew and record a fresh
+-- the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Dropping
+-- queue_events, queue_progress and read_error, deleting the queue row of signal_inputs and
+-- deleting this version row lets the roll-forward apply this migration anew and record a fresh
 -- kept_since at its first boot.
 --
 -- begin;
--- delete from outbox where kind = 'queue_timeline_read';
 -- drop table if exists queue_events;
 -- drop table if exists queue_progress;
 -- alter table signal_inputs drop column if exists read_error;

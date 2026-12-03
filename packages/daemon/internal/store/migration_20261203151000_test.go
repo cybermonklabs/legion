@@ -23,13 +23,13 @@ const queueTimelineReadKindRelease = "the release that reads each pull request's
 // queue signal (record.OutboxKindQueueTimelineRead). Since 20261203030347_outbox_kinds replaced
 // outbox_kind_check with a foreign key to outbox_kinds, the outbox refuses a kind that table does
 // not hold (SQLSTATE 23503 on outbox_kind_fkey). The negative control is that refusal before this
-// migration, on a database migrated through 20261203030347_outbox_kinds. After this migration,
-// outbox_kinds holds queue_timeline_read, the outbox takes a row of it and of every other lane
-// kind and verifying kind, and still refuses an unknown kind and merge_holds_changed. Its way
-// back, the last paragraph of its header (migrations.WayBack), runs twice with no error, deletes
-// queued queue_timeline_read rows, deletes the kind from outbox_kinds and deletes the version row,
-// so the foreign key refuses queue_timeline_read again and Migrate inserts it again at the roll
-// forward.
+// migration, on a database migrated through 20261203030347_outbox_kinds. After this migration the
+// outbox still refuses an unknown kind, merge_holds_changed and ready_merge, and takes a
+// queue_timeline_read row, which its way back, the last paragraph of its header
+// (migrations.WayBack), deletes: the way back runs twice with no error, deletes the kind from
+// outbox_kinds and deletes the version row, so the foreign key refuses queue_timeline_read again
+// and Migrate inserts it again at the roll forward. That the outbox takes a row of every other
+// kind after Migrate is the chain test's below.
 func TestTheOutboxTakesTheQueueTimelineReadWith20261203151000(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -40,28 +40,13 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261203151000(t *testing.T) {
 	}
 
 	migrateThrough(t, store, queueTimelineReadKindVersion)
-	if err := queueRowOfKind(store, string(record.OutboxKindQueueTimelineRead)); err != nil {
-		t.Fatalf("queue queue_timeline_read after 20261203151000: %v", err)
-	}
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			if kind == record.OutboxKindQueueTimelineRead {
-				continue
-			}
-			if err := queueRowOfKind(store, string(kind)); err != nil {
-				t.Errorf("queue %s after 20261203151000: %v", kind, err)
-			}
-		}
-	}
-	for _, kind := range verifyingOutboxKinds {
-		if err := queueRowOfKind(store, string(kind)); err != nil {
-			t.Errorf("queue %s after 20261203151000: %v", kind, err)
-		}
-	}
 	for _, refused := range []string{"not_a_kind", "merge_holds_changed", "ready_merge"} {
 		if err := queueRowOfKind(store, refused); !refusedForItsKind(err) {
 			t.Errorf("queue %s after 20261203151000 = %v, want outbox_kind_fkey (23503) to refuse it", refused, err)
 		}
+	}
+	if err := queueRowOfKind(store, string(record.OutboxKindQueueTimelineRead)); err != nil {
+		t.Fatalf("queue queue_timeline_read after 20261203151000, the row the way back deletes: %v", err)
 	}
 
 	wayBack := wayBackOf(t, queueTimelineReadKindVersion, queueTimelineReadKindRelease)
@@ -91,15 +76,10 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261203151000(t *testing.T) {
 	}
 }
 
-// A rollback of a store that the release that admits by signals migrated runs this release's seven
-// ways back, newest first, as docs/kubernetes.md's "Rolling back the release that admits by
-// signals" orders them: 20261203151000_outbox_kind_queue_timeline_read first, then the six table
-// migrations (signal_settings, signal_deadlines, model_requests, approval_asks, queue_events and
-// memory_kills), and where the rollback goes on past them, the ways back of main's releases below
-// them, newest first: 20261203085337_phase_step_key's, then 20261203030347_outbox_kinds' (its
-// header: the way back of a later migration that inserted a kind runs before it). After each chain
-// 1 to k and the roll forward (Migrate), the
-// outbox must take a row of every lane kind (record.OutboxLanes, record.LaneKinds) and every
+// A rollback of a store that the release that admits by signals migrated runs the ways back in the
+// order docs/kubernetes.md gives in "Rolling back the release that admits by signals", from its
+// step 1 on, which order holds through 20261203030347_outbox_kinds. After each chain 1 to k and
+// the roll forward (Migrate), the outbox must take a row of every lane kind (laneKinds) and every
 // verifying kind (verifyingOutboxKinds), with a row of every one of them queued before the chain.
 //
 // The two controls check what happens when 20261203151000's way back omits either statement:
@@ -126,11 +106,7 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		{phaseStepKeyVersion, phaseStepKeyRelease},
 		{migrations.OutboxKinds, outboxKindsRelease},
 	}
-	var kinds []record.OutboxKind
-	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
-	}
-	kinds = append(kinds, verifyingOutboxKinds...)
+	kinds := append(laneKinds(), verifyingOutboxKinds...)
 	if !slices.Contains(kinds, record.OutboxKindQueueTimelineRead) {
 		t.Fatalf("no lane runs %s, so no chain here holds the kind 20261203151000 inserts", record.OutboxKindQueueTimelineRead)
 	}
@@ -177,10 +153,7 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		}
 		broken := strings.Replace(wayBackOf(t, queueTimelineReadKindVersion, queueTimelineReadKindRelease),
 			"delete from outbox where kind = 'queue_timeline_read';\n", "", 1)
-		if err := func() error {
-			_, err := store.Pool().Exec(ctx, broken)
-			return err
-		}(); !refusedForItsKind(err) {
+		if _, err := store.Pool().Exec(ctx, broken); !refusedForItsKind(err) {
 			t.Fatalf("way back without outbox delete = %v, want outbox_kind_fkey (23503) to refuse deleting the kind", err)
 		}
 	})

@@ -1013,14 +1013,9 @@ type tickReading struct {
 // those same two lists (slotHolders), so the reading the controller is told and the lists it is
 // told beside it are one reading of one record.
 //
-// The reading's reads run under a savepoint of the tick's transaction (tx.Begin), released once
-// they are read. A failed statement aborts the transaction it runs in, so where a read of the
-// reading fails the savepoint is rolled back, which leaves the transaction as the promotion left
-// it, and tickRead answers the three lists with no reading and that error (unread): the tick's
-// promotion, its wake and its fact then commit as they would without the reading. A savepoint
-// that does not open, roll back or release leaves the transaction in a state tickRead cannot tell,
-// so that error is tickRead's own and the fact rolls back, as TransactWith rolls back a
-// transaction whose joined write's savepoint did not end (store's errSavepointNotEnded).
+// The reading is read under a savepoint, by slotHolders' rule: where its read fails, tickRead
+// answers the three lists with no reading and that read's error in unread, and the tick's
+// promotion, its wake and its fact commit as they would without the reading.
 func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) (tickReading, error) {
 	judged, err := final()
 	if err != nil {
@@ -1032,25 +1027,16 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	}
 	block := judged.admission(a.cap).Block
 	a.logUnclassified(block.Held, judged.issues)
-	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return tickReading{}, fmt.Errorf("open the savepoint the slots reading is read under: %w", err)
-	}
-	reading, _, err := a.slotHolders(ctx, savepoint, blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues,
+	reading, _, unread, err := a.slotHolders(ctx, tx, blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues,
 		Slots: judged.slots, Rows: judged.rows, Facts: judged.judgedFacts,
 		Line: judged.line, Blocked: block.Blocked, Held: block.Held})
 	if err != nil {
-		if ended := savepoint.Rollback(ctx); ended != nil {
-			return tickReading{}, errors.Join(err, fmt.Errorf("roll back the savepoint of the slots reading that failed: %w", ended))
-		}
-		read.unread = err
-		return read, nil
+		return tickReading{}, err
 	}
-	if err := savepoint.Commit(ctx); err != nil {
-		return tickReading{}, fmt.Errorf("release the savepoint of the slots reading: %w", err)
+	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent, unread: unread}
+	if unread == nil {
+		read.slots = &reading
 	}
-	read.slots = &reading
 	return read, nil
 }
 
@@ -1064,22 +1050,43 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 // will wake (workflow.Stranded), so a holder reads `working` for a start on its way and `stopped`
 // for a stranded claim here as it does in `legion state`. The released wakes that judgement reads
 // a released claim by are the daemon's (UseReleasedWakes); an admission given none judges no
-// released claim stranded. The idle signal reads the holders (idleHolders). Each caller reads it
-// under a savepoint of its own transaction (tickRead, idleHolders), so a failed read rolls that
-// savepoint back and the pass that made it goes on without the reading.
-func (a *Admission) slotHolders(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder, error) {
-	project, err := claim.ProjectToken(a.project)
+// released claim stranded. The idle signal reads the holders (idleHolders).
+//
+// The holders' claims are read under a savepoint of tx (tx.Begin), released once they are read.
+// A failed statement aborts the transaction it runs in, so where a read fails the savepoint is
+// rolled back, which leaves tx as the caller left it, and slotHolders answers no reading, no
+// holders and that read's error in unread: the pass that asked (tickRead, idleHolders) goes on
+// without the reading. A savepoint that does not open, roll back or release leaves tx in a state
+// no caller can tell, so that error is err, which each caller answers as its own, and the fact
+// rolls back, as TransactWith rolls back a transaction whose joined write's savepoint did not end
+// (store's errSavepointNotEnded).
+func (a *Admission) slotHolders(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (reading record.SlotsReading, holders map[string]record.SlotHolder, unread, err error) {
+	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return record.SlotsReading{}, nil, err
+		return record.SlotsReading{}, nil, nil, fmt.Errorf("open the savepoint the slot holders' claims are read under: %w", err)
 	}
-	if in.Claims, err = a.store.HolderClaims(ctx, tx, project); err != nil {
-		return record.SlotsReading{}, nil, err
+	unread = func() error {
+		project, err := claim.ProjectToken(a.project)
+		if err != nil {
+			return err
+		}
+		if in.Claims, err = a.store.HolderClaims(ctx, savepoint, project); err != nil {
+			return err
+		}
+		in.Stranded, err = a.strandedClaims(ctx, savepoint, project, in.Claims)
+		return err
+	}()
+	if unread != nil {
+		if ended := savepoint.Rollback(ctx); ended != nil {
+			return record.SlotsReading{}, nil, nil, errors.Join(unread, fmt.Errorf("roll back the savepoint of the slot holders' claims whose read failed: %w", ended))
+		}
+		return record.SlotsReading{}, nil, unread, nil
 	}
-	if in.Stranded, err = a.strandedClaims(ctx, tx, project, in.Claims); err != nil {
-		return record.SlotsReading{}, nil, err
+	if err = savepoint.Commit(ctx); err != nil {
+		return record.SlotsReading{}, nil, nil, fmt.Errorf("release the savepoint of the slot holders' claims: %w", err)
 	}
-	reading, holders := blockers.SlotsReading(in)
-	return reading, holders, nil
+	reading, holders = blockers.SlotsReading(in)
+	return reading, holders, nil, nil
 }
 
 // strandedClaims is, of claims, every one nothing will wake (workflow.Stranded), judged over the

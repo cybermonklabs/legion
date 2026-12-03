@@ -47,11 +47,7 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	var kinds []record.OutboxKind
-	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
-	}
-	kinds = append(kinds, verifyingOutboxKinds...)
+	kinds := append(laneKinds(), verifyingOutboxKinds...)
 	insert := "insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')"
 	for _, tc := range []struct {
 		name  string

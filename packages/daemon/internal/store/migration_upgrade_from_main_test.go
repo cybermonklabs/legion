@@ -319,7 +319,9 @@ type releaseDatabase struct {
 // newest but those it lacks, has seed write the release's rows, runs Migrate over it, and has
 // check read the rows after it. It holds every upgrade to the same results, so a caller states
 // only its release: the upgrade applies what the database lacks and what is numbered after its
-// newest, records every embedded version once, and leaves the newest embedded the store's version.
+// newest, records every embedded version once, leaves the newest embedded the store's version, and
+// leaves the outbox taking a queue_timeline_read row, the kind 20261203151000 inserts above every
+// release's newest.
 func upgradeFrom(t *testing.T, release releaseDatabase) {
 	t.Helper()
 	ctx := context.Background()
@@ -370,6 +372,9 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 		t.Errorf("after the upgrade the store reports version %d (%v), want the newest embedded, %d", version, err, newest)
 	}
 	release.check(t, store)
+	if err := queueRowOfKind(store, "queue_timeline_read"); err != nil {
+		t.Errorf("queue a queue_timeline_read row after the upgrade: %v", err)
+	}
 }
 
 // todaysMainsNewestMigration is the pinned baseline this test upgrades from: main's newest
@@ -466,13 +471,12 @@ const mainsAppliedSequence = 20261121170714
 // d8bc146d6044 holds a row of each of the thirty-seven kinds its check admits,
 // project_controller_publish of 20261201022639 among them, which its daemon queues to publish a
 // project's controller and which waits while Dispatch lacks the route, and after the upgrade the
-// publication's row stands and the outbox takes a queue_timeline_read row. Main's database at
+// publication's row stands. Main's database at
 // 399b1872, the main legion/INFRA-7203 merged, holds a row of each of the forty kinds its check
 // admits, project_controller_publish of 20261201022639, close_read and close_wait_publish of
 // 20261201223437 and merge_read of 20261201223438 among them, and main's database at 0f5434c8 holds
 // a row of each of the forty-one kinds its outbox_kinds table admits, task_branch among them: on
-// both, every pending row stands through the upgrade and after it the outbox takes a
-// queue_timeline_read row. This branch's
+// both, every pending row stands through the upgrade. This branch's
 // database at 10e98a85ef53 holds a row of the copy of Dispatch's issues as the release before
 // 20261121170714 writes one, and the upgrade gives it applied_seq at 0. Its database at
 // 03ac783258da holds a phases row as the release before 20261117034837 writes one, and the upgrade
@@ -623,9 +627,6 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if got, want := rowsAsText(t, store, pending), []string{"project_controller_publish"}; !slices.Equal(got, want) {
 					t.Errorf("the controller publications after the upgrade = %v, want %v: the one main's daemon left pending", got, want)
 				}
-				if err := queueRowOfKind(store, "queue_timeline_read"); err != nil {
-					t.Errorf("queue a queue_timeline_read row after the upgrade: %v", err)
-				}
 			},
 		},
 		{
@@ -638,9 +639,6 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				const pending = `select kind from outbox where kind in ('project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read') order by kind`
 				if got, want := rowsAsText(t, store, pending), []string{"close_read", "close_wait_publish", "merge_read", "project_controller_publish"}; !slices.Equal(got, want) {
 					t.Errorf("main's newest rows after the upgrade = %v, want %v: the one of each kind main's daemon left pending", got, want)
-				}
-				if err := queueRowOfKind(store, "queue_timeline_read"); err != nil {
-					t.Errorf("queue a queue_timeline_read row after the upgrade: %v", err)
 				}
 			},
 		},
@@ -664,9 +662,6 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				const pending = `select kind from outbox where kind in ('project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read', 'task_branch') order by kind`
 				if got, want := rowsAsText(t, store, pending), []string{"close_read", "close_wait_publish", "merge_read", "project_controller_publish", "task_branch"}; !slices.Equal(got, want) {
 					t.Errorf("main's newest rows after the upgrade = %v, want %v: the one of each kind main's daemon left pending", got, want)
-				}
-				if err := queueRowOfKind(store, "queue_timeline_read"); err != nil {
-					t.Errorf("queue a queue_timeline_read row after the upgrade: %v", err)
 				}
 			},
 		},

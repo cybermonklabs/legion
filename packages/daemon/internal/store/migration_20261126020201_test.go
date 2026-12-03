@@ -20,12 +20,12 @@ const queueEventsRelease = "the release that keeps each merge-queue timeline eve
 // requests' merge-queue moves, queue_progress, how many entries and exits of each pull request the
 // daemon has kept, which the 6-hour delete of queue_events leaves, and adds read_error on
 // signal_inputs so a failed boot read marks the queue input absent with its reason until a read
-// succeeds. Its way back drops both tables, deletes queue_timeline_read rows (the kind
-// 20261203151000 inserts into outbox_kinds), drops the added column, deletes the queue row of
-// signal_inputs and deletes this version row so a roll-forward runs the file again. The file writes no list of the
-// outbox's kind check, so the roll forward succeeds over a retro_bound row the earlier release
-// queued while it ran, a kind 20261126164240, above this version, adds: a list written again here,
-// which could not name that kind, would refuse the row and stop Migrate (SQLSTATE 23514).
+// succeeds. Its way back drops both tables, drops the added column, deletes the queue row of
+// signal_inputs and deletes this version row so a roll-forward runs the file again. The file
+// writes no list of the outbox's kind check, so the roll forward succeeds over a retro_bound row
+// the earlier release queued while it ran, a kind 20261126164240, above this version, adds: a list
+// written again here, which could not name that kind, would refuse the row and stop Migrate
+// (SQLSTATE 23514).
 func TestTheQueueEventsArriveWith20261126020201AndTheirWayBackLetsThemComeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -99,17 +99,13 @@ func TestTheQueueEventsArriveWith20261126020201AndTheirWayBackLetsThemComeAgain(
 	if err := exec(`insert into signal_inputs (project, input, kept_since, read_error) values ('LEGION', 'queue', '2026-11-26T01:00:00Z', 'boot read failed')`); err != nil {
 		t.Fatalf("insert signal_inputs with read_error: %v", err)
 	}
-	if err := queueRowOfKind(store, string(record.OutboxKindQueueTimelineRead)); err != nil {
-		t.Fatalf("queue queue_timeline_read after migration: %v", err)
-	}
-	const timelineReads = `select count(*)::text from outbox where kind = 'queue_timeline_read'`
 
 	if err := exec(wayBackOf(t, queueEventsVersion, queueEventsRelease)); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
 	const version = `select count(*)::text from schema_version where version = 20261126020201`
-	if got := append(append(rowsAsText(t, store, tables), rowsAsText(t, store, version)...), rowsAsText(t, store, timelineReads)...); !reflect.DeepEqual(got, []string{"0", "0", "0"}) {
-		t.Fatalf("after the way back queue_events and queue_progress, version row and queue_timeline_read rows = %v, want none of them", got)
+	if got := append(rowsAsText(t, store, tables), rowsAsText(t, store, version)...); !reflect.DeepEqual(got, []string{"0", "0"}) {
+		t.Fatalf("after the way back queue_events and queue_progress, and the version row = %v, want none of them", got)
 	}
 	if err := queueRowOfKind(store, string(record.OutboxKindRetroBound)); err != nil {
 		t.Fatalf("queue the earlier release's retro_bound row after the way back: %v", err)

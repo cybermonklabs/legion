@@ -1175,6 +1175,22 @@ func inThisRelease(version int) bool {
 
 const idleRelease = 20261101222956
 
+// laneKinds is every kind the outbox's lanes run (record.OutboxLanes, record.LaneKinds) but the
+// kinds of but, in name order: read from the lanes rather than listed in a test, so a kind added
+// to a lane reaches every test that asks for them.
+func laneKinds(but ...record.OutboxKind) []record.OutboxKind {
+	var kinds []record.OutboxKind
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			if !slices.Contains(but, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
+}
+
 // retiredOutboxKinds are the kinds no lane holds any more: the three of the merge the daemon no
 // longer submits, which 20261029120800 deletes. A database of a release that still queued them is
 // upgraded with such a row pending, so the seeds below offer them too and keep the ones the
@@ -1223,10 +1239,7 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 	// and it is how a kind of the role-message lane came to be missing from two rewrites of an
 	// earlier release. Every lane is read, the claim lane's claim_release, the documents lane's
 	// design_changes and the record lane's step_record and plan_record among them.
-	var kinds []record.OutboxKind
-	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
-	}
+	kinds := laneKinds()
 	insert := "insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')"
 	for _, tc := range []struct {
 		name  string

@@ -654,7 +654,7 @@ func TestProviderHeadroomNamesTheRequestsOfNoTokenCount(t *testing.T) {
 // A pass under admission by signals whose read of the slot holders' claims fails leaves the idle
 // share unrecorded and goes on, as the tick's slots reading does (tickRead): the read fails with a
 // real SQL error on the pass's own transaction (unreadHolderClaims), which aborts that
-// transaction, and idleHolders rolls back the savepoint it read the claims under. With a limit on
+// transaction, and slotHolders rolls back the savepoint it reads the claims under. With a limit on
 // the kills, under it, the event's pass still starts the root waiting for the free slot, by the
 // other signals and the cap, and its fact commits. The record of changes the pass writes holds the
 // idle share as a value the daemon cannot compute, with the failed read as its reason, and such a

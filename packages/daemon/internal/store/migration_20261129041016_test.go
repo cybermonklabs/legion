@@ -85,28 +85,19 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("the queued rows after the migration = %q, want %q: the merge holds' two rows gone, every other row kept", got, kept)
 	}
 	refused("after the migration")
-	lanesBut := func(left ...record.OutboxKind) []string {
-		var lanes []string
-		for _, lane := range record.OutboxLanes() {
-			for _, kind := range record.LaneKinds(lane) {
-				if kind != record.OutboxKindTaskBranch && !slices.Contains(left, kind) {
-					lanes = append(lanes, string(kind))
-				}
-			}
-		}
-		slices.Sort(lanes)
-		return lanes
-	}
-	requireAdmittedKinds := func(when string, want []string) {
+	requireAdmittedKinds := func(when string, want []record.OutboxKind) {
 		t.Helper()
-		admitted := admittedOutboxKinds(t, store)
+		var admitted []record.OutboxKind
+		for _, kind := range admittedOutboxKinds(t, store) {
+			admitted = append(admitted, record.OutboxKind(kind))
+		}
 		slices.Sort(admitted)
 		if !slices.Equal(admitted, want) {
 			t.Fatalf("%s the kind check admits %v, want %v", when, admitted, want)
 		}
 	}
 	requireAdmittedKinds("after the merge holds migration",
-		lanesBut(record.OutboxKindQueueTimelineRead, record.OutboxKindProjectControllerPublish))
+		laneKinds(record.OutboxKindTaskBranch, record.OutboxKindQueueTimelineRead, record.OutboxKindProjectControllerPublish))
 
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, dropMergeHoldsVersion, dropMergeHoldsRelease)); err != nil {
 		t.Fatalf("run the way back of %s: %v", dropMergeHoldsRelease, err)
@@ -125,7 +116,8 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 
 	const projectControllerPublishVersion = 20261201022639
 	migrateThrough(t, store, projectControllerPublishVersion)
-	requireAdmittedKinds("after the project controller publication migration", lanesBut(record.OutboxKindQueueTimelineRead))
+	requireAdmittedKinds("after the project controller publication migration",
+		laneKinds(record.OutboxKindTaskBranch, record.OutboxKindQueueTimelineRead))
 }
 
 // admittedOutboxKinds is each kind the outbox's kind check names, in the order
