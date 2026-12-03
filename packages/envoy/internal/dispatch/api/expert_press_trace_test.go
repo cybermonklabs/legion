@@ -31,31 +31,18 @@ import (
 // TestExpertPressRouteTrace reports a small-fixture baseline. It is not a production
 // latency check. Compare statement shapes, counts and response bytes on the same case.
 func TestExpertPressRouteTrace(t *testing.T) {
+	// Not parallel: other integration tests' database work could skew the reported timings.
 	database := storetest.Open(t)
 	rig := newExpertPressRig(t, database, agentSessions)
-	// Reuse the issue and comment setup requests, but authenticate them with the same
-	// real cookie as the measured browser requests.
-	setup := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Del("X-Dispatch-User")
-		r.AddCookie(rig.cookie)
-		rig.handler.ServeHTTP(w, r)
-	})
-	commentBody := unshownText("A **stored** comment for the expert press trace.")
-	issueKey := commentingIssue(t, setup, "PRESS", commentBody)
-	askID := openAskAs(t, rig.handler, issueKey, "s1", "Proceed with the **sample**?")
-
-	// No GET has filled the list cache. The seed write does not fill the process tree
-	// cache, but it stores the tree in Postgres. Remove that row for a cold tree read too.
-	sum := pmdoc.TextSum(commentBody)
-	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
-		t.Fatalf("forget the comment's stored tree: %v", err)
+	commentBody := unshownText(expertPressStoredComment)
+	if commentBody == expertPressBaselineComment {
+		// The byte test can have cached the exact text from the original capture.
+		commentBody = unshownText(expertPressStoredComment)
 	}
+	issueKey, askID := seedSmallExpertPress(t, rig, commentBody)
 
-	reads, writes := expertPressCases(issueKey, askID, "Yes")
+	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, tc := range reads {
-		if tc.treePath == expertPressCommentsTree {
-			tc.name += "-cold"
-		}
 		if !t.Run(tc.name, func(t *testing.T) {
 			response := rig.request(t, tc)
 			if _, present := valueAt(t, response, tc.treePath); present == tc.bearer {
@@ -68,12 +55,18 @@ func TestExpertPressRouteTrace(t *testing.T) {
 	for _, tc := range writes {
 		t.Run(tc.name, func(t *testing.T) { rig.request(t, tc) })
 	}
-	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, "s1") })
+	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
 }
 
 const (
-	expertPressSendName     = "cookie-keyed-send"
-	expertPressCommentsTree = "0.body_tree"
+	expertPressSendName        = "cookie-keyed-send"
+	expertPressCommentsTree    = "0.body_tree"
+	expertPressColdComments    = "cookie-get-comments-cold"
+	expertPressSession         = "s1"
+	expertPressStoredComment   = "A **stored** comment for the expert press trace."
+	expertPressBaselineComment = expertPressStoredComment + " (1)"
+	expertPressNewComment      = "A **new** comment for the expert press trace."
+	expertPressSendBody        = "Please check the sample."
 )
 
 type expertPressCase struct {
@@ -99,7 +92,38 @@ func expertPressCases(issueKey, askID, option string) (reads, writes []expertPre
 	writes = []expertPressCase{
 		{name: "cookie-post-answer", method: http.MethodPost, path: askPath + "/answer", status: http.StatusOK, body: answer},
 		{name: "cookie-post-comment", method: http.MethodPost, path: commentsPath, status: http.StatusCreated,
-			body: map[string]string{"body": "A **new** comment for the expert press trace."}},
+			body: map[string]string{"body": expertPressNewComment}},
+	}
+	return reads, writes
+}
+
+func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string) (issueKey, askID string) {
+	t.Helper()
+	// Reuse the issue and comment setup requests, but authenticate them with the same
+	// real cookie as the measured browser requests.
+	setup := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("X-Dispatch-User")
+		r.AddCookie(rig.cookie)
+		rig.handler.ServeHTTP(w, r)
+	})
+	issueKey = commentingIssue(t, setup, "PRESS", commentBody)
+	askID = openAskAs(t, rig.handler, issueKey, expertPressSession, "Proceed with the **sample**?")
+
+	// No GET has filled the list cache. The seed write does not fill the process tree
+	// cache, but it stores the tree in Postgres. Remove that row for a cold tree read too.
+	sum := pmdoc.TextSum(commentBody)
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
+		t.Fatalf("forget the comment's stored tree: %v", err)
+	}
+	return issueKey, askID
+}
+
+func smallExpertPressCases(issueKey, askID string) (reads, writes []expertPressCase) {
+	reads, writes = expertPressCases(issueKey, askID, "Yes")
+	for i := range reads {
+		if reads[i].treePath == expertPressCommentsTree {
+			reads[i].name = expertPressColdComments
+		}
 	}
 	return reads, writes
 }
@@ -185,11 +209,11 @@ func (rig *expertPressRig) request(t *testing.T, tc expertPressCase) *httptest.R
 	return response
 }
 
-func (rig *expertPressRig) send(t *testing.T, sessionID string) {
+func (rig *expertPressRig) send(t *testing.T, sessionID string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := rig.request(t, expertPressCase{
 		name: expertPressSendName, method: http.MethodPost, path: "/api/v1/agents/" + sessionID + "/messages",
-		status: http.StatusCreated, body: map[string]string{"body": "Please check the sample.", "delivery": "steer"},
+		status: http.StatusCreated, body: map[string]string{"body": expertPressSendBody, "delivery": "steer"},
 	})
 	message := decodeExpertPressBody[model.Message](t, response)
 	if len(message.Deliveries) != 1 {
@@ -215,6 +239,7 @@ func (rig *expertPressRig) send(t *testing.T, sessionID string) {
 		t.Fatalf("stored Send attempts=%d sent_to_fake=%d, want 1 and 1", attempts, sent)
 	}
 	t.Logf("attempt=1 state=sent target=%s fake_send_posts=1", sessionID)
+	return response
 }
 
 func decodeExpertPressBody[T any](t *testing.T, response *httptest.ResponseRecorder) T {
