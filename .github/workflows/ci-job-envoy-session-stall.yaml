@@ -135,9 +135,8 @@ jobs:
       # role topics suite and the role takeover smoke start both binaries from the same directory.
       # Without `LEGION_ENVOY_STACK_BIN`, each stack builds its own binaries, which takes longer
       # and uses CPU beside rows that read real clocks (packages/envoy-client/test/envoy-stack.ts).
-      # It runs in both legs: in leg 2 the session state rig across an outage of the bus starts
-      # its stack from them too.
       - name: Build natsd and the listener the Envoy stacks start
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
@@ -287,11 +286,10 @@ jobs:
       # the first rig; each keeps a log and a bun test report of its own (session-stall,
       # session-stall-outage). It runs under test:stall:session, the file's one script and guard
       # (390 s, above), as the first rig does: its row's slowest time in CI was 32.2 s (job
-      # 144095225370 of every-job run 47060105763), and six times that is 193 s.
+      # 144095225370 of every-job run 47060105763), and six times that is 193 s. Its stack builds
+      # natsd and the listener itself, since the step that links them runs in leg 1 alone.
       - name: Session state rig across an outage of the bus
         if: matrix.leg == 2
-        env:
-          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start 'packages/envoy-client/test/session-stall.ts outage' ../../.github/scripts/bun_test_run.py session-stall-outage bun run test:stall:session -t "what a stalled session keeps across an outage of the bus "
         working-directory: packages/envoy-client
       # A session's broker-token credential on a real natsd behind the real NATS auth service

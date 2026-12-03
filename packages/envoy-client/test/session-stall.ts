@@ -1103,6 +1103,10 @@ const hosts = hostGate({
  *  once" is set against. A row's wait for the gone has no bound of its own, so the row reads how
  *  long the gone took against this once it has come. */
 const LEFT_GONE_MS = 20_000;
+/** How soon the id Claude Code's /clear minted must register once the old id reads gone: the 10 s
+ *  the channel server's poll of its handoff file allows. The row's wait has no bound of its own,
+ *  so the row reads how long the registration took against this once it has come. */
+const MINTED_REGISTERS_MS = 10_000;
 const PI_ENVOY_EXTENSION = path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts");
 const CLAUDE_ENVOY_BUILD = path.resolve(import.meta.dir, "../../claude-envoy/scripts/build.ts");
 
@@ -1497,15 +1501,17 @@ describe.skipIf(!envoyStackEnabled)(
         const clearedAt = Date.now();
         await waitForState(stack, ended, session, "gone");
         expect(Date.now() - clearedAt).toBeLessThanOrEqual(LEFT_GONE_MS);
-        // The id /clear minted registers from the same project directory once the channel server's
-        // poll of its handoff file has adopted it, and its row lists its own direct subject and
-        // never the one it replaced - at once, and again two heartbeats later, since a later
+        // The id /clear minted registers from the same project directory, within the 10 s the
+        // channel server's poll of its handoff file allows, and its row lists its own direct subject
+        // and never the one it replaced - at once, and again two heartbeats later, since a later
         // registration must not bring the old subject back.
+        const goneSeenAt = Date.now();
         const registered = "the id /clear minted to register";
         const minted = await untilRow(registered, stack, ended, async () => {
           const rows = await sessionsOf(stack.envoyUrl, workspace, ended);
           return rows.find((row) => row.session_id !== session)?.session_id;
         });
+        expect(Date.now() - goneSeenAt).toBeLessThanOrEqual(MINTED_REGISTERS_MS);
         for (const wait of [0, 2 * HEARTBEAT_MS + 1_000]) {
           await span(
             wait,
