@@ -16,7 +16,7 @@ Under the fact lock, admission checks the answer against the current line and ev
 Dispatch places new starts by each issue's own effective rank, not by its tree root's rank.
 Returned work stays oldest first within each band, and only an issue's own resolved P0 can start outside the cap.
 The reader logs failed and refused rank reads and backs off before retrying.
-A decision with hidden inputs expires 60 seconds after the daemon starts its request, or immediately if it has no request time.
+A decision with hidden inputs expires 60 seconds after the daemon starts its request.
 The Dispatch durable also hears `project.updated` for its own project and projects watched for rank.
 Admission compares the project's sequence with the one in its decision. It does not read the event's `rank_order` value.
 The durable changes filters in place, so updates to that list keep its cursor.

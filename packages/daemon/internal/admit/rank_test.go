@@ -310,3 +310,28 @@ func TestRankUnreadPastTheNoticePeriodReportsAStall(t *testing.T) {
 		t.Fatalf("the controller was told of %v after the notice period, want %s alone", got, quietRoot)
 	}
 }
+
+func TestRankNewWaitingIssueDoesNotReportAStallFromAnOldDecision(t *testing.T) {
+	pool, a := migratedPool(t), quiet(t, 2)
+	const quietRoot = "LEGION-9"
+	const period = time.Hour
+	registerController(t, pool)
+	seedQuietRoot(t, pool, quietRoot, "A", phase.AwaitingPerson)
+	a.UseStalledTreeNotice(period)
+	now := settleMovements(t, pool, quietRoot)
+	a.UseClock(func() time.Time { return now })
+	seedFixtureRank(t, pool, a)
+
+	now = now.Add(2 * period)
+	seedWaiting(t, pool, rankFirst, "B")
+	rankFact(t, pool, a, "line-changed", intake.ControllerTick{})
+	if got := stalledRoots(t, pool); len(got) != 0 {
+		t.Fatalf("the first pass after the line changed reported stalls %v, want none", got)
+	}
+	if got := readTestRank(t, pool, a).Unread; got == nil || !got.Since.Equal(now) {
+		t.Fatalf("unread after the line changed = %+v, want a wait starting at %v", got, now)
+	}
+	if ask := rankAsk(t, a); !slices.Equal(ask.Starting, []string{rankFirst}) || len(ask.Returned) != 0 {
+		t.Fatalf("rank ask = %+v, want only %s starting", ask, rankFirst)
+	}
+}

@@ -169,6 +169,32 @@ func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 	}
 }
 
+func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`)
+	seed(t, db, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'CORE-' || n, 'CORE', n, 'Chain ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series(1, $1::int) n
+	`, maxClosure+2)
+	seed(t, db, `
+		insert into issue_links (issue_key, kind, target_key)
+		select 'CORE-' || (n + 1), 'blocked_by', 'CORE-' || n
+		from generate_series(1, $1::int) n
+	`, maxClosure+1)
+
+	starting := []string{"CORE-1"}
+	loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := BuildAnswer("CORE", nil, starting, loaded)
+	assertUnread(t, answer, RankBound)
+	if got := answer.Unread.Reason; got != "the dependency closure exceeds the delivery rank issue limit" {
+		t.Fatalf("closure refusal reason = %q, want the issue limit reason", got)
+	}
+}
+
 func TestLoadCandidateLimit(t *testing.T) {
 	t.Run("combined count is checked before the database read", func(t *testing.T) {
 		loaded, err := Load(t.Context(), nil, "CORE", make([]string, MaxCandidates), []string{"CORE-1"}, nil)

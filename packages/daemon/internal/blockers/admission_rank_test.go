@@ -31,9 +31,6 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 	expired.HiddenInputs, expired.RequestedAt = true, now.Add(-record.HiddenRankTTL-time.Second)
 	atExpiry := decision
 	atExpiry.HiddenInputs, atExpiry.RequestedAt = true, now.Add(-record.HiddenRankTTL)
-	unstamped := atExpiry
-	unstamped.RequestedAt = time.Time{}
-	unstamped.ReadAt = now // Dispatch's fresh timestamp cannot make this decision current.
 	changed := decision
 	changed.Bands = []record.RankBand{{Band: "all", Returned: []string{second}, Starting: []string{first}}}
 	foreign := decision
@@ -54,7 +51,6 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 		// A decision is expired at its deadline, the judgement's own moment here.
 		{"at expiry", record.RankState{Decision: &atExpiry}, "hidden inputs", now},
 		{"past expiry", record.RankState{Decision: &expired}, "hidden inputs", now.Add(-time.Second)},
-		{"missing request time", record.RankState{Decision: &unstamped}, "hidden inputs", time.Time{}},
 		{"new decision clears unread", record.RankState{Decision: &decision}, "", time.Time{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -115,24 +115,14 @@ func admissionRank(facts record.LineFacts) record.AdmissionRank {
 		}
 	}
 	if !facts.RankCurrent && rank.Unread == nil {
-		rank.Unread = &record.RankUnread{Reason: facts.RankReason, Since: RankWaitSince(facts)}
+		var since time.Time
+		if decision != nil {
+			since = decision.ReadAt
+			if decision.Expired(facts.Now) {
+				since = decision.Deadline()
+			}
+		}
+		rank.Unread = &record.RankUnread{Reason: facts.RankReason, Since: since}
 	}
 	return rank
-}
-
-// RankWaitSince dates an unread line from stored facts, not the current pass.
-// With no unread state or decision, the start of the wait is unknown.
-func RankWaitSince(facts record.LineFacts) time.Time {
-	if unread := facts.RankState.Unread; unread != nil {
-		return unread.Since
-	}
-	decision := facts.RankState.Decision
-	switch {
-	case decision == nil:
-		return time.Time{}
-	case decision.Expired(facts.Now):
-		return decision.Deadline()
-	default:
-		return decision.ReadAt
-	}
 }

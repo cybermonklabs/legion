@@ -153,6 +153,14 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if a.stalledTreeNotice <= 0 {
 		return nil
 	}
+	// A nonempty unread line gets one notice period from the daemon's stored
+	// wait start. If there is no stored wait yet, this pass starts one.
+	if !facts.RankCurrent && len(line) > 0 {
+		unread := facts.RankState.Unread
+		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
+			return nil
+		}
+	}
 	now := a.now()
 	// Step 1: the reading that costs no query. A root inside the bound here is inside it under
 	// any claim of its tree, so this is the whole of a working project's pass.

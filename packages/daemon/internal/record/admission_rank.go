@@ -29,19 +29,18 @@ type RankDecision struct {
 	RequestedAt  time.Time   `json:"requested_at"` // The daemon's clock at the start of the request.
 }
 
-// Deadline is HiddenRankTTL after the daemon sent the request. It returns zero for
-// a decision without hidden inputs or without a request time.
+// Deadline returns the request start time plus HiddenRankTTL for a decision
+// with hidden inputs, or zero for a decision without hidden inputs.
 func (d RankDecision) Deadline() time.Time {
-	if !d.HiddenInputs || d.RequestedAt.IsZero() {
+	if !d.HiddenInputs {
 		return time.Time{}
 	}
 	return d.RequestedAt.Add(HiddenRankTTL)
 }
 
-// Expired reports whether hidden inputs make the decision unusable at at. Without
-// a request time, a decision with hidden inputs is always expired.
+// Expired reports whether the decision has hidden inputs and at is at or past its deadline.
 func (d RankDecision) Expired(at time.Time) bool {
-	return d.HiddenInputs && (d.RequestedAt.IsZero() || !at.Before(d.Deadline()))
+	return d.HiddenInputs && !at.Before(d.Deadline())
 }
 
 // The band labels outside P0 to P3 (Priority.String) that a decision uses: BandNone is the band

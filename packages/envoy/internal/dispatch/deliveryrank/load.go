@@ -127,30 +127,28 @@ func unread(code, reason string) Loaded {
 	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
 }
 
-// readClosure visits each layer once and stops when its new keys would exceed
-// the count limit. A key reached by several paths counts once.
+// readClosure follows unfinished dependents from the candidates. It counts a
+// key once, including a candidate reached by a dependency path.
 func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int) ([]string, *Unread, error) {
-	closure := []string{}
-	frontier := candidates
-	for len(frontier) != 0 {
-		var next []string
-		if err := tx.QueryRow(ctx, `
-			select array(
-				select distinct l.issue_key
-				from issue_links l
-				join issues i on i.key = l.issue_key and i.status <> 'done'
-				join issues target on target.key = l.target_key and target.status <> 'done'
-				where l.kind = 'blocked_by' and l.target_key = any($1) and not (l.issue_key = any($2))
-				limit $3
-			)
-		`, frontier, closure, limit-len(closure)+1).Scan(&next); err != nil {
-			return nil, nil, readFailure(ctx, "read the delivery rank dependency closure", err)
-		}
-		if len(next) > limit-len(closure) {
-			return nil, &Unread{Code: RankBound, Reason: "the dependency closure exceeds the delivery rank issue limit"}, nil
-		}
-		closure = append(closure, next...)
-		frontier = next
+	var closure []string
+	if err := tx.QueryRow(ctx, `
+		with recursive unfinished_links as not materialized (
+			select l.issue_key, l.target_key
+			from issue_links l
+			join issues i on i.key = l.issue_key and i.status <> 'done'
+			join issues target on target.key = l.target_key and target.status <> 'done'
+			where l.kind = 'blocked_by'
+		), closure(key) as (
+			select issue_key from unfinished_links where target_key = any($1)
+			union
+			select l.issue_key from closure c join unfinished_links l on l.target_key = c.key
+		)
+		select array(select key from closure limit $2)
+	`, candidates, limit+1).Scan(&closure); err != nil {
+		return nil, nil, readFailure(ctx, "read the delivery rank dependency closure", err)
+	}
+	if len(closure) > limit {
+		return nil, &Unread{Code: RankBound, Reason: "the dependency closure exceeds the delivery rank issue limit"}, nil
 	}
 	return closure, nil, nil
 }

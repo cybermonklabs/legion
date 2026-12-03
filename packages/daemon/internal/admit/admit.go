@@ -2749,17 +2749,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// holds now. It runs before the cap check below, because a deployment whose cap admits
 	// nothing still runs the trees it opened before and still owes its controller the news that
 	// one has stopped.
-	// Give a nonempty unread line one notice period to get a decision. After that,
-	// the stall rule still runs, but no entry of the line can move on this pass.
-	measureStalls := facts.RankCurrent || len(line) == 0
-	if !measureStalls && a.stalledTreeNotice > 0 {
-		waitSince := blockers.RankWaitSince(facts)
-		measureStalls = !waitSince.IsZero() && facts.Now.Sub(waitSince) > a.stalledTreeNotice
-	}
-	if measureStalls {
-		if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, bound); err != nil {
-			return 0, released, err
-		}
+	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, bound); err != nil {
+		return 0, released, err
 	}
 	if !facts.RankCurrent {
 		if err := a.needRank(ctx, tx, facts, line); err != nil {
