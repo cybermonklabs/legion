@@ -14,17 +14,18 @@ import (
 
 // How the corpus a priority's issue list is measured and compared over is built
 // (TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
 // TestNoListingRequestReadsMoreOnTheGenericPlan, TestNoListingShapeReadsMoreThanMainsText).
 // It is a file of its own for the reason priority_speed_seed_test.go is: none of it is a reading.
 //
-// The corpus holds production's counts and row widths as dispatch://INFRA-5609 gives them
-// (2026-12-03): 17,646 issues, 14 live priorities, 11,225 issues that advance one, and 1,286 open
-// issues under the largest, of the 2,977 issues under it, with a primary spec artifact per issue
-// and production's column widths (whole row avg ~7,244 B, search tsvector avg ~6,418 B with ~72%
-// over 2,000 B TOASTed out of line, title ~128 B, title_lexemes ~177 B, labels ~22 B, created_by
-// ~270 B, claimed_by ~12 B, and ~3,512 heap pages after the update pass). Every row is written
-// deterministically: an issue's project, status, parent, relations and search-vector bucket follow
-// from its place or key, so every run builds the same database.
+// The corpus holds production's counts and row widths: 17,646 issues, 14 live priorities, 11,225
+// issues that advance one, and 1,286 open issues under the largest, of the 2,977 issues under it,
+// with a primary spec artifact per issue and production's column widths (whole row avg ~7,244 B,
+// search tsvector avg ~6,418 B with ~72% over 2,000 B TOASTed out of line, title ~128 B,
+// title_lexemes ~177 B, labels ~22 B, created_by ~270 B, claimed_by ~12 B, and ~3,512 heap pages
+// after the update pass). Every row is written deterministically: an issue's project, status,
+// parent, relations and search-vector bucket follow from its place or key, so every run builds
+// the same database.
 //
 //   - Issue n (from 0) is in project PRD0(n % 6 + 1), was made n minutes after the corpus's start,
 //     and stands in the status its place draws from production's shares (listCorpusStatuses),
@@ -69,7 +70,8 @@ const (
 	listCorpusLargestOwn  = 2970
 	// listCorpusStated is how many issues state an `advances` relation of their own, each to one
 	// live priority (production's 899), and listCorpusLargestStated how many of those relations
-	// name priority-01: its trees' roots and the leaves of seven other priorities.
+	// name priority-01: the roots of its 358 trees, its one restating leaf and the leaves of seven
+	// other priorities.
 	listCorpusStated        = 899
 	listCorpusLargestStated = 366
 	// listCorpusParentedPercent is the share of the corpus's issues that have a parent.
@@ -87,7 +89,7 @@ const (
 	// to the gone priority, and as many again assert and retract one to a live priority.
 	listCorpusUnadvancedStated = 25
 
-	// Width and page bounds held by listCorpusCensus.hold: production holds 3,512 heap pages for
+	// Width and page bounds held by listCorpus.hold: production holds 3,512 heap pages for
 	// 17,646 issues, ~12,766 of 17,646 search vectors over 2,000 bytes (TOASTed out of line), whole
 	// row avg 7,244 bytes and search avg 6,418 bytes.
 	listCorpusHeapPagesLeast   = 3300
@@ -200,8 +202,8 @@ type listCorpus struct {
 	database   *store.Store
 	priorities []string
 	gone       string
-	// parents are the root of priority-01's first tree of 30 and the first root of the issues
-	// advancing none, each with issues below it.
+	// parents are the root of priority-01's first tree of at least listCorpusParentTree issues and
+	// the first root of the issues advancing none, each with issues below it.
 	parents []string
 	// start is the moment the corpus's first issue was made; issue n was made n minutes later.
 	start    time.Time
@@ -253,7 +255,7 @@ func listCorpusStatus(place int, open bool) string {
 }
 
 // listCorpusTemplate is the key of the template the list corpus is built in (storetest.OpenFrom),
-// so the four tests that read over it share one build and each clones a clean database of its own.
+// so the five tests that read over it share one build and each clones a clean database of its own.
 const listCorpusTemplate = "the priority issue list corpus of production's counts and widths (buildListCorpus)"
 
 // listCorpusBuilt is the template's metadata and census, written once inside OpenFrom's sync.Once.
@@ -495,9 +497,9 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		projectRows = append(projectRows, seededProject(key, numbers[index], at))
 	}
 
-	// Suspend per-row priority_members triggers during bulk COPY so 17,646 issues and ~2,500
+	// Suspend per-row priority_members triggers during bulk COPY so 17,646 issues and 1,034
 	// tuples do not recompute row by row; re-enable immediately after and populate via the
-	// batched boot fill (FillPriorityMembers) so the projection matches its sources.
+	// batched boot fill (fillPriorityMembers) so the projection matches its sources.
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
@@ -518,9 +520,7 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 			return fmt.Errorf("re-enable priority_members triggers after bulk seed: %w", err)
 		}
 	}
-	if _, err := database.FillPriorityMembers(ctx); err != nil {
-		return fmt.Errorf("fill priority_members on list corpus: %w", err)
-	}
+	fillPriorityMembers(t, database)
 
 	// Populate search tsvectors matching production's spread (avg 6,418 B, p50 3,136, p90 13,238,
 	// p99 61,292, max 162,532; ~72.35% > 2,000 B TOASTed out of line). The bottom 24% keep the
