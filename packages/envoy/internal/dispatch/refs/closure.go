@@ -80,13 +80,14 @@ const targetNode = `coalesce(item_block.kind, case when r.to_kind = 'block' then
 // oneRowPerNode ends both statements of the read. far holds a row for each link of the out
 // statement, and for each source and kind of the in statement's links (linksInQuery): the node at
 // its far end (node_kind, node_id), its kind, and its via at the near end, the lowest of its
-// links' in the in statement. It leaves out the issue and its own content, the rows of own, the
-// relation that holds them as (kind, id), and keeps one row for each other node: the distinct kinds
-// of its links in order, and its lowest via, the least pair of via kind and via id as arrays
-// compare, element by element in the database's order.
+// links' in the in statement. It keeps each row of far for which leftOut, the statement's test of
+// far's row f, holds, which leaves out the issue and its own content, and keeps one row for each
+// other node: the distinct kinds of its links in order, and its lowest via, the least pair of via
+// kind and via id as arrays compare, element by element in the database's order.
 //
-// It leaves them out by an anti-join, `not exists` over own, and not, as the read did before, by a
-// test of each row against an array of own's rows,
+// Each statement leaves its own nodes out by an anti-join, `not exists` over the relation that
+// holds them as (kind, id), own in the out statement and targets in the in statement, and not, as
+// the read did before, by a test of each row against an array of that relation's rows,
 // `not (row(f.node_kind, f.node_id) = any(array(...)))` over `select row(o.kind, o.id) from own o`
 // in the out statement and over `select row(t.kind, t.id) from targets t` in the in statement.
 // Postgres pushed the array's test into each arm of the links, and it does not hash an array an
@@ -100,12 +101,15 @@ const targetNode = `coalesce(item_block.kind, case when r.to_kind = 'block' then
 // in 931 ms on a 10-CPU build machine, so the plan, which api's
 // TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds, is the proof and not
 // the time.
-func oneRowPerNode(own string) string {
+//
+// The in statement's anti-join reads only the targets that are no block, and tests a row of a
+// block kind against every target outside it; linksInQuery says why and what it measured.
+func oneRowPerNode(leftOut string) string {
 	return `
 		select f.node_kind, f.node_id, array_agg(distinct f.kind order by f.kind),
 		       (min(array[f.via_kind, f.via_id]))[1], (min(array[f.via_kind, f.via_id]))[2]
 		from far f
-		where not exists (select 1 from ` + own + ` x where x.kind = f.node_kind and x.id = f.node_id)
+		where ` + leftOut + `
 		group by f.node_kind, f.node_id`
 }
 
@@ -235,7 +239,7 @@ var linksOutQuery = sync.OnceValue(func() string {
 			where (` + documentTarget + ` or r.to_kind not in ('artifact', 'block'))
 			  and (r.to_kind not in ` + itemBlockKinds + ` or item_block.id is not null)
 			  and ` + VisibleEndReserved("r.to_kind", "r.to_id", true, "$2") + `
-		)` + oneRowPerNode(`own`)
+		)` + oneRowPerNode(`not exists (select 1 from own x where x.kind = f.node_kind and x.id = f.node_id)`)
 })
 
 // linksInQuery is the in statement of the references read of the issue whose key is $1, as the
@@ -295,6 +299,29 @@ var linksOutQuery = sync.OnceValue(func() string {
 // its links and its lowest via (oneRowPerNode): the least of its groups' lowest vias, element by
 // element as arrays compare, is the least of its links' vias, so the answer is the one a row for
 // each link gives.
+//
+// A grouped row is left out by two tests, which together answer as an anti-join over every target
+// answers, for any data. A row whose node is no block is left out by an anti-join over the targets
+// that are no block, `not exists` over targets x with `x.kind not in <the block kinds>`, the
+// planner's Hash or Merge Anti Join over those targets alone; a row of a block kind is tested
+// against every target, `f.node_kind not in <the block kinds> or not exists (...)` over targets b,
+// which the planner makes a subplan, hashed or not, that the OR runs only for a row its first arm
+// does not keep, and a hashed subplan builds its hash at its first run, so it reads nothing for a
+// row that is no block. Each writes the block kinds as literals (blockNodeKinds), so a generic
+// plan proves them as a custom plan does. A row of far is the node a link's source counts as: a
+// document by its ref_key, an item, or the node a refs row's from_kind and from_id name. Every
+// source the writers store is a document, an item or another node, never a block, so no block row
+// of targets matches a row, and an anti-join over every target read those rows for nothing. On
+// plant 4, a copy at production's size, for an issue with 1,800 own documents, the statement with
+// that anti-join took 369 ms under a custom plan and 140 ms under a generic plan, warm, for the same
+// answer, and the difference was that one node: the custom plan made it a Merge Anti Join that
+// sorted all 51,842 rows of targets, 50,040 of them blocks, by (kind, id) in the database's
+// collation, an external merge of 4,384 kB on disk, in 235 ms, where the generic plan hashed the
+// same rows (a Hash Anti Join, 7 ms). api's
+// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the anti-join's inner
+// side to the targets that are no block, under both plans, and
+// TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent holds a block of the issue's
+// own content, as the source of a link into it, out of the answer.
 //
 // A link is read only where the acting person may see both its ends. Its target is one of the
 // targets they may see, each held to the predicate of its kind, so a node that links into content
@@ -414,7 +441,8 @@ var linksInQuery = sync.OnceValue(func() string {
 			) r (node_kind, node_id, kind, via)
 			where r.node_id is not null
 			  and ` + VisibleEndReserved("r.node_kind", "r.node_id", true, "$2") + `
-		)` + oneRowPerNode(`targets`)
+		)` + oneRowPerNode(`not exists (select 1 from targets x where x.kind not in `+blockNodeKinds+` and x.kind = f.node_kind and x.id = f.node_id)
+		  and (f.node_kind not in `+blockNodeKinds+` or not exists (select 1 from targets b where b.kind = f.node_kind and b.id = f.node_id))`)
 })
 
 // nodeIDRange is the two bounds of the range of node ids, in byte order (collate "C"), of the

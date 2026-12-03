@@ -233,6 +233,60 @@ func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
+// A link whose source is a block of the issue's own content leaves that block out of the issue's
+// LinkedFrom, and the block's document with it, as every own node is left out. No writer stores
+// such a source today: every source the writers store is a document, an item or another node. The
+// in statement's anti-join reads only the own targets that are no block, and its test of a row of
+// a block kind against every own target is what leaves the block out (linksInQuery). Here a block
+// of the issue's spec links into the issue and into the spec, its own document, through refs, and
+// a document outside the issue links into the issue, which LinkedFrom lists, so the read is shown
+// to read the links into the issue at all.
+//
+// Negative control: with the block-kind clause removed from the in statement's test, the anti-join
+// over the targets that are no block left alone, LinkedFrom lists the spec's block, and the test
+// fails naming it.
+func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	spec, specRef := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
+	block := specRef + "#b1"
+	insertDocumentBlock(t, tx, spec, "b1", block)
+	insertReference(t, tx, "block", block, "issue", "CORE-1")
+	insertReference(t, tx, "block", block, "artifact", specRef)
+	outside, _ := createReferenceArtifact(t, tx, "", "CORE", "outside")
+	insertReference(t, tx, "artifact", outside, "issue", "CORE-1")
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixture: %v", err)
+	}
+
+	references, err := Closure(ctx, database.Pool, model.Actor{}, "CORE-1", text.Origins{})
+	if err != nil {
+		t.Fatalf("read the references of CORE-1: %v", err)
+	}
+	listed := false
+	for _, link := range references.LinkedFrom {
+		switch node := [2]string{link.Node.Kind, link.Node.ID}; node {
+		case [2]string{"block", block}:
+			t.Errorf("linked_from lists block %s, a block of the issue's own spec, through its links into the issue and into %s", block, specRef)
+		case [2]string{"artifact", spec}:
+			t.Errorf("linked_from lists the issue's own spec %s", specRef)
+		case [2]string{"artifact", outside}:
+			listed = true
+		}
+	}
+	if !listed {
+		t.Errorf("linked_from %v does not list the document outside the issue that links into it, so the read answers nothing of its links in", references.LinkedFrom)
+	}
+}
+
 // The out statement of the read, the one statement of it that reduces a link to a document's
 // block to its document, reaches document_blocks through document_blocks_node_id, the hash index
 // on exactly the column it probes, and never reads that table whole. An `exists` probe written in
