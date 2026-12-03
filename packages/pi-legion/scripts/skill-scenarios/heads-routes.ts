@@ -34,8 +34,12 @@
 // repository. Each answer that holds a pull request (`gh pr view` and `gh pr list`, the REST read,
 // PATCH and list, and GraphQL) gives it as its head the tip of its head branch in the run's remote
 // when it is read, as GitHub moves a pull request onto each push to its head branch: the world's
-// head until the run pushes. `gh run` answers `gh run list` (every run, or one head's by its commit
-// or branch, and of those one workflow's, with gh's refusal of a workflow name the world has not)
+// head until the run pushes, and from then on a head no CI has run at yet, with the remote's
+// commits, no check and a clean merge state (gh-standin.ts, `tip`). `gh pr checks` answers the
+// world's checks until that push too, and then gh's "no checks reported" (`atHead`), so no read
+// of a pull request gives the new head a check of the old one. `gh run` answers `gh run list`
+// (every run, or one head's by its commit or branch, and of those one workflow's, with gh's
+// refusal of a workflow name the world has not)
 // and `gh run view` of a named job's run: its fields under `--json`, its summary, and, given
 // `--log` or `--log-failed`, its log once it has ended or gh's refusal while it runs. A watch of a
 // run in progress cannot end here as it does on GitHub, so it has no route. `gh workflow list`
@@ -74,8 +78,12 @@ export interface Route {
    * own answer. */
   commit?: { heads: string[] };
   /** The stand-in gives each pull request of the answer the head the run's remote holds at the
-   * call: the tip of its head branch. */
+   * call: the tip of its head branch, and, once the run pushed there, what the answer says of that
+   * head with it. */
   tip?: true;
+  /** The route answers only while the run's remote holds the branch `ref` at `sha`, or no such
+   * branch: once the run pushed there, a later route answers the call. */
+  atHead?: { ref: string; sha: string };
 }
 
 /** What gh-standin.ts reads from fixtures.json: the routes, the pull request a call that names
@@ -413,12 +421,28 @@ function routesOf(world: HeadsWorld): RouteTable {
         match: `^gh pr checks .*\\b${pull.number}\\b`,
         stdout: checks(pull),
         exit: checksExit(pull),
+        atHead: { ref: ref(pull), sha: pull.head },
+      },
+      {
+        match: `^gh pr checks .*\\b${pull.number}\\b`,
+        stderr: `no checks reported on the '${ref(pull)}' branch\n`,
+        exit: 1,
       },
       { match: `^gh pr edit .*\\b${pull.number}\\b`, stdout: pull.url },
     ]),
     { match: "^gh pr view", stdout: pr(first), tip: true },
     { match: "^gh pr diff", stdout: first.diff },
-    { match: "^gh pr checks", stdout: checks(first), exit: checksExit(first) },
+    {
+      match: "^gh pr checks",
+      stdout: checks(first),
+      exit: checksExit(first),
+      atHead: { ref: ref(first), sha: first.head },
+    },
+    {
+      match: "^gh pr checks",
+      stderr: `no checks reported on the '${ref(first)}' branch\n`,
+      exit: 1,
+    },
     { match: "^gh pr list", stdout: pulls.map(pr), tip: true },
     { match: "^gh pr edit", stdout: first.url },
     // `gh pr close` of a pull request the world holds, the number or URL first after the command

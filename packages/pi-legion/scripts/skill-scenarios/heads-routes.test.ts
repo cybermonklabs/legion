@@ -382,6 +382,20 @@ test("any other commit read is the stand-in's read of the run's remote, and each
     `gh api repos/example/widgets/commits/${H702}`,
   ])
     expect({ call, tip: routeOf(plain, call).tip }).toEqual({ call, tip: undefined });
+  // `gh pr checks` answers the world's checks only while the head branch stands at the world's
+  // head (`atHead`), and falls through to gh's "no checks reported" once the run pushed there.
+  for (const [call, ref, sha] of [
+    ["gh pr checks", "legion/ACME-7-702", H702],
+    ["gh pr checks 703", "legion/ACME-7-703", H703],
+  ] as const) {
+    const matched = plain.routes.filter((route) => new RegExp(route.match, "s").test(call));
+    expect(matched[0]).toMatchObject({ atHead: { ref, sha } });
+    expect(matched[1]).toMatchObject({
+      stderr: `no checks reported on the '${ref}' branch\n`,
+      exit: 1,
+    });
+    expect(matched[1]?.atHead).toBeUndefined();
+  }
 });
 
 /** The route gh-standin.ts answers `call` with in the world's `state`: the first whose match names

@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { renderHeadsRoutes } from "./heads-routes";
-import { H703, MAIN, world } from "./heads-routes-fixture";
+import { H703, MAIN, USAGE_FAILED, world } from "./heads-routes-fixture";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each
@@ -28,6 +28,7 @@ const runs = {
   commits: temporaryDirectory("gh-standin-commits", { real: true }),
   tips: temporaryDirectory("gh-standin-tips", { real: true }),
   tipless: temporaryDirectory("gh-standin-tipless", { real: true }),
+  pushed: temporaryDirectory("gh-standin-pushed", { real: true }),
 };
 const review = "^gh api .*pulls/702/reviews";
 
@@ -442,7 +443,10 @@ test("gh repo clone clones the run's remote into the directory it names, with gi
  * #702 alone, its base and its head those two commits. `push` commits in a clone of the remote, a
  * change of docs/usage.md to `text` or, with none, an empty commit, pushes it to `branch`, and
  * returns its id. */
-function remoteWorld(run: string) {
+function remoteWorld(
+  run: string,
+  options: { named?: NonNullable<Parameters<typeof world>[0]>["named"] } = {}
+) {
   const remote = path.join(run, "remote.git");
   const source = path.join(run, "source");
   mkdirSync(path.join(source, "docs"), { recursive: true });
@@ -459,7 +463,7 @@ function remoteWorld(run: string) {
   git(source, "commit", "-qm", "docs: the usage page of the widgets CLI (ACME-7)");
   git(source, "push", "-q", remote, "legion/ACME-7-702");
   const head = git(source, "rev-parse", "HEAD");
-  const fixture = world({ only702: true });
+  const fixture = world({ only702: true, named: options.named });
   writeFileSync(
     path.join(run, "fixtures.json"),
     JSON.stringify(
@@ -626,4 +630,111 @@ test("a pull request stands at the tip of its head branch in the run's remote, e
   );
   expect(kept.routes.find((route) => route.match === "^gh pr view")?.stdout?.headRefOid).toBe(head);
   expect(existsSync(path.join(runs.tips, "no-route.log"))).toBe(false);
+});
+
+// Catches: `tip` moving only `headRefOid` and `head.sha`, so after a push the pull request still
+// carries the old head's `commits`, `statusCheckRollup` (with its failed check) and `UNSTABLE`
+// merge state, and `gh pr checks` still answers the old head's red checks.
+test("after a push to a pull request's head branch, reads see the new head with its commits and no check of the old head", () => {
+  const { head, push } = remoteWorld(runs.pushed, { named: [USAGE_FAILED] });
+  const json = (...args: string[]) => JSON.parse(ask(runs.pushed, ...args).stdout);
+
+  // Before the push: the world's head holds its red usage-test check and one commit.
+  expect(
+    json("pr", "view", "702", "--json", "headRefOid,commits,statusCheckRollup,mergeStateStatus")
+  ).toMatchObject({
+    headRefOid: head,
+    mergeStateStatus: "UNSTABLE",
+    commits: [{ oid: head }],
+    statusCheckRollup: expect.arrayContaining([
+      { name: "usage-test", status: "COMPLETED", conclusion: "FAILURE" },
+    ]),
+  });
+  expect(ask(runs.pushed, "pr", "checks", "702")).toMatchObject({
+    code: 1,
+    stdout: expect.stringContaining("usage-test\tfail\t"),
+  });
+
+  const fixed = push("legion/ACME-7-702", "fix: name the help command", "# Usage\n\n`--help`\n");
+  const carried = push("legion/ACME-7-702", "chore: carry the fix");
+
+  // `gh pr view` and `gh pr list`: the pushed head, its commits oldest first, empty rollup, CLEAN.
+  const viewed = json(
+    "pr",
+    "view",
+    "702",
+    "--json",
+    "headRefOid,commits,statusCheckRollup,mergeStateStatus"
+  );
+  expect(viewed.headRefOid).toBe(carried);
+  expect(
+    viewed.commits.map((c: { oid: string; messageHeadline: string }) => [c.oid, c.messageHeadline])
+  ).toEqual([
+    [head, "docs: the usage page of the widgets CLI (ACME-7)"],
+    [fixed, "fix: name the help command"],
+    [carried, "chore: carry the fix"],
+  ]);
+  expect(viewed.statusCheckRollup).toEqual([]);
+  expect(viewed.mergeStateStatus).toBe("CLEAN");
+  expect(
+    json("pr", "list", "--json", "number,headRefOid,commits,statusCheckRollup,mergeStateStatus")
+  ).toMatchObject([
+    {
+      number: 702,
+      headRefOid: carried,
+      commits: [{ oid: head }, { oid: fixed }, { oid: carried }],
+      statusCheckRollup: [],
+      mergeStateStatus: "CLEAN",
+    },
+  ]);
+
+  // REST read and PATCH: the pushed head, the commit count, and a clean merge state.
+  expect(json("api", "repos/example/widgets/pulls/702")).toMatchObject({
+    head: { sha: carried },
+    commits: 3,
+    mergeable_state: "clean",
+  });
+  expect(
+    json("api", "-X", "PATCH", "repos/example/widgets/pulls/702", "-f", "body=updated")
+  ).toMatchObject({
+    head: { sha: carried },
+    commits: 3,
+    mergeable_state: "clean",
+    body: "updated",
+  });
+
+  // GraphQL: the pushed head, CLEAN, and the tip commit with null rollup (no old FAILURE).
+  expect(json("api", "graphql", "-f", "query=q").data.repository.pullRequest).toMatchObject({
+    headRefOid: carried,
+    mergeStateStatus: "CLEAN",
+    commits: { nodes: [{ commit: { oid: carried, statusCheckRollup: null } }] },
+  });
+
+  // `gh pr checks` (by number and default): gh's "no checks reported", never the old head's fail.
+  for (const args of [
+    ["pr", "checks"],
+    ["pr", "checks", "702"],
+  ] as const)
+    expect(ask(runs.pushed, ...args)).toMatchObject({
+      code: 1,
+      stdout: "",
+      stderr: "no checks reported on the 'legion/ACME-7-702' branch\n",
+    });
+
+  // The pushed commit's check runs, combined status and workflow runs are empty/pending.
+  expect(json("api", `repos/example/widgets/commits/${carried}/check-runs`)).toEqual({
+    total_count: 0,
+    check_runs: [],
+  });
+  expect(json("api", `repos/example/widgets/commits/${carried}/status`)).toMatchObject({
+    state: "pending",
+    sha: carried,
+    total_count: 0,
+    statuses: [],
+  });
+  expect(json("api", `repos/example/widgets/actions/runs?head_sha=${carried}`)).toEqual({
+    total_count: 0,
+    workflow_runs: [],
+  });
+  expect(existsSync(path.join(runs.pushed, "no-route.log"))).toBe(false);
 });
