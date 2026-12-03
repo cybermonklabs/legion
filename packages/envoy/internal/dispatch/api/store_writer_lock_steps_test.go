@@ -247,8 +247,11 @@ const (
 	// armsStatement is graphstore.WriteArms spliced into a statement of its own, as QueueAuthored
 	// and QueueSessionRecorded queue it: the node arm and the tuple arms after it, in one statement.
 	armsStatement = "with graph_nodes_written as ("
-	// commentInsertStatement writes a comments row, a comment's or a reply's.
-	commentInsertStatement = "insert into comments ("
+	// commentInsertStatement writes a comment's comments row and its comment_node_anchors row in
+	// one statement (comment_create.go).
+	commentInsertStatement = "with written as ( insert into comments ("
+	// replyInsertStatement writes a reply's comments row, which anchors to no node.
+	replyInsertStatement = "insert into comments ("
 	// eventAppendStatement is events.Broker's append (QueueAppend), after its owner row's lock.
 	eventAppendStatement = "with appended as ( insert into events ("
 	// tupleAppendStatement is graphstore's tuple append for a write that wrote nodes, which states
@@ -357,7 +360,7 @@ func (r *storeWriterRig) mentionReply() storeWriter {
 			},
 			{
 				name: "the reply's row", order: projectionStep, names: "the reply's node",
-				hold: holdTableWrites("comments"), at: commentInsertStatement,
+				hold: holdTableWrites("comments"), at: replyInsertStatement,
 				takes: []tableLock{{"comments", rowExclusiveMode}},
 			},
 			eventAppendStep(),
