@@ -2296,13 +2296,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
 	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
 	// tellOwner), and a later version of the plan can change the text of its task's block while the
-	// row waits, so the Reason takes the text the plan in force gives now in its owners part
-	// (withTextInForce) before Published, and the publish and the copy noticeAnswered holds again
-	// carry one text. A notice records no generation (record.Notice), so the read is held to the
-	// issue's generation as readNoticeTree read it at the start of this delivery, before
-	// ownerStepRuns' own read; a new generation ends the run, so a notice of an earlier generation
-	// is stopped by that run check. A failed read retries the row rather than publish the text the
-	// Reason was composed with.
+	// row waits, so the Reason takes the text the plan in force gives now for the run's own task
+	// (record.NoticeStep.Task) in its owners part (withTextInForce) before Published, and the
+	// publish and the copy noticeAnswered holds again carry one text. A notice records no
+	// generation (record.Notice), so the read is held to the issue's generation as readNoticeTree
+	// read it at the start of this delivery, before ownerStepRuns' own read; a new generation ends
+	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
+	// retries the row rather than publish the text the Reason was composed with.
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2313,7 +2313,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
-		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, payload.Reason); err != nil {
+		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
@@ -3649,6 +3649,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// id is marked as such a wake's (supervise.RetroWakeTaskID), the one record of what it is: the
 		// send drops it once its tree takes the wake no more (Deps.RetroWakeHolds), and the end of
 		// the tree's last retro after a close leaves its architect to it (workflow's retroWakeOwed).
+		// The plan task whose step the start starts travels too (record.SuperviseRequest.PlanTask,
+		// supervise.Delivery.PlanTask), stored with the delivery, so the send-time read of the
+		// task's text reads its own task by its id (taskText) after a restart as well.
 		var task *supervise.RequestDeliver
 		if payload.Task != "" || payload.Awaiting != nil || payload.News {
 			kept, err := keptJSON(payload.Kept)

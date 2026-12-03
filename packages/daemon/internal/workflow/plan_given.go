@@ -361,8 +361,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // (gateOpened). A running task whose text alone the version changes goes on where it stands, and
 // nothing is written or sent for it: every start of it composed after the version reads the text
 // from the plan in force (standingPart), and every start task sent for it after the version, a
-// stored one among them, takes the text at its send (supervise's Deps.TaskText). Each other
-// running task the version leaves as it was goes on as it stood too.
+// stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
+// SentTask). Each other running task the version leaves as it was goes on as it stood too.
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	ended := stopsEnded(fact, given, written)
@@ -420,6 +420,29 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	return e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version))
+}
+
+// SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in
+// force of its run: with the text of the block of its own task as stored gives it now, in place of
+// the text it was composed with (WithTaskText), the one rewrite of a start's task for a later text
+// (the daemon's send-time read of a held task, supervise's Deps.TaskText). Its own task is task,
+// the plan task its start named (record.SuperviseRequest.PlanTask, supervise.Delivery.PlanTask),
+// the task of the step it was made for, whatever the plan's count of tasks, so no word of held is
+// read for it: its continue line holds the issue's title, which a person wrote. A version that
+// changes the text of another task, or that replaces its task with a task of another id, gives it
+// no text of that other task. A held task that names no plan task, which a release before this
+// one queued, is of the plan's one task where the plan holds one. A task whose own task stored no
+// longer holds keeps the text its step was composed with, and so does a task that holds no owner's
+// part (HoldsTaskText): the task of an issue with no plan rows, of the merge, an operator's own.
+func SentTask(held, task string, stored *record.StoredPlan) string {
+	if task == "" && len(stored.Tasks) == 1 {
+		task = stored.Tasks[0].Task
+	}
+	own, ok := stored.TaskOf(task)
+	if !ok {
+		return held
+	}
+	return WithTaskText(held, own.BlockText)
 }
 
 // endedStop is a stop a version ends: the task of the version it ends on, and the stopped tasks of

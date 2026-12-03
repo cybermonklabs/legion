@@ -13,16 +13,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// taskText answers supervise's Deps.TaskText: a phase worker's held task with the text of its
+// taskText answers supervise's Deps.TaskText: a phase worker's held task with the text of its own
 // task's block as the plan in force gives it now, at the moment the task is about to be sent. A
 // later version of the plan can change only the text of a running task (plan.RunningChange), and
 // the claim of the step that runs then holds the start task it was given: waiting for its send, or
 // taken back from a turn its process could not finish and sent again to the relaunched agent, a
-// fresh session among them. That send carries the text the plan holds now, by the one rewrite of a
-// start's task for a later text (workflow.WithTaskText), which keeps the daemon's line after the
-// task's owner's part as it stands. The version writes no stored start task, and the send of a
-// stored one (an owed entry's, record.PhaseRow.EntryTask) is a start the claim's machine sends
-// through here as well.
+// fresh session among them. That send carries the text the plan holds now for the task the start
+// named (supervise.Delivery.PlanTask, which the claim store keeps with the delivery), the task of
+// the step it was made for, whatever the plan's count of tasks, by the one rewrite of a start's
+// task for a later text (workflow.SentTask, through workflow.WithTaskText), which keeps the
+// daemon's line after the task's owner's part as it stands: a version that changes another task's
+// text gives it none of that text, and no word of the held task, its issue's title among them,
+// says which task it is. The version writes no stored start task, and the send of a stored one (an
+// owed entry's, record.PhaseRow.EntryTask) is a start the claim's machine sends through here as
+// well.
 //
 // A task that carries news of the approved design is sent as its start's own text
 // (record.DeliveryNews.Task) followed by the news, rendered again at each send (designNews), so the
@@ -41,7 +45,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 		}
 		own = carried.Task
 	}
-	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, own)
+	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, d.PlanTask, own)
 	if err != nil {
 		return "", nil, fmt.Errorf("read the text of the task of %s's held task: %w", c.Token, err)
 	}
@@ -59,24 +63,25 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	return d.Task, news, nil
 }
 
-// withTextInForce is task, a task a send is about to send, with the text of the block of issue's
-// task as the plan in force gives it now (record.PlanTask.BlockText) in its owners part
-// (workflow.WithTaskText). It is the one read and rewrite of that text. A task that holds no
-// owners part (workflow.HoldsTaskText) is answered as it is, with no read of the record, and so is
-// a task the record holds no such text for: issue is not recorded, its generation is not
-// generation, or it has no plan at its generation.
+// withTextInForce is task, a task a send is about to send, with the text of the block of its own
+// plan task as the plan in force gives it now (record.PlanTask.BlockText) in its owners part
+// (workflow.SentTask): planTask is the plan task the task was made for, and "" for one that names
+// none, which reads as the plan's one task where the plan holds one. It is the one read and
+// rewrite of that text. A task that holds no owners part (workflow.HoldsTaskText) is answered as
+// it is, with no read of the record, and so is a task the record holds no such text for: issue is
+// not recorded, its generation is not generation, it has no plan at its generation, or that plan
+// holds no such task.
 //
 // generation is the generation of issue the caller holds the task to, as the caller read it: the
 // text is taken only while issue still stands at it.
 //
 // The issue and its plan are separate reads, so they are made in one read-only transaction that
 // reads one snapshot (repeatable read): a version taken between them is read whole or not at all.
-func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation uint64, task string) (string, error) {
+func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation uint64, planTask, task string) (string, error) {
 	if !workflow.HoldsTaskText(task) {
 		return task, nil
 	}
-	var text string
-	var found bool
+	rewritten := task
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Issue(ctx, tx, issue)
 		if err != nil || stored == nil || stored.Generation != generation {
@@ -86,17 +91,10 @@ func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store
 		if err != nil || plan == nil {
 			return err
 		}
-		planned, err := plan.Task()
-		if err != nil {
-			return err
-		}
-		text, found = planned.BlockText, true
+		rewritten = workflow.SentTask(task, planTask, plan)
 		return nil
 	}); err != nil {
 		return "", err
 	}
-	if !found {
-		return task, nil
-	}
-	return workflow.WithTaskText(task, text), nil
+	return rewritten, nil
 }
