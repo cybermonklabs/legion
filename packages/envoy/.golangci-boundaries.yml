@@ -339,6 +339,7 @@ linters:
             - '!${config-path}/internal/dispatch/refs/scope.go'
             - '!${config-path}/internal/dispatch/refs/target_texts.go'
             - '!${config-path}/internal/dispatch/sessionanswers/sessionanswers.go'
+            - '!${config-path}/internal/dispatch/specresults/reads.go'
             - '!${config-path}/internal/dispatch/specresults/specresults.go'
             - '!${config-path}/internal/dispatch/texttreefill/texttreefill.go'
             - '!${config-path}/internal/dispatch/texttrees/texttrees.go'
