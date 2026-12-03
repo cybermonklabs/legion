@@ -537,8 +537,9 @@ func InWorkflow(issue record.Issue) bool {
 // (finishRetroAfterClose). The agent of a retro whose task its member no longer takes
 // (retroTaskOwed: the merger sent the work back, or the member is held for its children) works
 // nothing, and in a tree that lingers no move into merging gives it that task (retroTaskWaits): it
-// is not spared, so the member's claims and its pod are suspended as every other member's, as they
-// were before a retro ran beside the merge, and the retro's bound ends the retro.
+// is not spared, so the member's claims and its pod are suspended as every other member's, as on
+// a run whose row of run_retros holds retro_beside_merge false, and the retro's bound ends the
+// retro.
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, rootRetro claim.Token) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)

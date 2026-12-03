@@ -205,7 +205,7 @@ var retroLines = []struct {
 // A member of a tree whose root a person moved to the backlog, its merger having sent its work
 // back, or held for its children after that return, has its retro beside the merge open with its
 // task waiting (retroTaskOwed). While the tree runs, the retro's bound ends nothing and comes due
-// again a bound later, as before. Once the root's backlog lingers the tree, no move into merging
+// again a bound later. Once the root's backlog lingers the tree, no move into merging
 // can give that task (retroTaskWaits): the linger's start suspends every claim of the member, the
 // retro's agent among them, and takes its pod, as it does for the twin of the member on the line of
 // the release before, whose run had its retro as a phase before its merge; the bound's next come-due
