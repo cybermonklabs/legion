@@ -29,7 +29,7 @@ func longValue(size int, start, end string) string {
 // value that the kind's line must show, and where that line is: "tree" for a problem of the files,
 // which tree and state print and compare prints for an Effect of LosesNode; "compare" for a problem
 // of Compare; "approved" for a refusal of the approved spec, which compare and state print.
-// "models" is a problem checked against the caller's manifest by tree alone.
+// "models" is a problem that tree and print check against the caller's manifest.
 type longRow struct {
 	name     string
 	kind     string

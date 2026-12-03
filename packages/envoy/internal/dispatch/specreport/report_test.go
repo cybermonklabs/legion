@@ -160,7 +160,8 @@ func TestPlanReportsExplainsAnUndecidedModelProperty(t *testing.T) {
 	t.Parallel()
 	const job = "formal-models"
 	const report = `{"Package":"models:fixture","Action":"run","Test":"mutex"}
-{"Package":"models:fixture","Action":"output","Test":"mutex","OutputType":"frame","Output":"--- NOTRUN: mutex\n"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","OutputType":"frame","Output":"=== RUN   mutex\n"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","Output":"NOTRUN fixture mutex exhaustive: temporal properties require exhaustive [backend=pipeline schema 1; bounds=none; seed=none; completed=no]\n"}
 `
 	ran, err := specgraph.ReadGoTestJSON(strings.NewReader(report))
 	if err != nil {
@@ -172,7 +173,7 @@ func TestPlanReportsExplainsAnUndecidedModelProperty(t *testing.T) {
 	}}}
 	want := []Planned{{
 		Check: "the-lock-excludes", Test: "fixture mutex", Outcome: "could_not_run",
-		Observed: "--- NOTRUN: mutex\n",
+		Observed: "=== RUN   mutex\nNOTRUN fixture mutex exhaustive: temporal properties require exhaustive [backend=pipeline schema 1; bounds=none; seed=none; completed=no]\n",
 		Why:      "the report gives the property no one end: the run did not decide it, or the report gives it two ends",
 	}}
 	if got := PlanReports(tree, job, ran); !slices.Equal(got, want) {

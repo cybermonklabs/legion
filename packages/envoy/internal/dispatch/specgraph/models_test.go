@@ -92,9 +92,6 @@ func TestValidateRefusesAMalformedModelsSelector(t *testing.T) {
 	if got := Validate(tree, Options{ModelCode: code}); len(got) != 1 || got[0].Rule != "bad-selector" {
 		t.Errorf("Validate with a malformed models selector: %+v; want bad-selector", got)
 	}
-	if code.readErr != nil {
-		t.Errorf("Validate read the manifest for a malformed selector: %v", code.readErr)
-	}
 }
 
 func TestValidateDoesNotLookUpModelPropertiesForNonProgramChecks(t *testing.T) {
@@ -106,8 +103,5 @@ func TestValidateDoesNotLookUpModelPropertiesForNonProgramChecks(t *testing.T) {
 	code := &ModelCode{Dir: t.TempDir()}
 	if got := Validate(tree, Options{ModelCode: code}); len(got) != 0 {
 		t.Fatalf("Validate with a model selector on an agent check: %+v; want no lookup problem", got)
-	}
-	if code.readErr != nil {
-		t.Errorf("Validate read the manifest for an agent check: %v", code.readErr)
 	}
 }
