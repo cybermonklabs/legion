@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -18,13 +19,14 @@ import (
 //
 // The PATCH waits on the issue's owner lock, which the test holds from a second connection, so its
 // transaction is open while the slots are counted. The test waits for a backend to wait on an
-// owner lock (storetest.AwaitOwnerLockWaiter), not for any backend to wait on any lock: the work
-// the issue's create leaves running, such as a refresh of the project's search-term statistics,
-// can wait on other locks of the database first, and a wait that counted it would end before the
-// PATCH had opened its transaction.
+// owner lock (storetest.AwaitOwnerLockWaiter), not for any backend to wait on any lock, since other
+// work can wait on other locks of the database. And the server settles no room during the test
+// (settle: time.Hour), since the settlement of the spec room the issue's create seeds takes the
+// same owner lock and holds no slot of the write limit. So the one backend waiting on an owner lock
+// is the PATCH, and the wait ends only once the PATCH has opened its transaction.
 func TestAnIssuePatchHoldsASlotOfTheWriteLimitWhileItsTransactionIsOpen(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createTestIssue(t, handler, "PATCHSLOT", "A write behind its owner's lock")
 	holder := holdIssueOwnerLock(t, database, issue)
 	responses := make(chan *httptest.ResponseRecorder, 1)
