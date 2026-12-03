@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 
+import { placeInView } from "../doc/readers-place";
 import { type KeyBinding, type KeymapScope, takesTypedText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
 
@@ -102,8 +103,8 @@ export function useQuotePlacement(
     const form = element.form;
     const whole =
       form !== null && form.getBoundingClientRect().height <= window.innerHeight ? form : element;
-    whole.scrollIntoView({ block: "nearest" });
-    element.scrollIntoView({ block: "nearest" });
+    placeInView(whole, { block: "nearest" });
+    placeInView(element, { block: "nearest" });
     placed?.();
   });
   return useCallback((quoted) => {

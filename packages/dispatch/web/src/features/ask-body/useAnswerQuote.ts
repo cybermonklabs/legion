@@ -2,6 +2,7 @@ import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type RefObject, useMemo } from "react";
 
 import type { MentionFieldHandle } from "../conversation/MentionField";
+import { placeInView } from "../doc/readers-place";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import {
   useFieldTextarea,
@@ -50,7 +51,7 @@ export function useAnswerQuote({
 }): void {
   const { answerText, setAnswerText, setQuestionChoice } = form;
   const placeQuote = useQuotePlacement(useFieldTextarea(answerFieldRef), answerText, () =>
-    actionsRef.current?.scrollIntoView({ block: "nearest" })
+    actionsRef.current === null ? undefined : placeInView(actionsRef.current, { block: "nearest" })
   );
   const quoteIntoAnswer = (blocks: readonly string[]) => {
     const quoted = withQuote(answerText, blocks);

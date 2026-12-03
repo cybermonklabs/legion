@@ -362,6 +362,7 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() => expect(shownReason(answer)).toBe(ASK_FORM_WORDS.refused.answer));
     act(() => answer.focus());
+    // A press on a control the refusal already holds, which user-event will not perform.
     fireEvent.click(answer);
     expect(document.activeElement).toBe(answer);
     expect(shownReason(answer)).toBe(ASK_FORM_WORDS.refused.answer);
@@ -385,11 +386,13 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     expect(askBack).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     expect(view.queryByText(EMPTY_DRAFT_REFUSAL, { ignore: ".sr-only" })).toBe(null);
     act(() => askBack.focus());
+    // A press on a control the refusal already holds, which user-event will not perform.
     fireEvent.click(askBack);
     expect(document.activeElement).toBe(askBack);
     expect(shownReason(askBack)).toBe(EMPTY_DRAFT_REFUSAL);
     expect(askBack).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     expect(posted).toEqual([]);
+    // The same change of the draft takes Ask back's line away, as it took Answer's.
     fireEvent.change(field, { target: { value: "Ship" } });
     await waitFor(() => expect(askBack.hasAttribute("aria-disabled")).toBe(false));
     fireEvent.change(field, { target: { value: "" } });
