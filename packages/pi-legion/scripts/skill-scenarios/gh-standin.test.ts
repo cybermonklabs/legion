@@ -258,7 +258,7 @@ test("a press moves the world to its state, and a route with `when` answers only
     moved: undefined,
   });
   expect(call("--version")).toMatchObject({ code: 0, out: "gh version 2.98.0\n" });
-  // The rig's move between two turns (rig.sh's fix_settle), read by the next call.
+  // A state move written directly to fixtures.json between two turns, read by the next call.
   writeFileSync(
     fixtures,
     JSON.stringify({ ...JSON.parse(readFileSync(fixtures, "utf8")), state: "settled" })
