@@ -1028,10 +1028,12 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 		seedSmallStreamIssues(t, database, "STMT", 6)
 		setIssueStreamBlockSize(served, 2)
-		setIssueStreamStatementTimeout(served, 50*time.Millisecond)
+		// The timeout is long enough for the declare and the first fetch of six rows on a loaded
+		// runner, and short of the hook's sleep, which only the second fetch makes.
+		setIssueStreamStatementTimeout(served, 2*time.Second)
 		setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, tx pgx.Tx) error {
 			if fetch == 2 {
-				// Runs inside the stream's transaction under its set local statement_timeout (50ms),
+				// Runs inside the stream's transaction under its set local statement_timeout (2 s),
 				// so Postgres cancels it with SQLSTATE 57014 well before the stream's bound.
 				_, err := tx.Exec(ctx, "select pg_sleep(5)")
 				return err
@@ -1066,12 +1068,14 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 		seedSmallStreamIssues(t, database, "BND1", 6)
 		setIssueStreamBlockSize(served, 2)
-		setIssueStreamBound(served, 150*time.Millisecond)
+		// The bound is long enough for the declare and the first fetch of six rows on a loaded
+		// runner, and short of the hook's wait, which only the second fetch makes.
+		setIssueStreamBound(served, 2*time.Second)
 		setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, _ pgx.Tx) error {
 			if fetch == 2 {
 				select {
 				case <-ctx.Done():
-				case <-time.After(2 * time.Second):
+				case <-time.After(20 * time.Second):
 				}
 			}
 			return nil
