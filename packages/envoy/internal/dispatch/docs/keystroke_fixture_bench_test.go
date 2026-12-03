@@ -147,7 +147,7 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }() // After the commit the rollback does nothing; before it, it undoes the seed.
 	if _, err := NewPgVersioned(database).AppendUpdateTx(withUnowedAppend(ctx), tx, artifactID, state, true); err != nil {
 		b.Fatalf("store the fixture's state: %v", err)
 	}

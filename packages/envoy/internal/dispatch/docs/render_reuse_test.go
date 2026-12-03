@@ -1062,19 +1062,6 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 	}
 }
 
-// joinedLiveWriteOf is the write open on artifactID's room (its writer slot).
-func joinedLiveWriteOf(t *testing.T, service *Service, artifactID string) *liveWrite {
-	t.Helper()
-	state := service.room(artifactID)
-	state.mu.Lock()
-	write := state.liveWriter
-	state.mu.Unlock()
-	if write == nil {
-		t.Fatal("no write is open on the room")
-	}
-	return write
-}
-
 // E9. A browser commit F between a transaction's two operations: the transaction reads the
 // document once, so F never moves its fork - the second operation takes the rendering the first
 // left - and F breaks the chain of commits since that read, so the room's note classifies both of

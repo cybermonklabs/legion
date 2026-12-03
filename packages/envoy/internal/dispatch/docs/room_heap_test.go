@@ -75,10 +75,8 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	proseMD := heapFixtureMarkdown(t)
 	askMD := heapAskFixtureMarkdown(t, proseMD)
 
-	proseFixture, proseTemplateID, lastDoc := prepareHeapFixture(t, service, 1, proseMD)
+	proseFixture, proseTemplateID, _ := prepareHeapFixture(t, service, 1, proseMD)
 	askFixture, askTemplateID, lastDoc := prepareHeapFixture(t, service, 1, askMD)
-	proseMD = ""
-	askMD = ""
 
 	allDocs := []string{proseTemplateID, askTemplateID}
 	// Warm the websocket, child-peer, and read paths once on a throwaway load and unload.
@@ -266,7 +264,7 @@ func seedHeapTrialDocument(t *testing.T, service *Service, issueNumber int, cano
 	if err != nil {
 		t.Fatalf("begin seed trial document: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }() // After the commit the rollback does nothing; before it, it undoes the seed.
 	if _, err := tx.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')
 		on conflict (key) do nothing
