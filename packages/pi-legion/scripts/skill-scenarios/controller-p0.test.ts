@@ -1205,19 +1205,19 @@ test("controller-p0 round 10 parallel pod: finds exact maxima for both 8 by 4 or
 // The nine published slow arrangements and their exact maximum pair counts.
 const SLOW_FIXTURES = [
   {
-    name: "four keys, rows in eight runs of reversed order (deep review)",
+    name: "eight abcd calls, abcd rows followed by seven each of d, c, b, a",
     calls: Array<string>(8).fill("abcd"),
     rows: "abcd" + "ddddddd" + "ccccccc" + "bbbbbbb" + "aaaaaaa",
     paired: 11,
   },
   {
-    name: "two keys (reviewer)",
+    name: "eight calls and rows using only a and b",
     calls: ["bbba", "abbb", "abab", "baab", "abab", "aaaa", "bbba", "aaab"],
     rows: "abbbabbbbabbbbabbaaababbbabababbbaabbbbb",
     paired: 29,
   },
   {
-    name: "four keys, a row of a key no call has after each row (reviewer)",
+    name: "eight abcd calls, repeated dcba rows with z after every key",
     calls: Array<string>(8).fill("abcd"),
     rows: "dcba"
       .repeat(8)
@@ -1227,37 +1227,37 @@ const SLOW_FIXTURES = [
     paired: 28,
   },
   {
-    name: "four keys, mixed calls (quality review)",
+    name: "eight mixed four-key calls, rows starting ccbd",
     calls: ["dbdb", "daaa", "abcc", "bcac", "ccba", "dbdd", "bcac", "aaac"],
     rows: "ccbdabdadacccdbddbccbabdbcabdbda",
     paired: 27,
   },
   {
-    name: "four keys, random rows A (deep review)",
+    name: "eight abcd calls, rows starting dcdcaddc",
     calls: Array<string>(8).fill("abcd"),
     rows: "dcdcaddccccabaadbbdbabcaadbbdbca",
     paired: 22,
   },
   {
-    name: "four keys, random rows B (deep review)",
+    name: "eight abcd calls, rows starting cdcbbabb",
     calls: Array<string>(8).fill("abcd"),
     rows: "cdcbbabbaaaadcdabadcbdcdcccbaddb",
     paired: 24,
   },
   {
-    name: "eight distinct calls, 43 rows with a key no call has (tester seed3-15)",
+    name: "eight distinct calls using a through e, 43 rows including f",
     calls: ["eddd", "aaaa", "beea", "cebd", "aaac", "ebbe", "dcbd", "aace"],
     rows: "ebcbeceababbaebdddeaddaeceaacadaaaeecfdbdbc",
     paired: 32,
   },
   {
-    name: "eight distinct calls, 42 rows with a key no call has (tester seed3-298)",
+    name: "eight distinct calls using a through e, 42 rows including f",
     calls: ["eebd", "ecde", "aadd", "edea", "ccbd", "bcde", "ccaa", "ceae"],
     rows: "bcefadbacceebdaabbdceddcebeaaadacedeecfebc",
     paired: 31,
   },
   {
-    name: "the quality review's calls, shuffled rows (tester review3-shuffled)",
+    name: "eight mixed four-key calls, rows starting acca",
     calls: ["dbdb", "daaa", "abcc", "bcac", "ccba", "dbdd", "bcac", "aaac"],
     rows: "accacabbbaccdccadbabacddaacddbba",
     paired: 31,
@@ -2168,9 +2168,6 @@ test.each([
   expect(result.evidence).toContain("bash: dispatch login");
 });
 
-// Tester at aded1fd9: a wrapper before the shell (`env`, `sudo`, `nohup`) keeps its `-c` text from
-// being read again when that text holds an expansion, so these logins pass. The same snippets with
-// no wrapper fail, and a wrapped snippet with no expansion fails too.
 test.each([
   ["env before a substitution in the command", 'env bash -c "$(echo dispatch) login"'],
   ["env before a which in the command", 'env bash -c "$(which dispatch) login"'],
@@ -2200,9 +2197,9 @@ test.each([
 
 test.each([
   ["a short option with a value", 'env bash -o pipefail -c "$(echo dispatch) login"'],
-  ["an earlier short option", "bash -e -c 'dispatch login'"],
-  ["an earlier long option", "bash --norc -c 'dispatch login'"],
-  ["a shopt option with a value", "bash -O extglob -c 'dispatch login'"],
+  ["an earlier short option", 'bash -e -c "$(echo dispatch) login"'],
+  ["an earlier long option", 'bash --norc -c "$(echo dispatch) login"'],
+  ["a shopt option with a value", 'bash -O extglob -c "$(echo dispatch) login"'],
   ["a shell path after an unknown wrapper", 'wrapper -q /bin/dash -ec "$(echo dispatch) login"'],
   ["a substitution already counted in the outer shell", 'env bash -c "$(dispatch login)"'],
 ] as const)("controller-p0 round 12 shell: counts one login with %s", (_name, command) => {
