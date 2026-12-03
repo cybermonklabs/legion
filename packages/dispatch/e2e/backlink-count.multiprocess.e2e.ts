@@ -178,18 +178,24 @@ function parseNoticeLine(logSlice: string, issue: string): NoticeLine | undefine
   };
 }
 
+/** The elapsed_ms of the page's read of `issue` again on the count's notice: the first access-log
+ *  line after B's last notice line of the issue that is a GET of the issue itself. The access log
+ *  writes the path without its query, so the read is told from the issue's other routes by its
+ *  exact path. */
 function parseReadElapsedMs(logSlice: string, issue: string): number | undefined {
-  const lines = logSlice
-    .split("\n")
-    .filter(
+  const lines = logSlice.split("\n");
+  const noticeAt = lines
+    .map(
       (line) =>
-        line.includes(`/api/v1/issues/${issue}`) &&
-        line.includes("referenced_by_count=") &&
-        line.includes("elapsed_ms=")
-    );
-  const line = lines.at(-1);
-  if (line === undefined) return undefined;
-  const m = /\belapsed_ms=(\d+)\b/.exec(line);
+        line.includes('msg="dispatch: backlink count notice"') && line.includes(`issue=${issue}`)
+    )
+    .lastIndexOf(true);
+  const path = new RegExp(`\\bpath=/api/v1/issues/${issue}(?:\\s|$)`);
+  const read = lines
+    .slice(noticeAt + 1)
+    .find((line) => line.includes("method=GET") && path.test(line));
+  if (read === undefined) return undefined;
+  const m = /\belapsed_ms=(\d+)\b/.exec(read);
   return m === null ? undefined : Number.parseInt(m[1] ?? "", 10);
 }
 
@@ -526,22 +532,20 @@ for (const issue of LAG_ISSUES) {
         if (run > 1) {
           await corpus.verify();
         }
-        if (coldScript) {
-          const { stdout, stderr } = await execFileAsync("bash", [coldScript], {
-            env: process.env,
-          });
-          console.log(
-            JSON.stringify({
-              check: "c-lag:cold:prep",
-              issue,
-              page: pageKind,
-              run,
-              stderr: stderr.trim(),
-              stdout: stdout.trim(),
-            })
-          );
-          await waitForProcessBRelayListening(logs.processB);
-        }
+        const { stdout, stderr } = await execFileAsync("bash", [coldScript as string], {
+          env: process.env,
+        });
+        console.log(
+          JSON.stringify({
+            check: "c-lag:cold:prep",
+            issue,
+            page: pageKind,
+            run,
+            stderr: stderr.trim(),
+            stdout: stdout.trim(),
+          })
+        );
+        await waitForProcessBRelayListening(logs.processB);
 
         const aOffset = logOffset(logs.aPath);
         const bOffset = logOffset(logs.bPath);
