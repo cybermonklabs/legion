@@ -34,6 +34,9 @@ func conflictTree(ctx context.Context, r *gitx.Repo, m Merge, stage int, forced 
 	versions := map[string]*[3]*gitx.Stage{}
 	for i := range m.Stages {
 		s := &m.Stages[i]
+		if s.Number < mergeTreeBaseStage || s.Number > mergeTreeBranchStage {
+			return "", invalidMergeTreeStage(s.Number, s.Path)
+		}
 		if versions[s.Path] == nil {
 			versions[s.Path] = &[3]*gitx.Stage{}
 		}

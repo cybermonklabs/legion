@@ -2,6 +2,7 @@ package vcs_test
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
@@ -206,6 +208,28 @@ func TestJJAdapter(t *testing.T) {
 				out, err := testrepo.Try(h.dir, "jj", "git", "push", "--dry-run", "--remote", "origin", "--bookmark", "carried")
 				if err == nil || !strings.Contains(err.Error(), "conflict") {
 					t.Fatalf("jj git push --dry-run of the carried @ was not refused for its conflict: %v\n%s", err, out)
+				}
+			})
+
+			t.Run("WriteConflict rejects invalid stages before changing the workspace", func(t *testing.T) {
+				for _, stage := range []int{0, 4} {
+					h := jjHistory(t, colocate)
+					co, _ := vcs.Detect(ctx, h.dir)
+					c := conflictOf(t, co, h)
+					c.Stages[0].Number = stage
+					before := testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", "@", "-T", "commit_id")
+
+					err := co.WriteConflict(ctx, c)
+					if code := refuse.Print(io.Discard, err); code != 1 {
+						t.Fatalf("WriteConflict with stage %d returned exit %d, want 1 for an untouched workspace: %v", stage, code, err)
+					}
+					if after := testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", "@", "-T", "commit_id"); after != before {
+						t.Fatalf("stage %d moved @ from %s to %s", stage, before, after)
+					}
+					if empty := testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", "@", "-T", "empty"); empty != "true" {
+						t.Fatalf("stage %d left a non-empty working copy", stage)
+					}
+					noCarryLeftovers(t, h.dir)
 				}
 			})
 

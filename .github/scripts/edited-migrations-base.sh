@@ -45,8 +45,10 @@
 # shallow and cut the history that every worktree of the clone reads.
 #
 # Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor].
-# The flag fetches an explicit migration-base and HEAD's first-parent history as far as a registry
-# check needs it. Its tests are in edited-migrations-base.test.sh, which ci.yaml's test job runs.
+# On a dispatch with migration-base, --require-ancestor requires that commit to be an
+# ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
+# until the registry's first-parent range has no shallow boundary.
+# ci.yaml's test job runs edited-migrations-base.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 

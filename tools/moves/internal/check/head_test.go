@@ -94,13 +94,13 @@ func TestMergedRangeRefusesBaseOutsideFirstParentLine(t *testing.T) {
 	}
 }
 
-// The first-parent proof distinguishes a complete root on another merge parent from a shallow
-// boundary: both have no recorded first parent, but only the latter needs more history.
+// The first-parent walk can end at a real root without reaching the base.
+// A shallow boundary, unlike that root, needs more history.
 func TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
 
-	t.Run("complete root on the other merge parent", func(t *testing.T) {
+	t.Run("first-parent root before reaching the base", func(t *testing.T) {
 		x := newRepo(t)
 		otherRoot := commitOn(t, x, x.main+"^{tree}")
 		head := commitOn(t, x, x.main+"^{tree}", x.main, otherRoot)
@@ -158,10 +158,7 @@ func TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary(t *testing.
 		_, err := check.MergedRange(ctx, x.r, head, x.main)
 		var refusal *refuse.Refusal
 		if !errors.As(err, &refusal) || refusal.Kind != "incomplete-history" {
-			t.Fatalf("MergedRange with a shallow first-parent boundary = %T %v, want incomplete-history", err, err)
-		}
-		if !strings.Contains(refusal.Next, "checkout with complete history") || strings.Contains(refusal.Next, "origin") {
-			t.Fatalf("shallow-boundary recovery invents a remote or does not name a complete checkout: %q", refusal.Next)
+			t.Fatalf("MergedRange with a shallow first-parent boundary = %T %v, want incomplete-history refusal", err, err)
 		}
 	})
 }

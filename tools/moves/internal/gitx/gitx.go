@@ -40,7 +40,7 @@ type Repo struct {
 func Open(ctx context.Context, dir string) (*Repo, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("make absolute path %s: %w", refuse.Path(dir), err)
 	}
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel", "--absolute-git-dir")
 	cmd.Dir = abs
@@ -51,7 +51,7 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	var lines []string
 	if gitErr == nil {
 		if lines = strings.Split(strings.TrimSpace(string(out)), "\n"); len(lines) != 2 {
-			return nil, fmt.Errorf("git rev-parse --show-toplevel --absolute-git-dir in %s answered %q", abs, out)
+			return nil, fmt.Errorf("git rev-parse --show-toplevel --absolute-git-dir in %s answered %s", refuse.Path(abs), refuse.Path(string(out)))
 		}
 	}
 	if root, err := jjLine(ctx, abs, "root"); err == nil && root != "" && (gitErr != nil || within(root, lines[0])) {
@@ -60,12 +60,12 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 		}
 		store, err := jjLine(ctx, root, "git", "root")
 		if err != nil {
-			return nil, fmt.Errorf("%s is a jj workspace whose git store jj does not name: %w", root, err)
+			return nil, fmt.Errorf("%s is a jj workspace whose git store jj does not name: %w", refuse.Path(root), err)
 		}
 		return &Repo{Dir: root, GitDir: store, JJ: true}, nil
 	}
 	if gitErr != nil {
-		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", abs, gitErr, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", refuse.Path(abs), gitErr, refuse.Path(strings.TrimSpace(stderr.String())))
 	}
 	return &Repo{Dir: lines[0], GitDir: lines[1]}, nil
 }
@@ -88,7 +88,7 @@ func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("jj %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("jj %s in %s: %w: %s", refuse.Paths(args), refuse.Path(dir), err, refuse.Path(strings.TrimSpace(stderr.String())))
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -258,9 +258,23 @@ func (r *Repo) shallowState(ctx context.Context) string {
 	return shallow
 }
 
-// HistoryRecovery names a way to make the checkout's history complete. It does not assume a
-// remote name where the checkout has no remote to fetch from.
+// HistoryRecovery names a way to make the checkout's history complete. A non-colocated jj
+// workspace can fetch its configured remotes only while its store is not shallow.
 func (r *Repo) HistoryRecovery(ctx context.Context) string {
+	if r.JJ && !r.Colocated {
+		if r.shallowState(ctx) == "true" {
+			return "run the command again from a complete Git checkout or a colocated jj workspace; Jujutsu cannot unshallow this non-colocated workspace's Git store"
+		}
+		remotes, err := jjLine(ctx, r.Dir, "--ignore-working-copy", "git", "remote", "list")
+		if err != nil {
+			return "run the command again from a checkout with complete history; this jj workspace's remote configuration could not be read"
+		}
+		if remotes == "" {
+			return "run the command again from a checkout with complete history; this jj workspace has no configured remote that can provide the missing history"
+		}
+		return "run `jj git fetch --all-remotes` with a configured remote that holds both histories, then run the command again"
+	}
+
 	remotes, err := r.Line(ctx, "remote")
 	if err != nil {
 		return "run the command again from a checkout with complete history; this checkout's remote configuration could not be read"

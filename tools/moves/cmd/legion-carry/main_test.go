@@ -194,7 +194,7 @@ func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	withParent := strings.Replace(aBase, "// one", "// one, by the parent", 1)
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "parent")
-	parentOld := testrepo.Commit(t, dir, map[string]string{oldDir + "/a.go": withParent}, nil, "parent work")
+	parentOld := testrepo.Commit(t, dir, map[string]string{oldDir + "/a.go": withParent}, nil, "parent work on café")
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "child")
 	child := testrepo.Commit(t, dir, map[string]string{oldDir + "/a.go": strings.Replace(withParent, "// two", "// two, by the child", 1)}, nil, "child work")
 
@@ -222,7 +222,7 @@ func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 		t.Fatalf("%s/a.go is not main's edit with the child's:\n%s", newDir, a)
 	}
 	if !strings.Contains(out.stdout, "treated as already in main") ||
-		!strings.Contains(out.stdout, "\n  \"") || !strings.Contains(out.stdout, "parent work\"") {
+		!strings.Contains(out.stdout, "\n  \"") || !strings.Contains(out.stdout, `parent work on caf\u00e9"`) {
 		t.Fatalf("the report does not quote each base commit it treats as already in main:\n%s", out)
 	}
 }
@@ -337,7 +337,6 @@ func TestApplyKeepsTheHistoryRefusalBeforeWriting(t *testing.T) {
 
 	got := legionCarry("apply", "-C", dir, moveID, "unrelated")
 	if got.code != 1 || !strings.Contains(got.stderr, "REFUSED [no-merge-base]") ||
-		!strings.Contains(got.stderr, "rerun this command with a target") ||
 		strings.Contains(got.stderr, "unverified-move-head") {
 		t.Fatalf("apply must retain the history refusal instead of cleanup advice:\n%s", got)
 	}

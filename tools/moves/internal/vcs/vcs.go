@@ -83,6 +83,10 @@ const (
 	indexTheirsStage = 3
 )
 
+func invalidMergeTreeStage(number int, path string) error {
+	return fmt.Errorf("merge-tree reported stage %d for %s; expected 1, 2, or 3", number, refuse.Path(path))
+}
+
 // Paths lists the distinct paths of m.Stages, in their order.
 func (m Merge) Paths() []string {
 	var paths []string

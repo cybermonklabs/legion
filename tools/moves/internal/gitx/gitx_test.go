@@ -208,10 +208,105 @@ func TestOpenNonColocatedJJ(t *testing.T) {
 		t.Fatalf("Run(cat-file -t %s) = %q, %v; want commit", commit, out, err)
 	}
 }
+func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
+	ctx := context.Background()
 
-// SingleMergeBase distinguishes a genuinely unrelated history, malformed history reads,
-// multiple bases and a shallow boundary that hides a base, so callers never mistake one for
-// another.
+	t.Run("checkout and Git stderr", func(t *testing.T) {
+		checkout := filepath.Join(t.TempDir(), "checkout-水")
+		if err := os.Mkdir(checkout, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bin := fakeProgram(t, "git", "#!/bin/sh\nprintf 'git stderr: café\\n' >&2\nexit 1\n")
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		_, err := gitx.Open(ctx, checkout)
+		if err == nil {
+			t.Fatal("Open succeeded with the failing git command")
+		}
+		if got := err.Error(); strings.Contains(got, "checkout-水") || strings.Contains(got, "café") || !strings.Contains(got, `checkout-\u6c34`) || !strings.Contains(got, `"git stderr: caf\u00e9"`) {
+			t.Fatalf("Open error = %q, want quoted checkout and git stderr", got)
+		}
+	})
+
+	t.Run("Jujutsu arguments and stderr", func(t *testing.T) {
+		checkout := filepath.Join(t.TempDir(), "checkout-水")
+		if err := os.Mkdir(checkout, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		root := filepath.Join(t.TempDir(), "jj-root-水")
+		if err := os.Mkdir(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bin := fakeProgram(t, "jj", "#!/bin/sh\nif [ \"$1\" = root ]; then\n\tprintf '%s\\n' \"$FAKE_JJ_ROOT\"\n\texit 0\nfi\nprintf 'jj stderr: café\\n' >&2\nexit 1\n")
+		t.Setenv("FAKE_JJ_ROOT", root)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		_, err := gitx.Open(ctx, checkout)
+		if err == nil {
+			t.Fatal("Open succeeded without the Jujutsu git store")
+		}
+		if got := err.Error(); strings.Contains(got, "jj-root-水") || strings.Contains(got, "café") || !strings.Contains(got, `jj-root-\u6c34`) || !strings.Contains(got, `jj "git", "root" in `) || !strings.Contains(got, `"jj stderr: caf\u00e9"`) {
+			t.Fatalf("Open error = %q, want quoted Jujutsu directory, arguments, and stderr", got)
+		}
+	})
+
+	t.Run("Git argument", func(t *testing.T) {
+		testrepo.Isolate(t)
+		r := open(t, testrepo.Init(t, map[string]string{"f.txt": "f\n"}))
+
+		_, err := r.Run(ctx, nil, "show", "missing-水")
+		if err == nil {
+			t.Fatal("Run succeeded for the missing revision")
+		}
+		if got := err.Error(); strings.Contains(got, "missing-水") || !strings.Contains(got, `git "show", "missing-\u6c34": exit status `) {
+			t.Fatalf("Run error = %q, want quoted Git argument", got)
+		}
+	})
+}
+
+func fakeProgram(t *testing.T, name, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestHistoryRecoveryInNonColocatedJJ(t *testing.T) {
+	testrepo.RequireJJ(t)
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	testrepo.JJ(t, dir, "git", "init", "--no-colocate", ".")
+	r := open(t, dir)
+
+	if got, want := r.HistoryRecovery(ctx), "run the command again from a checkout with complete history; this jj workspace has no configured remote that can provide the missing history"; got != want {
+		t.Fatalf("HistoryRecovery without a remote = %q, want %q", got, want)
+	}
+
+	remote := t.TempDir()
+	testrepo.Git(t, remote, "init", "-q", "--bare")
+	testrepo.JJ(t, dir, "git", "remote", "add", "origin", remote)
+	if got, want := r.HistoryRecovery(ctx), "run `jj git fetch --all-remotes` with a configured remote that holds both histories, then run the command again"; got != want {
+		t.Fatalf("HistoryRecovery with a remote = %q, want %q", got, want)
+	}
+
+	testrepo.Write(t, dir, map[string]string{"f.txt": "f\n"})
+	testrepo.JJ(t, dir, "describe", "-m", "one")
+	testrepo.JJ(t, dir, "new")
+	commit := testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+	if err := os.WriteFile(filepath.Join(r.GitDir, "shallow"), []byte(commit+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.Line(ctx, "rev-parse", "--is-shallow-repository"); err != nil || got != "true" {
+		t.Fatalf("shallow state = %q, %v; want true", got, err)
+	}
+	if got, want := r.HistoryRecovery(ctx), "run the command again from a complete Git checkout or a colocated jj workspace; Jujutsu cannot unshallow this non-colocated workspace's Git store"; got != want {
+		t.Fatalf("HistoryRecovery with a shallow store = %q, want %q", got, want)
+	}
+}
+
 func TestSingleMergeBaseClassifiesHistory(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()

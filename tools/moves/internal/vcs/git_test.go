@@ -246,34 +246,36 @@ func TestGitAdapter(t *testing.T) {
 		}
 	})
 
-	t.Run("WriteConflict rejects an invalid stage before changing checkout state", func(t *testing.T) {
-		h := gitHistory(t)
-		co, _ := vcs.Detect(ctx, h.dir)
-		c := conflictOf(t, co, h)
-		c.Stages[0].Number = 4
-		beforeIndex := testrepo.Git(t, h.dir, "write-tree")
-		if status := testrepo.Git(t, h.dir, "status", "--porcelain=v1", "--untracked-files=all"); status != "" {
-			t.Fatalf("the fixture is not clean before WriteConflict: %s", status)
-		}
-		for _, name := range []string{"MERGE_HEAD", "MERGE_MSG"} {
-			if _, err := os.Stat(filepath.Join(h.dir, ".git", name)); !os.IsNotExist(err) {
-				t.Fatalf("%s exists before WriteConflict: %v", name, err)
+	t.Run("WriteConflict rejects invalid stages before changing checkout state", func(t *testing.T) {
+		for _, stage := range []int{0, 4} {
+			h := gitHistory(t)
+			co, _ := vcs.Detect(ctx, h.dir)
+			c := conflictOf(t, co, h)
+			c.Stages[0].Number = stage
+			beforeIndex := testrepo.Git(t, h.dir, "write-tree")
+			if status := testrepo.Git(t, h.dir, "status", "--porcelain=v1", "--untracked-files=all"); status != "" {
+				t.Fatalf("the fixture is not clean before WriteConflict: %s", status)
 			}
-		}
+			for _, name := range []string{"MERGE_HEAD", "MERGE_MSG"} {
+				if _, err := os.Stat(filepath.Join(h.dir, ".git", name)); !os.IsNotExist(err) {
+					t.Fatalf("%s exists before WriteConflict: %v", name, err)
+				}
+			}
 
-		err := co.WriteConflict(ctx, c)
-		if code := refuse.Print(io.Discard, err); code != 1 {
-			t.Fatalf("WriteConflict with stage 4 returned exit %d, want 1 for an untouched checkout: %v", code, err)
-		}
-		if got := testrepo.Git(t, h.dir, "write-tree"); got != beforeIndex {
-			t.Fatalf("the index changed from %s to %s", beforeIndex, got)
-		}
-		if status := testrepo.Git(t, h.dir, "status", "--porcelain=v1", "--untracked-files=all"); status != "" {
-			t.Fatalf("the work tree changed: %s", status)
-		}
-		for _, name := range []string{"MERGE_HEAD", "MERGE_MSG"} {
-			if _, err := os.Stat(filepath.Join(h.dir, ".git", name)); !os.IsNotExist(err) {
-				t.Fatalf("%s exists after WriteConflict: %v", name, err)
+			err := co.WriteConflict(ctx, c)
+			if code := refuse.Print(io.Discard, err); code != 1 {
+				t.Fatalf("WriteConflict with stage %d returned exit %d, want 1 for an untouched checkout: %v", stage, code, err)
+			}
+			if got := testrepo.Git(t, h.dir, "write-tree"); got != beforeIndex {
+				t.Fatalf("stage %d changed the index from %s to %s", stage, beforeIndex, got)
+			}
+			if status := testrepo.Git(t, h.dir, "status", "--porcelain=v1", "--untracked-files=all"); status != "" {
+				t.Fatalf("stage %d changed the work tree: %s", stage, status)
+			}
+			for _, name := range []string{"MERGE_HEAD", "MERGE_MSG"} {
+				if _, err := os.Stat(filepath.Join(h.dir, ".git", name)); !os.IsNotExist(err) {
+					t.Fatalf("stage %d created %s: %v", stage, name, err)
+				}
 			}
 		}
 	})

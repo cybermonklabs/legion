@@ -225,15 +225,15 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	// One commit that is no merge and adds two maps gives no order between them: refused.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "both", base)
 	both := testrepo.Commit(t, dir, map[string]string{
-		registry("20261201150000-c"): mapJSON("20261201150000-c", "dst-c"),
-		registry("20261201160000-d"): mapJSON("20261201160000-d", "dst-d"),
+		registry("20261201150000-café"): mapJSON("20261201150000-café", "dst-c"),
+		registry("20261201160000-d"):    mapJSON("20261201160000-d", "dst-d"),
 	}, nil, "two maps in one commit")
 	_, err = manifest.Enumerate(ctx, r, base, both)
 	var refusal *refuse.Refusal
 	if !errors.As(err, &refusal) || refusal.Kind != "unordered-move-map" || !strings.Contains(refusal.Reason, both) {
 		t.Fatalf("Enumerate over one commit adding two maps = %v, want an unordered-move-map refusal naming %s", err, both)
 	}
-	wantSubject := manifest.RegistryDir + "/{" + refuse.Paths([]string{"20261201150000-c", "20261201160000-d"}) + "}"
+	wantSubject := manifest.RegistryDir + `/{"20261201150000-caf\u00e9", "20261201160000-d"}`
 	if refusal.Subject != wantSubject {
 		t.Fatalf("unordered-move-map subject = %q, want %q", refusal.Subject, wantSubject)
 	}

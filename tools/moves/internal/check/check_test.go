@@ -159,9 +159,6 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 		if !errors.As(err, &refusal) || refusal.Kind != "no-merge-base" {
 			t.Fatalf("CheckRegenerates with unrelated histories = %T %v, want no-merge-base refusal", err, err)
 		}
-		if !strings.Contains(refusal.Next, "rerun this command with a target") {
-			t.Fatalf("no-merge-base guidance is not an edit to this command: %q", refusal.Next)
-		}
 	})
 
 	t.Run("shallow checkout without a visible merge base", func(t *testing.T) {

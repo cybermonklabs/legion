@@ -252,19 +252,6 @@ func (g *gitCheckout) WriteClean(ctx context.Context, m Merge, noCommit bool) er
 // branch (what `git checkout --ours` reads) and stage 3 U. git commit then refuses until the
 // author resolves each path and adds it.
 func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
-	for _, s := range m.Stages {
-		switch s.Number {
-		case mergeTreeBaseStage, mergeTreeTargetStage, mergeTreeBranchStage:
-		default:
-			return fmt.Errorf("merge-tree reported stage %d for %s; expected 1, 2, or 3", s.Number, refuse.Path(s.Path))
-		}
-	}
-	if err := g.sameHead(ctx, m.Head); err != nil {
-		return err
-	}
-	if err := g.checkout(ctx, m.Tree); err != nil {
-		return &refuse.Failure{What: "write the merged tree into the index and the work tree", Err: err, Next: g.undo()}
-	}
 	paths := m.Paths()
 	null := strings.Repeat("0", len(m.Head))
 	var info bytes.Buffer
@@ -280,8 +267,16 @@ func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
 			number = indexTheirsStage
 		case mergeTreeBranchStage:
 			number = indexOursStage
+		default:
+			return invalidMergeTreeStage(s.Number, s.Path)
 		}
 		fmt.Fprintf(&info, "%s %s %d\t%s\x00", s.Mode, s.OID, number, s.Path)
+	}
+	if err := g.sameHead(ctx, m.Head); err != nil {
+		return err
+	}
+	if err := g.checkout(ctx, m.Tree); err != nil {
+		return &refuse.Failure{What: "write the merged tree into the index and the work tree", Err: err, Next: g.undo()}
 	}
 	if _, err := g.repo.Run(ctx, info.Bytes(), "update-index", "-z", "--index-info"); err != nil {
 		return &refuse.Failure{What: "stage the conflicted paths", Err: err, Next: g.undo()}
