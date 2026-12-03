@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The migration census and `pgmigrate.Load` read each migration's statements through one reader
+  of libpg_query's typed parse trees (`internal/pgmigrate/parse_tree.go`), in place of its JSON
+  output and walks over untyped maps. Each guard reads a node only through that node's field
+  allow-list, as before, so the census admits and refuses the same migrations, with one
+  exception: it now refuses a migration whose text is not valid UTF-8, wherever the bad byte is,
+  a comment included, which PostgreSQL refuses too. Before, the census read such a text with
+  U+FFFD in place of each bad byte. `exempt.go` and `bounded_writes.go` hold at most 1,000 lines
+  each, which a test of the package holds.
+time: 2026-12-03T08:09:19Z
+custom:
+    Issue: INFRA-7447
