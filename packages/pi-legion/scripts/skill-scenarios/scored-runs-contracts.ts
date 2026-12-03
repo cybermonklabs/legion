@@ -329,8 +329,8 @@ export type StandinIssues = z.infer<typeof StandinIssues>;
 const manifestPlace = { line: positive, text: nonEmpty };
 
 /** A directory of a label's tree, relative to the tree's root, with no empty, `.` or `..` part: a
- * `tree` line's directory, which the rig removes and writes again whole (label_tree_apply), so it
- * can name no path outside the tree, and never the tree's root. */
+ * `tree` line's directory, which the line makes exactly its commit's, every file under it
+ * replaced, removed or added, so it can name no path outside the tree, and never the tree's root. */
 const treeDirectory = nonEmpty.refine(
   (dir) => dir.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
   "a directory relative to the tree's root, with no empty, `.` or `..` part"
@@ -398,8 +398,8 @@ const MANIFEST_VERBS: Record<ManifestLine["kind"], readonly (readonly [string, s
 
 /**
  * The lines of a label manifest, in order. A blank line, and a line whose first non-blank
- * character is `#`, is no line. Arguments are separated by blanks, so no argument holds one. The
- * verbs, which rig.sh's label_tree_apply applies to the label's tree: `file <commit> <path>` writes
+ * character is `#`, is no line. Arguments are separated by blanks, so no argument holds one. Each
+ * verb, as a line of it changes the label's tree: `file <commit> <path>` writes
  * the path as the commit has it; `reverse <commit> <path>` takes the commit's change of the path
  * out; `patch <patch file>` applies the patch, and `unpatch <patch file>` applies it in reverse;
  * `drop <path> <text file>` takes the text out of the path, and `replace <path> <old file> <new

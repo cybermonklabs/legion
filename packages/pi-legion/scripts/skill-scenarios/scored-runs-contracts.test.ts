@@ -359,8 +359,8 @@ test("parseManifest refuses a line with a wrong count of arguments, naming the l
   expect(short).toContain('"replace packages/d.md controls/drops/d-old.txt"');
 });
 
-// Catches: a `tree` line whose directory names the tree's root or a path outside it, which the rig
-// would remove whole before it writes the commit's copy (label_tree_apply).
+// Catches: a `tree` line whose directory names the tree's root or a path outside it, which the
+// line, in making its directory the commit's whole, would remove.
 test("parseManifest refuses a tree directory that is not a plain relative path, naming the line", () => {
   for (const dir of [
     ".",
