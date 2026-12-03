@@ -274,7 +274,7 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 			t.Fatalf("the steps that wait for their agent: %v", err)
 		}
 		got := ""
-		if at := slices.IndexFunc(waiters, func(step RunningStep) bool { return agent != "" && step.Agent == agent }); at >= 0 {
+		if at := slices.IndexFunc(waiters, func(step RunningStep) bool { return step.Agent == agent }); at >= 0 {
 			got = waiters[at].Task
 		}
 		if got != want {
