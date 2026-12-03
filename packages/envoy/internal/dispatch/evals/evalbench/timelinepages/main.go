@@ -38,6 +38,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -93,13 +94,21 @@ func main() {
 	if r.failed > maxNamed {
 		fmt.Printf("FAIL k22 %d more differences not named\n", r.failed-maxNamed)
 	}
+	for _, kind := range slices.Sorted(maps.Keys(r.kinds)) {
+		r.result("differences kind=%q count=%d", kind, r.kinds[kind])
+	}
 	if r.failed > 0 {
 		os.Exit(1)
 	}
 }
 
-// report prints the run's lines and counts its failures.
-type report struct{ failed int }
+// report prints the run's lines and counts its failures, and of the failures of a compared row
+// (a row missing from the pages, a field that differs, a field the base's row does not carry) how
+// many of each kind and field, so a run past maxNamed still says what differed.
+type report struct {
+	failed int
+	kinds  map[string]int
+}
 
 func (r *report) result(format string, args ...any) {
 	fmt.Printf("RESULT k22 "+format+"\n", args...)
@@ -110,6 +119,15 @@ func (r *report) fail(format string, args ...any) {
 	if r.failed <= maxNamed {
 		fmt.Printf("FAIL k22 "+format+"\n", args...)
 	}
+}
+
+// differs is fail for a compared row's difference, counted under kind.
+func (r *report) differs(kind, format string, args ...any) {
+	if r.kinds == nil {
+		r.kinds = map[string]int{}
+	}
+	r.kinds[kind]++
+	r.fail(format, args...)
 }
 
 // page is one page as the route answered it: its members by name, and its rows.
@@ -387,19 +405,19 @@ func compareWithBase(r *report, base map[string]json.RawMessage, pages []page, r
 			name := list + " " + id(baseRow)
 			row, held := head[name]
 			if !held {
-				r.fail("the base's %s %s is on no page", list, id(baseRow))
+				r.differs(list+" missing", "the base's %s %s is on no page", list, id(baseRow))
 				continue
 			}
 			matched[name] = true
 			for field, value := range baseRow {
 				compared++
 				if got, want := canonical(row[field]), canonical(value); got != want {
-					r.fail("%s %s: %s is %s, and the base's %s", list, id(baseRow), field, clip(got), clip(want))
+					r.differs(list+" "+field, "%s %s: %s is %s, and the base's %s", list, id(baseRow), field, clip(got), clip(want))
 				}
 			}
 			for field := range row {
 				if _, inBase := baseRow[field]; !inBase && !slices.Contains(extras, field) {
-					r.fail("%s %s carries %s, which the base's row does not", list, id(baseRow), field)
+					r.differs(list+" extra "+field, "%s %s carries %s, which the base's row does not", list, id(baseRow), field)
 				}
 			}
 		}
