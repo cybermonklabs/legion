@@ -63,9 +63,10 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 				t.Fatalf("the server's removal of %s: %v", first.Name, err)
 			}
 			seqs = append(seqs, publishStored(t, owner, agent, "six"), publishStored(t, owner, agent, "seven"))
-			// The restarted listener restarts the session's relay before the session registers.
-			if _, err := consumers.RestartAtFloor(ctx, session, filters); err != nil && !errors.Is(err, ErrSessionConsumerNotFound) {
-				t.Fatalf("the relay restart: %v", err)
+			// The restarted listener restarts the session's relay before the session registers: it
+			// finds no consumer and creates none, in either mode.
+			if start, err := consumers.RestartAtFloor(ctx, session, filters); !errors.Is(err, ErrSessionConsumerNotFound) {
+				t.Fatalf("the relay restart = %+v, %v; want ErrSessionConsumerNotFound and no consumer created", start, err)
 			}
 			// The session registers with its resume point on the stream's identity.
 			back, err := consumers.Ensure(ctx, session, filters, resume+1)
