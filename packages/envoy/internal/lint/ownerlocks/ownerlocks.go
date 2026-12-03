@@ -103,7 +103,11 @@ func run(pass *analysis.Pass) (any, error) {
 		// One statement written twice where it is declared (a constant's name and its value)
 		// is one offence, reported where it is first found.
 		seen := map[string]bool{}
-		for _, statement := range file.Statements {
+		for _, statement := range file.Statements() {
+			// Both lock clauses open with "for" and a space, the fold's one space between words.
+			if !strings.Contains(statement.Text, "for ") {
+				continue
+			}
 			offence := where(statement) + ": " + statement.Text
 			if seen[offence] {
 				continue

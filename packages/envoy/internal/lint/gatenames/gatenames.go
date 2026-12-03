@@ -174,7 +174,8 @@ func run(pass *analysis.Pass) (any, error) {
 func declaredNames(pass *analysis.Pass) []string {
 	var names []string
 	for _, object := range pass.TypesInfo.Defs {
-		if object == nil {
+		// A name the pattern matches starts with one of its two words.
+		if object == nil || !strings.HasPrefix(object.Name(), "refuse") && !strings.HasPrefix(object.Name(), "within") {
 			continue
 		}
 		if name := declaredName.FindString(object.Name()); name != "" {

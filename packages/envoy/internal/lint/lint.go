@@ -30,6 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/headsreads"
 	"github.com/sjawhar/envoy/internal/lint/historytypes"
 	"github.com/sjawhar/envoy/internal/lint/indexwriters"
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
@@ -110,4 +113,19 @@ var Analyzers = []*analysis.Analyzer{
 	storewriters.Analyzer,
 	testsleep.Analyzer,
 	v2rawquery.Analyzer,
+}
+
+// FactAnalyzers is every analyzer that declares facts and that an analyzer of Analyzers is or
+// requires, sorted by name. cmd/code-rules runs only these in go vet's facts-only run of a package
+// that a vetted package imports: no other analyzer exports a fact, and go vet drops what that run
+// reports.
+var FactAnalyzers = []*analysis.Analyzer{
+	boardreadpath.Analyzer,
+	deletedwriters.Analyzer,
+	gatenames.Analyzer,
+	program.Analyzer,
+	routefacts.Analyzer,
+	routes.Analyzer,
+	specgraphimports.Analyzer,
+	sqltext.Analyzer,
 }

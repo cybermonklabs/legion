@@ -33,7 +33,10 @@ var processHolds = map[string][]string{
 	"CommitPullReads": {"Mutex", "notBefore", "gone"}, // want `^headsreads: processHolds names CommitPullReads\.gone, which CommitPullReads does not hold$`
 	"Missing":         {"mu"},                         // want `^headsreads: processHolds names Missing, which is no type of the package$`
 	"notStruct":       {},
+	"Listed":          listedFields, // want `^headsreads: processHolds's fields of Listed is no composite literal, so the rule cannot read the names it holds$`
 }
+
+var listedFields = []string{"mu"}
 
 // testMemory is a test file's type that keeps answers, outside the rule.
 type testMemory struct{ kept []HeadAnswers } // allowed: a test file is outside the rule

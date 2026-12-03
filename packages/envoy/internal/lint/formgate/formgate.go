@@ -264,6 +264,10 @@ func judgeCallers(pass *analysis.Pass, dir string, files map[string]*ast.File, c
 // opensAsk reports whether one folded statement opens an ask: an insert, a merge or a copy into
 // asks, or an update of asks whose set list writes state open or writes it from a parameter.
 func opensAsk(statement string) bool {
+	// Both patterns name the table, so a statement without the word opens no ask.
+	if !strings.Contains(statement, "asks") {
+		return false
+	}
 	if askInsertStatement.MatchString(statement) {
 		return true
 	}
@@ -320,8 +324,6 @@ func opensAskIn(folded *sqltext.Result, node ast.Node) bool {
 			return false
 		}
 		switch typed := visited.(type) {
-		case *ast.Ident:
-			return false
 		case *ast.CompositeLit:
 			if namesAsksIdentifier(typed) {
 				found = true
@@ -334,6 +336,10 @@ func opensAskIn(folded *sqltext.Result, node ast.Node) bool {
 			found = slices.ContainsFunc(folded.In(typed), opens)
 			return false
 		case *ast.BasicLit:
+			// A number or a character has no text, so it holds no statement.
+			if typed.Kind != token.STRING {
+				return false
+			}
 			found = slices.ContainsFunc(folded.In(typed), opens)
 			return false
 		}

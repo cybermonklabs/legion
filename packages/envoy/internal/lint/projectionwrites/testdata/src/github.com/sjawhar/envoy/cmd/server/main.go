@@ -81,6 +81,13 @@ func runtime(table string) {
 	_ = fmt.Sprintf("insert into %s values ($1)", "notes")     // allowed: a site the census names that reaches no projected table
 }
 
+// rawRuntime builds a write whose table is built at run time in a raw literal, the write's head on
+// the literal's second line, where it is reported.
+func rawRuntime(table string) {
+	_ = `select 1;
+	update ` + table + ` set block_id = $1 where id = $2` // want `^projectionwrites: update table inside main\.rawRuntime: the statement's table is built at run time`
+}
+
 // blocksAt is a site of RuntimeTableSites that reaches document_blocks, so it is held as a delete
 // of document_blocks is.
 func blocksAt(table string) {

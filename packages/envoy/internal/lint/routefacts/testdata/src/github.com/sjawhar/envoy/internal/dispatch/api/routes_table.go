@@ -23,12 +23,13 @@ var classes = map[string]int{
 	"GET /api/v1/asks":                         4, // allowed: an /api/v1 route
 }
 
-// More spellings: a variable of the package, a constant and a variable of another package of the
-// module, and the routes no /api/v2 key names.
+// More spellings: a variable of the package, a constant and two variables of another package of
+// the module, one written from net/http's method constant, and the routes no /api/v2 key names.
 var spellings = map[string]bool{
 	meRoute:                           true, // want `^routefacts: a key of a table outside the route files names the /api/v2 route "GET /api/v2/me/marks"`
 	other.Route:                       true, // want `^routefacts: a key of a table outside the route files names the /api/v2 route "DELETE /api/v2"`
 	other.VarRoute:                    true, // want `^routefacts: a key of a table outside the route files names the /api/v2 route "POST /api/v2/things"`
+	other.MethodRoute:                 true, // want `^routefacts: a key of a table outside the route files names the /api/v2 route "PUT /api/v2/things/\{id\}"`
 	"GET /api/v2x":                    true, // allowed: no /api/v2 path
 	"OPTIONS /api/v2/me":              true, // allowed: no method a route of the table takes
 	fmt.Sprint("GET") + " /api/v2/me": true, // allowed: a key built at run time reads as the literals within it, after a space

@@ -165,7 +165,7 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	read := func(name string) bool {
 		if strings.HasSuffix(name, "_test.go") {
-			return tests
+			return true
 		}
 		return helpers && strings.HasSuffix(name, ".go")
 	}
@@ -353,11 +353,12 @@ func Count(dir string) (map[string]int, error) {
 	counts := map[string]int{}
 	for _, root := range roots {
 		top := filepath.Join(dir, filepath.FromSlash(root))
-		if _, err := os.Stat(top); errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
 		err := filepath.WalkDir(top, func(name string, entry fs.DirEntry, err error) error {
 			if err != nil {
+				// A root the module does not hold has nothing to count.
+				if name == top && errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
 				return err
 			}
 			base := entry.Name()

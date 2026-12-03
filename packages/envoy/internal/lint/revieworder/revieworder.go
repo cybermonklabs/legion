@@ -76,7 +76,7 @@ func run(pass *analysis.Pass) (any, error) {
 		// One statement written twice in a file (a constant's name and its value) with one wrong
 		// clause is one offence, reported where it is first found.
 		seen := map[string]bool{}
-		for _, statement := range file.Statements {
+		for _, statement := range file.Statements() {
 			clause := reviewOrderOffence(statement.Text)
 			if clause == "" || seen[clause+"\n"+statement.Text] {
 				continue
@@ -98,17 +98,23 @@ func run(pass *analysis.Pass) (any, error) {
 // one clause at least holds it. The order held in one window then keeps no other window, and the
 // statement's own order by a rank breaks nothing.
 func reviewOrderOffence(statement string) string {
-	if !readsReviewTable.MatchString(statement) {
+	// A read of the table names it, so a statement without the name is none.
+	if !strings.Contains(statement, "artifact_reviews") || !readsReviewTable.MatchString(statement) {
 		return ""
 	}
 	clauses := orderByClauses(statement)
-	wrong := wrongOrderColumns(statement)
+	// wrong is compiled the first time a clause that does not hold ReviewOrder is read.
+	var wrong *regexp.Regexp
 	held := false
 	for _, clause := range clauses {
-		switch {
-		case strings.Contains(clause, reviewOrderText):
+		if strings.Contains(clause, reviewOrderText) {
 			held = true
-		case wrong.MatchString(clause):
+			continue
+		}
+		if wrong == nil {
+			wrong = wrongOrderColumns(statement)
+		}
+		if wrong.MatchString(clause) {
 			return clause
 		}
 	}

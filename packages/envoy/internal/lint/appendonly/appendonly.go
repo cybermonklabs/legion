@@ -409,6 +409,9 @@ func placeholder(name string) []built {
 
 // distinct is values without a string read twice from the same pieces.
 func distinct(values []built) []built {
+	if len(values) <= 1 {
+		return values
+	}
 	seen := map[string]bool{}
 	var answer []built
 	for _, value := range values {

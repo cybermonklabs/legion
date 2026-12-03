@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/analysis"
 )
@@ -69,8 +70,16 @@ type File struct {
 	// Test is whether Name ends _test.go. The module scan read no test file, so a rule that
 	// judges what it judged passes over every statement of a test file.
 	Test bool
-	// Statements is each statement of the file, in the order a walk of the file finds them.
-	Statements []Statement
+	// statements folds the file's statements the first time Statements is called.
+	statements func() []Statement
+}
+
+// Statements is each statement of the file, in the order a walk of the file finds them. The file
+// is folded the first time a rule asks, once however many of the pass's analyzers ask at the same
+// time, so a pass whose rules read no statement of the file (a test file, go vet's facts-only
+// pass) never folds it.
+func (f File) Statements() []Statement {
+	return f.statements()
 }
 
 // Statement is one string expression the fold reads as text.
@@ -139,10 +148,15 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, err
 	}
 	for object, text := range fold.vars {
-		pass.ExportObjectFact(object, &varText{Text: text})
+		// Only an exported variable can be named by another package, the reader of the fact; the
+		// package's own pass reads every variable from fold.vars.
+		if object.Exported() {
+			pass.ExportObjectFact(object, &varText{Text: text})
+		}
 	}
 	for index := range result.Files {
-		result.Files[index].Statements = fold.statementsOf(result.Files[index].Syntax)
+		syntax := result.Files[index].Syntax
+		result.Files[index].statements = sync.OnceValue(func() []Statement { return fold.statementsOf(syntax) })
 	}
 	return result, nil
 }

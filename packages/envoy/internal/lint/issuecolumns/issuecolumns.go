@@ -198,7 +198,7 @@ type write struct {
 //     counts as a write, because the rule cannot tell which columns it names.
 func writesIn(file sqltext.File) []write {
 	var found []write
-	for _, statement := range file.Statements {
+	for _, statement := range file.Statements() {
 		if slices.ContainsFunc(statusLabelsOrParentWrite, func(pattern *regexp.Regexp) bool {
 			return pattern.MatchString(statement.Text)
 		}) {

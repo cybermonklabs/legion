@@ -81,14 +81,21 @@ func run(pass *analysis.Pass) (any, error) {
 		if !ok {
 			continue
 		}
-		for _, statement := range file.Statements {
+		// names is whether a statement of the file holds "route": the first argument of each
+		// set("route", ...) call is a statement of its own, so a file with none holds no such call.
+		names := false
+		for _, statement := range file.Statements() {
 			if writesRoute(statement.Text) {
 				report.Reportf(pass, statement.Expr.Pos(), "a write of an issue's route outside the PATCH of an issue: %q. %s", statement.Text, appendTheEvent)
 			}
+			names = names || strings.Contains(statement.Text, "route")
 		}
 		isWriter := site.Path == Writer
 		if isWriter {
 			writer = file.Syntax
+		}
+		if !names {
+			continue
 		}
 		for _, call := range routeSetCalls(file.Syntax) {
 			if isWriter {

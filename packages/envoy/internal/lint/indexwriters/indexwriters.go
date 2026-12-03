@@ -37,6 +37,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -290,10 +291,12 @@ type write struct {
 // package-level variable or constant whose value holds a function literal or names a writer of the
 // store, read in its function literals for statements and in its whole value for writers.
 type unit struct {
-	name   string
-	at     token.Pos
-	bodies []ast.Node
-	uses   ast.Node
+	name string
+	at   token.Pos
+	// statements are the statements sqltext reads in the pass: a function's own, or those of a
+	// value's function literals.
+	statements []sqltext.Statement
+	uses       ast.Node
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -313,11 +316,12 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		relative := strings.TrimPrefix(site.Path, dispatchPrefix)
-		declared := units(file.Syntax)
+		declared := units(folded, file)
 		files[relative] = declared
+		importsStore := importsGraphstore(file.Syntax)
 		for _, unit := range declared {
 			key := relative + "#" + unit.name
-			writes := writesOf(pass, folded, unit)
+			writes := writesOf(pass, unit, importsStore)
 			if len(writes) == 0 {
 				continue
 			}
@@ -325,7 +329,7 @@ func run(pass *analysis.Pass) (any, error) {
 			if _, listed := IndexPasses[key]; listed {
 				continue
 			}
-			sides := projectionSides(folded, unit)
+			sides := projectionSides(unit)
 			for _, write := range writes {
 				report.Reportf(pass, write.at, "%s writes %q and is in no register of the index passes (indexwriters.IndexPasses); it reads %s: say what it reads, so a reader can tell a writer from a repair",
 					key, write.text, sides)
@@ -362,13 +366,20 @@ func run(pass *analysis.Pass) (any, error) {
 
 // units is each pass file declares: each function and method by its own name, and each
 // package-level variable or constant by its name, the names of a declaration of several
-// comma-joined where its values are not one per name.
-func units(file *ast.File) []unit {
+// comma-joined where its values are not one per name. The file's statements come in the order of
+// its declarations, each inside the one that holds it, so a function's statements are the run of
+// them that ends before its end.
+func units(folded *sqltext.Result, file sqltext.File) []unit {
 	var declared []unit
-	for _, declaration := range file.Decls {
+	statements, next := file.Statements(), 0
+	for _, declaration := range file.Syntax.Decls {
+		first := next
+		for next < len(statements) && statements[next].Expr.Pos() < declaration.End() {
+			next++
+		}
 		switch declaration := declaration.(type) {
 		case *ast.FuncDecl:
-			declared = append(declared, unit{name: declaration.Name.Name, at: declaration.Pos(), bodies: []ast.Node{declaration}, uses: declaration})
+			declared = append(declared, unit{name: declaration.Name.Name, at: declaration.Pos(), statements: statements[first:next:next], uses: declaration})
 		case *ast.GenDecl:
 			for _, spec := range declaration.Specs {
 				values, ok := spec.(*ast.ValueSpec)
@@ -377,7 +388,7 @@ func units(file *ast.File) []unit {
 				}
 				if len(values.Names) == len(values.Values) {
 					for index, name := range values.Names {
-						declared = append(declared, valueUnit(name.Name, name.Pos(), values.Values[index]))
+						declared = append(declared, valueUnit(folded, name.Name, name.Pos(), values.Values[index]))
 					}
 					continue
 				}
@@ -386,7 +397,7 @@ func units(file *ast.File) []unit {
 					names[index] = name.Name
 				}
 				for _, value := range values.Values {
-					declared = append(declared, valueUnit(strings.Join(names, ", "), values.Names[0].Pos(), value))
+					declared = append(declared, valueUnit(folded, strings.Join(names, ", "), values.Names[0].Pos(), value))
 				}
 			}
 		}
@@ -397,28 +408,45 @@ func units(file *ast.File) []unit {
 // valueUnit is the pass a package-level value is: its function literals are read for statements,
 // and the whole value for writers of the store. A statement the value is itself is no pass of its
 // own, since the function that runs it folds it and is found there.
-func valueUnit(name string, at token.Pos, value ast.Expr) unit {
-	var literals []ast.Node
+func valueUnit(folded *sqltext.Result, name string, at token.Pos, value ast.Expr) unit {
+	var statements []sqltext.Statement
 	ast.Inspect(value, func(node ast.Node) bool {
 		if literal, ok := node.(*ast.FuncLit); ok {
-			literals = append(literals, literal)
+			statements = append(statements, folded.In(literal)...)
 			return false
 		}
 		return true
 	})
-	return unit{name: name, at: at, bodies: literals, uses: value}
+	return unit{name: name, at: at, statements: statements, uses: value}
+}
+
+// importsGraphstore is whether file imports graphstore under a name, which a selector naming one
+// of the store's writers is written with: a file that dot-imports it names them bare, and one that
+// imports it blank names none.
+func importsGraphstore(file *ast.File) bool {
+	for _, spec := range file.Imports {
+		if imported, err := strconv.Unquote(spec.Path.Value); err != nil || imported != graphstorePackage {
+			continue
+		}
+		if spec.Name == nil || spec.Name.Name != "_" && spec.Name.Name != "." {
+			return true
+		}
+	}
+	return false
 }
 
 // writesOf is every write of a projected table or the store in a pass: each statement sqltext
-// reads in its bodies that writes one, and each use of one of graphstore's writers.
-func writesOf(pass *analysis.Pass, folded *sqltext.Result, unit unit) []write {
+// reads in it that writes one, and each use of one of graphstore's writers, which only a file that
+// imports graphstore under a name (importsStore) can hold.
+func writesOf(pass *analysis.Pass, unit unit, importsStore bool) []write {
 	var writes []write
-	for _, body := range unit.bodies {
-		for _, statement := range folded.In(body) {
-			for _, match := range projectedWrite.FindAllString(statement.Text, -1) {
-				writes = append(writes, write{at: statement.Expr.Pos(), text: match})
-			}
+	for _, statement := range unit.statements {
+		for _, match := range projectedWrite.FindAllString(statement.Text, -1) {
+			writes = append(writes, write{at: statement.Expr.Pos(), text: match})
 		}
+	}
+	if !importsStore {
+		return writes
 	}
 	ast.Inspect(unit.uses, func(node ast.Node) bool {
 		selector, ok := node.(*ast.SelectorExpr)
@@ -438,22 +466,20 @@ func writesOf(pass *analysis.Pass, folded *sqltext.Result, unit unit) []write {
 // projectionSides names each side of a projection the statements of a pass read: a projected
 // table (document_blocks, block_refs, comments) or the store (graph_nodes, graph_tuples), once
 // each.
-func projectionSides(folded *sqltext.Result, unit unit) string {
+func projectionSides(unit unit) string {
 	var sides []string
-	for _, body := range unit.bodies {
-		for _, statement := range folded.In(body) {
-			for _, read := range projectionRead.FindAllStringSubmatch(statement.Text, -1) {
-				if read[1] != "" {
-					continue
-				}
-				side := read[2] + " (the store)"
-				switch read[2] {
-				case "document_blocks", "block_refs", "comments":
-					side = read[2] + " (a projected table)"
-				}
-				if !slices.Contains(sides, side) {
-					sides = append(sides, side)
-				}
+	for _, statement := range unit.statements {
+		for _, read := range projectionRead.FindAllStringSubmatch(statement.Text, -1) {
+			if read[1] != "" {
+				continue
+			}
+			side := read[2] + " (the store)"
+			switch read[2] {
+			case "document_blocks", "block_refs", "comments":
+				side = read[2] + " (a projected table)"
+			}
+			if !slices.Contains(sides, side) {
+				sides = append(sides, side)
 			}
 		}
 	}

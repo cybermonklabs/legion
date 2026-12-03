@@ -269,9 +269,11 @@ func reachingTheCheck(p *program.Program) map[*program.Func]bool {
 			queue = append(queue, fn)
 		}
 		for _, call := range fn.Calls {
-			for _, callee := range slices.Concat(call.Named, call.Stored, call.Passed) {
-				if callee.Package.Path == apiPackage {
-					callers[callee] = append(callers[callee], fn)
+			for _, callees := range [][]*program.Func{call.Named, call.Stored, call.Passed} {
+				for _, callee := range callees {
+					if callee.Package.Path == apiPackage {
+						callers[callee] = append(callers[callee], fn)
+					}
 				}
 			}
 		}

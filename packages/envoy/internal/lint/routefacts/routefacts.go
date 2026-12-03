@@ -10,7 +10,10 @@
 // sqltext folds a string expression: a literal, a constant or a package-level string variable of
 // the module, or a + of them, with the string literals of an operand it cannot read in that
 // operand's place; and beside them the Method constants of net/http that a key of the package is
-// spelled with (http.MethodGet + " /api/v2/asks"), which are no constants of the module.
+// spelled with (http.MethodGet + " /api/v2/asks"), which are no constants of the module. A
+// variable of another package of the module written from one is read through the fact its own
+// package's pass exports of it, as the deleted test read every package's constants and variables
+// with those methods among them.
 package routefacts
 
 import (
@@ -34,11 +37,26 @@ import (
 // Analyzer reports each key of a table outside the route files of package api that names an
 // /api/v2 route.
 var Analyzer = &analysis.Analyzer{
-	Name:     "routefacts",
-	Doc:      "reports a key of a composite literal in a file of internal/dispatch/api that is no route file, whose value names an /api/v2 route",
-	Requires: []*analysis.Analyzer{sqltext.Analyzer},
-	Run:      run,
+	Name:      "routefacts",
+	Doc:       "reports a key of a composite literal in a file of internal/dispatch/api that is no route file, whose value names an /api/v2 route",
+	Requires:  []*analysis.Analyzer{sqltext.Analyzer},
+	Run:       run,
+	FactTypes: []analysis.Fact{new(methodText)},
 }
+
+// modulePath is the import path of the module whose packages export methodText.
+const modulePath = "github.com/sjawhar/envoy"
+
+// methodText is the text of an exported package-level variable of the module as a key reads it,
+// where that differs from the text package sqltext gives it because the value reads a Method
+// constant of net/http: a key of package api that names the variable is read through it.
+type methodText struct {
+	Text string
+}
+
+func (*methodText) AFact() {}
+
+func (f *methodText) String() string { return strconv.Quote(f.Text) }
 
 // v2RouteKey is a key that names an /api/v2 route the way a table of routes keys one.
 var v2RouteKey = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE) /api/v2(/|$)`)
@@ -47,10 +65,11 @@ var v2RouteKey = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE) /api/v2(/|$)`)
 var httpMethods = map[string]bool{"MethodGet": true, "MethodPost": true, "MethodPut": true, "MethodPatch": true, "MethodDelete": true}
 
 func run(pass *analysis.Pass) (any, error) {
-	if pass.Pkg.Path() != routes.APIPackage {
+	if path := pass.Pkg.Path(); path != modulePath && !strings.HasPrefix(path, modulePath+"/") {
 		return nil, nil
 	}
 	keys := &keyReader{pass: pass, folded: pass.ResultOf[sqltext.Analyzer].(*sqltext.Result), values: map[*types.Var]ast.Expr{}}
+	var declared []*types.Var
 	for _, file := range pass.Files {
 		for _, declaration := range file.Decls {
 			general, ok := declaration.(*ast.GenDecl)
@@ -65,10 +84,28 @@ func run(pass *analysis.Pass) (any, error) {
 				for index, name := range value.Names {
 					if object, ok := pass.TypesInfo.Defs[name].(*types.Var); ok {
 						keys.values[object] = value.Values[index]
+						declared = append(declared, object)
 					}
 				}
 			}
 		}
+	}
+	// Another package can name only an exported variable, and reads it as sqltext folds it unless
+	// a fact says otherwise.
+	for _, object := range declared {
+		if !object.Exported() {
+			continue
+		}
+		text, ok := keys.text(keys.values[object])
+		if !ok {
+			continue
+		}
+		if folded, ok := keys.folded.Text(keys.values[object]); !ok || folded != text {
+			pass.ExportObjectFact(object, &methodText{Text: text})
+		}
+	}
+	if pass.Pkg.Path() != routes.APIPackage {
+		return nil, nil
 	}
 	for _, file := range keys.folded.Files {
 		if file.Test || routefile.Is(filepath.Base(file.Name)) {
@@ -98,10 +135,11 @@ type keyReader struct {
 }
 
 // text is the value of key: a Method constant of net/http by its value, a package-level variable
-// of the package by the text of its value, a + chain by its operands' texts (an operand with none
-// replaced by the string literals within it, padded with a space on each side), and any other
-// expression as package sqltext folds it. Go refuses a package-level variable whose value reads
-// itself, so the read of a variable's value ends.
+// of the package by the text of its value, one of another package by the text its fact carries,
+// a + chain by its operands' texts (an operand with none replaced by the string literals within
+// it, padded with a space on each side), and any other expression as package sqltext folds it. Go
+// refuses a package-level variable whose value reads itself, so the read of a variable's value
+// ends.
 func (k *keyReader) text(key ast.Expr) (string, bool) {
 	switch node := key.(type) {
 	case *ast.Ident:
@@ -134,8 +172,9 @@ func (k *keyReader) text(key ast.Expr) (string, bool) {
 	return k.folded.Text(key)
 }
 
-// named is the value of a Method constant of net/http, or the text of a package-level variable of
-// the package's own; false for any other name, which package sqltext reads.
+// named is the value of a Method constant of net/http, the text of a package-level variable of the
+// package's own, or the text of another package's variable that its methodText fact carries; false
+// for any other name, which package sqltext reads.
 func (k *keyReader) named(name *ast.Ident) (string, bool) {
 	switch object := k.pass.TypesInfo.Uses[name].(type) {
 	case *types.Const:
@@ -145,6 +184,10 @@ func (k *keyReader) named(name *ast.Ident) (string, bool) {
 	case *types.Var:
 		if value, ok := k.values[object]; ok {
 			return k.text(value)
+		}
+		var fact methodText
+		if k.pass.ImportObjectFact(object, &fact) {
+			return fact.Text, true
 		}
 	}
 	return "", false

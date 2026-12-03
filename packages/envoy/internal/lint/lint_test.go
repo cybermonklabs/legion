@@ -4,8 +4,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint"
 )
@@ -136,14 +139,58 @@ func TestEachDeletedTestHasItsAnalyzer(t *testing.T) {
 	for _, analyzer := range lint.Analyzers {
 		analyzers[analyzer.Name] = true
 	}
-	rows := make(map[deletedTest]bool, len(deletedTests))
+	type named struct{ file, test string }
+	rows := make(map[named]bool, len(deletedTests))
 	for _, row := range deletedTests {
-		if rows[row] {
+		key := named{row.file, row.test}
+		if rows[key] {
 			t.Errorf("%s %s is named twice", row.file, row.test)
 		}
-		rows[row] = true
+		rows[key] = true
 		if !analyzers[row.analyzer] {
 			t.Errorf("%s %s: its rule's analyzer %s is not in lint.Analyzers", row.file, row.test, row.analyzer)
+		}
+	}
+}
+
+// TestFactAnalyzersAreEveryAnalyzerThatDeclaresFacts holds that lint.FactAnalyzers, which
+// cmd/code-rules runs alone where go vet asks a package for its facts, is every analyzer of
+// lint.Analyzers or of what they require that declares a fact type: one left out would leave its
+// facts unwritten for every package that imports the one it analyses.
+func TestFactAnalyzersAreEveryAnalyzerThatDeclaresFacts(t *testing.T) {
+	t.Parallel()
+	// declaring is each analyzer that declares a fact type, in the order the walk reaches it.
+	var declaring []*analysis.Analyzer
+	seen := make(map[*analysis.Analyzer]bool)
+	var visit func(analyzer *analysis.Analyzer)
+	visit = func(analyzer *analysis.Analyzer) {
+		if seen[analyzer] {
+			return
+		}
+		seen[analyzer] = true
+		if len(analyzer.FactTypes) > 0 {
+			declaring = append(declaring, analyzer)
+		}
+		for _, required := range analyzer.Requires {
+			visit(required)
+		}
+	}
+	for _, analyzer := range lint.Analyzers {
+		visit(analyzer)
+	}
+	listed := make(map[*analysis.Analyzer]bool, len(lint.FactAnalyzers))
+	for _, analyzer := range lint.FactAnalyzers {
+		if listed[analyzer] {
+			t.Errorf("lint.FactAnalyzers names %s twice", analyzer.Name)
+		}
+		listed[analyzer] = true
+		if !slices.Contains(declaring, analyzer) {
+			t.Errorf("lint.FactAnalyzers names %s, which no analyzer of lint.Analyzers is or requires with a fact type", analyzer.Name)
+		}
+	}
+	for _, analyzer := range declaring {
+		if !listed[analyzer] {
+			t.Errorf("%s declares a fact type and lint.Analyzers reaches it, but lint.FactAnalyzers leaves it out", analyzer.Name)
 		}
 	}
 }

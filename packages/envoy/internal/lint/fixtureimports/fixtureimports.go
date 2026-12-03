@@ -49,14 +49,17 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 	if !result.Root || pass.Pkg.Path() != serverPackage {
 		return nil
 	}
-	var fixtures []string
+	// fixtures are the writers the census exempts as imported by no package of the server, each
+	// by its file and its package.
+	type exempt struct{ writer, pkg string }
+	var fixtures []exempt
 	for _, writer := range writers {
 		if strings.HasSuffix(writer.Reason, issuecolumns.ServerImportsNone) {
-			fixtures = append(fixtures, program.PackageOf(writer.Path))
+			fixtures = append(fixtures, exempt{writer: writer.Path, pkg: program.PackageOf(writer.Path)})
 		}
 	}
 	if len(fixtures) != 1 {
-		report.Absence(pass, token.NoPos, "issuecolumns.Writers names %d writers as imported by no package of the server, want the one fixture, so the rule holds no exemption it was written for",
+		report.Absence(pass, token.NoPos, "issuecolumns.Writers names %d writers as imported by no package of the server, want the one fixture the rule holds to that exemption",
 			len(fixtures))
 	}
 	p := result.Program()
@@ -85,22 +88,12 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 				continue
 			}
 			for _, fixture := range fixtures {
-				if target.Path == fixture || strings.HasPrefix(target.Path, fixture+"/") {
+				if target.Path == fixture.pkg || strings.HasPrefix(target.Path, fixture.pkg+"/") {
 					program.Report(pass, pkg.Site(imported.At), "the server program imports %s, which declares functions in the directory of %s, a writer issuecolumns.Writers exempts as imported by no package of the server: a request would reach writes R26 never judges",
-						strings.TrimPrefix(target.Path, modulePath+"/"), writerOf(writers, fixture))
+						strings.TrimPrefix(target.Path, modulePath+"/"), fixture.writer)
 				}
 			}
 		}
 	}
 	return nil
-}
-
-// writerOf is the file of the exempt writer whose package is fixture.
-func writerOf(writers []issuecolumns.Writer, fixture string) string {
-	for _, writer := range writers {
-		if program.PackageOf(writer.Path) == fixture {
-			return writer.Path
-		}
-	}
-	return fixture
 }

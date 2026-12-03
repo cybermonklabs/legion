@@ -84,8 +84,10 @@ func run(pass *analysis.Pass) (any, error) {
 		if writer {
 			writers[site.Path] = file
 		}
-		for _, statement := range file.Statements {
-			if !eventInsert.MatchString(statement.Text) {
+		for _, statement := range file.Statements() {
+			// The text is folded to one space between words, so a match holds "into events"; the
+			// needle is no insert of its own, which this package's own pass would report.
+			if !strings.Contains(statement.Text, "into events") || !eventInsert.MatchString(statement.Text) {
 				continue
 			}
 			if writer {

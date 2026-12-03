@@ -20,7 +20,7 @@ var statements = &analysis.Analyzer{
 	Run: func(pass *analysis.Pass) (any, error) {
 		folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 		for _, file := range folded.Files {
-			for _, statement := range file.Statements {
+			for _, statement := range file.Statements() {
 				where := "-"
 				switch {
 				case statement.Function != "":
@@ -60,9 +60,10 @@ func TestTheFoldReadsEachShapeOfStatement(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), statements, "github.com/sjawhar/envoy/internal/fold/statements")
 }
 
-// Each package-level variable of the module whose value has text gets a fact of that text,
-// settled to a fixpoint across variables declared in any order; a variable with no value, one of
-// a call's several results, a call alone and a number get none.
+// Each exported package-level variable of the module whose value has text gets a fact of that
+// text, settled to a fixpoint across variables declared in any order; a variable with no value,
+// one of a call's several results, a call alone, a number and an unexported variable, which no
+// other package can name, get none.
 func TestEachVariableWithTextExportsItsText(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), sqltext.Analyzer, "github.com/sjawhar/envoy/internal/fold/facts")

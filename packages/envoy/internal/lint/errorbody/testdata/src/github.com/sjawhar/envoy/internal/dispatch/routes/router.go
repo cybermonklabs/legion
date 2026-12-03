@@ -21,3 +21,13 @@ func refuse(w http.ResponseWriter) {
 	_ = apicode.Condition{}                     // want `^errorbody: an apicode\.Condition literal outside package apicode`
 	api.WriteJSON(w, 400, errorBody{Code: "X"}) // want `^errorbody: an errorBody literal outside writeVersionedError`
 }
+
+// writeVersionedError of routes is not api's writer, so its literal is as any other's.
+func writeVersionedError(w http.ResponseWriter) {
+	api.WriteJSON(w, 500, errorBody{Code: "X"}) // want `^errorbody: an errorBody literal outside writeVersionedError`
+}
+
+// testHookFailure is exempt in routes too.
+func testHookFailure(w http.ResponseWriter) {
+	api.WriteJSON(w, 500, errorBody{Code: "X"}) // allowed: the test hooks' writer, in either package
+}

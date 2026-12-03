@@ -152,19 +152,25 @@ func run(pass *analysis.Pass) (any, error) {
 		lines := pass.Fset.File(file.Pos())
 		for index, line := range strings.Split(string(content), "\n") {
 			at := func(column int) token.Pos { return lines.LineStart(index+1) + token.Pos(column) }
-			if found := computesAFact.FindStringIndex(line); found != nil {
-				// The bare form's match starts at the character before the name.
-				start := found[0] + strings.IndexFunc(line[found[0]:found[1]], unicode.IsLetter)
-				report.Reportf(pass, at(start), "the board's read path computes a fact (a call of %s): the board reads the facts the consumer stored (legionfacts.ReadOpen, ReadShownClosed) and closes each open part at the read's own clock, and computes none on the request path",
-					strings.TrimSuffix(line[start:found[1]], "("))
+			// Each pattern's every match holds one of the texts its test reads first, so a line
+			// without them is not searched.
+			if strings.Contains(line, "metrics.") || strings.Contains(line, "Compute") {
+				if found := computesAFact.FindStringIndex(line); found != nil {
+					// The bare form's match starts at the character before the name.
+					start := found[0] + strings.IndexFunc(line[found[0]:found[1]], unicode.IsLetter)
+					report.Reportf(pass, at(start), "the board's read path computes a fact (a call of %s): the board reads the facts the consumer stored (legionfacts.ReadOpen, ReadShownClosed) and closes each open part at the read's own clock, and computes none on the request path",
+						strings.TrimSuffix(line[start:found[1]], "("))
+				}
 			}
-			if found := elapsedTime.FindStringIndex(line); found != nil {
-				switch {
-				case inClose:
-					lengths++
-				case storedValue.MatchString(line):
-					report.Reportf(pass, at(found[0]), "the board's read path adds elapsed time to a stored value outside the close (%s on a line that names %s): only the close of each open part at the read's own clock (%s) makes a length of time of a stored fact",
-						line[found[0]:found[1]], storedValue.FindString(line), strings.Join(CloseFiles, ", "))
+			if strings.Contains(line, "Since(") || strings.Contains(line, ".Sub(") || strings.Contains(line, "s()") {
+				if found := elapsedTime.FindStringIndex(line); found != nil {
+					switch {
+					case inClose:
+						lengths++
+					case storedValue.MatchString(line):
+						report.Reportf(pass, at(found[0]), "the board's read path adds elapsed time to a stored value outside the close (%s on a line that names %s): only the close of each open part at the read's own clock (%s) makes a length of time of a stored fact",
+							line[found[0]:found[1]], storedValue.FindString(line), strings.Join(CloseFiles, ", "))
+					}
 				}
 			}
 			if site.Path == storeFile && closesARow.MatchString(line) {

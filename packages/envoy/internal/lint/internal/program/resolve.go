@@ -57,8 +57,9 @@ type CallSite struct {
 	// there, an interface method by its interface's; zero for a call that names none.
 	Callee Ref
 	// Name is the deleted graph's name of what the call names (calledFunctionName): "<package
-	// name>.<name>", an interface method by its interface's name; empty for a call that names
-	// none.
+	// name>.<name>", a function of a package outside the closure, whose name no summary carries,
+	// "<package path>.<name>", and an interface method by its interface's name; empty for a call
+	// that names none.
 	Name string
 	// Named is what the call names runs: the function's body, the literal's, or the method of
 	// each type of the closure that implements the interface. Stored is what the variable or
@@ -188,21 +189,18 @@ func (p *Program) Func(path, name string) *Func {
 }
 
 // Handler is the function that serves declaration, a route of api's table, by the full name the
-// route reader gives its handler (types.Func.FullName: "(*<path>.server).<name>", or
-// "<path>.<name>" for a function); nil where the reader could not read the handler or the closure
-// keeps no such function.
+// route reader gives its handler, a method of the package (types.Func.FullName:
+// "(*<path>.server).<name>"); nil where the reader could not read the handler or the closure keeps
+// no such function.
 func (p *Program) Handler(declaration *routes.Declaration) *Func {
 	full := declaration.Handler
-	if full == "" {
+	recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
+	if !ok || !strings.HasPrefix(full, "(") {
 		return nil
 	}
-	if recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ")."); ok && strings.HasPrefix(full, "(") {
-		recv = strings.TrimPrefix(recv, "*")
-		dot := strings.LastIndex(recv, ".")
-		return p.Func(recv[:max(dot, 0)], recv[dot+1:]+"."+method)
-	}
-	dot := strings.LastIndex(full, ".")
-	return p.Func(full[:max(dot, 0)], full[dot+1:])
+	recv = strings.TrimPrefix(recv, "*")
+	dot := strings.LastIndex(recv, ".")
+	return p.Func(recv[:max(dot, 0)], recv[dot+1:]+"."+method)
 }
 
 // Declaration is what a census entry that names a function by its file and its name ("F",
@@ -248,11 +246,6 @@ func (p *Program) Named(name string) []*Func {
 	return p.byName[name]
 }
 
-// Stored is each function the closure stores in the variable or field key names (Strings).
-func (p *Program) Stored(key string) []*Func {
-	return p.stored[key]
-}
-
 // Package is the package of the closure at path, or nil.
 func (p *Program) Package(path string) *Package {
 	index, found := slices.BinarySearchFunc(p.Packages, path, func(pkg *Package, path string) int { return strings.Compare(pkg.Path, path) })
@@ -273,11 +266,10 @@ func (p *Program) callee(pkg *Package, value Value) (Ref, string) {
 		return Ref{Path: pkg.Path, Name: fn.Function.Name}, fn.Name
 	case value.Func < 0 && -value.Func <= len(pkg.Refs):
 		ref := pkg.Refs[-value.Func-1]
-		name := ref.Name
+		// A package outside the closure has no summary to carry its name, so its path names it.
+		name := ref.Path + "." + ref.Name
 		if held := p.Package(ref.Path); held != nil {
-			name = held.Name + "." + name
-		} else {
-			name = ref.Path[strings.LastIndex(ref.Path, "/")+1:] + "." + name
+			name = held.Name + "." + ref.Name
 		}
 		return ref, name
 	case value.Interface > 0 && value.Interface <= len(pkg.Interfaces):

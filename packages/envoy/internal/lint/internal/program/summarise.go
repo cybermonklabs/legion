@@ -76,6 +76,7 @@ type builder struct {
 	declared map[*types.Func]*node
 	literals map[*ast.FuncLit]*node
 	files    map[string]int
+	places   map[*token.File]int // each file's place in Files, -1 outside the module directory
 	refs     map[Ref]int
 	strs     map[string]int
 	ifaces   map[string]int
@@ -128,7 +129,6 @@ type call struct {
 	variable *types.Var
 	passed   []target
 	live     bool
-	index    int // its place in Function.Calls, once recorded
 }
 
 // target is a function a call names or a value is: one of the package's bodies, a function of
@@ -138,8 +138,6 @@ type target struct {
 	fn    *types.Func
 	iface *types.Func
 }
-
-func (t target) zero() bool { return t.node == nil && t.fn == nil && t.iface == nil }
 
 // summarise builds the summary of the pass's package from its non-test files, or nil where it has
 // none.
@@ -153,6 +151,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		declared: map[*types.Func]*node{},
 		literals: map[*ast.FuncLit]*node{},
 		files:    map[string]int{},
+		places:   map[*token.File]int{},
 		refs:     map[Ref]int{},
 		strs:     map[string]int{},
 		ifaces:   map[string]int{},
@@ -193,7 +192,6 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	b.pkg.Clause = b.pos(first.Package)
 	for _, n := range b.nodes {
 		b.collectCalls(n)
-		walkPaths(n)
 		b.readEffects(n)
 	}
 	b.markHandlers()
@@ -516,7 +514,10 @@ func (b *builder) readCall(n *node, c *call, projections bool) {
 		fn.Pools = append(fn.Pools, pool)
 	}
 	called := b.calledFunction(c.expr)
-	if called != nil && called.Pkg() != nil && called.Signature().Recv() == nil {
+	if called == nil || called.Pkg() == nil {
+		return
+	}
+	if called.Signature().Recv() == nil {
 		switch {
 		case called.Pkg().Path() == graphstorePackage && slices.Contains(storeWriters, called.Name()):
 			fn.StoreWrites = append(fn.StoreWrites, Selector{At: b.pos(c.expr.Pos()), Name: called.Name()})
@@ -524,7 +525,7 @@ func (b *builder) readCall(n *node, c *call, projections bool) {
 			fn.RuntimeWrites = append(fn.RuntimeWrites, b.formattedTableWrites(c.expr)...)
 		}
 	}
-	switch b.calledName(c.expr) {
+	switch guardName(called) {
 	case specWriterCheck:
 		fn.SpecChecks = append(fn.SpecChecks, b.pos(c.expr.Pos()))
 	case decisionBlockRefusal:
@@ -644,11 +645,19 @@ func (b *builder) keep() {
 	for _, n := range b.nodes {
 		n.live = n.effects
 	}
+	// What a call names beside the package's own bodies, an interface method, a variable or a
+	// function of another package, is live or not from the start; only the bodies turn live as
+	// the loop below goes on, so a call that is not live yet is read again through them alone.
+	for _, n := range b.nodes {
+		for _, c := range n.calls {
+			c.live = b.callLive(c)
+		}
+	}
 	for changed := true; changed; {
 		changed = false
 		for _, n := range b.nodes {
 			for _, c := range n.calls {
-				if !c.live && b.callLive(c) {
+				if !c.live && bodyLive(c) {
 					c.live = true
 				}
 			}
@@ -665,6 +674,13 @@ func (b *builder) keep() {
 			n.declaring.recorded = true
 		}
 	}
+}
+
+// bodyLive is whether a body of the package that c names or is passed is live: the part of
+// callLive that can change while keep runs.
+func bodyLive(c *call) bool {
+	return c.names.node != nil && c.names.node.live ||
+		slices.ContainsFunc(c.passed, func(t target) bool { return t.node != nil && t.node.live })
 }
 
 // callLive is whether c can run something a rule reads: an interface method, a variable or
@@ -704,6 +720,8 @@ func (b *builder) record() {
 		if n.declaring != nil {
 			fn.Declaring = n.declaring.index + 1
 		}
+		// The path walk's order is read only by the calls the summary keeps.
+		walkPaths(n)
 		fn.Calls = b.recordCalls(n)
 		b.pkg.Functions[n.index] = fn
 	}
@@ -747,7 +765,6 @@ func (b *builder) recordCalls(n *node) []Call {
 	})
 	byFirst := map[int]int{}
 	for index, c := range kept {
-		c.index = index
 		if c.first >= 0 {
 			byFirst[c.first] = index
 		}
@@ -880,19 +897,32 @@ func (b *builder) str(s string) int {
 	return b.strs[s]
 }
 
-// pos names p, a position in one of the package's non-test files.
+// pos names p, a position in one of the package's non-test files. A file's place in Files is read
+// once, through report.SiteOf, and every other position in it from its line table.
 func (b *builder) pos(p token.Pos) Pos {
-	site, ok := report.SiteOf(b.pass, p)
-	if !ok {
+	file := b.pass.Fset.File(p)
+	if file == nil {
 		return Pos{File: -1}
 	}
-	index, ok := b.files[site.Path]
-	if !ok {
-		index = len(b.pkg.Files)
-		b.files[site.Path] = index
-		b.pkg.Files = append(b.pkg.Files, site.Path)
+	index, seen := b.places[file]
+	if !seen {
+		index = -1
+		if site, ok := report.SiteOf(b.pass, p); ok {
+			if known, ok := b.files[site.Path]; ok {
+				index = known
+			} else {
+				index = len(b.pkg.Files)
+				b.files[site.Path] = index
+				b.pkg.Files = append(b.pkg.Files, site.Path)
+			}
+		}
+		b.places[file] = index
 	}
-	return Pos{File: index, Line: site.Line, Column: site.Column}
+	if index < 0 {
+		return Pos{File: -1}
+	}
+	position := file.PositionFor(p, false)
+	return Pos{File: index, Line: position.Line, Column: position.Column}
 }
 
 // inSource is whether p is in one of the package's non-test files.

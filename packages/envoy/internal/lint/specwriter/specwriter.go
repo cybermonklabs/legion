@@ -145,7 +145,17 @@ func run(pass *analysis.Pass, census Census) error {
 		program.Report(pass, program.Stale(nil, api), "the rule reads no route off api's route table, so it would pass by seeing nothing")
 		return nil
 	}
-	w := &walk{sinks: census.Sinks, steps: map[*program.Func]*step{}, reaches: map[*program.Func]*reach{}}
+	w := &walk{sinks: census.Sinks, steps: map[*program.Func]*step{}}
+	var handlers []*program.Func
+	for _, route := range mounted {
+		if route.Declaration.Unknown(routes.FieldHandler) {
+			continue
+		}
+		if handler := p.Handler(route.Declaration); handler != nil {
+			handlers = append(handlers, handler)
+		}
+	}
+	byHandler := w.reachOf(p, handlers)
 	served := map[string]*routes.Declaration{}
 	reaches := map[string]*reach{}
 	for _, route := range mounted {
@@ -163,15 +173,16 @@ func run(pass *analysis.Pass, census Census) error {
 			reaches[name] = &reach{sinks: map[string][]string{}}
 			continue
 		}
-		reaches[name] = w.reach(handler)
+		reaches[name] = byHandler[handler]
 	}
 	if docs := p.Package(docsPackage); docs != nil {
+		every := slices.Collect(maps.Values(reaches))
 		for _, sink := range census.Sinks {
 			declared := p.Named("docs.Service." + sink)
 			switch {
 			case len(declared) == 0:
 				program.Report(pass, program.Stale(nil, docs), "docs.Service.%s, a document write the rule looks for, is gone: point specwriter.Sinks at its replacement", sink)
-			case !slices.ContainsFunc(slices.Collect(maps.Values(reaches)), func(r *reach) bool { return len(r.sinks[sink]) > 0 }):
+			case !slices.ContainsFunc(every, func(r *reach) bool { return len(r.sinks[sink]) > 0 }):
 				program.Report(pass, program.Stale(declared[0], docs), "no declared route reaches %s (specwriter.Sinks), so the rule sees none of its calls", sink)
 			}
 		}
@@ -220,12 +231,11 @@ func (r *reach) describe() string {
 	return strings.Join(named, ", ")
 }
 
-// walk reads routes' paths for the calls of sinks, caching each function's step and each
-// handler's reach, since routes share much of their path.
+// walk reads routes' paths for the calls of sinks, caching each function's step, since routes
+// share much of their path.
 type walk struct {
-	sinks   []string
-	steps   map[*program.Func]*step
-	reaches map[*program.Func]*reach
+	sinks []string
+	steps map[*program.Func]*step
 }
 
 // step is what one function's own body does: the sinks it calls and where, whether it calls the
@@ -249,38 +259,59 @@ func enters(fn *program.Func) bool {
 	return false
 }
 
-// reach is what running handler runs.
-func (w *walk) reach(handler *program.Func) *reach {
-	if r, read := w.reaches[handler]; read {
-		return r
+// reachOf is what running each of handlers runs: each sink called by a function the walk enters
+// from the handler, the handler itself among them, and whether one of them calls the check. It is
+// read backwards once for the program, from each function that calls a sink or the check to each
+// handler that reaches it, as decisionblock reads which functions reach its check.
+func (w *walk) reachOf(p *program.Program, handlers []*program.Func) map[*program.Func]*reach {
+	reaches := map[*program.Func]*reach{}
+	for _, handler := range handlers {
+		reaches[handler] = &reach{sinks: map[string][]string{}}
 	}
-	r := &reach{sinks: map[string][]string{}}
-	walked := map[*program.Func]bool{}
-	var visit func(fn *program.Func)
-	visit = func(fn *program.Func) {
-		if !enters(fn) || walked[fn] {
-			return
+	// callers is each function the walk enters from another, with every function it is entered
+	// from.
+	callers := map[*program.Func][]*program.Func{}
+	for _, fn := range p.Functions {
+		if !enters(fn) {
+			continue
 		}
-		walked[fn] = true
+		for _, next := range w.step(fn).next {
+			callers[next] = append(callers[next], fn)
+		}
+	}
+	for _, fn := range p.Functions {
+		if !enters(fn) {
+			continue
+		}
 		s := w.step(fn)
-		r.checks = r.checks || s.checks
-		for sink, calls := range s.sinks {
-			for _, call := range calls {
-				if !slices.Contains(r.sinks[sink], call) {
-					r.sinks[sink] = append(r.sinks[sink], call)
+		if len(s.sinks) == 0 && !s.checks {
+			continue
+		}
+		seen := map[*program.Func]bool{fn: true}
+		for queue := []*program.Func{fn}; len(queue) > 0; {
+			at := queue[len(queue)-1]
+			queue = queue[:len(queue)-1]
+			if r, isHandler := reaches[at]; isHandler {
+				r.checks = r.checks || s.checks
+				for sink, calls := range s.sinks {
+					r.sinks[sink] = append(r.sinks[sink], calls...)
+				}
+			}
+			for _, caller := range callers[at] {
+				if !seen[caller] {
+					seen[caller] = true
+					queue = append(queue, caller)
 				}
 			}
 		}
-		for _, next := range s.next {
-			visit(next)
+	}
+	for _, r := range reaches {
+		for sink, calls := range r.sinks {
+			slices.Sort(calls)
+			r.sinks[sink] = slices.Compact(calls)
 		}
 	}
-	visit(handler)
-	for sink := range r.sinks {
-		slices.Sort(r.sinks[sink])
-	}
-	w.reaches[handler] = r
-	return r
+	return reaches
 }
 
 // step reads fn's own body once.
@@ -295,9 +326,11 @@ func (w *walk) step(fn *program.Func) *step {
 			site := call.Site()
 			s.sinks[sink] = append(s.sinks[sink], fmt.Sprintf("%s:%d", site.Path, site.Line))
 		}
-		for _, callee := range slices.Concat(call.Named, call.Stored, call.Passed) {
-			if enters(callee) && !slices.Contains(s.next, callee) {
-				s.next = append(s.next, callee)
+		for _, callees := range [][]*program.Func{call.Named, call.Stored, call.Passed} {
+			for _, callee := range callees {
+				if enters(callee) && !slices.Contains(s.next, callee) {
+					s.next = append(s.next, callee)
+				}
 			}
 		}
 	}

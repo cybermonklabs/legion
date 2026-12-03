@@ -135,21 +135,29 @@ func run(pass *analysis.Pass) (any, error) {
 		if strings.HasPrefix(site.Path, graphstoreDirectory+"/") {
 			continue
 		}
+		// The file's statements come in the order of its declarations, each inside the one that
+		// holds it, so a declaration's statements are the run that starts where the previous
+		// declaration's ended and ends before its own end.
+		statements, next := file.Statements(), 0
 		for _, declaration := range file.Syntax.Decls {
+			first := next
+			for next < len(statements) && statements[next].Expr.Pos() < declaration.End() {
+				next++
+			}
 			key := siteKey(site.Path, declarationName(declaration))
-			var statements []string
+			var writes []string
 			at := token.NoPos
-			for _, statement := range folded.In(declaration) {
+			for _, statement := range statements[first:next] {
 				for _, match := range rawStoreWrite.FindAllString(statement.Text, -1) {
 					if at == token.NoPos {
 						at = statement.Expr.Pos()
 					}
-					statements = append(statements, strings.ToLower(strings.Join(strings.Fields(match), " "))+" at "+site.Path+":"+strconv.Itoa(pass.Fset.PositionFor(statement.Expr.Pos(), false).Line))
+					writes = append(writes, strings.ToLower(strings.Join(strings.Fields(match), " "))+" at "+site.Path+":"+strconv.Itoa(pass.Fset.PositionFor(statement.Expr.Pos(), false).Line))
 				}
 			}
 			if at != token.NoPos {
 				report.Reportf(pass, at, "%s writes the store with a statement of its own (%s): graphstore is the one place that writes graph_nodes and graph_tuples, so the statement moves behind one of its writers (graphstoretest.WriteFunctions) and the site calls that writer",
-					key, strings.Join(statements, ", "))
+					key, strings.Join(writes, ", "))
 			}
 		}
 	}

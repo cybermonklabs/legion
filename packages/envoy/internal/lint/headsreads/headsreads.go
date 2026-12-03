@@ -303,7 +303,8 @@ func holdEntries(pass *analysis.Pass, value ast.Expr) ([]processHold, bool) {
 			report.Reportf(pass, element.Pos(), "an entry of %s whose type the rule cannot read as a string constant", holdsCensus)
 			continue
 		}
-		fields, ok := stringList(pass, holdsCensus, pair.Value)
+		// A field list the rule cannot read is the entry's, not the census's.
+		fields, ok := stringList(pass, holdsCensus+"'s fields of "+name, pair.Value)
 		if !ok {
 			continue
 		}

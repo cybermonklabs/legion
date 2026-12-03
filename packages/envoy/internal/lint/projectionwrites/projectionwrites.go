@@ -440,14 +440,16 @@ func reaches(units map[*program.Func]*unit, from []*unit) map[*unit]bool {
 		queue = queue[1:]
 		for _, member := range u.members {
 			for _, call := range member.Calls {
-				for _, target := range slices.Concat(call.Named, call.Stored) {
-					declared := target.Declared()
-					if declared == nil {
-						continue
-					}
-					if next := units[declared]; next != nil && !reached[next] {
-						reached[next] = true
-						queue = append(queue, next)
+				for _, targets := range [][]*program.Func{call.Named, call.Stored} {
+					for _, target := range targets {
+						declared := target.Declared()
+						if declared == nil {
+							continue
+						}
+						if next := units[declared]; next != nil && !reached[next] {
+							reached[next] = true
+							queue = append(queue, next)
+						}
 					}
 				}
 			}

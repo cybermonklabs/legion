@@ -120,11 +120,11 @@ type Declaration struct {
 	BodyKind string
 	// Request is the type of the request body as apiRoute.shape gives it: a routeDecl's
 	// Shape.Request, and a routeRow's Body.Type for a bodyJSON or a bodyUpload body and its
-	// Shape.Request for any other; "" for none.
+	// Shape.Request for any other; "" for none, and for a routeRow whose Body is unread.
 	Request string
 	// Multipart is what apiRoute.shape says of multipart/form-data: a routeDecl's
 	// Shape.Multipart, and for a routeRow whether its body is bodyUpload where it is bodyJSON or
-	// bodyUpload, and its Shape.Multipart otherwise.
+	// bodyUpload, and its Shape.Multipart otherwise; false for a routeRow whose Body is unread.
 	Multipart bool
 	// Arms are a union body's arms (bodyStateUnion, bodyKindUnion), sorted by the value of the
 	// member that picks one; nil for every other body.
@@ -571,7 +571,7 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	} else {
 		if versions, ok := fields[FieldVersions]; ok {
 			if declaration.OnlyV2, ok = r.onlyV2(versions); !ok {
-				unread(FieldVersions, versions, "Versions that are no constant")
+				unread(FieldVersions, versions, "Versions that are no constant, or a package api that declares no constant onlyV2 to compare them with")
 			}
 		}
 		if marked, ok := fields[FieldOfINFRA979]; ok {
@@ -585,17 +585,26 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 			}
 		}
 		var body types.Type
+		bodyRead := true
 		if value, ok := fields[FieldBody]; ok {
-			if !r.body(declaration, value, &body) {
+			var kind string
+			var arms []Arm
+			if kind, arms, body, bodyRead = r.body(value); bodyRead {
+				declaration.BodyKind, declaration.Arms = kind, arms
+			} else {
 				unread(FieldBody, value, "a Body that is no requestBody literal naming each field, whose Kind is a constant, whose Type holds a value of a type that is no interface, "+
 					"and whose Arms are a map literal, or a package-level variable holding one, of string constants to such values")
 			}
 		}
-		switch declaration.BodyKind {
-		case "bodyJSON", "bodyUpload":
-			read.Request, declaration.Multipart = body, declaration.BodyKind == "bodyUpload"
-		default:
-			read.Request, declaration.Multipart = shape.request, shape.multipart
+		// An unreadable Body leaves what it decides at its zero: its kind, its arms, and the
+		// request and multipart its kind picks.
+		if bodyRead {
+			switch declaration.BodyKind {
+			case "bodyJSON", "bodyUpload":
+				read.Request, declaration.Multipart = body, declaration.BodyKind == "bodyUpload"
+			default:
+				read.Request, declaration.Multipart = shape.request, shape.multipart
+			}
 		}
 	}
 	if read.Query != nil {
@@ -721,14 +730,18 @@ func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 	return constant.BoolVal(value), true
 }
 
-// onlyV2 is whether a constant Versions is the package's onlyV2.
+// onlyV2 is whether a constant Versions is the package's onlyV2; false where Versions is no
+// constant or the package declares no constant onlyV2 to compare it with.
 func (r *reader) onlyV2(expression ast.Expr) (bool, bool) {
 	value := r.pass.TypesInfo.Types[expression].Value
 	if value == nil {
 		return false, false
 	}
 	only, ok := r.pass.Pkg.Scope().Lookup("onlyV2").(*types.Const)
-	return ok && constant.Compare(value, token.EQL, only.Val()), true
+	if !ok {
+		return false, false
+	}
+	return constant.Compare(value, token.EQL, only.Val()), true
 }
 
 // typeOf is the type of the value expression holds, nil for the literal nil, and false where its
@@ -777,48 +790,48 @@ func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
 	return scopes, true
 }
 
-// body reads a routeRow's Body into declaration and the type its Type holds into held, and is
-// false where it cannot.
-func (r *reader) body(declaration *Declaration, expression ast.Expr, held *types.Type) bool {
+// body reads a routeRow's Body: the name of the bodyKind constant its Kind names, its arms, and
+// the type its Type holds; ok is false where it cannot read one of them.
+func (r *reader) body(expression ast.Expr) (kind string, arms []Arm, held types.Type, ok bool) {
 	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
 	if !ok {
-		return false
+		return "", nil, nil, false
 	}
 	fields, ok := keyed(literal)
 	if !ok {
-		return false
+		return "", nil, nil, false
 	}
-	if kind, named := fields["Kind"]; named {
-		object := r.constantOf(kind)
+	if value, named := fields["Kind"]; named {
+		object := r.constantOf(value)
 		if object == nil {
-			return false
+			return "", nil, nil, false
 		}
-		declaration.BodyKind = object.Name()
+		kind = object.Name()
 	}
 	if value, named := fields["Type"]; named {
-		if *held, ok = r.typeOf(value); !ok {
-			return false
+		if held, ok = r.typeOf(value); !ok {
+			return "", nil, nil, false
 		}
 	}
 	if value, named := fields["Arms"]; named {
-		arms, ok := r.literalValue(value)
+		listed, ok := r.literalValue(value)
 		if !ok {
-			return false
+			return "", nil, nil, false
 		}
-		declaration.Arms = make([]Arm, 0, len(arms.Elts))
-		for _, element := range arms.Elts {
+		arms = make([]Arm, 0, len(listed.Elts))
+		for _, element := range listed.Elts {
 			pair, ok := element.(*ast.KeyValueExpr)
 			if !ok {
-				return false
+				return "", nil, nil, false
 			}
 			key := r.pass.TypesInfo.Types[pair.Key].Value
 			arm, ok := r.typeOf(pair.Value)
 			if key == nil || key.Kind() != constant.String || !ok || arm == nil {
-				return false
+				return "", nil, nil, false
 			}
-			declaration.Arms = append(declaration.Arms, Arm{Value: constant.StringVal(key), Type: types.TypeString(arm, nil)})
+			arms = append(arms, Arm{Value: constant.StringVal(key), Type: types.TypeString(arm, nil)})
 		}
-		slices.SortFunc(declaration.Arms, func(a, b Arm) int { return strings.Compare(a.Value, b.Value) })
+		slices.SortFunc(arms, func(a, b Arm) int { return strings.Compare(a.Value, b.Value) })
 	}
-	return true
+	return kind, arms, held, true
 }

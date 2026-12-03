@@ -59,6 +59,31 @@ func TestEveryHeldWriteIsCoveredByAStoreWrite(t *testing.T) {
 	)
 }
 
+// A write in a raw literal whose head is on a line after the literal's first is reported at the
+// head's own line and column, not at the column the literal opens at.
+func TestARawLiteralsWriteIsReportedAtItsHead(t *testing.T) {
+	t.Parallel()
+	found := false
+	for _, result := range analysistest.Run(t, analysistest.TestData(), newAnalyzer(census), roots[0]) {
+		if result.Pass == nil {
+			continue
+		}
+		for _, diagnostic := range result.Diagnostics {
+			if !strings.Contains(diagnostic.Message, "main.rawRuntime") {
+				continue
+			}
+			found = true
+			// The head, update, follows the line's one tab.
+			if at := result.Pass.Fset.Position(diagnostic.Pos); at.Column != 2 {
+				t.Errorf("%s: %s, want column 2, the head's", at, diagnostic.Message)
+			}
+		}
+	}
+	if !found {
+		t.Error("no diagnostic names main.rawRuntime")
+	}
+}
+
 // The same writer with no entry of CoveredAbove is reported by the root that holds refs and not
 // api, at its own line, with the entry it needs; the main package, which holds api, still sees it
 // covered.

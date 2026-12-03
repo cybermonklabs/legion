@@ -511,13 +511,10 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 }
 
 // runSearch takes the search's origin as a parameter of its own, so a call that leaves it out does
-// not build. The line below builds only while runSearch's second parameter is a
+// not build. The declaration below builds only while runSearch's second parameter is a
 // searchorigin.Origin: where runSearch would take a call with no origin, the package's test build
-// fails, and this test with it.
-func TestRunSearchWithoutAnOriginDoesNotTypeCheck(t *testing.T) {
-	t.Parallel()
-	var _ func(*server, context.Context, searchorigin.Origin, searchParameters) (model.SearchResponse, error) = (*server).runSearch
-}
+// fails.
+var _ func(*server, context.Context, searchorigin.Origin, searchParameters) (model.SearchResponse, error) = (*server).runSearch
 
 // The zero origin names no source, and runSearch refuses it before any statement, storing no
 // record: called directly, and through a route whose request carries the zero origin as a run's

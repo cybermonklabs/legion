@@ -28,4 +28,6 @@ var Count = 5 // allowed: no fact, a number has no text
 
 var Typed string // allowed: no fact, a variable declared with no value has no text
 
+var hidden = "x" // allowed: no fact, a variable no other package can name has no reader of one
+
 func pair() (string, string) { return "a", "b" }

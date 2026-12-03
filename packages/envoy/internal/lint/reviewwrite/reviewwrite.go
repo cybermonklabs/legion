@@ -82,7 +82,15 @@ func run(pass *analysis.Pass) (any, error) {
 		if isWriter {
 			writer = file.Syntax
 		}
-		for _, statement := range file.Statements {
+		// names is whether a statement of the file holds the table's name: every write the
+		// patterns match does, and so does each element of a pgx.Identifier, a statement of its
+		// own. The needle stops before the s, which the patterns' (?i) also matches as ſ.
+		names := false
+		for _, statement := range file.Statements() {
+			if !strings.Contains(statement.Text, "artifact_review") {
+				continue
+			}
+			names = true
 			insert := reviewInsertStatement.MatchString(statement.Text)
 			update := reviewUpdateStatement.MatchString(statement.Text)
 			if !insert && !update {
@@ -99,7 +107,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			report.Reportf(pass, statement.Expr.Pos(), "a write of artifact_reviews outside docs.QueueReview (%s): %q. %s", Writer, statement.Text, recordThroughQueueReview)
 		}
-		if !isWriter {
+		if !isWriter && names {
 			for _, literal := range reviewTableIdentifiers(file.Syntax) {
 				report.Reportf(pass, literal.Pos(), "a pgx.Identifier naming artifact_reviews, which a CopyFrom writes rows into, outside docs.QueueReview (%s). %s", Writer, recordThroughQueueReview)
 			}

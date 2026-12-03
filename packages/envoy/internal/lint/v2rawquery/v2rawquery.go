@@ -283,8 +283,10 @@ func (w *walk) from(fn *program.Func) {
 	}
 	w.reached[fn] = true
 	for _, call := range fn.Calls {
-		for _, callee := range slices.Concat(call.Named, call.Stored, call.Passed) {
-			w.from(callee)
+		for _, callees := range [][]*program.Func{call.Named, call.Stored, call.Passed} {
+			for _, callee := range callees {
+				w.from(callee)
+			}
 		}
 	}
 }

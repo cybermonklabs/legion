@@ -348,7 +348,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		files[site.Path] = file.Syntax
 		var writes []located
-		for _, statement := range file.Statements {
+		for _, statement := range file.Statements() {
 			if writesAnItemRow(statement.Text) {
 				writes = append(writes, located{at: statement.Expr.Pos(), function: ownName(statement.Function), statement: statement.Text})
 			}
@@ -432,22 +432,30 @@ func declarationOf(file *ast.File, function string) token.Pos {
 	return file.Package
 }
 
-// unspelledTableWrites is every write of file whose table a runtime value fills: a + chain whose
-// left side ends in an insert, an update or a delete's keywords and whose next operand is one the
-// fold cannot read. The folded statement holds no table word for such a write - the operand's
-// literals fill its gap - so the shape is read off the expression, and the text reported is the
-// left side that names the keyword. Unlike the statements of the fold this walks into a statement
-// it has found: a write of this shape is a + chain inside the statement's own chain.
+// unspelledTableWrites is every write in a function of file whose table a runtime value fills: a
+// + chain whose left side ends in an insert, an update or a delete's keywords and whose next
+// operand is one the fold cannot read. The folded statement holds no table word for such a write -
+// the operand's literals fill its gap - so the shape is read off the expression, and the text
+// reported is the left side that names the keyword. Unlike the statements of the fold this walks
+// into a statement it has found: a write of this shape is a + chain inside the statement's own
+// chain. A write outside any function is a declaration, which run drops, so only functions are
+// walked.
 func unspelledTableWrites(folded *sqltext.Result, file *ast.File) []located {
 	var writes []located
 	for _, declared := range file.Decls {
-		function := ""
-		if fn, ok := declared.(*ast.FuncDecl); ok {
-			function = fn.Name.Name
+		fn, ok := declared.(*ast.FuncDecl)
+		if !ok {
+			continue
 		}
-		ast.Inspect(declared, func(node ast.Node) bool {
+		function := fn.Name.Name
+		ast.Inspect(fn, func(node ast.Node) bool {
 			chain, ok := node.(*ast.BinaryExpr)
 			if !ok || chain.Op != token.ADD {
+				return true
+			}
+			// The three tests must all hold; the right side's comes first, so a chain it rules out
+			// costs no fold of the left side.
+			if _, ok := folded.Text(chain.Y); ok {
 				return true
 			}
 			if _, ok := folded.Text(chain.X); !ok {
@@ -456,9 +464,6 @@ func unspelledTableWrites(folded *sqltext.Result, file *ast.File) []located {
 			// The left side has text, so it is the one statement the fold finds in it, folded.
 			left := folded.In(chain.X)[0].Text
 			if !writeKeywordTail.MatchString(left) {
-				return true
-			}
-			if _, ok := folded.Text(chain.Y); ok {
 				return true
 			}
 			writes = append(writes, located{at: chain.Pos(), function: function, statement: left + "<a table the rule cannot read>"})

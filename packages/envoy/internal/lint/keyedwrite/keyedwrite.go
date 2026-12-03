@@ -290,8 +290,9 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		g.walk(handler)
 	}
-	g.report(pass)
-	g.reportCensus(pass)
+	reached := g.reachedInOrder()
+	g.report(pass, reached)
+	g.reportCensus(pass, reached)
 	return nil, nil
 }
 
@@ -329,8 +330,10 @@ func (g *guard) walk(fn *program.Func) {
 		if detached(call) {
 			continue
 		}
-		for _, callee := range slices.Concat(call.Named, call.Stored, call.Passed) {
-			g.walk(callee)
+		for _, callees := range [][]*program.Func{call.Named, call.Stored, call.Passed} {
+			for _, callee := range callees {
+				g.walk(callee)
+			}
 		}
 	}
 }
@@ -351,8 +354,8 @@ func detached(call *program.CallSite) bool {
 }
 
 // report reports every reached function's own bare pool statements, then the SQL each caller of
-// a carrier names.
-func (g *guard) report(pass *analysis.Pass) {
+// a carrier names; functions are the reached functions, in the program's order.
+func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 	refuse := func(fn *program.Func, at program.Pos, why string, args ...any) {
 		if g.allowed[fn] {
 			return
@@ -369,7 +372,6 @@ func (g *guard) report(pass *analysis.Pass) {
 			refuse(fn, at, "a bare write: %s", text)
 		}
 	}
-	functions := g.reachedInOrder()
 	for _, fn := range functions {
 		for _, statement := range fn.Function.Pools {
 			if !slices.Contains(PoolStatementReceivers, statement.Receiver) {
@@ -398,19 +400,21 @@ func (g *guard) report(pass *analysis.Pass) {
 	}
 	for _, fn := range functions {
 		for _, call := range fn.Calls {
-			for _, callee := range copylockorder.Callees(call) {
-				index, carries := g.carriers[callee]
-				switch {
-				case !carries:
-				case call.Call.Flags&program.ReadArgs == 0:
-					refuse(fn, call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", callee.Name, index)
-				case index < call.Call.Arity:
-					argument := slices.IndexFunc(call.Call.Args, func(argument program.Arg) bool { return argument.Index == index })
-					if argument < 0 {
-						judge(fn, call.Call.At, "", false, "statement for "+callee.Name)
-						continue
+			for _, callees := range copylockorder.Callees(call) {
+				for _, callee := range callees {
+					index, carries := g.carriers[callee]
+					switch {
+					case !carries:
+					case call.Call.Flags&program.ReadArgs == 0:
+						refuse(fn, call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", callee.Name, index)
+					case index < call.Call.Arity:
+						argument := slices.IndexFunc(call.Call.Args, func(argument program.Arg) bool { return argument.Index == index })
+						if argument < 0 {
+							judge(fn, call.Call.At, "", false, "statement for "+callee.Name)
+							continue
+						}
+						judge(fn, call.Call.At, call.Call.Args[argument].Text, call.Call.Args[argument].Known, "statement for "+callee.Name)
 					}
-					judge(fn, call.Call.At, call.Call.Args[argument].Text, call.Call.Args[argument].Known, "statement for "+callee.Name)
 				}
 			}
 		}
@@ -429,8 +433,9 @@ func (g *guard) reachedInOrder() []*program.Func {
 }
 
 // reportCensus reports each census entry the rule no longer sees as the entry says, in a root
-// whose closure holds the entry's package.
-func (g *guard) reportCensus(pass *analysis.Pass) {
+// whose closure holds the entry's package; reached are the reached functions, in the program's
+// order.
+func (g *guard) reportCensus(pass *analysis.Pass, reached []*program.Func) {
 	each := func(entries []Function, judge func(fn *program.Func, pkg *program.Package, entry Function)) {
 		for _, entry := range entries {
 			fn, pkg := g.program.Declaration(entry.File, entry.Name)
@@ -480,7 +485,7 @@ func (g *guard) reportCensus(pass *analysis.Pass) {
 		}
 	})
 	each(GoroutineWork, func(fn *program.Func, pkg *program.Package, _ Function) {
-		if !slices.ContainsFunc(g.reachedInOrder(), func(reached *program.Func) bool { return reached.Function.Name == "" && reached.Declaring == fn }) {
+		if !slices.ContainsFunc(reached, func(literal *program.Func) bool { return literal.Function.Name == "" && literal.Declaring == fn }) {
 			program.Report(pass, program.Stale(fn, pkg), "the rule does not follow a keyed handler into the function %s runs on a goroutine of its own (keyedwrite.GoroutineWork)", fn.Name)
 		}
 	})

@@ -20,6 +20,7 @@
 package askedofexpr
 
 import (
+	"bytes"
 	"go/ast"
 	"go/token"
 	"regexp"
@@ -83,13 +84,17 @@ var ruleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpa
 // source spells no join of its own.
 var ruleJoin = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
 
-// spellings are the two texts written once, in RuleFile, each with how a message names it.
+// spellings are the two texts written once, in RuleFile, each with how a message names it, and
+// holds, a text every match holds once the file is lower-cased, or "" where the rule reads the
+// file whole. ruleNeedle's (?i) lets no letter of "coale" stand for anything but its two cases,
+// and the needle stops before the s, which it also matches as ſ.
 var spellings = []struct {
 	pattern *regexp.Regexp
 	name    string
+	holds   string
 }{
-	{ruleNeedle, "the rule for which person an ask waits on"},
-	{ruleJoin, "the join the rule reads, the project reached through either owner"},
+	{ruleNeedle, "the rule for which person an ask waits on", "coale"},
+	{ruleJoin, "the join the rule reads, the project reached through either owner", ""},
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -119,8 +124,13 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		isRuleFile := site.Path == RuleFile
 		ruleFileRead = ruleFileRead || isRuleFile
+		lower := bytes.ToLower(text)
 		for _, spelling := range spellings {
-			matches := spelling.pattern.FindAllIndex(text, -1)
+			// A file that cannot hold a match is not searched; no match takes the same branch.
+			var matches [][]int
+			if spelling.holds == "" || bytes.Contains(lower, []byte(spelling.holds)) {
+				matches = spelling.pattern.FindAllIndex(text, -1)
+			}
 			switch {
 			case !isRuleFile:
 				for _, match := range matches {

@@ -105,10 +105,15 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		files[site.Path] = file.Syntax
-		for _, statement := range file.Statements {
+		for _, statement := range file.Statements() {
 			// A declared name is no statement of its own: its value is, read once where it is
 			// written.
 			if name, ok := statement.Expr.(*ast.Ident); ok && pass.TypesInfo.Defs[name] != nil {
+				continue
+			}
+			// A write of the table names it, and the lower-cased text holds the name too. The
+			// needle stops before the s, which owedRowWrite's (?i) also matches as ſ.
+			if !strings.Contains(statement.Text, "document_block_ver") {
 				continue
 			}
 			text, ok := folded.Text(statement.Expr)

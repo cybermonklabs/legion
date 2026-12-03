@@ -157,17 +157,17 @@ var LockTakers = []LockTaker{
 	{Function{"internal/dispatch/api/issue_create.go", "server.createIssue"}, PendingRow | EventAppend},
 }
 
-// Callees is what call runs on its caller's goroutine, as the rule reads a call: what it names,
-// what the variable or field it runs through holds, and each function it is passed, unless it is
-// a Go method or the AfterFunc of a package AfterFuncPackages lists, which runs that function on
-// a goroutine of its own.
-func Callees(call *program.CallSite) []*program.Func {
-	callees := slices.Concat(call.Named, call.Stored)
+// Callees is what call runs on its caller's goroutine, as the rule reads a call, in three lists
+// read in turn: what it names, what the variable or field it runs through holds, and each
+// function it is passed, unless it is a Go method or the AfterFunc of a package
+// AfterFuncPackages lists, which runs that function on a goroutine of its own and leaves the third
+// list empty. The lists are the call's own, which a reader leaves as they are.
+func Callees(call *program.CallSite) [3][]*program.Func {
 	name := call.Callee.Name[strings.LastIndex(call.Callee.Name, ".")+1:]
 	if name == "Go" || (name == "AfterFunc" && slices.Contains(AfterFuncPackages, call.Callee.Path)) {
-		return callees
+		return [3][]*program.Func{call.Named, call.Stored}
 	}
-	return append(callees, call.Passed...)
+	return [3][]*program.Func{call.Named, call.Stored, call.Passed}
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -218,6 +218,11 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	for _, fn := range p.Functions {
+		// A call the rule reports takes the copy lock after a pending row or an event append,
+		// each of which fn's own reach holds, its callees' folded in.
+		if reach[fn]&CopyLock == 0 || reach[fn]&(PendingRow|EventAppend) == 0 {
+			continue
+		}
 		reportOffences(pass, fn, reach, own)
 	}
 	return nil, nil
@@ -252,8 +257,10 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 				if call.Call.Flags&program.InGo != 0 {
 					continue
 				}
-				for _, callee := range Callees(call) {
-					effect |= reach[callee]
+				for _, callees := range Callees(call) {
+					for _, callee := range callees {
+						effect |= reach[callee]
+					}
 				}
 			}
 			if effect != reach[fn] {
@@ -270,9 +277,11 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Func]Effect, own map[*program.Func]bool) {
 	held := make([]Effect, len(fn.Calls))
 	for index, call := range fn.Calls {
-		for _, callee := range Callees(call) {
-			if !own[callee] {
-				held[index] |= reach[callee]
+		for _, callees := range Callees(call) {
+			for _, callee := range callees {
+				if !own[callee] {
+					held[index] |= reach[callee]
+				}
 			}
 		}
 		held[index] &^= CopyLock
@@ -282,23 +291,29 @@ func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Fu
 			continue
 		}
 		var effect Effect
-		for _, callee := range Callees(call) {
-			effect |= reach[callee]
+		for _, callees := range Callees(call) {
+			for _, callee := range callees {
+				effect |= reach[callee]
+			}
 		}
 		if effect&CopyLock == 0 {
 			continue
 		}
 		var now Effect
 		first := ""
-		for _, before := range call.Before() {
-			index := slices.Index(fn.Calls, before)
-			if held[index] == 0 {
-				continue
+		// The calls that can come before call are runs [from, to) of fn's calls (Call.After).
+		after := call.Call.After
+		for run := 0; run+1 < len(after); run += 2 {
+			for index := after[run]; index < after[run+1]; index++ {
+				if held[index] == 0 {
+					continue
+				}
+				before := fn.Calls[index]
+				if first == "" {
+					first = fmt.Sprintf("%s, which takes %s (%s)", called(before), held[index], before.Site())
+				}
+				now |= held[index]
 			}
-			if first == "" {
-				first = fmt.Sprintf("%s, which takes %s (%s)", called(before), held[index], before.Site())
-			}
-			now |= held[index]
 		}
 		if now&(PendingRow|EventAppend) == 0 {
 			continue

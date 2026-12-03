@@ -73,6 +73,13 @@ func TestAPackageWithoutADeclareFunctionIsListed(t *testing.T) {
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "nodeclare"), probe, routes.APIPackage)
 }
 
+// A package api that declares no onlyV2 lists each row's Versions unread, so a rule that reads
+// the versions reports it, rather than reading every row as served at /api/v1 too.
+func TestAPackageWithoutOnlyV2ListsVersionsUnread(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "noonly"), probe, routes.APIPackage)
+}
+
 // The pass of api exports the table as a package fact, a package that imports api carries it,
 // and so does a package that reaches api only through that one; a package that imports neither
 // carries none.

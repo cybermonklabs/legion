@@ -94,11 +94,16 @@ func stringLiteral(expression ast.Expr) (*ast.BasicLit, string, bool) {
 	return literal, text, true
 }
 
-// literalAt is the place of the text at offset in literal: a raw literal spans lines.
+// literalAt is the place of the text at offset in literal: the literal's own place, or, for a raw
+// literal that spans lines and offset on one after its first, that line and offset's column in it.
 func (b *builder) literalAt(literal *ast.BasicLit, text string, offset int) Pos {
 	at := b.pos(literal.Pos())
-	if strings.HasPrefix(literal.Value, "`") {
+	if !strings.HasPrefix(literal.Value, "`") {
+		return at
+	}
+	if newline := strings.LastIndexByte(text[:offset], '\n'); newline >= 0 {
 		at.Line += strings.Count(text[:offset], "\n")
+		at.Column = offset - newline
 	}
 	return at
 }
