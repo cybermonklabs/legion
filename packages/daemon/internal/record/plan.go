@@ -335,7 +335,7 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	}
 	merging, _ := p.MergingTask()
 	switch {
-	case len(task.Needs) == 0 || id == merging || !p.Implements(id):
+	case len(task.Needs) == 0 || id == merging || !p.implements(id):
 		return issue.DefaultBranch, nil
 	case len(task.Needs) == 1:
 		return first.BranchOf(issue.Key), nil
@@ -344,8 +344,8 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	}
 }
 
-// Implements reports whether the task has a step of type implementation.
-func (p StoredPlan) Implements(id string) bool {
+// implements reports whether the task has a step of type implementation.
+func (p StoredPlan) implements(id string) bool {
 	return slices.ContainsFunc(p.Steps[id], func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
 }
 

@@ -462,15 +462,15 @@ func located(workspace Workspace) bool {
 	return err == nil && want.Clone == workspace.Clone
 }
 
-// Name is the name of the working copy of the task whose branch is branch: the branch without
-// legion/, so <KEY> for the issue's own branch and <KEY>.<part> for a task's, the part being what
-// claim.BranchTask reads after the key, a slug or a slug and the number of a later give of it.
-// Location takes the name in place of an issue key, which gives the working copy's directory, the
-// name lower-cased, beside the issue's, and its bookmark, the branch itself. A branch that
-// claim.BranchTask refuses is refused: one of no issue, of no task of one, or whose part is a word
-// no slug may be, such as `removing`, which would put the working copy where Remove renames a
-// working copy aside (removingSuffix) before it deletes it.
-func Name(branch string) (string, error) {
+// workspaceName is the name of the working copy of the task whose branch is branch: the branch
+// without legion/, so <KEY> for the issue's own branch and <KEY>.<part> for a task's, the part
+// being what claim.BranchTask reads after the key, a slug or a slug and the number of a later give
+// of it. Location takes the name in place of an issue key, which gives the working copy's
+// directory, the name lower-cased, beside the issue's, and its bookmark, the branch itself. A
+// branch that claim.BranchTask refuses is refused: one of no issue, of no task of one, or whose
+// part is a word no slug may be, such as `removing`, which would put the working copy where Remove
+// renames a working copy aside (removingSuffix) before it deletes it.
+func workspaceName(branch string) (string, error) {
 	_, name, ok := claim.BranchName(branch)
 	if !ok {
 		return "", fmt.Errorf("%q is no branch of an issue or of a task of one", branch)
@@ -481,7 +481,7 @@ func Name(branch string) (string, error) {
 // TaskDir is the directory of the working copy of the task whose branch is branch, derived from
 // the directory of its issue's own working copy, issueWorkspace (a role's LEGION_WORKSPACE), and
 // the branch, never from a path anyone sends: issueWorkspace itself for "" and for the issue's own
-// branch, and the directory beside it that Location names for the task (Name) otherwise.
+// branch, and the directory beside it that Location names for the task (workspaceName) otherwise.
 // issueWorkspace must be a working copy Location names, and branch one of its issue's: a branch of
 // another issue is refused.
 func TaskDir(issueWorkspace, branch string) (string, error) {
@@ -504,7 +504,7 @@ func TaskDir(issueWorkspace, branch string) (string, error) {
 // locationOf reads the issue's key from its directory, which Location lower-cases, so the key is
 // compared in lower case. TaskCopy is set when branch is a task's own branch (not the issue's own).
 func taskLocation(issue Workspace, branch string) (Workspace, error) {
-	name, err := Name(branch)
+	name, err := workspaceName(branch)
 	if err != nil {
 		return Workspace{}, err
 	}

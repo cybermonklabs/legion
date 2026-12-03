@@ -401,13 +401,13 @@ func TestTaskDirIsBesideTheIssuesWorkspace(t *testing.T) {
 		t.Errorf("TaskDir of a directory that is no issue's working copy = %q, want a refusal", got)
 	}
 	for branch, want := range map[string]string{"legion/WIDGETS-42": "WIDGETS-42", "legion/WIDGETS-42.d": "WIDGETS-42.d", "legion/WIDGETS-42.b.2": "WIDGETS-42.b.2"} {
-		if got, err := Name(branch); err != nil || got != want {
-			t.Errorf("Name(%q) = %q, %v; want %q", branch, got, err, want)
+		if got, err := workspaceName(branch); err != nil || got != want {
+			t.Errorf("workspaceName(%q) = %q, %v; want %q", branch, got, err, want)
 		}
 	}
 	for _, branch := range []string{"", "main", "legion/WIDGETS-42.d/../x"} {
-		if got, err := Name(branch); err == nil {
-			t.Errorf("Name(%q) = %q, want a refusal", branch, got)
+		if got, err := workspaceName(branch); err == nil {
+			t.Errorf("workspaceName(%q) = %q, want a refusal", branch, got)
 		}
 	}
 }
