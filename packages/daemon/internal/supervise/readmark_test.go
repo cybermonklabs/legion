@@ -285,9 +285,15 @@ func TestTheRetroRunAClaimServes(t *testing.T) {
 			retro: 4,
 		},
 		{
-			name: "a phase task on a claim left serving a retro: the retro goes with the phase work",
+			name: "a phase task, whose turn is running, on a claim left serving a retro: the retro goes with the phase work",
 			claim: Claim{ServingGeneration: 5, ServingRetroRun: 5, Pending: &Delivery{
 				Generation: 6, Entry: 6, Phase: phase.Testing, DeliveredAt: at, ConfirmedAt: at}},
+		},
+		{
+			name: "a phase task queued behind a retro's turn: the retro's marker stands, the phase task is not taken yet",
+			claim: Claim{ServingGeneration: 5, ServingRetroRun: 5, Pending: &Delivery{
+				Generation: 5, Entry: 6, Phase: phase.Implementing, DeliveredAt: at}},
+			retro: 5,
 		},
 		{
 			name: "a look's task, whose turn is running, on a claim left serving a retro: the look takes the retro back",

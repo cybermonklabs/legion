@@ -907,11 +907,11 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // refused report changes nothing, leaves the retro open, and the report sent again, corrected, is
 // recorded:
 //
-//   - RETRO_NOT_OPEN: the issue holds no retro after a close of that run — none was opened, or a
+//   - RETRO_NOT_OPEN: the issue holds no retro of no phase of that run — none was opened, or a
 //     later run's replaced it — or that retro ended at its 24-hour bound
-//     (workflow.RetroAfterCloseBound) or at a todo that took the issue into a new run, each named.
-//     A retro its own report ended is left to the apply, so the same report sent again is answered
-//     as already received, as a phase completion's is.
+//     (workflow.RetroAfterCloseBound), at a todo that took the issue into a new run, or when the
+//     merger sent the work back, each named. A retro its own report ended is left to the apply, so
+//     the same report sent again is answered as already received, as a phase completion's is.
 //   - RETRO_AGENT_MISMATCH: the grant is not the claim of the retro's agent (record.RunRetro.Agent).
 //   - RETRO_VERDICT_UNEXPECTED: a verdict, which no retro gives: its report rates the plan.
 //   - CHECK_WAKE_UNEXPECTED: a wakeAt, which belongs to a production check's pending report.

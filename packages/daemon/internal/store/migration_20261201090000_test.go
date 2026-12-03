@@ -234,19 +234,22 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 // the record's and the store's own writers seed them, each run at generation 1. LEGION-212's
 // retro ended in merging and keeps its retro's start, so the release before reads a run that had
 // its retro, whose close owes none. LEGION-213's ended on a parent held from merging for its
-// children, and LEGION-214's runs in merging, and LEGION-215's task waits while the issue is back
-// in implementing: each loses that start too, so the release before reads a run whose retro never
-// started, and gives it its retro at its retro phase, at the hold's end or at the close. What this
-// release queued for them goes: LEGION-214's retro_bound row and its claim's serving retro,
-// LEGION-215's supervise start and its released claim's pending delivery. LEGION-214's retro step
-// row stays open, as the release before leaves a run open beside another. LEGION-216's retro after
-// its close, open, with its queued rows and its claim's serving retro, and the retro of
-// LEGION-217's first run, which a todo ended, of an issue now in its second, with the retro_bound
-// row, the supervise start, the claim's serving retro and its pending delivery the release before
-// queued for it after that run's close, are the release before's own and keep what they hold. So
-// do the rows each statement passes over as naming no retro, which the release before writes
-// itself: the phase starts of LEGION-214's merger and LEGION-215's implementer, and the pending
-// merge task of LEGION-212's merger.
+// children, LEGION-214's runs in merging, and LEGION-215's is open in merging with its start and
+// released claim's delivery queued: each loses that start too, so the release before reads a run
+// whose retro never started, and gives it its retro at its retro phase, at the hold's end or at
+// the close. LEGION-218's retro was stopped by the merger's return while the issue is back in
+// implementing and keeps its retro's start like any other ended retro in the workflow. LEGION-219
+// is done with its retro stopped by the merger's return and keeps its row as it is, proving the
+// check stays open to 'return'. What this release queued for the in-workflow retros goes:
+// LEGION-214's retro_bound row and its claim's serving retro, LEGION-215's supervise start and its
+// released claim's pending delivery. LEGION-214's retro step row stays open, as the release before
+// leaves a run open beside another. LEGION-216's retro after its close, open, with its queued rows
+// and its claim's serving retro, and the retro of LEGION-217's first run, which a todo ended, of
+// an issue now in its second, with the retro_bound row, the supervise start, the claim's serving
+// retro and its pending delivery the release before queued for it after that run's close, are the
+// release before's own and keep what they hold. So do the rows each statement passes over as naming
+// no retro, which the release before writes itself: the phase starts of LEGION-214's merger and
+// LEGION-215's implementer, and the pending merge task of LEGION-212's merger.
 func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffItsRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -270,9 +273,11 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		{issue("LEGION-212", 1, phase.Merging, nil, "in_progress"), record.RetroEndReport},
 		{issue("LEGION-213", 1, phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, "in_progress"), record.RetroEndReport},
 		{issue("LEGION-214", 1, phase.Merging, nil, "in_progress"), ""},
-		{issue("LEGION-215", 1, phase.Implementing, nil, "in_progress"), ""},
+		{issue("LEGION-215", 1, phase.Merging, nil, "in_progress"), ""},
 		{issue("LEGION-216", 1, phase.Done, nil, "done"), ""},
 		{issue("LEGION-217", 2, phase.Implementing, nil, "in_progress"), record.RetroEndTodo},
+		{issue("LEGION-218", 1, phase.Implementing, nil, "in_progress"), record.RetroEndReturn},
+		{issue("LEGION-219", 1, phase.Done, nil, "done"), record.RetroEndReturn},
 	}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		enqueue := func(key string, payload record.OutboxPayload) error {
@@ -376,7 +381,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		steps = `select issue || ' ' || kind || ' ' || run from step_starts order by issue, kind`
 	)
 	before := rowsByFirstWord(t, store, runs)
-	for _, run := range []string{"LEGION-212/1", "LEGION-213/1", "LEGION-214/1", "LEGION-215/1", "LEGION-216/1", "LEGION-217/1"} {
+	for _, run := range []string{"LEGION-212/1", "LEGION-213/1", "LEGION-214/1", "LEGION-215/1", "LEGION-216/1", "LEGION-217/1", "LEGION-218/1", "LEGION-219/1"} {
 		if strings.HasPrefix(before[run], "null|") || strings.HasSuffix(before[run], "|"+unopened) {
 			t.Fatalf("%s before the way back = %q, want its retro started and its retro of no phase opened", run, before[run])
 		}
@@ -395,15 +400,18 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 	}
 	after := rowsByFirstWord(t, store, runs)
 	retroStart, _, _ := strings.Cut(before["LEGION-212/1"], "|")
+	returnStart, _, _ := strings.Cut(before["LEGION-218/1"], "|")
 	neverStarted := "null|" + unopened
 	for _, want := range []struct{ run, row, reading string }{
 		{"LEGION-212/1", retroStart + "|" + unopened, "its retro beside the merge ended in merging, so the release before reads a run that had its retro, whose close owes none (retroAtClose's RetroHad), and opens no retro of no phase in the workflow"},
 		{"LEGION-213/1", neverStarted, "a parent held for its children, whose retro the release before has not started, and starts at the hold's end"},
 		{"LEGION-214/1", neverStarted, "its retro beside the merge was running, so the release before reads a run whose retro never started, whose close runs the retro after the close"},
-		{"LEGION-215/1", neverStarted, "its retro's task waited while the issue went back to implementing, so the release before reads a run whose retro never started, and gives it its retro when the issue walks into its retro phase again"},
+		{"LEGION-215/1", neverStarted, "its retro beside the merge was open in merging with its start and delivery queued, so the release before reads a run whose retro never started"},
 		{"LEGION-216/1", before["LEGION-216/1"], "the retro after the close of a done issue, which the release before opens itself"},
 		{"LEGION-217/1", before["LEGION-217/1"], "the retro after the close of an earlier run, which the release before opens itself and the todo ended"},
 		{"LEGION-217/2", before["LEGION-217/2"], "the run the todo started, whose retro the release before has not opened"},
+		{"LEGION-218/1", returnStart + "|" + unopened, "its retro beside the merge ended by the merger's return while back in implementing, so it is cleared like any ended retro in the workflow and keeps retro_started_at"},
+		{"LEGION-219/1", before["LEGION-219/1"], "a done issue whose retro ended by the merger's return keeps its row and cause, and the check stays open to 'return'"},
 	} {
 		if after[want.run] != want.row {
 			t.Errorf("%s after the way back = %q, want %q: %s", want.run, after[want.run], want.row, want.reading)
@@ -424,4 +432,11 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		t.Errorf("the retro step rows after the way back = %v, want %v: the release before holds several runs of an issue open at once and ends LEGION-214's retro at its next settle of the issue", got, want)
 	}
 	wayBackDroppedTheMark(t, store)
+	// Roll-forward re-applies 20261201090000 cleanly over the kept 'return' row (LEGION-219).
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	if afterForward := rowsByFirstWord(t, store, runs)["LEGION-219/1"]; afterForward != before["LEGION-219/1"] {
+		t.Errorf("LEGION-219/1 after roll-forward = %q, want %q", afterForward, before["LEGION-219/1"])
+	}
 }

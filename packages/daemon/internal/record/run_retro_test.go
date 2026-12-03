@@ -48,6 +48,13 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 				EndedAt: &ended, Outcome: RetroOutcomePassed, EndedBy: RetroEndReport},
 			retroHad: true, afterClose: true,
 		},
+		{
+			name: "a retro beside the merge that the merger's return stopped",
+			row: RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro,
+				OpenedAt: &opened, BoundAt: &bound, Agent: "legion-legion-legion-208-implementer",
+				EndedAt: &ended, Outcome: RetroOutcomeStopped, EndedBy: RetroEndReturn},
+			retroHad: true, afterClose: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.row.RetroHad(); got != tc.retroHad {
@@ -61,15 +68,16 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 			}
 		})
 	}
+	if got, want := (RunRetro{EndedBy: RetroEndReturn}).EndedHow(), "when the merger sent the work back"; got != want {
+		t.Errorf("EndedHow(RetroEndReturn) = %q, want %q", got, want)
+	}
 }
 
 // The task of a retro of no phase is taken where its issue is out of the workflow, the retro after
 // its close, and where its issue stands in merging at the retro's own run (StandsAt), the retro
 // beside the merge: in merging, or held from it, as a merger whose claim failed or an escalation
-// holds it, which leaves the retro going on. Anywhere else it is dropped: the merger sent the work
-// back and the issue stands in implementing, or is held from there, or a parent is held for its
-// children, which stands at its retro, whose release gives the task again, or a todo took it into
-// a later run.
+// holds it, which leaves the retro going on. Anywhere else in the workflow it is dropped: back in
+// its steps, held from an earlier step, held for its children, or in a later run.
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
 		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}

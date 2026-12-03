@@ -15,10 +15,12 @@ package api
 // workspace stands on, and reads the implementer held from merging as in implementing and sends
 // the implement record's handoff id, version and head, is answered as the report of a plugin at
 // this contract, which sends none of them. The daemon and the plugins do not deploy together, and
-// a refusal of those fields would end each such retro at its bound with no rating. `400
-// RETRO_COMMIT_UNEXPECTED` and `409 HANDOFF_RECORD_MISMATCH` still refuse a commit and a handoff
-// record in the report of a retro after a close, whose issue is out of the workflow, and every other
-// refusal of a retro's report stays as 20261126014218 lists it.
+// a refusal of those fields would end each such retro at its bound with no rating. A move of the
+// issue out of `merging` back into its steps stops an open retro beside the merge
+// (`record.RetroEndReturn`), and a late report of it is refused `409 RETRO_NOT_OPEN`, naming the
+// stop. `400 RETRO_COMMIT_UNEXPECTED` and `409 HANDOFF_RECORD_MISMATCH` still refuse a commit and
+// a handoff record in the report of a retro after a close, whose issue is out of the workflow, and
+// every other refusal of a retro's report stays as 20261126014218 lists it.
 //
 // No shape moves, so the entry adds no row to a table the daemon serves from: the request and the
 // answer keep their schemas, and the codes are values of a refusal's `code`, which no reader

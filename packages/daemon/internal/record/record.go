@@ -3246,18 +3246,17 @@ type Store interface {
 	// (RunRetro.RetroStartedAt). Both are what the close reads to decide whether a retro is owed.
 	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
 	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
-	// OpenRetroAfterClose opens the retro Legion runs after the issue's close on the run's row
-	// (openedAt, the bound it ends at, its agent's claim token, and the entry of a retro already
-	// running at the close), and refuses a run with no row or one whose retro after a close was
-	// opened already. EndRetroAfterClose ends it with an outcome and its cause, and answers the row
-	// and true, or the zero row and false where the retro is not open. MoveRetroBound moves the
-	// bound of the run's open retro, which a later give of the task of a retro beside the merge
-	// counts from, and refuses a retro that is not open.
+	// OpenRetroAfterClose opens the retro Legion runs after the issue's close or beside its merge
+	// on the run's row (openedAt, the bound it ends at, its agent's claim token, and the entry of a
+	// retro already running at the close), and refuses a run with no row or one whose retro of no
+	// phase was opened already. EndRetroAfterClose ends it with an outcome and its cause, and
+	// answers the row and true, or the zero row and false where the retro is not open.
+	// DropRetroQueued deletes queued retro_bound and retro start rows of the run from the outbox.
 	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
 		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
 	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
 		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
-	MoveRetroBound(ctx context.Context, tx pgx.Tx, issue string, generation uint64, boundAt time.Time) error
+	DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// RunRetro is the row of the issue's run generation, NewestRunRetro the row of its newest run,
 	// and NewestRetroAfterClose the row of its newest run that holds a retro after a close; each
 	// nil for none.

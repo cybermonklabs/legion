@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// RetroOutcome is how a retro Legion ran after its issue's close ended: the retro's own report
-// took it (RetroOutcomePassed), or something other than a report ended it (RetroOutcomeStopped):
-// the 24-hour bound, or a `todo` that put the issue back in the workflow. It is "" while the retro
-// is open, and in a row that holds no retro after a close.
+// RetroOutcome is how a retro Legion ran as a task of no phase, after its issue's close or beside
+// its merge, ended: the retro's own report took it (RetroOutcomePassed), or something other than a
+// report ended it (RetroOutcomeStopped): the 24-hour bound, a `todo` that put the issue back in
+// the workflow, or the merger's return of the issue out of merging. It is "" while the retro is
+// open, and in a row that holds no retro of no phase.
 type RetroOutcome string
 
 const (
@@ -24,15 +25,17 @@ const (
 	RetroOutcomeStopped RetroOutcome = "stopped"
 )
 
-// RetroEndCause is what ended a retro after a close: its report (RetroEndReport), its bound
-// (RetroEndBound), or the issue's return to `todo` (RetroEndTodo). It is "" exactly where the
-// outcome is, while the retro is open.
+// RetroEndCause is what ended a retro of no phase: its report (RetroEndReport), its bound
+// (RetroEndBound), the issue's return to `todo` (RetroEndTodo), or the merger's return of the
+// issue out of merging (RetroEndReturn). It is "" exactly where the outcome is, while the retro is
+// open.
 type RetroEndCause string
 
 const (
 	RetroEndReport RetroEndCause = "report"
 	RetroEndBound  RetroEndCause = "bound"
 	RetroEndTodo   RetroEndCause = "todo"
+	RetroEndReturn RetroEndCause = "return"
 )
 
 // RunRetro is the one row of table run_retros for an issue and a run (its generation): when the
@@ -88,15 +91,17 @@ func (r RunRetro) AfterClose() bool { return r.OpenedAt != nil }
 // not ended. The pod gate, the linger and the completion route all ask it.
 func (r RunRetro) Open() bool { return r.OpenedAt != nil && r.EndedAt == nil }
 
-// EndedHow is how the retro after a close of an ended row ended, as a refusal of a report that
-// came after its end names it: by its report, at its bound (that moment, in UTC) with no report,
-// or when the issue was set back to todo.
+// EndedHow is how the retro of no phase of an ended row ended, as a refusal of a report that came
+// after its end names it: by its report, at its bound (that moment, in UTC) with no report, when
+// the issue was set back to todo, or when the merger sent the work back.
 func (r RunRetro) EndedHow() string {
 	switch r.EndedBy {
 	case RetroEndBound:
 		return fmt.Sprintf("at its bound, %s, with no report", r.BoundAt.UTC().Format(time.RFC3339))
 	case RetroEndTodo:
 		return "when the issue was set back to todo"
+	case RetroEndReturn:
+		return "when the merger sent the work back"
 	}
 	return "by its report"
 }
@@ -160,30 +165,25 @@ func (s *Postgres) OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue str
 	return nil
 }
 
-// MoveRetroBound moves the bound of the open retro of the run to boundAt: the retro beside the
-// merge, given its task again at a later pass of its task's last step in the same run, ends
-// RetroAfterCloseBound after that give. A retro that is not open, ended or never opened, is
-// refused, and so is a run with no row.
-func (s *Postgres) MoveRetroBound(ctx context.Context, tx pgx.Tx, issue string, generation uint64, boundAt time.Time) error {
-	tag, err := tx.Exec(ctx, `update run_retros set bound_at = $3
-		where issue = $1 and generation = $2 and opened_at is not null and ended_at is null`,
-		issue, int64(generation), boundAt)
-	if err != nil {
-		return fmt.Errorf("move the bound of the retro of %s run %d: %w", issue, generation, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("move the bound of the retro of %s run %d: the record holds no open retro of that run", issue, generation)
+// DropRetroQueued deletes every queued retro_bound row and every queued supervise start naming run
+// generation of issue from the outbox: called when the merger's return stops an open retro beside
+// the merge, so no bound or start for that stopped retro stays queued.
+func (s *Postgres) DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
+	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and (
+		(kind = 'retro_bound' and payload->>'generation' = $2)
+		or (kind = 'supervise' and payload->>'op' = 'start' and payload->>'retroRun' = $2)
+	)`, issue, fmt.Sprintf("%d", generation)); err != nil {
+		return fmt.Errorf("drop queued retro rows of %s run %d: %w", issue, generation, err)
 	}
 	return nil
 }
 
-// RetroTaskHolds is whether issue, as the record holds it now, still takes the task of the open
-// retro of its run run, a task of no phase: out of the workflow, the retro after its close; or
-// standing in merging at that run's generation (StandsAt), the retro beside the merge, which goes
-// on while a hold keeps the issue there until the merge goes on. Anywhere else the task waits for
-// nobody: the merger sent the work back, so the retro stays open and the next move into merging,
-// or the issue's close where none comes first, gives it its task again; or a todo took the issue
-// into a new run, which ended the retro.
+// RetroTaskHolds is whether issue, as the record holds it, takes the task of the open retro of its
+// run run, a task of no phase: out of the workflow, the retro after its close; or standing in
+// merging at that run's generation (StandsAt), the retro beside the merge, which goes on while a
+// hold keeps the issue there until the merge goes on. Anywhere else in the workflow the issue
+// takes no retro task: a return out of merging stops the open retro beside the merge, and a todo
+// into a new run ends any open retro.
 func RetroTaskHolds(issue Issue, run uint64) bool {
 	return !InWorkflow(issue) || StandsAt(issue) == phase.Merging && issue.Generation == run
 }

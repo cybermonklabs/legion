@@ -529,17 +529,11 @@ func InWorkflow(issue record.Issue) bool {
 // beginLinger suspends the root's whole tree and arms its linger deadline, ending the root's hold
 // if it has one, as a child's leave does, and its task with the state its leave at status gives it
 // (leaveState). Its one caller (leave) calls it once per close: a root that already lingers leaves
-// no second time. The suspension spares the agent of every retro of no phase open in the tree
-// whose task its issue takes (record.RetroTaskHolds): a retro after a close, or a retro beside the
-// merge of a member in merging. It spares too rootRetro, the agent of the retro the root's own
-// close starts or keeps ("" for none). Each keeps its turn, its session and its issue's pod, so no
-// IssueSuspend is written for an issue with a spared claim, and the retro's end writes it
-// (finishRetroAfterClose). The agent of a retro whose task its member no longer takes
-// (retroTaskOwed: the merger sent the work back, or the member is held for its children) works
-// nothing, and in a tree that lingers no move into merging gives it that task (retroTaskWaits): it
-// is not spared, so the member's claims and its pod are suspended as every other member's, as on
-// a run whose row of run_retros holds retro_beside_merge false, and the retro's bound ends the
-// retro.
+// no second time. The suspension spares the agent of every retro of no phase open in the tree: a
+// retro after a close, or a retro beside the merge of a member in merging. It spares too
+// rootRetro, the agent of the retro the root's own close starts or keeps ("" for none). Each keeps
+// its turn, its session and its issue's pod, so no IssueSuspend is written for an issue with a
+// spared claim, and the retro's end writes it (finishRetroAfterClose).
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, rootRetro claim.Token) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
@@ -552,10 +546,6 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	spared := map[string][]claim.Role{}
 	for _, retro := range open {
-		at := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == retro.Issue })
-		if at >= 0 && retroTaskOwed(members[at], retro) {
-			continue
-		}
 		spared[retro.Issue] = spareRole(spared[retro.Issue], retro.Agent)
 	}
 	if rootRetro != "" {

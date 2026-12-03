@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -157,6 +158,29 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		}
 		if retro := runRetroRow(t, h, key, run); !retro.Open() {
 			t.Fatalf("the record of %s run %d after the refusal = %+v, want the retro after the close still open", key, run, retro)
+		}
+	})
+
+	t.Run("a retro beside the merge stopped by the merger's return", func(t *testing.T) {
+		h, _, facts := newEntryHarness(t)
+		implementer, run := newRetroBesideMergeClaim(t, h)
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
+				record.RetroOutcomeStopped, record.RetroEndReturn)
+			return err
+		}); err != nil {
+			t.Fatalf("end the retro beside the merge by the merger's return: %v", err)
+		}
+
+		message := refused(t, h.complete(retroReportBy(implementer.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
+		if !strings.Contains(message, "stopped when the merger sent the work back") {
+			t.Fatalf("the RETRO_NOT_OPEN refusal is %q, want it to name the merger's return stop", message)
+		}
+		if got := facts.recorded(); len(got) != 0 {
+			t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
+		}
+		if retro := runRetroRow(t, h, key, run); retro.Open() || retro.Outcome != record.RetroOutcomeStopped || retro.EndedBy != record.RetroEndReturn {
+			t.Fatalf("the record of %s run %d after the refusal = %+v, want it unchanged", key, run, retro)
 		}
 	})
 }

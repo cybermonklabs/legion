@@ -72,6 +72,18 @@
 -- claims read a run whatever its opening, so they take the same rows in any order among themselves
 -- and with the two writes of a held parent.
 --
+-- This migration also widens run_retros_ended_by_check (from 20261126164240_run_retros) to admit
+-- 'return' (record.RetroEndReturn): a retro beside the merge stopped when the merger sent the work
+-- back. An in-workflow row ended by 'return' at its issue's current generation is cleared by the
+-- update of run_retros above as any other ended retro beside the merge is (keeping
+-- retro_started_at, unless held for its children). A done issue's row or an earlier run's row
+-- ended by 'return' stays as it is, preserving the true cause for the roll-forward, and the way
+-- back leaves run_retros_ended_by_check admitting 'return' beside '', 'report', 'bound' and
+-- 'todo': narrowing the check would fail on those kept rows (SQLSTATE 23514) or force rewriting
+-- them to another cause, whereas the release before writes only the four values it knows and scans
+-- ended_by as text without rejecting 'return'. At roll-forward this file drops the check if it
+-- exists and adds it again.
+--
 -- begin;
 -- update plan_tasks set running_kind = 'retro', position = 0, state = 'running', stopped_reason = ''
 --   where exists (select 1 from issues where issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
@@ -95,3 +107,6 @@
 -- commit;
 alter table run_retros add column retro_beside_merge boolean not null default false;
 alter table run_retros alter column retro_beside_merge set default true;
+alter table run_retros drop constraint if exists run_retros_ended_by_check;
+alter table run_retros add constraint run_retros_ended_by_check
+  check (ended_by in ('', 'report', 'bound', 'todo', 'return'));

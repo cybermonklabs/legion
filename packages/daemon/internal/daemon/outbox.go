@@ -5813,14 +5813,13 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 // retroHolds is whether a start of the retro Legion runs as a task of no phase (record.
 // SuperviseRequest.RetroRun) still has that retro to start: the run's record (record.RunRetro)
 // holds a retro open, opened after the close or beside the merge, its agent is the claim the row
-// starts, and the issue still takes the retro's task (record.RetroTaskHolds). It fences the start
-// of the retro's task, which the close or the move into merging queues, and the wake of the
-// retro's agent an idle release released, which carries the run too. A run with no record (an
-// earlier run's row, whose record the later run's replaced), a retro its report or its bound
-// ended, an issue that no longer takes the retro's task (its task waits, or a todo's new run ended
-// the retro in the same transaction) or a start of a role that is not the retro's agent leave the
-// row nothing to start, and it finishes without acting, logged with why, as a check start whose
-// look is gone does (checkLookHolds).
+// starts, and the issue takes the retro's task (record.RetroTaskHolds). It fences the start of the
+// retro's task, which the close or the move into merging queues, and the wake of the retro's agent
+// an idle release released, which carries the run too. A run with no record (an earlier run's row,
+// whose record the later run's replaced), a retro its report, its bound, a todo or the merger's
+// return ended, an issue that does not take the retro's task, or a start of a role that is not the
+// retro's agent leave the row nothing to start, and it finishes without acting, logged with why,
+// as a check start whose look is gone does (checkLookHolds).
 func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (bool, error) {
 	agent, err := claim.NewToken(r.project, row.Issue, payload.Role)
 	if err != nil {
@@ -5840,7 +5839,7 @@ func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload r
 	case !retro.AfterClose():
 		why = "no retro of no phase, after a close or beside the merge, was opened on the run"
 	case !retro.Open():
-		why = fmt.Sprintf("the retro ended %s, by its %s", retro.Outcome, retro.EndedBy)
+		why = fmt.Sprintf("the retro ended %s (%s)", retro.Outcome, retro.EndedHow())
 	case retro.Agent != agent:
 		why = fmt.Sprintf("the retro is %s's", retro.Agent)
 	default:

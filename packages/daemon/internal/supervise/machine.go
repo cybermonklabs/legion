@@ -1325,14 +1325,14 @@ type Deps struct {
 	RetroWakeHolds func(ctx context.Context, issue string) (bool, error)
 	// RetroAfterCloseHolds says whether the retro Legion runs as a task of no phase, after the
 	// close of issue or beside its merge, on the run the claim's held task names
-	// (Delivery.RetroRun), is still open (no report, no bound and no `todo` has ended it) and
-	// issue still takes its task (it does not stand where the task waits for the move that gives
-	// it again: back in its steps, or held for its children). Such a task names no phase, so no
-	// phase drops it, and its text says whether the issue is closed and that the retro moves it
-	// nowhere, which is false once a todo has taken the issue into a new run (workflow's
-	// EndOpenRetro); once the retro has ended any other way, or while its task waits, nothing of
-	// it is owed: false drops it rather than sends it. It is asked only about the task of such a
-	// retro. nil holds every delivery.
+	// (Delivery.RetroRun), is still open (no report, no bound, no `todo` and no return out of
+	// merging has ended it) and issue takes its task (record.RetroTaskHolds). Such a task names no
+	// phase, so no phase drops it, and its text says whether the issue is closed and that the retro
+	// moves it nowhere, which is false once a todo takes the issue into a new run (workflow's
+	// EndOpenRetro) or the merger's return sends it back into its steps (workflow's
+	// endRetroAtReturn); once the retro has ended any way, nothing of it is owed: false drops it
+	// rather than sends it. It is asked only about the task of such a retro. nil holds every
+	// delivery.
 	RetroAfterCloseHolds func(ctx context.Context, issue string, run RetroRun) (bool, error)
 	// RootHears says whether the root of c's tree has an architect to hear d now: it runs, it does
 	// not linger and it does not wait in `todo` for an admission slot. A root architect's task of
@@ -3222,21 +3222,26 @@ func (c Claim) ServingCheck() CheckLook {
 // since the agent of a retro of no phase is the issue's own worker, which served the run's phases
 // before it.
 //
-// Two tasks take the retro back. A task of a phase: a worker handed phase work again is back in
-// the workflow. And the task of a look once a turn has confirmed it, so a report from that look's
-// turn that names no check is no retro's report either. A look's task that no turn has confirmed
-// yet takes nothing back: it is queued behind the running retro turn (Machine.queue retired that
-// turn's delivery onto the claim), and until its own turn starts, what the worker reports is still
-// that turn's. A retro's task takes no look back (ServingCheck), since only a completion's
-// checkOpenedAt makes it a report on a look. A task that carries neither, an operator's own or a
-// resume, leaves the retro the claim is serving alone.
+// Two tasks take the retro back once a turn has confirmed them: a task of a phase (a worker handed
+// phase work again is back in the workflow), and the task of a look (so a report from that look's
+// turn that names no check is no retro's report either). A phase task or a look's task that no turn
+// has confirmed yet takes nothing back: it is queued behind the running retro turn (Machine.queue
+// retired that turn's delivery onto the claim), and until its own turn starts, what the worker
+// reports is still that turn's (so a late retro report during that turn is refused RETRO_NOT_OPEN
+// rather than read as a phase completion). A retro's task takes no look back (ServingCheck), since
+// only a completion's checkOpenedAt makes it a report on a look. A task that carries neither, an
+// operator's own or a resume, leaves the retro the claim is serving alone.
 func (c Claim) ServingRetro() RetroRun {
 	retired := c.ServingRetroRun
-	if c.Pending != nil && (c.Pending.Phase != "" || c.Pending.takenAsLook()) {
+	if c.Pending != nil && (c.Pending.takenAsPhase() || c.Pending.takenAsLook()) {
 		retired = 0
 	}
 	return serving(c.Pending, deliveredRetroRun, retired, c.servedAnything(), c.openRoundHoldsTask())
 }
+
+// takenAsPhase is whether a turn has confirmed this delivery as the task of a phase: the one point
+// at which a phase's task takes the retro's marker off the claim (ServingRetro).
+func (d Delivery) takenAsPhase() bool { return d.Phase != "" && !d.ConfirmedAt.IsZero() }
 
 // takenAsLook is whether a turn has confirmed this delivery as the task of a look: the one point
 // at which a look's task takes the retro's marker off the claim (ServingRetro).

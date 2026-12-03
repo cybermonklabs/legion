@@ -3181,6 +3181,14 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
+	// Any move of an issue out of merging back into its steps while the retro beside the merge of
+	// its run is open ends that retro stopped (endRetroAtReturn), including a move that enters
+	// awaiting_children for an open Dispatch child.
+	if issue.Phase == phase.Merging && movedBack {
+		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+			return err
+		}
+	}
 	// A parent the guard holds moves into awaiting_children in place of the start of row.To, on
 	// the walk the row came from: the move names the end of the step the issue stood in as the move
 	// would have, a tester's pass as passed and a fail as failed, since the parent's wait in

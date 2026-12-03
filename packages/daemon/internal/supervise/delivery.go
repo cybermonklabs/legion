@@ -636,19 +636,33 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			return nil
 		}
 		ended := false
+		endedRetro := false
 		if pending.ConfirmedAt.IsZero() {
 			holds, err := m.lookHolds(ctx, *pending)
 			if err != nil {
 				return err
 			}
 			ended = !holds
+			if !ended && pending.RetroRun > 0 {
+				retroHolds, err := m.retroAfterCloseHolds(ctx, *pending)
+				if err != nil {
+					return err
+				}
+				endedRetro = !retroHolds
+			}
 		}
-		if ended && m.send != nil {
+		if (ended || endedRetro) && m.send != nil {
 			return m.refuseBehindPending(ctx)
 		}
 		if ended {
 			m.log.Info("supervise: the pending production check look no longer holds; the newer task takes its place",
 				"replaced", pending.ID, "look", pending.CheckLook.Look, "delivery", id)
+			if _, err := m.retireEndedLook(ctx); err != nil {
+				return err
+			}
+		} else if endedRetro {
+			m.log.Info("supervise: the pending retro task no longer holds; the newer task takes its place",
+				"replaced", pending.ID, "retroRun", pending.RetroRun, "delivery", id)
 			if _, err := m.retireEndedLook(ctx); err != nil {
 				return err
 			}
@@ -923,14 +937,12 @@ func (c Claim) openRoundHoldsTask() bool {
 // more (Deps.RetroWakeHolds): it names no phase, so no phase drops it, and its text says a retro
 // ran in the tree within the last hour, which the tree's readmission, or that hour passing with no
 // retro open, makes false. And a sixth: the task of the retro Legion runs as a task of no phase
-// (Delivery.RetroRun) once the issue no longer takes it (Deps.RetroAfterCloseHolds): the retro
-// ended, or its issue stands where the task waits, back in its steps or held for its children,
-// until the move that gives the task again. It names no phase either, and its text says whether
-// the issue is closed and that the retro moves it nowhere, which a `todo` that takes the issue
-// into a new run makes false. That todo ends the retro and stops no claim, so the task still
-// waiting on the claim — behind a turn of another task, or for the ready of a process a resume
-// started — would otherwise reach the agent in the new run, ahead of that run's first task, and
-// the report it asks for would be refused.
+// (Delivery.RetroRun) once its retro has ended (Deps.RetroAfterCloseHolds): its report, its bound,
+// the merger's return out of merging, or a `todo` that takes the issue into a new run. It names no
+// phase either, and its text says whether the issue is closed and that the retro moves it nowhere,
+// which a return or a `todo` makes false. Neither stops the claim, so a task still waiting on the
+// claim — behind a turn of another task, or for the ready of a process a resume started — is
+// dropped here rather than sent, and the report it asks for would be refused.
 //
 // A drop that leaves the claim holding nothing while its record of the last let-go still tells
 // gives it the daemon's own delivery of that record and sends it (relaunchAfterDrop): the ready
@@ -1046,7 +1058,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			m.log.Info("supervise: this task is a retro's wake of the tree root's architect, and its tree takes that wake no more (it runs again, or the hour after its last retro after a close ended has passed); it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue)
 		case dropRetroTaskLeft:
-			m.log.Info("supervise: this task is the task of a retro of no phase that no longer holds (its retro ended: a todo took the issue into a new run, or its report or its bound ended it; or the issue stands where the retro's task waits, back in its steps or held for its children); it is dropped rather than sent",
+			m.log.Info("supervise: this task is the task of a retro of no phase that no longer holds (its retro ended by its report, its bound, a todo, or the merger's return); it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
 		case dropPhaseLeft:
 			m.log.Info("supervise: the issue has left the phase this task was queued for; it is dropped rather than sent",
@@ -1205,7 +1217,7 @@ const (
 	// dropRetroWakeTaken is the task of a retro's wake its tree takes no more (retroWakeHolds).
 	dropRetroWakeTaken
 	// dropRetroTaskLeft is the task of a retro of no phase that its issue no longer takes
-	// (retroAfterCloseHolds): its retro ended, or its issue stands where the task waits.
+	// (retroAfterCloseHolds): its retro ended, by its report, its bound, a todo or the merger's return.
 	dropRetroTaskLeft
 )
 

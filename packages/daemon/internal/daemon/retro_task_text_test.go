@@ -103,16 +103,10 @@ func (r *ownerStepsRig) heldRetroTask(c *stepClaimant) api.DeliveryView {
 // held task carries the plan's text at its send (supervise's currentTaskText, the daemon's
 // taskText). The control answers every held delivery of no phase as it was composed: the retro's
 // task is then sent with "Text one".
-//
-// The retro's turn ends with no report, so the retro stays open, and the merger sends the work back
-// to implementing. The implementer completes again, and while A stands in accepting the owner gives
-// version 3, "Text three". The owner's sign-off is the next pass of the last step, which gives the
-// open retro its task again (workflow's giveOpenRetro): that task holds "Text three", the text of
-// the plan at that give.
 func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-	const one, two, three = "Text one", "Text two", "Text three"
+	const one, two = "Text one", "Text two"
 	plan := r.document("plan.md", textPlan("a", "implementer acceptance:owner", one))
 	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's version 1 = %d %s, want 200", r.key, status, body)
@@ -170,29 +164,4 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	} else {
 		holdsText(t, "stored retro", pending.Task, two, one)
 	}
-
-	// The retro's turn ends with no report, and the merger sends the work back.
-	implementer.endTurn()
-	implementer.waitState(supervise.StateIdle)
-	merger := r.worker(claim.RoleMerger)
-	takeText(merger)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: merger.grant(),
-		To: phase.Implementing, Reason: "the head needs one more change before it merges"}, false); status != http.StatusOK {
-		t.Fatalf("the merger's backward move of %s to implementing = %d %s, want 200", r.key, status, body)
-	}
-	merger.endTurn()
-	r.waitPhase(phase.Implementing)
-	holdsText(t, "returned implementer", takeText(implementer), two, one)
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Accepting)
-
-	r.editPlan(plan, map[string]any{"op": "replace", "find": two, "with": three}, 3)
-	if got, want := r.registeredRunning(plan, 3)["a"], []runningAct{{Kind: "step", Place: 2, Role: string(claim.RoleArchitect)}}; !slices.Equal(got, want) {
-		t.Fatalf("register_plan of version 3 names task a running at %+v, want %+v: step 2, the owner's acceptance", got, want)
-	}
-	if into := r.signOff(r.key); into != phase.Merging {
-		t.Fatalf("the owner's second sign-off of %s moved it into %s, want merging", r.key, into)
-	}
-	again := takeText(implementer)
-	retroTaskOfTheMerge(t, "retro given again", again)
-	holdsText(t, "retro given again", again, three, two)
 }
