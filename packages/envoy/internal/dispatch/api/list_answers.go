@@ -269,13 +269,25 @@ func listAnswerKeyFor(r *http.Request, route, owner, content string, sight store
 // whether the viewer sees every project (model.Viewer.SeesEveryProject), which its open and
 // private settings answer for every viewer but the server's own, whose settings answer it the
 // same way (model.ServerViewer), and then reads the sessions it sees through the request pool.
+// Every viewer that sees every project has one sight (everyProjectSight): every policy passes it
+// every row by its fast path and no mask reads anything for it, so each such reader is answered
+// the same bytes, and they share one kept answer, as every reader did before a project could be
+// private, where a digest of each one's settings would keep a copy per person and per session.
 // withViewer puts a viewer on every request a route serves; a request that carries none, a
 // handler a test serves outside it, is digested as the viewer that sees no project, which is how
 // withViewer serves a caller that resolves to nobody.
 func listAnswerSight(r *http.Request) store.ViewerDigest {
-	viewer, _ := store.ViewerFrom(r.Context())
+	viewer, ok := store.ViewerFrom(r.Context())
+	if ok && viewer.SeesEveryProject() {
+		return everyProjectSight
+	}
 	return store.ViewerSettingsDigest(viewer)
 }
+
+// everyProjectSight is the sight of every viewer that sees every project (listAnswerSight): a
+// digest of its own words, so it is no viewer's settings digest and not the zero digest that
+// store.ViewerSettingsDigest answers for settings it cannot encode.
+var everyProjectSight = store.ViewerDigest(sha256.Sum256([]byte("dispatch list answer sight: a viewer that sees every project")))
 
 // listAnswerETag is the ETag a kept list answers under: its content validator (listAnswerKey)
 // with the reader's sight hashed in after it, the hash's hex in double quotes. The content

@@ -1624,16 +1624,28 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return issueRead{}, err
 		}
 	}
+	// A parent the reader may not read is left out, as leaveOutHiddenParents leaves it out of every
+	// other read, by a statement of this batch, so a reader who does not see every project waits
+	// for no round trip more than one who does.
+	parentHidden := false
+	if !readerReadsEveryIssue(ctx) {
+		first.Queue(issueParentHiddenStatement, key).QueryRow(func(row pgx.Row) error {
+			// An issue with no parent, or one this read finds missing, answers no row.
+			err := row.Scan(&parentHidden)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+	}
 	if err := s.deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
 		return issueRead{}, err
 	}
 	if missing {
 		return issueRead{}, pgx.ErrNoRows
 	}
-	// The batch is closed, so this read takes the connection it gave back (getIssue says why
-	// nothing may read while a batch is open).
-	if err := leaveOutHiddenParents(ctx, s.deps.Store.Pool, &read.issue.Parent); err != nil {
-		return issueRead{}, err
+	if parentHidden {
+		read.issue.Parent = nil
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
@@ -1796,6 +1808,15 @@ func issueRowSelect(subjects, links, where, advances, components string) string 
 // issueExternalLinksStatement reads an issue's external links, $1 its key, in the order the
 // response lists them; scanExternalLinks decodes them.
 const issueExternalLinksStatement = `select url, kind from issue_external_links where issue_key = $1 order by url`
+
+// issueParentHiddenStatement answers whether the parent of an issue, $1 its key, is an issue the
+// reader may not read: true where its parent_key names an issue the request role reads no row of,
+// and no row for an issue with no parent or one the reader reads none of. It reads under the
+// request's viewer and cut, as hiddenIssuesOf does for every other read's parents.
+const issueParentHiddenStatement = `
+		select not exists (select 1 from issues parent where parent.key = i.parent_key)
+		from issues i where i.key = $1 and i.parent_key is not null
+	`
 
 // issueBlocksStatement reads the keys of the issues an issue blocks, $1 its key: those whose
 // blocked_by names it, sorted as blocked_by is. It answers one row for any key, '{}' for none. Its
