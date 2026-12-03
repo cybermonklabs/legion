@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -49,8 +50,7 @@ var ciReadBound = func(ctx context.Context) (context.Context, context.CancelFunc
 const ciHeadReadConcurrency = 8
 
 // ciCheckRunPages bounds the pages of one head's check runs, a hundred runs a page, as
-// cireconcile bounds its own reads of the same listing: a listing GitHub keeps reporting full
-// past it is a failed read rather than a loop.
+// cireconcile bounds its own reads of the same listing. A next link past it fails the read.
 const ciCheckRunPages = 100
 
 // ciResultRole is the role a derived result names: the producer, never a role that recorded it.
@@ -117,6 +117,7 @@ type ciRun struct {
 	title       string
 	summary     string
 	appSlug     string
+	appID       int64
 }
 
 // deriveCIResults answers every check CI proves among checks (validCICheck, its block and whether
@@ -423,36 +424,32 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 	return runs, err
 }
 
-// readCIRunPages is readCIRuns's own read, pages 1..N until the first page that is not full, as
-// cireconcile reads the same listing.
+// readCIRunPages keeps the newest run of each wanted name across all linked pages.
 func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*ciRun, error) {
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return nil, fmt.Errorf("mint an installation token: %w", err)
 	}
-	newest := map[string]*ciRun{}
-	for number := 1; number <= ciCheckRunPages; number++ {
-		page, err := s.deps.GitHub.CommitCheckRuns(ctx, token, owner, repo, sha, number, "")
-		if err != nil {
-			return nil, err
-		}
-		for _, object := range page.Objects {
-			name, _ := object["name"].(string)
+	newest := make(map[string]*ciRun)
+	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
+		for i := range runs {
+			run := &runs[i]
+			name := run.GetName()
 			if _, wanted := names[name]; !wanted {
 				continue
 			}
-			// encoding/json decodes a number into float64, which holds a check run's id exactly:
-			// GitHub's ids are far below 2^53.
-			id, _ := object["id"].(float64)
-			if held, ok := newest[name]; !ok || int64(id) > held.id {
-				newest[name] = ciRunOf(int64(id), name, object)
+			if held := newest[name]; held == nil || run.GetID() > held.id {
+				newest[name] = ciRunOf(run)
 			}
 		}
-		if !page.Full {
-			return newest, nil
-		}
+	})
+	if errors.Is(err, githubapp.PageLimitError(ciCheckRunPages)) {
+		return nil, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
 	}
-	return nil, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
+	if err != nil {
+		return nil, err
+	}
+	return newest, nil
 }
 
 // ciUnreadDetail is the detail of a check whose runs at head GitHub could not be read for, err
@@ -518,23 +515,17 @@ func withGitHubMessage(reason, body, message string) string {
 	return kept + ": " + message
 }
 
-// ciRunOf reads the check run id named name out of the object GitHub listed. A field GitHub
-// left null or out reads as its zero value: a run not completed carries no conclusion and no
-// completion time, and GitHub Actions fills no output for its own jobs.
-func ciRunOf(id int64, name string, object map[string]any) *ciRun {
-	run := &ciRun{id: id, name: name}
-	run.status, _ = object["status"].(string)
-	run.conclusion, _ = object["conclusion"].(string)
-	run.htmlURL, _ = object["html_url"].(string)
-	if completed, ok := object["completed_at"].(string); ok {
-		run.completedAt, _ = time.Parse(time.RFC3339, completed)
+// ciRunOf keeps the parts of a typed GitHub check run a result uses. An
+// unfinished run may have no conclusion or completion time.
+func ciRunOf(object *github.CheckRun) *ciRun {
+	run := &ciRun{
+		id: object.GetID(), name: object.GetName(), status: object.GetStatus(),
+		conclusion: object.GetConclusion(), htmlURL: object.GetHTMLURL(),
+		title: object.Output.GetTitle(), summary: object.Output.GetSummary(),
+		appSlug: object.App.GetSlug(), appID: object.App.GetID(),
 	}
-	if output, ok := object["output"].(map[string]any); ok {
-		run.title, _ = output["title"].(string)
-		run.summary, _ = output["summary"].(string)
-	}
-	if app, ok := object["app"].(map[string]any); ok {
-		run.appSlug, _ = app["slug"].(string)
+	if object.CompletedAt != nil {
+		run.completedAt = object.CompletedAt.Time
 	}
 	return run
 }

@@ -218,6 +218,11 @@ func (f *fakeGitHub) handler() http.Handler {
 		if end > len(f.appInstallations) {
 			end = len(f.appInstallations)
 		}
+		if end < len(f.appInstallations) {
+			q := r.URL.Query()
+			q.Set("page", strconv.Itoa(page+1))
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, q.Encode()))
+		}
 		if err := json.NewEncoder(w).Encode(f.appInstallations[start:end]); err != nil {
 			f.t.Errorf("encode installations: %v", err)
 		}

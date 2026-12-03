@@ -287,8 +287,8 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 		checkSuite(901, "completed", "success", otherApp, "2026-11-05T03:01:05Z"),
 	)
 	h.github.setStatuses(gitHubRepository, headSHA,
-		object{"context": "ci", "state": "failure", "created_at": "2026-11-05T03:01:30Z", "target_url": "https://example.invalid/ci", "description": "red"},
-		object{"context": "local/lint", "state": "pending", "created_at": "2026-11-05T03:01:40Z"},
+		object{"id": 1, "context": "ci", "state": "failure", "created_at": "2026-11-05T03:01:30Z", "target_url": "https://example.invalid/ci", "description": "red"},
+		object{"id": 2, "context": "local/lint", "state": "pending", "created_at": "2026-11-05T03:01:40Z"},
 	)
 	settlements := h.subscribe()
 
@@ -864,21 +864,20 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	}
 }
 
-// An installation of the App whose repositories cannot be read -- GitHub mints no token for a
-// suspended one -- is named at WARN, with its account and the repositories projects default to on
-// that account, which the check could not see, and the check goes on with the other
-// installations: a default the App is on nowhere is still named, and a pass inside the hour checks
-// nothing again. The control is a check that ends at the first installation it cannot read, under
-// which no default is named and every pass warns again.
+// A suspended installation is skipped without a mint and cannot cover a project
+// default. A live installation whose mint fails is instead unreadable, and its
+// failure does not prevent the pass from checking other accounts.
 func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	h.github.suspendInstallation(2, "Frozen")
+	h.github.refuseInstallationMint(2, "Frozen", true)
+	h.github.refuseInstallationMint(3, "Broken", false)
 	h.projectDefault("acme/widgets")
 	h.projectDefault("acme/gone")
 	h.projectDefault("frozen/tools")
+	h.projectDefault("broken/tools")
 	const (
 		missing    = "ci reconcile skipped a repository it holds no token for"
 		unreadable = "ci reconcile did not read the repositories of an App installation"
@@ -886,12 +885,15 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 
 	h.pass()
 
-	if lines := h.lines(missing); len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone" || number(t, lines[0], "count") != 1 {
-		t.Fatalf("the pass logged %v, want one line naming acme/gone alone", lines)
+	if lines := h.lines(missing); len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone,frozen/tools" || number(t, lines[0], "count") != 2 {
+		t.Fatalf("the pass logged %v, want one line naming acme/gone and frozen/tools", lines)
 	}
 	lines := h.lines(unreadable)
-	if len(lines) != 1 || number(t, lines[0], "installation") != 2 || lines[0]["account"] != "Frozen" || lines[0]["defaults_unchecked"] != "frozen/tools" {
-		t.Fatalf("the pass logged %v, want one line naming installation 2 on Frozen and frozen/tools", lines)
+	if len(lines) != 1 || number(t, lines[0], "installation") != 3 || lines[0]["account"] != "Broken" || lines[0]["defaults_unchecked"] != "broken/tools" {
+		t.Fatalf("the pass logged %v, want one unreadable line naming installation 3 on Broken and broken/tools", lines)
+	}
+	if calls := h.github.sincePath(0, "/app/installations/2/access_tokens"); len(calls) != 0 {
+		t.Fatalf("the pass tried to mint a token for a suspended installation: %v", calls)
 	}
 	advance(AppCheckInterval - time.Second)
 	h.pass()

@@ -3,6 +3,15 @@ GitHub response fixtures
 
 access-tokens-216.json: Repository objects from `gh api --paginate '/installation/repositories?per_page=100'`, scrubbed by scrub_repos.py. The envelope comes from `gh api repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json -H 'Accept: application/vnd.github.raw' | jq '.components.examples["installation-token"]'`, with a placeholder token.
 
+installations-active.json: Scrubbed `installation-paginated` item from GitHub's OpenAPI description at `repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json`.
+installations-suspended.json: Scrubbed `base-installation-items` item from the same description, with a suspension timestamp substituted for null.
+installations-repository.json: First scrubbed repository from access-tokens-216.json; the tests repeat this item to produce numbered repository pages.
+link-pages-1.txt: `gh api -i 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/check-runs?per_page=2'`.
+link-pages-2.txt: The same `gh api -i` command with `&page=2`.
+check-suites-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/check-suites?per_page=100'`.
+statuses-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/status'`; no statuses were posted to this commit.
+statuses-example.json: Scrubbed `combined-commit-status` from the same GitHub OpenAPI description; it contains two statuses.
+
 These constructed responses use headers from `gh api -i /rate_limit`. None is a capture of a live rate limit.
 rate-limit-primary-403.txt: GitHub's documented exhausted-budget response with status 403 and a reset.
 rate-limit-primary-429.txt: The same exhausted budget and reset, with status 429.

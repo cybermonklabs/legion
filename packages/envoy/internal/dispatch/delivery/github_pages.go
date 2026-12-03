@@ -48,15 +48,6 @@ func readGitHubPage(ctx context.Context, client *githubapp.Client, token, path s
 	})
 }
 
-// readGitHubPageWithin is readGitHubPage with the caller's own body limit in place of the
-// client's generic one (githubapp.Client.ReadWithin), for a list whose page can be larger and
-// whose caller decodes only part of it (commitPageLimit).
-func readGitHubPageWithin(ctx context.Context, client *githubapp.Client, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
-		return client.ReadWithin(asked, token, path, limit)
-	})
-}
-
 // queryGitHubPage is readGitHubPage for one GraphQL search page: the same bounded retry, each try
 // held the same way. A GraphQL query is a read however GitHub spells it, so retrying one repeats
 // nothing.

@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/go-github/v93/github"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
@@ -45,39 +47,37 @@ func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() 
 		return nil, ErrNoAppKey
 	}
 	var listed []Delivery
-	target := c.base + "/app/hook/deliveries?per_page=100"
-	for target != "" {
+	err := c.walkPages("/app/hook/deliveries", 100, 0, nil, true, func(target string, _ int) (*github.Response, bool, error) {
 		if before != nil {
 			if err := before(); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		jwt, err := c.appJWT()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		body, status, header, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
+		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: AppScope}, nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if status != http.StatusOK {
-			return nil, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
-		}
-		next, err := nextLink(header.Get("Link"), c.base)
-		if err != nil {
-			return nil, err
+			return nil, false, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
 		}
 		var page []Delivery
 		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("decode webhook deliveries: %w", ShownErr(err))
+			return nil, false, fmt.Errorf("decode webhook deliveries: %w", ShownErr(err))
 		}
 		for _, delivery := range page {
 			if delivery.DeliveredAt.Before(since) {
-				return listed, nil
+				return response, true, nil
 			}
 			listed = append(listed, delivery)
 		}
-		target = next
+		return response, false, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return listed, nil
 }
@@ -479,9 +479,7 @@ const shownBodyRunes = 512
 //     line the cause quotes is cut with the cause's text, with the size of the cause's text.
 //   - Any other error that quotes GitHub's text, such as a bucket error that quotes a key
 //     (redeliver's bucketErr), is cut whole, with the size of its text (ShownErr).
-//   - A request's target, which a status error names, is cut alone, with the target's size. So is
-//     a next page link in nextLink's refusal. A target holds names Dispatch keeps and text GitHub
-//     gave (a next page link).
+//   - A request target or a rejected pagination link is cut alone, with its size.
 //   - A time parse error, a JSON type error or a transport error whose text is still longer than
 //     shownErrMost (4,414 bytes) after the cuts above is cut whole, with the size of that text
 //     (ShownErr).
@@ -688,49 +686,4 @@ func checkResponseAt(status int, header http.Header, body []byte, now time.Time)
 		return limited
 	}
 	return &StatusError{Status: status, Body: string(body)}
-}
-
-// nextLinkMaxBytes is the longest next page link nextLink follows. GitHub's links of the deliveries
-// listing are about a hundred bytes. A link is GitHub's text, and once followed it is the target of
-// the next request and of each error that names that request, so a longer one is refused and shown
-// as ShownBody shows GitHub's text.
-const nextLinkMaxBytes = 2048
-
-// nextLink returns the rel="next" target of an RFC 8288 Link header, refusing one outside the
-// client's API origin, since the next page is fetched with the App's JWT, and one longer than
-// nextLinkMaxBytes. Each refusal names the link as ShownBody shows it, and the error of a link
-// that url.Parse cannot parse as ShownErr shows it, since that error quotes the link again.
-func nextLink(header, base string) (string, error) {
-	for _, part := range strings.Split(header, ",") {
-		segments := strings.Split(part, ";")
-		if len(segments) < 2 {
-			continue
-		}
-		isNext := false
-		for _, param := range segments[1:] {
-			if strings.TrimSpace(param) == `rel="next"` {
-				isNext = true
-			}
-		}
-		if !isNext {
-			continue
-		}
-		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(segments[0]), "<"), ">")
-		if len(target) > nextLinkMaxBytes {
-			return "", fmt.Errorf("next page link %q is longer than %d bytes", ShownBody(target), nextLinkMaxBytes)
-		}
-		parsed, err := url.Parse(target)
-		if err != nil {
-			return "", fmt.Errorf("parse next page link %q: %w", ShownBody(target), ShownErr(err))
-		}
-		origin, err := url.Parse(base)
-		if err != nil {
-			return "", fmt.Errorf("parse API base %q: %w", base, err)
-		}
-		if parsed.Scheme != origin.Scheme || parsed.Host != origin.Host {
-			return "", fmt.Errorf("next page link %q leaves the API origin %s", ShownBody(target), base)
-		}
-		return target, nil
-	}
-	return "", nil
 }

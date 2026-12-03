@@ -24,8 +24,9 @@ import (
 // fakeInstallation is one entry fakeGitHub's installations field lists, for a test that exercises
 // more than the single default installation (ListInstallations/ListInstallationRepositoriesByID).
 type fakeInstallation struct {
-	id    int64
-	repos []string
+	id        int64
+	repos     []string
+	suspended bool
 }
 
 // fakeGitHub is a minimal httptest stand-in for the GitHub App and REST APIs this package's
@@ -117,6 +118,9 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 				"id": inst.id, "app_slug": "delivery-test",
 				"account":     map[string]any{"login": fmt.Sprintf("account-%d", inst.id)},
 				"permissions": f.permissions,
+			}
+			if inst.suspended {
+				payload[i]["suspended_at"] = "2026-11-30T00:00:00Z"
 			}
 		}
 		mustEncode(t, w, payload)
@@ -441,7 +445,7 @@ func TestSearchMergedPullRequestsAcrossInstallationScopesToInstallationRepos(t *
 }
 
 // TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation proves S4: the search
-// covers every installation the App has, not only the one tokenOwner/tokenRepo resolves to --
+// covers every live installation the App has, not only the one tokenOwner/tokenRepo resolves to --
 // LEGION-294's population rule names no installation boundary, and Rev measured roughly a quarter
 // of the real population living outside the deploy repository's own installation.
 func TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation(t *testing.T) {
@@ -450,6 +454,7 @@ func TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation(t *
 	fake.installations = []fakeInstallation{
 		{id: 1, repos: []string{"acme/widgets"}},
 		{id: 2, repos: []string{"other-org/other-repo"}},
+		{id: 3, repos: []string{"frozen/tools"}, suspended: true},
 	}
 	var mu sync.Mutex
 	var queriesSeen []string
@@ -475,8 +480,8 @@ func TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation(t *
 		t.Fatalf("SearchMergedPullRequestsAcrossInstallation: %v", err)
 	}
 
-	if len(queriesSeen) != 2 {
-		t.Fatalf("queries made = %d, want 2 (one per installation), got %v", len(queriesSeen), queriesSeen)
+	if len(queriesSeen) != 2 || fake.tokenMints.Load() != 2 {
+		t.Fatalf("made queries %v and minted %d tokens, want one query and mint for each live installation", queriesSeen, fake.tokenMints.Load())
 	}
 	if len(results) != 1 || results[0].Number != 99 {
 		t.Fatalf("results = %+v, want exactly the PR found under the second installation", results)
@@ -534,6 +539,7 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 		count := 100
 		if r.URL.Query().Get("page") == "1" {
 			time.Sleep(400 * time.Millisecond)
+			linkDeliveryPage(w, r, 2)
 		} else {
 			count = 5
 		}

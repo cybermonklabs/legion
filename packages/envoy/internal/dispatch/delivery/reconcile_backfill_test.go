@@ -90,6 +90,9 @@ func (f *backfillFake) list(w http.ResponseWriter, r *http.Request) {
 	})
 	start := min((page-1)*f.perPage, len(inWindow))
 	end := min(start+f.perPage, len(inWindow))
+	if end < len(inWindow) {
+		linkDeliveryPage(w, r, page+1)
+	}
 	mustEncode(f.t, w, map[string]any{"total_count": len(inWindow), "workflow_runs": inWindow[start:end]})
 }
 

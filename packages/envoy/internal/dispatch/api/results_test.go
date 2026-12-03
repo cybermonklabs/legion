@@ -3739,6 +3739,11 @@ func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	from, to := min((page-1)*100, len(runs)), min(page*100, len(runs))
+	if to < len(runs) {
+		q := r.URL.Query()
+		q.Set("page", strconv.Itoa(page+1))
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.EscapedPath(), q.Encode()))
+	}
 	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs[from:to]})
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

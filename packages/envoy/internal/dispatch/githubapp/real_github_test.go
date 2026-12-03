@@ -1,18 +1,21 @@
 package githubapp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -91,6 +94,110 @@ func TestRealGitHubRefReadsALargeHead(t *testing.T) {
 	}
 	t.Logf("Ref(%s@%s) = %s", repository, branch, sha)
 }
+
+func TestRealGitHubListsAPageAfterAShortOneByItsLink(t *testing.T) {
+	owner, repo, token := realGitHubInstallation(t)
+	// The public capture has more than 100 check runs. Keep GitHub's response headers
+	// and next-page request intact; expose only one check run on page 1 so this test
+	// cannot pass with an implementation that advances only after a full page.
+	const commit = "91933da61a4a1d0c4633ec1a75b61a0bd5dbab54"
+	var linkedID int64
+	var firstShortened bool
+	transport := realGitHubTransport(func(r *http.Request) (*http.Response, error) {
+		response, err := http.DefaultTransport.RoundTrip(r)
+		if err != nil || response.StatusCode != http.StatusOK {
+			return response, err
+		}
+		page := r.URL.Query().Get("page")
+		if page != "" && page != "1" && page != "2" {
+			return response, nil
+		}
+		saved, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		var body struct {
+			TotalCount int               `json:"total_count"`
+			Runs       []json.RawMessage `json:"check_runs"`
+		}
+		if err := json.Unmarshal(saved, &body); err != nil {
+			return nil, err
+		}
+		if page == "2" && len(body.Runs) > 0 {
+			var first struct{ ID int64 }
+			if err := json.Unmarshal(body.Runs[0], &first); err != nil {
+				return nil, err
+			}
+			linkedID = first.ID
+		} else if page != "2" && len(body.Runs) > 1 && strings.Contains(response.Header.Get("Link"), `rel="next"`) {
+			body.Runs = body.Runs[:1]
+			saved, err = json.Marshal(body)
+			if err != nil {
+				return nil, err
+			}
+			firstShortened = true
+		}
+		response.Body = io.NopCloser(bytes.NewReader(saved))
+		response.ContentLength = int64(len(saved))
+		response.Header.Set("Content-Length", strconv.Itoa(len(saved)))
+		return response, nil
+	})
+	_, key := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.real-github-pages", PEM: key}, "",
+		githubapp.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := client.CommitCheckRuns(t.Context(), token, owner, repo, commit, 100, nil)
+	if err != nil || !firstShortened || linkedID == 0 || len(runs) < 2 || runs[1].GetID() != linkedID {
+		t.Fatalf("read %d runs, short first page=%t, linked page's first ID=%d: %v", len(runs), firstShortened, linkedID, err)
+	}
+	t.Logf("read check run %d from the live Link's next page", linkedID)
+}
+
+func TestRealGitHubAnswerCarriesTheRateHeadersTheCounterReads(t *testing.T) {
+	owner, repo, token := realGitHubInstallation(t)
+	counter := githubrate.NewCounter()
+	const installation, caller = "real", "rate-proof"
+	counter.Register(token, installation)
+	_, key := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.real-github-rate", PEM: key}, "", githubapp.WithRateCounter(counter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, status, headers, err := client.Read(githubrate.WithCaller(t.Context(), caller), token,
+		"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo))
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GitHub read: status %d, %v", status, err)
+	}
+	bucket, err := githubrate.CoreBucket(headers)
+	if err != nil {
+		t.Fatalf("GitHub core headers: %v", err)
+	}
+	core, _ := counter.Own(installation)
+	if core[caller] != 1 {
+		t.Fatalf("rate counter recorded %v, want one REST request; GitHub core bucket: %+v", core, bucket)
+	}
+	t.Logf("live core bucket: %+v; counter recorded %v", bucket, core)
+}
+
+func realGitHubInstallation(t *testing.T) (string, string, string) {
+	t.Helper()
+	if os.Getenv("DISPATCH_REAL_GITHUB_BRANCH") == "" {
+		t.Skip("set DISPATCH_REAL_GITHUB_BRANCH, DISPATCH_REAL_GITHUB_REPO and DISPATCH_REAL_GITHUB_HOSTS_FILE to run the real GitHub proof")
+	}
+	owner, repo, ok := strings.Cut(os.Getenv("DISPATCH_REAL_GITHUB_REPO"), "/")
+	hosts := os.Getenv("DISPATCH_REAL_GITHUB_HOSTS_FILE")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") || hosts == "" {
+		t.Fatal("set DISPATCH_REAL_GITHUB_REPO to owner/repo and DISPATCH_REAL_GITHUB_HOSTS_FILE to a gh hosts file")
+	}
+	return owner, repo, hostsFileToken(t, hosts)
+}
+
+type realGitHubTransport func(*http.Request) (*http.Response, error)
+
+func (fn realGitHubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 // hostsFileToken returns the oauth_token of the github.com block of a gh hosts.yml. The token
 // is never logged.

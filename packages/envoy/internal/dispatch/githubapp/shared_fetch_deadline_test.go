@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -306,10 +307,8 @@ func TestEachCachedLookupSizesItsDeadlineByItsOwnCalls(t *testing.T) {
 	}
 }
 
-// pagingGitHub answers every page of the App's installations and of an installation's
-// repositories full, as GitHub answers an App installed past maxInstallations and an installation
-// that covers more than maxInstallationRepositories, and the grant and token mint of installation
-// 7. It counts every request it is sent.
+// pagingGitHub links to another full page on every listing response. It also
+// answers a grant and mint for installation 7, and counts every request.
 type pagingGitHub struct{ requests atomic.Int64 }
 
 func (p *pagingGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -318,6 +317,12 @@ func (p *pagingGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	p.requests.Add(1)
 	recorder := httptest.NewRecorder()
+	if r.URL.Path == "/app/installations" || r.URL.Path == "/installation/repositories" {
+		q := r.URL.Query()
+		page, _ := strconv.Atoi(q.Get("page"))
+		q.Set("page", strconv.Itoa(page+1))
+		recorder.Header().Set("Link", fmt.Sprintf(`<https://%s%s?%s>; rel="next"`, r.URL.Host, r.URL.Path, q.Encode()))
+	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
 		page := make([]map[string]any, installationsPerPage)
@@ -342,27 +347,24 @@ func (p *pagingGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	return recorder.Result(), nil
 }
 
-// A paginated cached lookup sends exactly the most calls its shared fetch's deadline is sized by:
-// against a GitHub that answers every page full, the App's installations end in the refusal past
-// maxInstallations after installationListCalls requests, and an installation's repositories, after
-// its grant and its token's mint, end in the refusal past maxInstallationRepositories after
-// installationRepositoriesCalls. A page loop changed to send another call, with no change to its
-// count, fails here, rather than in a deployment where the deadline cuts a slow, healthy lookup.
-func TestAPaginatedLookupSendsTheCallsItsDeadlineCounts(t *testing.T) {
+// The entry cap and the deadline are independent: a fast listing can exceed
+// the deadline's call budget, but not the entry cap.
+func TestAPaginatedLookupHasAnEntryCapDistinctFromItsDeadline(t *testing.T) {
 	t.Parallel()
 	_, pemText := testKeyPEM(t)
 	for _, row := range []struct {
 		name    string
 		want    int64
+		budget  int
 		refusal string
 		lookup  func(context.Context, *Client) error
 	}{
-		{name: "the App's installations", want: installationListCalls, refusal: fmt.Sprintf("more than %d installations", maxInstallations),
+		{name: "the App's installations", want: 1001, budget: installationListCalls, refusal: "more than 100000 installations",
 			lookup: func(ctx context.Context, c *Client) error {
 				_, err := c.ListInstallations(ctx)
 				return err
 			}},
-		{name: "an installation's repositories", want: installationRepositoriesCalls, refusal: fmt.Sprintf("more than %d repositories", maxInstallationRepositories),
+		{name: "an installation's repositories", want: 1003, budget: installationRepositoriesCalls, refusal: "more than 100000 repositories",
 			lookup: func(ctx context.Context, c *Client) error {
 				_, err := c.ListInstallationRepositoriesByID(ctx, 7)
 				return err
@@ -375,11 +377,11 @@ func TestAPaginatedLookupSendsTheCallsItsDeadlineCounts(t *testing.T) {
 			if err != nil || client == nil {
 				t.Fatalf("new client: %v", err)
 			}
-			if err := row.lookup(context.Background(), client); err == nil || !strings.Contains(err.Error(), row.refusal) {
-				t.Fatalf("the lookup against full pages = %v, want the refusal %q", err, row.refusal)
+			if err := row.lookup(context.Background(), client); !errors.Is(err, ErrInstallationListingTooLarge) || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("the lookup against full pages = %v, want ErrInstallationListingTooLarge and %q", err, row.refusal)
 			}
-			if got := github.requests.Load(); got != row.want {
-				t.Fatalf("the lookup sent %d requests, want %d, the calls its shared fetch's deadline is sized by", got, row.want)
+			if got := github.requests.Load(); got != row.want || got <= int64(row.budget) {
+				t.Fatalf("the lookup sent %d requests, want %d and more than the deadline budget of %d", got, row.want, row.budget)
 			}
 		})
 	}

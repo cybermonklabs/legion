@@ -431,6 +431,9 @@ func SearchMergedPullRequestsAcrossInstallation(
 	var mu sync.Mutex
 	var failures []string
 	fanErr := boundedFanOut(ctx, installationSearchConcurrency, installations, func(ctx context.Context, installation githubapp.Installation) error {
+		if !installation.Live() {
+			return nil
+		}
 		windowStart, err := since(installation.ID)
 		if err != nil {
 			mu.Lock()

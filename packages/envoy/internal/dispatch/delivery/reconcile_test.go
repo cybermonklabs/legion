@@ -1301,6 +1301,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 		"GET /repos/acme/widgets/pulls/20": storedPullRequestAnswer(t, 20),
 		"GET /repos/acme/widgets/pulls/20/commits": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("page") == "1" {
+				linkDeliveryPage(w, r, 2)
 				encodeCommitPage(t, w, firstPage)
 				return
 			}

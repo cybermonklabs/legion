@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/go-github/v93/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -460,10 +462,9 @@ func (r *Reconciler) githubName(row string) string {
 // head's read -- each carries its repository's full_name, in GitHub's case -- remembers it for
 // the row's later heads, and answers it split into owner and name. A read that answered no suite
 // names nothing, and the row's own name stands.
-func (r *Reconciler) learnGitHubName(row string, suites []object) (owner, name string, ok bool) {
-	for _, suite := range suites {
-		repository, _ := suite["repository"].(map[string]any)
-		fullName, _ := repository["full_name"].(string)
+func (r *Reconciler) learnGitHubName(row string, suites []github.CheckSuite) (owner, name string, ok bool) {
+	for i := range suites {
+		fullName := suites[i].Repository.GetFullName()
 		owner, name, err := refs.SplitGitHubRepo(fullName)
 		if err != nil {
 			continue

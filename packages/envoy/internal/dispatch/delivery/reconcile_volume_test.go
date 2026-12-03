@@ -125,6 +125,9 @@ func runsPage(t *testing.T, w http.ResponseWriter, r *http.Request, runs []map[s
 	if start > len(inWindow) {
 		start = len(inWindow)
 	}
+	if end < len(inWindow) {
+		linkDeliveryPage(w, r, page+1)
+	}
 	mustEncode(t, w, map[string]any{"total_count": len(inWindow), "workflow_runs": inWindow[start:end]})
 }
 

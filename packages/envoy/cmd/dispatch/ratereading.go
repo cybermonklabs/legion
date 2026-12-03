@@ -86,8 +86,9 @@ func realClock() rateClock {
 
 // rateReading is what one process's reading keeps from pass to pass: the App's numeric id and
 // fallback slug from GET /app, the first repository each installation listed, whose answer the
-// core counter is read from, and what it holds of each listed installation (held). A listed
-// installation's current slug takes precedence.
+// core counter is read from, what it holds of each listed installation (held), and each suspended
+// installation it has logged, so the process logs a suspension once. A listed installation's
+// current slug takes precedence.
 type rateReading struct {
 	client        *githubapp.Client
 	log           *slog.Logger
@@ -97,6 +98,7 @@ type rateReading struct {
 	appSlug       string
 	repositories  map[int64]repositoryName
 	installations map[int64]readingHeld
+	suspended     map[int64]struct{}
 }
 
 // readingHeld is what the reading holds of one installation the App's last answered list held:
@@ -146,6 +148,7 @@ func newRateReading(client *githubapp.Client, log *slog.Logger, process string, 
 	return &rateReading{
 		client: client, log: log, process: process, clock: clock,
 		repositories: map[int64]repositoryName{}, installations: map[int64]readingHeld{},
+		suspended: map[int64]struct{}{},
 	}
 }
 
@@ -206,6 +209,14 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 	listed := make(map[int64]repositoryName, len(installations))
 	known := make(map[int64]readingHeld, len(installations))
 	for _, installation := range installations {
+		if !installation.Live() {
+			if _, logged := r.suspended[installation.ID]; !logged {
+				r.suspended[installation.ID] = struct{}{}
+				r.log.Info("dispatch: skipped a suspended GitHub App installation",
+					"installation_id", strconv.FormatInt(installation.ID, 10), "owner", installation.AccountLogin)
+			}
+			continue
+		}
 		reading := line
 		reading.Owner = installation.AccountLogin
 		reading.InstallationID = strconv.FormatInt(installation.ID, 10)
@@ -240,7 +251,7 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 			listed[installation.ID] = repository
 		}
 	}
-	// An installation no longer listed is forgotten with its repository and what the reading held.
+	// Installations no longer live or listed leave the reading and its reset schedule.
 	r.repositories = listed
 	r.installations = known
 	return r.untriedResets()

@@ -47,6 +47,10 @@ var (
 	ErrNoAppKey = errors.New("the app has no private key configured")
 	// ErrNoInstallation is GitHub's 404 for a repository's App installation.
 	ErrNoInstallation = errors.New("the GitHub App is not installed")
+	// ErrInstallationSuspended means GitHub lists the App but will not mint a token for it.
+	ErrInstallationSuspended = errors.New("the GitHub App installation is suspended")
+	// ErrInstallationListingTooLarge is a listing past the installation or repository entry cap.
+	ErrInstallationListingTooLarge = errors.New("GitHub App installation listing is too large")
 	// ErrNoContentsRead is an installation whose Contents permission is missing
 	// or "none". Read and write both satisfy read.
 	ErrNoContentsRead = errors.New("the installation lacks Contents: read")
@@ -177,7 +181,11 @@ type Installation struct {
 	Permissions  auth.AppPerms
 	Granted      map[string]string
 	AccountLogin string
+	SuspendedAt  time.Time
 }
+
+// Live reports whether GitHub has not suspended the installation.
+func (i Installation) Live() bool { return i.SuspendedAt.IsZero() }
 
 // Source is a successful access check: the installation that covers the
 // repository and the slug of the App it belongs to.
@@ -504,17 +512,13 @@ func (c *Client) callTimeout() time.Duration {
 	return RequestTimeout
 }
 
-// The most API calls each cached lookup's shared fetch sends one after another (ttlCache.get),
-// which sharedFetchTimeout sizes the fetch's deadline by.
+// Call budgets for shared fetch deadlines. A listing's memory cap does not
+// increase how long every caller waits for the shared fetch.
 const (
 	// A repository's installation (installation) and an installation's grant (installationGrant).
-	installationLookupCalls = 1
-	// Every page of the App's installations up to maxInstallations, and the page past them that
-	// finds the list too long (listInstallations).
-	installationListCalls = maxInstallations/installationsPerPage + 1
-	// The installation's grant and its token's mint (token), then every page of its repositories
-	// up to maxInstallationRepositories and the page past them (listInstallationRepositories).
-	installationRepositoriesCalls = installationLookupCalls + 1 + maxInstallationRepositories/installationRepositoriesPerPage + 1
+	installationLookupCalls       = 1
+	installationListCalls         = 21
+	installationRepositoriesCalls = 23
 )
 
 // sharedFetchTimeout is the deadline of one cached lookup's shared fetch (ttlCache.get) that
@@ -593,9 +597,9 @@ func (c *Client) appJWT() (string, error) {
 }
 
 // Installation resolves the App installation covering owner/repo and checks
-// its Contents permission. A GitHub 404 is ErrNoInstallation; a missing or
-// "none" Contents permission is ErrNoContentsRead. Does not consult
-// RepositoryToken's installationID cache (c.repositories): that cache exists
+// its Contents permission. A GitHub 404 is ErrNoInstallation; a suspended installation is
+// ErrInstallationSuspended; a missing or "none" Contents permission is ErrNoContentsRead. Does not
+// consult RepositoryToken's installationID cache (c.repositories): that cache exists
 // so RepositoryToken can skip resolving owner/repo again before minting a
 // token by ID, but GitHub's installation-lookup endpoint already takes
 // owner/repo directly in one GET -- there is no separate "resolve the ID"
@@ -670,9 +674,10 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return Installation{}, fmt.Errorf("decode installation: %w", ShownErr(err))
 	}
-	installation := Installation{
-		ID: payload.ID, AppID: payload.AppID, AppSlug: payload.AppSlug, Permissions: payload.Permissions.read,
-		Granted: payload.Permissions.granted(),
+	installation := payload.installation()
+	installation.AccountLogin = ""
+	if !installation.Live() {
+		return Installation{}, fmt.Errorf("%w on %s/%s", ErrInstallationSuspended, owner, repo)
 	}
 	c.grants.remember(installation.ID, installation.Granted)
 	return installation, nil
@@ -690,6 +695,14 @@ type installationPayload struct {
 		Login string `json:"login"`
 	} `json:"account"`
 	Permissions installationPermissions `json:"permissions"`
+	SuspendedAt time.Time               `json:"suspended_at"`
+}
+
+func (p installationPayload) installation() Installation {
+	return Installation{
+		ID: p.ID, AppID: p.AppID, AppSlug: p.AppSlug, Permissions: p.Permissions.read,
+		Granted: p.Permissions.granted(), AccountLogin: p.Account.Login, SuspendedAt: p.SuspendedAt,
+	}
 }
 
 // installationPermissions is an installation's permissions object as GitHub answers it, decoded
@@ -730,10 +743,8 @@ func (p installationPermissions) granted() map[string]string {
 	return p.named
 }
 
-// maxInstallations bounds ListInstallations' pagination the same way maxInstallationRepositories
-// bounds a single installation's own repository list: a real-world App installed on far more
-// accounts than this should fail loudly rather than grow an unbounded page loop forever.
-const maxInstallations = 2000
+// maxInstallationEntries bounds memory for either installation listing, not its deadline.
+const maxInstallationEntries = 100_000
 
 // installationsPerPage is the page size listInstallations asks GET /app/installations for.
 const installationsPerPage = 100
@@ -773,37 +784,33 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		return nil, err
 	}
 	var installations []Installation
-	for page := 1; ; page++ {
-		target := fmt.Sprintf("%s/app/installations?per_page=%d&page=%d", c.base, installationsPerPage, page)
-		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
-		if err != nil {
-			return nil, fmt.Errorf("list installations (page %d): %w", page, err)
+	err = c.walkPages("/app/installations", installationsPerPage, 0, nil, false, func(target string, page int) (*github.Response, bool, error) {
+		body, status, header, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: AppScope}, nil)
+		if err == nil {
+			err = checkResponseAt(status, header, body, c.limitNow())
 		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("list installations (page %d): %w", page, &StatusError{Status: status, Body: string(body)})
+		if err != nil {
+			return nil, false, fmt.Errorf("list installations (page %d): %w", page, err)
 		}
 		var payload []installationPayload
 		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, fmt.Errorf("decode installations (page %d): %w", page, ShownErr(err))
+			return nil, false, fmt.Errorf("decode installations (page %d): %w", page, ShownErr(err))
 		}
-		if len(payload) == 0 {
-			break
+		if len(payload) > maxInstallationEntries-len(installations) {
+			return nil, false, fmt.Errorf("%w: the App has more than %d installations", ErrInstallationListingTooLarge, maxInstallationEntries)
 		}
 		for _, entry := range payload {
-			installations = append(installations, Installation{
-				ID: entry.ID, AppID: entry.AppID, AppSlug: entry.AppSlug, Permissions: entry.Permissions.read,
-				Granted: entry.Permissions.granted(), AccountLogin: entry.Account.Login,
-			})
+			installations = append(installations, entry.installation())
 		}
-		if len(installations) > maxInstallations {
-			return nil, fmt.Errorf("list installations: the App has more than %d installations", maxInstallations)
-		}
-		if len(payload) < installationsPerPage {
-			break
-		}
+		return response, false, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	for _, installation := range installations {
-		c.grants.remember(installation.ID, installation.Granted)
+		if installation.Live() {
+			c.grants.remember(installation.ID, installation.Granted)
+		}
 	}
 	return installations, nil
 }
@@ -882,12 +889,6 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 // installationRepositoriesPerPage is GitHub's own page size for GET /installation/repositories.
 const installationRepositoriesPerPage = 100
 
-// maxInstallationRepositories bounds ListInstallationRepositoriesByID the same way
-// delivery.maxDeliveryWindow/maxRunsPerWindow/maxPullRequestsPerWindow bound their own queries:
-// an installation covering a very large org should fail loudly past this rather than build an
-// ever-growing, unbounded `repo:` qualifier list on every 5-minute reconcile pass.
-const maxInstallationRepositories = 2000
-
 // ListInstallationRepositoriesByID lists every repository ("owner/name") installation installs
 // -- GET /installation/repositories (an installation-token endpoint, paginated), under a token
 // minted directly by id (ListInstallations already resolved the id; there is no representative
@@ -902,6 +903,9 @@ const maxInstallationRepositories = 2000
 // search's own cost by the installation count for data that changes on human timescales, not
 // every five minutes.
 func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
 	return c.installationRepos.get(ctx, installationID, installationRepositoriesCalls, func(ctx context.Context) ([]string, error) {
 		token, err := c.Token(ctx, installationID)
 		if err != nil {
@@ -913,14 +917,13 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 
 func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]string, error) {
 	var names []string
-	for page := 1; ; page++ {
-		path := fmt.Sprintf("/installation/repositories?per_page=%d&page=%d", installationRepositoriesPerPage, page)
-		body, status, header, err := c.Read(ctx, token, path)
-		if err != nil {
-			return nil, fmt.Errorf("list installation repositories (page %d): %w", page, err)
+	err := c.walkPages("/installation/repositories", installationRepositoriesPerPage, 0, nil, false, func(target string, page int) (*github.Response, bool, error) {
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, nil)
+		if err == nil {
+			err = checkResponseAt(status, header, body, c.limitNow())
 		}
-		if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
-			return nil, fmt.Errorf("list installation repositories (page %d): %w", page, err)
+		if err != nil {
+			return nil, false, fmt.Errorf("list installation repositories (page %d): %w", page, err)
 		}
 		var payload struct {
 			Repositories []struct {
@@ -928,20 +931,18 @@ func listInstallationRepositories(ctx context.Context, c *Client, token string) 
 			} `json:"repositories"`
 		}
 		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, fmt.Errorf("decode installation repositories (page %d): %w", page, ShownErr(err))
+			return nil, false, fmt.Errorf("decode installation repositories (page %d): %w", page, ShownErr(err))
 		}
-		if len(payload.Repositories) == 0 {
-			break
+		if len(payload.Repositories) > maxInstallationEntries-len(names) {
+			return nil, false, fmt.Errorf("%w: installation covers more than %d repositories", ErrInstallationListingTooLarge, maxInstallationEntries)
 		}
 		for _, repository := range payload.Repositories {
 			names = append(names, repository.FullName)
 		}
-		if len(names) > maxInstallationRepositories {
-			return nil, fmt.Errorf("list installation repositories: installation covers more than %d repositories", maxInstallationRepositories)
-		}
-		if len(payload.Repositories) < installationRepositoriesPerPage {
-			break
-		}
+		return response, false, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return names, nil
 }

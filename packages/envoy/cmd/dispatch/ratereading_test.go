@@ -48,6 +48,7 @@ type rateInstallation struct {
 	listingUsed, rateLimitUsed int
 	tokenLife                  time.Duration
 	failure                    string
+	suspended                  bool
 }
 
 // granted is the permissions GitHub names for the installation.
@@ -112,6 +113,35 @@ func newRateReadingGitHub(t *testing.T, coreReset, graphQLReset time.Time, insta
 	return github, githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 }
 
+func TestTheRateReadingSkipsASuspendedInstallationAndLogsItOnce(t *testing.T) {
+	start := time.Now()
+	fake, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000},
+		rateInstallation{id: 7397, owner: "acme", repository: "acme/gadgets", suspended: true, coreLimit: 5000, graphQLLimit: 5000})
+	var written logtest.Buffer
+	lines := readPasses(t, rateReadingClient(t, base), &written, &steppedClock{at: start, passes: 2})
+	if got := installationsOf(lines); !slices.Equal(got, []string{"101", "101"}) {
+		t.Errorf("read installations %v, want only installation 101 in both passes", got)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.repositoryListings[7397] != 0 || fake.tokenCalls[7397] != 0 {
+		t.Errorf("rate reading asked GitHub about suspended installation 7397")
+	}
+	var skipped int
+	for _, line := range logtest.JSONLines(t, written.String()) {
+		if line["msg"] == "dispatch: skipped a suspended GitHub App installation" {
+			skipped++
+			if line["level"] != "INFO" || fmt.Sprint(line["installation_id"]) != "7397" {
+				t.Errorf("skip line = %v, want INFO for installation 7397", line)
+			}
+		}
+	}
+	if skipped != 1 {
+		t.Errorf("logged %d skips in two passes, want one: %s", skipped, written.String())
+	}
+}
+
 // change changes the installations GitHub lists and answers for, under the fake's lock, for a
 // test that changes GitHub between two passes.
 func (g *rateReadingGitHub) change(change func([]rateInstallation) []rateInstallation) {
@@ -155,6 +185,9 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			for _, installation := range g.installations {
 				entry := map[string]any{
 					"id": installation.id, "app_id": 4242, "app_slug": "example-app", "account": map[string]any{"login": installation.owner},
+				}
+				if installation.suspended {
+					entry["suspended_at"] = "2026-11-30T00:00:00Z"
 				}
 				if g.listNamesNoApp {
 					delete(entry, "app_id")

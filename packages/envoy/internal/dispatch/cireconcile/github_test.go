@@ -21,6 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// object is a JSON fixture for a check run, check suite or commit status.
+type object = map[string]any
+
 // fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a read of a head calls,
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
 // token mint, and over them the three reads this package makes of a commit -- its check runs,
@@ -83,10 +86,13 @@ type fakeGitHub struct {
 	// countable makes every answer a route gives name GitHub's core counter and its reset, as
 	// GitHub's own answers do, so a client's rate counter counts the call (githubrate.Counter).
 	countable bool
-	// suspended is the App's other installations GitHub mints no token for, as it refuses one for
-	// a suspended installation: each id, as its path names it, and the account it is on
-	// (suspendInstallation). The installation list names each after the stand-in's own one.
-	suspended map[string]string
+	// unmintable lists additional installations whose token mint GitHub refuses.
+	unmintable map[string]unmintableInstallation
+}
+
+type unmintableInstallation struct {
+	account   string
+	suspended bool
 }
 
 // fakeRepository is what GET /repos/{owner}/{repo} answers: the name GitHub itself gives the
@@ -144,7 +150,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		failOnce:        map[string]int{},
 		stalls:          map[string]time.Duration{},
 		answerCodes:     map[string]int{},
-		suspended:       map[string]string{},
+		unmintable:      map[string]unmintableInstallation{},
 	}
 	f.mux.HandleFunc(installationRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -166,10 +172,14 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	})
 	f.mux.HandleFunc(tokenRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		_, suspended := f.suspended[r.PathValue("id")]
+		installation, refused := f.unmintable[r.PathValue("id")]
 		f.mu.Unlock()
-		if suspended {
-			http.Error(w, `{"message":"This installation has been suspended"}`, http.StatusForbidden)
+		if refused {
+			message := "Resource not accessible by integration"
+			if installation.suspended {
+				message = "This installation has been suspended"
+			}
+			http.Error(w, fmt.Sprintf(`{"message":%q}`, message), http.StatusForbidden)
 			return
 		}
 		body, err := io.ReadAll(r.Body)
@@ -221,15 +231,13 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		}
 		f.answer(w, r, map[string]any{"full_name": repository.fullName, "id": repository.id})
 	})
-	// The App's installations: the one that covers every repository the stand-in knows, and after
-	// it each suspended one (suspendInstallation). The list GET /app/installations answers under
-	// the App's JWT, and the repositories GET /installation/repositories answers under the first
-	// one's token.
+	// The App's installations: the one that covers every repository the stand-in knows,
+	// then any additional installations whose token mint GitHub refuses.
 	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		installID := f.installID
 		granted := maps.Clone(f.granted)
-		suspended := maps.Clone(f.suspended)
+		unmintable := maps.Clone(f.unmintable)
 		f.mu.Unlock()
 		if r.URL.Query().Get("page") != "1" {
 			f.encode(w, []any{})
@@ -239,15 +247,19 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			"id": installID, "app_id": 1, "app_slug": "cireconcile-test",
 			"account": map[string]any{"login": gitHubOwner}, "permissions": granted,
 		}}
-		for _, id := range slices.Sorted(maps.Keys(suspended)) {
+		for _, id := range slices.Sorted(maps.Keys(unmintable)) {
 			number, err := strconv.ParseInt(id, 10, 64)
 			if err != nil {
-				f.t.Errorf("a suspended installation's id %q is no number: %v", id, err)
+				f.t.Errorf("invalid installation id %q: %v", id, err)
 			}
-			installations = append(installations, map[string]any{
+			entry := map[string]any{
 				"id": number, "app_id": 1, "app_slug": "cireconcile-test",
-				"account": map[string]any{"login": suspended[id]}, "permissions": granted,
-			})
+				"account": map[string]any{"login": unmintable[id].account}, "permissions": granted,
+			}
+			if unmintable[id].suspended {
+				entry["suspended_at"] = "2026-11-30T00:00:00Z"
+			}
+			installations = append(installations, entry)
 		}
 		f.encode(w, installations)
 	})
@@ -267,14 +279,14 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.mu.Lock()
 		runs := f.runs[commitKey(r)]
 		f.mu.Unlock()
-		page := onePage(r, runs)
+		page := onePage(w, r, runs)
 		f.answer(w, r, map[string]any{"total_count": len(runs), "check_runs": page})
 	})
 	f.mux.HandleFunc(checkSuitesRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		suites := f.suites[commitKey(r)]
 		f.mu.Unlock()
-		page := onePage(r, suites)
+		page := onePage(w, r, suites)
 		f.answer(w, r, map[string]any{"total_count": len(suites), "check_suites": page})
 	})
 	f.mux.HandleFunc(statusRoute, func(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +304,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			"state":       combinedState(statuses),
 			"sha":         r.PathValue("sha"),
 			"total_count": len(statuses),
-			"statuses":    onePage(r, statuses),
+			"statuses":    onePage(w, r, statuses),
 		})
 	})
 	return f
@@ -433,8 +445,8 @@ func (f *fakeGitHub) encode(w http.ResponseWriter, payload any) {
 	}
 }
 
-// onePage is the slice of items the request's per_page and page name, as GitHub pages a listing.
-func onePage[T any](r *http.Request, items []T) []T {
+// onePage slices items to the request's page and links to the next page, if any.
+func onePage[T any](w http.ResponseWriter, r *http.Request, items []T) []T {
 	perPage := queryNumber(r.URL.Query(), "per_page", 30)
 	page := queryNumber(r.URL.Query(), "page", 1)
 	if perPage < 1 {
@@ -446,6 +458,11 @@ func onePage[T any](r *http.Request, items []T) []T {
 	from := (page - 1) * perPage
 	if from >= len(items) {
 		return nil
+	}
+	if from+perPage < len(items) {
+		q := r.URL.Query()
+		q.Set("page", strconv.Itoa(page+1))
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.EscapedPath(), q.Encode()))
 	}
 	return items[from:min(from+perPage, len(items))]
 }
@@ -648,13 +665,12 @@ func (f *fakeGitHub) installationID() int64 {
 	return f.installID
 }
 
-// suspendInstallation adds an installation of the App, of id, on account, for which GitHub mints
-// no token: the installation list names it, and a token mint for it is answered 403, as GitHub
-// answers one for a suspended installation.
-func (f *fakeGitHub) suspendInstallation(id int64, account string) {
+// refuseInstallationMint lists an installation and refuses its mint. When suspended,
+// GitHub names the suspension in the installation listing as well.
+func (f *fakeGitHub) refuseInstallationMint(id int64, account string, suspended bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.suspended[strconv.FormatInt(id, 10)] = account
+	f.unmintable[strconv.FormatInt(id, 10)] = unmintableInstallation{account, suspended}
 }
 
 // forgetRequests empties the request log, so what a test asserts on afterwards is what the

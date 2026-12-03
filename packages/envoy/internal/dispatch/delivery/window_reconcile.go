@@ -28,9 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -533,55 +531,7 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 	if err != nil {
 		return nil, err
 	}
-	names := map[string]bool{}
-	for page := 1; ; page++ {
-		if page > windowRulePages {
-			return nil, fmt.Errorf("branch rules of %s: more than %d pages", branch, windowRulePages)
-		}
-		body, status, header, err := r.github.Read(ctx, token, fmt.Sprintf("/repos/%s/rules/branches/%s?per_page=100&page=%d", repo.full, url.PathEscape(branch), page))
-		if err != nil {
-			return nil, err
-		}
-		if err := githubapp.CheckResponse(status, header, body); err != nil {
-			return nil, fmt.Errorf("branch rules of %s: %w", branch, err)
-		}
-		var rules []struct {
-			Type       string `json:"type"`
-			Parameters struct {
-				Checks []struct {
-					Context string `json:"context"`
-				} `json:"required_status_checks"`
-				Tools []struct {
-					Tool string `json:"tool"`
-				} `json:"code_scanning_tools"`
-			} `json:"parameters"`
-		}
-		if err := json.Unmarshal(body, &rules); err != nil {
-			return nil, fmt.Errorf("branch rules of %s: %w", branch, err)
-		}
-		for _, rule := range rules {
-			switch rule.Type {
-			case "required_status_checks":
-				for _, check := range rule.Parameters.Checks {
-					names[check.Context] = true
-				}
-			case "code_scanning":
-				for _, tool := range rule.Parameters.Tools {
-					names[tool.Tool] = true
-				}
-			}
-		}
-		if !strings.Contains(header.Get("Link"), `rel="next"`) {
-			break
-		}
-	}
-	delete(names, "")
-	required := make([]string, 0, len(names))
-	for name := range names {
-		required = append(required, name)
-	}
-	sort.Strings(required)
-	return required, nil
+	return r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages)
 }
 
 // windowReviewArgs are the arguments of every read of a pull request's opinionated reviews, its
