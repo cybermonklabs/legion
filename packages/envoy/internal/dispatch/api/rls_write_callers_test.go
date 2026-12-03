@@ -39,7 +39,7 @@ var (
 var writeCallers = []writeCaller{fullMemberCaller, limitedMemberCaller, sessionCaller}
 
 // callerRefusal is a status a caller's write answers with every project public that is no 2xx,
-// and why it answers it, as on main.
+// and why it answers it.
 type callerRefusal struct {
 	status int
 	why    string
@@ -80,10 +80,9 @@ const callerWorld = `
 // left out, is made on a public project as each caller of writeCallers: bob and lena at a
 // browser, and a session a shared-token request names in its body. Each write is made first
 // while every project is public and then once SHUT, a project no write names, is private, and
-// each answers the same status both times. With every project public each answers a 2xx, but
-// where callerRefusals or the write names its refusal, the status main gives, and why, or, for
-// the limited member, the refusal the visibility rule gives a write of what it keeps from her, a
-// deployment-wide object she does not see or a new project, in both phases. A refusal that comes
+// each answers the same status both times. With every project public, each answers a 2xx
+// or its stated refusal: the status main gives, or the status required by a visibility,
+// member-kind, ownership or administrator rule. A refusal that comes
 // only from a write's own bookkeeping row, such as the change log's row of a session group's
 // write, is a defect, not such a refusal. The cases of callerCases are made the same way: the
 // refusals and the other shapes of a write that the caller's own rows decide - the session's own
@@ -579,6 +578,82 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	daemon.refused, daemon.why = http.StatusBadRequest, "the route takes no body, so the shared token names no session as its actor: requireActor refuses a bearer whose actor is no session 400 ACTOR_KIND"
 	both(http.MethodDelete, "/projects/{key}/legion/daemon", daemon)
 
+	accessScope := func(write sessionActorWrite) sessionActorWrite {
+		write.refused = http.StatusForbidden
+		write.why = "the route needs the person and approve scopes, neither of which the shared token holds: gateRouteScopes refuses it 403 OAUTH_SCOPE_REQUIRED before the handler"
+		return write
+	}
+	accessOwner := func(sweep *actorSweep) string {
+		if sweep.caller == fullMemberCaller {
+			return sweep.caller.login
+		}
+		return "alice"
+	}
+	seedAccess := func(t *testing.T, sweep *actorSweep, owner, method, path string, body any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, sweep.handler, method, path, body, owner)
+		if response.Code != want {
+			t.Fatalf("seed access: %s %s as %s answered %d %s, want %d", method, path, owner, response.Code, response.Body.String(), want)
+		}
+		return response
+	}
+	newAccessGroup := func(t *testing.T, sweep *actorSweep, owner string) string {
+		t.Helper()
+		name := fmt.Sprintf("sweep-access-%d", sweep.next())
+		seedAccess(t, sweep, owner, http.MethodPut, "/api/v1/access-groups/"+name, map[string]any{"members": []string{}}, http.StatusOK)
+		return name
+	}
+	newAccessProject := func(t *testing.T, sweep *actorSweep, who string) string {
+		t.Helper()
+		if sweep.caller != fullMemberCaller {
+			return sweep.newProject(t)
+		}
+		key := fmt.Sprintf("SWP%d", sweep.next())
+		sweep.as(t, who, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The sweep's " + key + " project"}, http.StatusCreated)
+		return key
+	}
+
+	both(http.MethodPut, "/access-groups/{name}", accessScope(fromTour("PUT /api/v2/access-groups/{name}")))
+	both(http.MethodDelete, "/access-groups/{name}", accessScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+		return actorRequest{path: map[string]string{"name": newAccessGroup(t, sweep, accessOwner(sweep))}}
+	})))
+	both(http.MethodPut, "/members/{email}", accessScope(fromTour("PUT /api/v2/members/{email}")))
+
+	visibility := accessScope(onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
+		return actorRequest{path: map[string]string{"key": newAccessProject(t, sweep, who)}, body: map[string]any{"visibility": "public"}}
+	}))
+	v1(http.MethodPatch, "/projects/{key}/access", visibility)
+	v2(http.MethodPut, "/projects/{key}/access", visibility)
+
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		personGrant := accessScope(onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
+			key := newAccessProject(t, sweep, who)
+			const email = "member@example.com"
+			if method == http.MethodDelete {
+				seedAccess(t, sweep, accessOwner(sweep), http.MethodPut, "/api/v1/projects/"+key+"/access/people/"+email, nil, http.StatusOK)
+			}
+			return actorRequest{path: map[string]string{"key": key, "email": email}}
+		}))
+		v1(method, "/projects/{key}/access/people/{email}", personGrant)
+		v2(method, "/projects/{key}/access/persons/{email}", personGrant)
+
+		both(method, "/projects/{key}/access/groups/{name}", accessScope(onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
+			key, owner := newAccessProject(t, sweep, who), accessOwner(sweep)
+			name := newAccessGroup(t, sweep, owner)
+			if method == http.MethodDelete {
+				seedAccess(t, sweep, owner, http.MethodPut, "/api/v1/projects/"+key+"/access/groups/"+name, nil, http.StatusOK)
+			}
+			return actorRequest{path: map[string]string{"key": key, "name": name}}
+		})))
+	}
+	both(http.MethodDelete, "/projects/{key}/access/tokens/{id}", accessScope(onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
+		key := newAccessProject(t, sweep, who)
+		mint := seedAccess(t, sweep, accessOwner(sweep), http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+			"name": "sweep project token", "projects": []string{key},
+		}, http.StatusCreated)
+		return actorRequest{path: map[string]string{"key": key, "id": idOf(t, "the project token", mint)}}
+	})))
+
 	// The caller's own search, whose record names no project, and its first hit opened.
 	both(http.MethodPost, "/search-records/{id}/opened-hits", sessionActorWrite{
 		setup: func(t *testing.T, sweep *actorSweep, who string) actorRequest {
@@ -605,10 +680,10 @@ const resultsOnlyWhy = "only a CI job's results token writes the result of a spe
 
 // callerRefusals is the refusal each person caller's write of a route answers with every project
 // public, by caller name ("person" for both), then by route, and why: for both, the writes only an
-// agent session under a bearer token or a CI job's results token makes, as on main; and for the
-// limited member, the writes the visibility rule keeps from her, a deployment-wide object she does
-// not see, which are refused in both phases. Her create of a project of her own answers as on
-// main; one whose owner is another person is a case of callerCases.
+// agent session under a bearer token, a CI job's results token or an administrator makes.
+// For the limited member, it also lists refusals required by visibility, member-kind and
+// ownership rules. A limited member cannot create a project of their own. A create naming
+// another person as owner is a separate case in callerCases.
 func callerRefusals() map[string]map[string]callerRefusal {
 	person := map[string]callerRefusal{}
 	refuse := func(refusals map[string]callerRefusal, status int, why string, routes ...string) {
@@ -631,11 +706,25 @@ func callerRefusals() map[string]map[string]callerRefusal {
 	refuse(person, http.StatusForbidden, "only the project's Legion daemon names an issue's role holders: the route refuses a person 403 ROLE_HOLDER_FORBIDDEN",
 		"PUT /api/v1/issues/{key}/role-holders", "PUT /api/v2/issues/{key}/role-holder-set")
 	refuse(person, http.StatusForbidden, resultsOnlyWhy, "POST /api/v1/projects/{key}/results")
+	refuse(person, http.StatusForbidden, "only a deployment administrator can manage members: requireAdmin refuses callers outside the admin list 403 ADMIN_REQUIRED",
+		"PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}")
 	limited := map[string]callerRefusal{}
 	refuse(limited, http.StatusNotFound, "a priority belongs to the deployment and to no project her list names, so the visibility rule keeps it from a limited member "+
 		"(priority_nodes' policy passes an open viewer alone): her write of one answers as a priority no one wrote",
 		"POST /api/v1/priorities", "POST /api/v2/priorities", "PATCH /api/v1/priorities/{id}", "PATCH /api/v2/priorities/{id}",
 		"DELETE /api/v1/priorities/{id}", "DELETE /api/v2/priorities/{id}")
+	refuse(limited, http.StatusForbidden, "only full members can change access groups: writeAccessGroup refuses limited members 403 FULL_MEMBER_REQUIRED",
+		"PUT /api/v1/access-groups/{name}", "PUT /api/v2/access-groups/{name}",
+		"DELETE /api/v1/access-groups/{name}", "DELETE /api/v2/access-groups/{name}")
+	refuse(limited, http.StatusForbidden, "only a project's owner can change its access: checkProjectAccessOwner refuses a caller who can see the project but does not own it 403 PROJECT_OWNER_REQUIRED",
+		"PATCH /api/v1/projects/{key}/access", "PUT /api/v2/projects/{key}/access",
+		"PUT /api/v1/projects/{key}/access/people/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
+		"DELETE /api/v1/projects/{key}/access/people/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}",
+		"PUT /api/v1/projects/{key}/access/groups/{name}", "PUT /api/v2/projects/{key}/access/groups/{name}",
+		"DELETE /api/v1/projects/{key}/access/groups/{name}", "DELETE /api/v2/projects/{key}/access/groups/{name}",
+		"DELETE /api/v1/projects/{key}/access/tokens/{id}", "DELETE /api/v2/projects/{key}/access/tokens/{id}")
+	refuse(limited, http.StatusBadRequest, "without a default assignee the caller would become the owner, but access.OwnerAllowed requires a signed-in full member: createProjectFrom refuses it 400 OWNER_NOT_ALLOWED",
+		"POST /api/v1/projects", "POST /api/v2/projects")
 	return map[string]map[string]callerRefusal{"person": person, "limited member": limited}
 }
 
