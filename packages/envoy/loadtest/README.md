@@ -1922,13 +1922,18 @@ A process's `ended` is `running` (it ran to the end), `rollout` (a day's pod who
 than 120 s before `-to` with no restart), `restart` (its restart count rose), `oom_killed` (a run's
 container the kernel killed for its memory) or `gone` (a run's pod that left, or whose samples
 stopped more than 30 s before the drive's end). Its life in a day is its first to its last point.
-In a run, it starts at the first reading when the container snapshot before the drive names its
+In a run with the container snapshots (`-snapshot-before` and `-snapshot-after`, which
+`cluster.sh` gives), it starts at the first reading when the snapshot before the drive names its
 pod (it was there when the drive started), else at its first good sample, and it ends at the last
 reading when the snapshot after the drive names its pod (it was there when the drive ended), else
 at its last good sample. A pod that a snapshot names and of which `cgroup.jsonl` holds no good
 sample is a process too, with every reading missing and its `ended` from the snapshots alone; it
 lives at the first reading alone when only the snapshot before names it, and at the last reading
-alone when only the snapshot after does. Its `readings` are at each time t of the memory
+alone when only the snapshot after does. In a run without them, as on a VM or through
+`-access-log`, only the sampler says which processes ran: each pod of which `cgroup.jsonl` holds a
+sample of the run, good or the sampler's error line, is a process, and it lives over the whole run,
+so a read the sampler missed is a missing reading. A run's process that did not run to its end is
+a miss of the `processes` clause either way. Its `readings` are at each time t of the memory
 cadence whose interval (t − the cadence, t] overlaps its life, each `at`, `working_set` and `limit`
 in bytes, and `limit_text` when `memory.max`'s text is not a number (`max`, no limit). A missing
 reading has `working_set` and `limit` `null`: its interval holds no good sample (a run) or no point

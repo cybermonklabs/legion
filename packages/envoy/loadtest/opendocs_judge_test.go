@@ -392,6 +392,59 @@ func TestOpenDocsJudgeNamesReadingsMissingOfAProcessTheSnapshotsName(t *testing.
 	}
 }
 
+// TestOpenDocsJudgeNamesReadingsMissingOfARunWithoutSnapshots: a run with no container snapshots,
+// as on a VM or through -access-log, has only the sampler to say which Dispatch processes ran, and
+// each process the sampler names, by a good sample or its error line, is there for the whole run.
+// So the series and the judge exit 1 naming the process when its reads fail until s+50 s, when
+// cgroup.jsonl holds nothing of it before s+50 s, and when it holds only error lines of a second
+// process; a run whose one process the sampler read throughout passes.
+func TestOpenDocsJudgeNamesReadingsMissingOfARunWithoutSnapshots(t *testing.T) {
+	s := openDocsSeriesTestStart
+	sec := func(n int) time.Time { return s.Add(time.Duration(n) * time.Second) }
+	failedReads := func(pod string, from, to time.Time) []string {
+		var out []string
+		for at := from; at.Before(to); at = at.Add(5 * time.Second) {
+			out = append(out, `{"at":`+strconv.Quote(at.Format(time.RFC3339Nano))+`,"role":"dispatch","pod":"`+pod+`",`+
+				`"container":"envoy-dispatch","usage_usec":null,"throttled_usec":null,"cpu_max":"","memory_current":null,`+
+				`"inactive_file":null,"memory_max":"","error":"ssh: read dispatch's memory.current: no such file"}`)
+		}
+		return out
+	}
+	good := func(pod string, from, to time.Time) []string {
+		return openDocsSeriesTestSamples(pod, from, to, openDocsSeriesTestGiB, "34359738368")
+	}
+	for _, c := range []struct {
+		name    string
+		samples []string
+		miss    string
+	}{
+		{"every read fails until s+50 s", append(failedReads("vm-dispatch-a", sec(-13), sec(50)), good("vm-dispatch-a", sec(50), sec(92))...), "vm-dispatch-a"},
+		{"the sampler holds nothing of it before s+50 s", good("vm-dispatch-a", sec(50), sec(92)), "vm-dispatch-a"},
+		{"a second process of which it holds only error lines",
+			append(good("vm-dispatch-a", sec(-13), sec(92)), failedReads("vm-dispatch-b", sec(-13), sec(92))...), "vm-dispatch-b"},
+		{"the sampler read its one process throughout", good("vm-dispatch-a", sec(-13), sec(92)), ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			record := openDocsReportSocket{Doc: "doc-0", Caller: "opendocs-0-0", Process: "vm-dispatch-a",
+				Opened: *openDocsStamp(sec(-1)), Closed: *openDocsStamp(sec(95))}
+			args := append(openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("opendocs", s, sec(95), 1, record), c.samples),
+				"-lines", openDocsSeriesTestExtract(t, openDocsSeriesTestLine("doc-0", "opendocs-0-0", sec(-1), sec(95))))
+			written := openDocsSeriesTestRun(t, args...)
+			written.mustSeries(t)
+			path := filepath.Join(t.TempDir(), "series.json")
+			if err := os.WriteFile(path, written.raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			res := openDocsJudgeTestJudgeFile(path)
+			if c.miss == "" {
+				res.passed(t)
+				return
+			}
+			res.failed(t, "readings", c.miss)
+		})
+	}
+}
+
 // TestOpenDocsDriveHoldsEveryReadingOfItsMeasuredWindow: R2's "stay at or above it at every reading
 // of the measured hour" holds for a drive that keeps its sockets open from its first dial to the
 // end of its hold, also when Dispatch's clock, which stamps the access lines the documents are

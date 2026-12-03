@@ -700,8 +700,8 @@ func TestOpenDocsSeriesMarksAnEndFromTheSnapshots(t *testing.T) {
 // its last good sample; each reading whose interval (t − 15 s, t] overlaps the life is in the
 // series, null where the interval holds no good sample. A pod a snapshot names and of which
 // cgroup.jsonl holds no good sample is a process with every reading null, first and last "" and
-// its end from the snapshots alone. Without the snapshots, a process lives from its first to its
-// last good sample.
+// its end from the snapshots alone. Without the snapshots, a process the sampler names lives over
+// the whole run, null where the sampler read nothing of it.
 func TestOpenDocsSeriesSpansAProcessTheSnapshotsName(t *testing.T) {
 	s := openDocsSeriesTestStart
 	sec := func(n int) time.Time { return s.Add(time.Duration(n) * time.Second) }
@@ -755,7 +755,7 @@ func TestOpenDocsSeriesSpansAProcessTheSnapshotsName(t *testing.T) {
 		{"a pod never read whose restartCount rose, OOMKilled", []string{a, b}, []string{a, snapshot("dispatch-pod-b", 1, "OOMKilled")},
 			sampled("dispatch-pod-a", -13, 57), []string{wholeA, process("dispatch-pod-b", "", "", "oom_killed", null(every...))}},
 		{"no snapshots, sampled from s+20 s", nil, nil, sampled("dispatch-pod-a", 20, 57),
-			[]string{process("dispatch-pod-a", at(20), at(55), "running", read(30, 45, 60))}},
+			[]string{process("dispatch-pod-a", at(20), at(55), "running", null(0, 15), read(30, 45, 60))}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			args := openDocsSeriesTestRunFiles(t, openDocsSeriesTestReport("opendocs", s, sec(60), 1), c.samples)
