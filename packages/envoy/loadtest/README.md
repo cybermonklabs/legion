@@ -306,6 +306,7 @@ says so first: `STEP <name> IS REFUSED before its window opened, so nothing was 
 packages/envoy/loadtest/run-step.sh <name> --events <per s> --sessions <n> --requests <per s> \
   [--duration 180s] [--warmup 30s] [--grace 20s] [--event-mix <preset or kind=w,...>] \
   [--route-mix <file>] [--human 0.1] [--live <n>] [--rng-seed 1] [--xact-interval 10ms] \
+  [--readers <file>] [--preflight <command>] [--before-window <command>] \
   [--heap-samples] [--out <dir>] \
   [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>] \
   [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>] \
@@ -334,6 +335,9 @@ value but `--heap-samples` and `--replay`, which take none.
 | `--grace` | `20s` | The wait for late receipts after the generators stop. |
 | `--event-mix` | `production-2026-10-26` | A preset name or `kind=weight,...` (Event mix, below). |
 | `--route-mix` | the committed `routes-2026-10-26-1719Z.txt` | A route-mix file (Route mix, below). It must be a file. |
+| `--readers` | `person-0` through `person-6` | One login per line. Each `person` line draws uniformly from these logins; `agent` lines still use the stack's bearer. Passed to `loadgen run`. |
+| `--preflight` | none | Bash command run after reset and before `loadgen run`, with the absolute step directory appended as its last argument. A non-zero exit refuses the step. |
+| `--before-window` | none | Bash command run by `loadgen run` after listener setup and heartbeat start, before the generators start. A non-zero exit refuses the step. |
 | `--human` | `0.1` | The share of writes that a person makes, 0 to 1. |
 | `--live` | `max(1, round(requests × f / 30))` | Dashboard streams, each subscribed to the event feed as a dashboard tab is, with f the highest factor of `--schedule` (1 without one): 2 at 60 req/s, 20 at 600 req/s, 10 at 60 req/s under a schedule that peaks at 5x. They open `GET /ws/live`, or `GET /api/v1/events` against a build that serves no live socket (The dashboard stream, below). |
 | `--rng-seed` | `1` | The seed of the event, request and editor schedules. |
@@ -1511,13 +1515,16 @@ The request generator sends GET requests at `--requests` per second, picked from
 One route per line. Blank lines and lines that start with `#` are skipped.
 
 ```text
-<weight> <caller> <identity: person|agent> GET <path template>
+<weight> <caller> <identity: person|agent> GET <path template> [trees]
 22 browser person GET /api/v1/issues/{key}
 ```
 
 - The weights are relative and must be more than 0.
-- `person` sends `X-Dispatch-User: person-<0..6>`. `agent` sends the stack's bearer token.
+- `person` sends a login drawn from `--readers` in `X-Dispatch-User` (by default `person-0` through
+  `person-6`). `agent` sends the stack's bearer token.
 - A route's name in `summary.json` and `TABLES.md` is `<caller> GET <path template>`.
+- A line ending in `trees` sends `Dispatch-Trees: 1`. The option does not change the route's name,
+  so lines with the same path template but different headers need different caller labels.
 - Placeholders:
   - `{key}`: the key of a random issue among the issues in use.
   - `{project}`: a random seeded project key.
@@ -1532,10 +1539,17 @@ One route per line. Blank lines and lines that start with `#` are skipped.
     review index; `{search_term}`, a proposal name, which is the target of a requirement query;
     and `{status_term}`, one of the six words a thread's status ends under (`live`, `met`,
     `rejected`, `parked`, `withdrawn`, `other`).
+  - `{ask_id}`, `{comment_id}` and `{doc_id}`: a random ask, comment thread root or unlinked
+    project document, respectively. `{largest_ask_id}`, `{largest_comment_id}` and
+    `{largest_asks_key}` name the largest ask, comment thread and issue ask list, respectively.
+    A baseline seed supplies these IDs in `seed-ask-ids.json` beside `seed.json`: `ask_ids`,
+    `comment_ids` and `doc_ids` are arrays of ID strings, and `largest_ask_id`,
+    `largest_comment_id` and `largest_asks_key` are strings. The file is read only when a route
+    uses one of these placeholders. A loop seed does not fill them.
 
 `loadgen run` refuses the file, with its line number, before any request when a line has:
 
-- a field count other than 5,
+- a field count other than 5, or 6 with `trees` as the last field,
 - a weight that is not a positive number,
 - an identity other than `person` or `agent`,
 - a method other than `GET` (writes belong to the event generator),
@@ -2390,6 +2404,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `samples.json` | The 5 s samples: CPU ticks (each process's ticks across its pids) and RSS per process, `/proc/stat` ticks, Postgres connections by state, goroutines, pool waiters, the heap (every 15 s, under `-heap-samples` alone), Dispatch's `/metrics` (`metrics`: every `dispatch_*` series, keyed `name{label="value",...}` with the labels sorted by name), NATS `/varz`. With `--restart-at`, one more sample at the restart's start. The heap is `heap_live_bytes` and `heap_live_objects`: the sums of `inuse_space` and `inuse_objects` in Dispatch's binary heap profile (`/debug/pprof/heap`), which the runtime scales from its sampled records to estimates of the live heap as of its last GC. It is not runtime.MemStats `HeapInuse`, and the sampler never reads `?debug=1`: that text formats every heap record, grew past 500 MB, and its reads took 29% of Dispatch's CPU in the r16 replay. Without `-heap-samples`, which is the default, no sample holds a heap read at all and the harness asks Dispatch for no heap profile inside the window (Resources, below). An older run's `samples.json` holds `heap_inuse` (with `heap_alloc` and `heap_sys`, read in each sample, with no `heap_at`), runtime.MemStats from `?debug=1`; `loadgen curves` still reads it, under its own name. `failed_reads` names a sample's reads that failed (`postgres`, `goroutines`, `heap`, `metrics`, `nats`); their values in that sample are 0 (`metrics` absent, `nats` empty) and enter no statistic. A read that failed once the run had ended is neither named nor counted. Dispatch's pprof reads fail while `--restart-at` restarts it. The heap read runs on its own, one at a time with up to 2 minutes each, so a slow read of a large heap delays no sample: each read lands in the first sample after it ends, with its end in `heap_at`, and enters the window (`heap_in_window`, `resources.heap_live_mib`, `pprof_read_errors`) by that time. |
 | `arrivals.json` | The generators' arrivals per second (The set-aside rule, above): `warmup` and `window`, one entry per second of each counted from its own start (`second`), with `requests_scheduled`, `requests_sent`, `events_scheduled` and `events_sent`, every population and the replay's actions summed; then `requests_sent_after_window` and `events_sent_after_window`; then each kind's largest lateness, sent minus scheduled in ms, of the window's arrivals (`requests_max_lateness_ms`, `events_max_lateness_ms`) and of the warm-up's (`requests_warmup_max_lateness_ms`, `events_warmup_max_lateness_ms`), `null` for a span that held none. Scheduled is the second the schedule put an arrival in; sent is that second too unless the generator let it go more than 100 ms later, and then the second it let it go. |
 | `accept-backlog.json` | The API listener's accept backlog and the box's TCP opens, one reading a second from the step's start to the window's end (The set-aside rule, above): `port`, `limit` (`/proc/sys/net/core/somaxconn`, `limit_source`), `backlog_error` when the queue was not read at all, and `readings`, each with `at`, `in_window`, `rx_queue`, `tx_queue`, `active_opens`, `passive_opens`, `active_opens_per_s`, `passive_opens_per_s` and an `error` when part of it was not read. A value not read is `null`, never 0. |
+| `window-requests.txt` | Each sent route-mix request whose scheduled arrival was inside the window, one line of `<sequence number> <caller> GET <template>`. The request's `User-Agent: loadgen/1 <step> <sequence number>` joins it to Dispatch's `user_agent` access-log field. Warm-up requests get sequence numbers but no rows; requests dropped at the cap have no rows. |
 | `reconnects.json` | Under `--live-resume`: every reconnect of every live socket, in and out of the window (The restart scenario, above). |
 | `cpu.pprof` | Dispatch's CPU profile over the whole window; with `--restart-at`, from the restarted Dispatch's `/healthz` to the window's end. |
 | `heap.pprof` | Dispatch's heap profile at the end of the window. |
@@ -2551,6 +2566,12 @@ and the step's name carries the mark `(set aside)` in every table.
 | `req connect timeout / refused / reset / response timeout` | count | The same as for writes, over the sent requests. | `requests.refusals.connection_failures` |
 | `req refusal ms p50 / p99` | ms | The request latency of the requests answered 429 or 503. | `requests.refusals.refusal_ms` |
 | `requests dropped at the in-flight cap` | count | The requests scheduled in the window that the generator did not send, because 25,000 were in flight. | `requests.dropped_inflight_cap` |
+
+In `summary.json`, `requests.routes` also records each mix line's `scheduled` requests in the
+window, `dropped` at the in-flight cap, `answered` with an HTTP status, and `transport` failures.
+`count` still counts the requests sent. A request whose body failed to read after the client got an
+HTTP status counts as both `answered` and `transport`. `config.readers` names the supplied readers
+file, when there is one, and `config.reader_count` is the number of logins available to the mix.
 
 A refusal column reads `-` for a `summary.json` from before refusals were counted.
 

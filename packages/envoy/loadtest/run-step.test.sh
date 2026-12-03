@@ -300,6 +300,8 @@ case "$1" in
     fi
     ;;
   build-info) echo "abc123 false" ;;
+  seed) printf '%s\n' '{"migrations":[1]}' >"${LOADTEST_ROOT}/seed.meta.json" ;;
+  reset) printf '%s\n' "$*" >"${LOADTEST_ROOT}/last-reset" ;;
   loadgen)
     case "$2" in
       box-busy)
@@ -372,6 +374,46 @@ expect_record "a step whose loadgen run ended before its window" "${relay_root}/
 expect_record "a step loadgen run refused before its window for its GOMAXPROCS" "${relay_root}/runs/relay-step.not-run.json" 1 \
   "run-step.sh: STEP relay-step IS REFUSED before its window opened, so nothing was measured: Dispatch ran with GOMAXPROCS 32" \
   "loadgen run: refused before the window"
+
+# The preflight sees the reset and its step directory. Its failure stops the step before loadgen.
+export LOADTEST_TEST_PREFLIGHT="$temporary_dir/preflight"
+cat >"$LOADTEST_TEST_PREFLIGHT" <<'EOF'
+#!/usr/bin/env bash
+[[ $(<"$LOADTEST_ROOT/last-reset") == "reset $1/dispatch.log" && -d "$1" ]] || exit 19
+printf '%s\n' "$1" >"$LOADTEST_ROOT/preflight-arg"
+exit "${LOADTEST_TEST_PREFLIGHT_STATUS:-0}"
+EOF
+chmod +x "$LOADTEST_TEST_PREFLIGHT"
+readers="$temporary_dir/read ers.txt"
+printf 'seed-reader\n' >"$readers"
+before_window='printf "%s\n" "after listeners"'
+rm -f "${relay_root}/loadgen-run-args"
+rc=0
+"${relay_env[@]}" LOADTEST_TEST_LOADGEN=early bash "${relay_dir}/run-step.sh" hook-pass "${step_args[@]}" \
+  --readers "$readers" --preflight '"$LOADTEST_TEST_PREFLIGHT"' --before-window "$before_window" \
+  >"${temporary_dir}/hook-output" 2>&1 || rc=$?
+if ((rc != 1)) || [[ $(<"${relay_root}/preflight-arg") != "${relay_root}/runs/hook-pass" ]] ||
+  ! grep -Fxq -- "$before_window" "${relay_root}/loadgen-run-args" ||
+  ! grep -Fxq -- "$readers" "${relay_root}/loadgen-run-args" ||
+  ! grep -Fxq -- '-before-window' "${relay_root}/loadgen-run-args" ||
+  ! grep -Fxq -- '-readers' "${relay_root}/loadgen-run-args"; then
+  cat "${temporary_dir}/hook-output" >&2
+  printf 'FAIL: the preflight did not see the reset or run-step.sh did not forward the reader and before-window flags\n' >&2
+  exit 1
+fi
+printf 'PASS: preflight sees the reset and step directory; loadgen gets the readers and before-window flags\n'
+rm -f "${relay_root}/loadgen-run-args"
+rc=0
+"${relay_env[@]}" LOADTEST_TEST_PREFLIGHT_STATUS=17 bash "${relay_dir}/run-step.sh" hook-fail "${step_args[@]}" \
+  --preflight '"$LOADTEST_TEST_PREFLIGHT"' --out "${relay_root}/step with spaces" \
+  >"${temporary_dir}/hook-output" 2>&1 || rc=$?
+if ((rc != 1)) || [[ -e ${relay_root}/loadgen-run-args || $(<"${relay_root}/preflight-arg") != "${relay_root}/step with spaces" ]]; then
+  cat "${temporary_dir}/hook-output" >&2
+  printf 'FAIL: the refused preflight did not get the step directory intact or did not stop loadgen\n' >&2
+  exit 1
+fi
+expect_record "a step whose preflight command exited 17" "${relay_root}/step with spaces.not-run.json" 1 \
+  "run-step.sh: --preflight command exited 17"
 
 # wait_window STEP PID: common.sh's wait_for_window STEP PID on the faked stack's root. Sets rc,
 # window (what it printed) and said (what it said on stderr).

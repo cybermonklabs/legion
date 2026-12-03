@@ -11,12 +11,16 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -625,7 +629,7 @@ func TestSummarizeRequestsCodesAndTolerated(t *testing.T) {
 		{route: edit, status: 404, code: "TARGET_NOT_FOUND"},
 		{route: edit, status: 502},
 		{route: edit, transport: true},
-	}, 0, 0, 1)
+	}, nil, 0, 1)
 	r, e := s.Routes[read], s.Routes[edit]
 	if r.Failures != 0 || r.Tolerated != 1 || r.Codes["404 NOT_FOUND"] != 1 {
 		t.Fatalf("tolerated read: %+v", r)
@@ -1079,7 +1083,8 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 	st, _ := twoPopulationStep(t, sf, ls)
 	basePop, loopPop := st.pops[0], st.pops[1]
 	const durS = 10.0
-	record := func(p *population, ws []writeRec, reqs []reqRec, dropped int64) {
+	const browse, review = "browser GET /api/v1/issues/{key}", "loop GET /api/v1/artifacts/{review_page_artifact_id}/text"
+	record := func(p *population, ws []writeRec, reqs []reqRec, dropped map[string]int) {
 		p.writes = newCollector[writeRec](len(ws))
 		for _, w := range ws {
 			p.writes.add(w)
@@ -1088,21 +1093,20 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 		for _, r := range reqs {
 			p.reqs.recs.add(r)
 		}
-		p.reqs.dropped.Add(dropped)
+		p.reqs.dropped = dropped
 	}
-	const browse, review = "browser GET /api/v1/issues/{key}", "loop GET /api/v1/artifacts/{review_page_artifact_id}/text"
 	record(basePop, []writeRec{
 		{Marker: 1, Kind: kindAnchored, Issue: "LGA-001", InWindow: true, Sent: 990 * msNs, Arrival: 1000 * msNs, Response: 1100 * msNs, Status: 201},
 		{Marker: 2, Kind: kindEdit, Issue: "LGA-002", InWindow: true, Sent: 1990 * msNs, Arrival: 2000 * msNs, Response: 2100 * msNs, Status: 500},
 	}, []reqRec{
 		{route: browse, status: 200, latency: 5 * time.Millisecond},
 		{route: browse, status: 200, latency: 7 * time.Millisecond},
-	}, 1)
+	}, map[string]int{browse: 1})
 	record(loopPop, []writeRec{
 		{Marker: 3, Kind: kindVerdict, Issue: "LOOP-1", InWindow: true, Sent: 2990 * msNs, Arrival: 3000 * msNs, Response: 3100 * msNs, Status: 200},
 	}, []reqRec{
 		{route: review, status: 200, latency: 9 * time.Millisecond},
-	}, 2)
+	}, map[string]int{review: 2})
 	commits := []commitRow{
 		{EventID: 10, Type: evCommentCreated, Marker: 1, CommitNs: 1050 * msNs},
 		{EventID: 30, Type: evArtifactVersion, Marker: 3, CommitNs: 3050 * msNs},
@@ -1114,8 +1118,8 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 	watchers := map[string]int{"LGA-001": 2, "LGA-002": 2, "LOOP-1": 3}
 
 	ws, reqs, dropped := st.sent()
-	if len(ws) != 3 || len(reqs) != 3 || dropped != 3 {
-		t.Fatalf("the step sent %d writes and %d requests, %d dropped: want both populations' together", len(ws), len(reqs), dropped)
+	if len(ws) != 3 || len(reqs) != 3 || !maps.Equal(dropped, map[string]int{browse: 1, review: 2}) {
+		t.Fatalf("the step sent %d writes and %d requests, dropped %v: want both populations' together", len(ws), len(reqs), dropped)
 	}
 	both := joinDelivery(ws, commits, receipts, watchers, durS)
 	bothReqs := summarizeRequests(reqs, dropped, st.cfg.requests, durS)
@@ -1169,5 +1173,94 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `"populations":[{"name":"baseline"`) || !strings.Contains(string(b), `"name":"loop"`) {
 		t.Fatalf("summary.json does not carry each population:\n%s", b)
+	}
+}
+
+func TestWindowRequestsMatchTheirUserAgents(t *testing.T) {
+	const path = "/api/v1/me/replies"
+	const name = "reader GET " + path
+	var mu sync.Mutex
+	agents := make(map[string]int)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path || r.Header.Get("X-Dispatch-User") != "seed-reader" {
+			t.Errorf("request path %q, person %q", r.URL.Path, r.Header.Get("X-Dispatch-User"))
+		}
+		mu.Lock()
+		agents[r.UserAgent()]++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	mix, err := parseRouteMix("test", "1 reader person GET "+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := runConfig{name: "s1", out: t.TempDir(), sessions: 1, routes: mix, readers: []string{"seed-reader"},
+		requests: 100, warmup: 200 * time.Millisecond, duration: 200 * time.Millisecond, rngSeed: 1}
+	st := newStep(cfg, planFixtureSeed(1), nil, 1)
+	// Every actual send is late. Membership must come from the schedule, not the clock.
+	st.openWindow(time.Now().Add(-time.Hour))
+	a := newAPI(srv.URL, "test", 32)
+	p := st.pops[0]
+	load, done := st.runRequests(t.Context(), a, p)
+	<-done
+	p.rs = load.recs.snapshot()
+	if err := st.writeWindowRequests(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(cfg.out, "window-requests.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warmup, window int
+	for _, s := range load.pace.warmup {
+		warmup += s.scheduled
+	}
+	for _, s := range load.pace.window {
+		window += s.scheduled
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	mu.Lock()
+	defer mu.Unlock()
+	if warmup == 0 || window == 0 || len(lines) != window || len(agents) != warmup+window {
+		t.Fatalf("window file has %d lines, server got %d agents, schedule was %d warm-up and %d window", len(lines), len(agents), warmup, window)
+	}
+	for _, line := range lines {
+		n, route, _ := strings.Cut(line, " ")
+		seq, err := strconv.Atoi(n)
+		agent := "loadgen/1 s1 " + n
+		if err != nil || seq <= warmup || route != name || agents[agent] != 1 {
+			t.Errorf("window line %q (server got %d requests with %q), want a unique scheduled request after warm-up", line, agents[agent], agent)
+		}
+		delete(agents, agent)
+	}
+}
+
+func TestTheDriverCountsCapDropsByRoute(t *testing.T) {
+	const name = "reader GET /api/v1/me/replies"
+	mix, err := parseRouteMix("test", "1 reader person GET /api/v1/me/replies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := runConfig{sessions: 1, routes: mix, requests: 100, warmup: time.Second, duration: time.Second, rngSeed: 1}
+	st := newStep(cfg, planFixtureSeed(1), nil, 1)
+	st.openWindow(time.Now().Add(-time.Hour))
+	st.inflight.Store(maxRequestsInFlight)
+	load, done := st.runRequests(t.Context(), nil, st.pops[0])
+	<-done
+	reqs := summarizeRequests(load.recs.snapshot(), load.dropped, 100, 1)
+	rt := reqs.Routes[name]
+	scheduled := load.pace.window[0].scheduled
+	if scheduled == 0 || rt.Scheduled != scheduled || rt.Dropped != scheduled ||
+		reqs.DroppedInflightCap != scheduled || rt.Count != 0 || rt.Answered != 0 || rt.Transport != 0 {
+		t.Fatalf("in-window scheduled %d, cap dropped %d, route counts %+v", scheduled, reqs.DroppedInflightCap, rt)
+	}
+}
+
+func TestBeforeWindowPropagatesTheCommandsFailure(t *testing.T) {
+	var output bytes.Buffer
+	err := runBeforeWindow(t.Context(), `printf 'before window\n'; exit 13`, &output)
+	if err == nil || err.Error() != "--before-window: exit status 13" || output.String() != "before window\n" {
+		t.Fatalf("before-window returned %v and wrote %q; want exit status 13 and the command's output", err, output.String())
 	}
 }

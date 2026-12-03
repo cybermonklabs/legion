@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +21,7 @@ var defaultRouteMixText string
 
 // route is one GET of a route-mix file:
 //
-//	<weight> <caller> <identity: person|agent> GET <path template>
+//	<weight> <caller> <identity: person|agent> GET <path template> [trees]
 //
 // Its name in summaries and tables is "<caller> GET <template>".
 type route struct {
@@ -27,6 +29,7 @@ type route struct {
 	Weight   float64
 	Caller   string
 	Person   bool
+	Trees    bool
 	Template string
 	// holes are the template's placeholders, in the order it uses them, and need what the route
 	// needs of the proposal it lands on under a loop seed (loopPlaceholders). A route that uses
@@ -34,8 +37,9 @@ type route struct {
 	holes []string
 	// lits are the template's literal pieces around those holes: lits[i] precedes holes[i] and
 	// the last piece follows the last hole, so a render is one pass with no replacer to build.
-	lits []string
-	need loopNeed
+	lits    []string
+	need    loopNeed
+	seedIDs *routeSeedIDs
 }
 
 type routeMix struct {
@@ -59,7 +63,8 @@ func (e *routeMixError) Error() string {
 // lists them.
 var routePlaceholders = []string{"key", "project", "artifact_id", "key_ref",
 	"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
-	"search_term", "status_term"}
+	"search_term", "status_term",
+	"ask_id", "comment_id", "doc_id", "largest_ask_id", "largest_comment_id", "largest_asks_key"}
 
 // loopPlaceholders are the placeholders the loop's own seed fills from the proposal a request
 // lands on, each with what it needs of that proposal: a route that uses one is drawn onto a
@@ -109,8 +114,12 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) != 5 {
-			return fail("has %d fields, want 5: <weight> <caller> <person|agent> GET <path template>", len(f))
+		if len(f) < 5 || len(f) > 6 {
+			return fail("has %d fields, want <weight> <caller> <person|agent> GET <path template> [trees]", len(f))
+		}
+		trees := len(f) == 6
+		if trees && f[5] != "trees" {
+			return fail("unknown option %q, want trees", f[5])
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
 		if err != nil || !finite(w) || w <= 0 {
@@ -135,7 +144,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Person: person,
+		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Person: person, Trees: trees,
 			Template: f[4], holes: holes, lits: lits, need: need}
 		if first, dup := seen[r.Name]; dup {
 			return fail("repeats route %q of line %d", r.Name, first)
@@ -226,14 +235,85 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	return nil
 }
 
-// render fills the template for one issue and one project.
-func (r route) render(is seedIssue, project string) string {
-	return strings.NewReplacer(
-		"{key}", is.Key,
-		"{project}", project,
-		"{artifact_id}", is.ArtifactID,
-		"{key_ref}", url.QueryEscape("dispatch://"+is.Key),
-	).Replace(r.Template)
+// bindRouteSeedIDs reads the IDs beside the baseline seed, but only for a mix that uses them.
+// It refuses a missing target before the generator makes any connections.
+func bindRouteSeedIDs(m routeMix, seedPath string) error {
+	var ids *routeSeedIDs
+	for i := range m.Routes {
+		rt := &m.Routes[i]
+		for _, hole := range rt.holes {
+			if !isRouteSeedID(hole) {
+				continue
+			}
+			if seedPath == "" {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which needs IDs beside seed.json, not a loop seed", m.Source, rt.Name, hole)
+			}
+			if ids == nil {
+				path := filepath.Join(filepath.Dir(seedPath), routeSeedIDsFile)
+				var err error
+				if ids, err = readRouteSeedIDs(path); err != nil {
+					return fmt.Errorf("route mix %s: %s uses {%s}: %w", m.Source, rt.Name, hole, err)
+				}
+			}
+			if !ids.has(hole) {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which %s does not fill", m.Source, rt.Name, hole, routeSeedIDsFile)
+			}
+			rt.seedIDs = ids
+		}
+	}
+	return nil
+}
+
+// render fills the template for one issue and project. Each seeded ID is drawn once per
+// request, even if its placeholder occurs twice. A dashboard refetch draws no new IDs (rng
+// is nil), and uses the first seeded ID instead.
+func (r route) render(is seedIssue, project string, rng *rand.Rand) string {
+	if len(r.holes) == 0 {
+		return r.Template
+	}
+	var ask, comment, doc string
+	var b strings.Builder
+	b.Grow(len(r.Template))
+	for i, hole := range r.holes {
+		b.WriteString(r.lits[i])
+		switch hole {
+		case "key":
+			b.WriteString(is.Key)
+		case "project":
+			b.WriteString(project)
+		case "artifact_id":
+			b.WriteString(is.ArtifactID)
+		case "key_ref":
+			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		case "ask_id":
+			if ask == "" {
+				ask = pickRouteSeedID(r.seedIDs.AskIDs, rng)
+			}
+			b.WriteString(ask)
+		case "comment_id":
+			if comment == "" {
+				comment = pickRouteSeedID(r.seedIDs.CommentIDs, rng)
+			}
+			b.WriteString(comment)
+		case "doc_id":
+			if doc == "" {
+				doc = pickRouteSeedID(r.seedIDs.DocIDs, rng)
+			}
+			b.WriteString(doc)
+		case "largest_ask_id":
+			b.WriteString(r.seedIDs.LargestAskID)
+		case "largest_comment_id":
+			b.WriteString(r.seedIDs.LargestCommentID)
+		case "largest_asks_key":
+			b.WriteString(r.seedIDs.LargestAsksKey)
+		}
+	}
+	b.WriteString(r.lits[len(r.holes)])
+	return b.String()
+}
+
+func (r route) call(ctx context.Context, a *api, path string, id who, userAgent string) callResult {
+	return a.callRawRequest(ctx, "GET", path, id, "", nil, "", requestHeaders{userAgent: userAgent, trees: r.Trees})
 }
 
 // renderLoop fills the template on proposal at of a loop seed: its issue key, the seed's project,

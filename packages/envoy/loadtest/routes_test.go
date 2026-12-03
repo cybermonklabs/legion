@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -38,7 +42,7 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		if !ok {
 			t.Fatalf("unexpected route name %q", r.Name)
 		}
-		if got := r.render(is, "LGB"); got != w.path {
+		if got := r.render(is, "LGB", nil); got != w.path {
 			t.Errorf("%s renders %q, want %q", r.Name, got, w.path)
 		}
 		if r.Person != w.person {
@@ -82,7 +86,7 @@ func TestCommittedDefaultRouteMixParses(t *testing.T) {
 	groups := map[string]float64{}
 	for _, r := range mix.Routes {
 		groups[r.Caller] += r.Weight
-		if path := r.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA"); strings.ContainsAny(path, "{}") {
+		if path := r.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", nil); strings.ContainsAny(path, "{}") {
 			t.Errorf("%s leaves a placeholder in %q", r.Name, path)
 		}
 	}
@@ -264,7 +268,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 		t.Fatalf("{artifact_id} without a loop seed is refused with %v, want the seed.json render", err)
 	}
 	is := seedIssue{Key: "LGA-7", ArtifactID: "0b6f1c3e-1111-2222-3333-444455556666"}
-	if got, want := rt.render(is, "LGB"), "/api/v1/artifacts/0b6f1c3e-1111-2222-3333-444455556666/text"; got != want {
+	if got, want := rt.render(is, "LGB", nil), "/api/v1/artifacts/0b6f1c3e-1111-2222-3333-444455556666/text"; got != want {
 		t.Errorf("a plain seed renders %q, want %q", got, want)
 	}
 	none := &loopSeed{Project: "LOOP", SearchTerms: []string{"alpha"}, StatusTerms: loopStatusNames[:],
@@ -294,5 +298,64 @@ func TestRouteNeedsOneRecordOfItsProposal(t *testing.T) {
 	var lineErr *routeMixError
 	if !errors.As(err, &lineErr) || !strings.Contains(lineErr.Reason, "different records") {
 		t.Fatalf("a route of two records is accepted or refused otherwise: %v", err)
+	}
+}
+
+func TestAMixLineNamesAnAskACommentAndADocument(t *testing.T) {
+	dir := t.TempDir()
+	seed := filepath.Join(dir, "seed.json")
+	text := `1 browser person GET /api/v1/asks/{ask_id} trees
+1 cli agent GET /api/v1/comments/{comment_id}
+1 cli agent GET /api/v2/artifacts/{doc_id}/asks
+1 browser person GET /api/v2/asks/{largest_ask_id} trees
+1 cli agent GET /api/v2/comments/{largest_comment_id}
+1 cli agent GET /api/v1/issues/{largest_asks_key}/asks?thread=1`
+	mix, err := parseRouteMix("test", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindRouteSeedIDs(mix, seed); err == nil || !strings.Contains(err.Error(), "{ask_id}") {
+		t.Fatalf("missing sidecar: %v, want a refusal naming {ask_id}", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "seed-ask-ids.json"), []byte(`{
+		"ask_ids": ["ask-1"], "comment_ids": ["root-1"], "doc_ids": ["doc-1"],
+		"largest_ask_id": "ask-9", "largest_comment_id": "root-9", "largest_asks_key": "LGA-9"
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := bindRouteSeedIDs(mix, seed); err != nil {
+		t.Fatal(err)
+	}
+	trees := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trees <- r.Header.Get("Dispatch-Trees")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	a := newAPI(srv.URL, "test", 1)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i, want := range []struct{ path, trees string }{
+		{"/api/v1/asks/ask-1", "1"},
+		{"/api/v1/comments/root-1", ""},
+		{"/api/v2/artifacts/doc-1/asks", ""},
+		{"/api/v2/asks/ask-9", "1"},
+		{"/api/v2/comments/root-9", ""},
+		{"/api/v1/issues/LGA-9/asks?thread=1", ""},
+	} {
+		rt := mix.Routes[i]
+		path := rt.render(seedIssue{ArtifactID: "issue-spec-id"}, "LGA", rng)
+		if path != want.path {
+			t.Errorf("%s renders %q, want %q", rt.Name, path, want.path)
+		}
+		if res := rt.call(context.Background(), a, path, who{}, ""); !res.ok() {
+			t.Fatalf("%s: status %d, error %v", rt.Name, res.status, res.err)
+		}
+		if got := <-trees; got != want.trees {
+			t.Errorf("%s: Dispatch-Trees = %q, want %q", rt.Name, got, want.trees)
+		}
+	}
+	_, err = parseRouteMix("test", "1 browser person GET /api/v1/asks/{unknown_id} trees")
+	if err == nil || !strings.Contains(err.Error(), "unknown placeholder {unknown_id}") {
+		t.Fatalf("unknown placeholder: %v, want a refusal naming {unknown_id}", err)
 	}
 }
