@@ -65,10 +65,8 @@ type Cache struct {
 
 	mu sync.Mutex
 	// order holds every entry (*cacheEntry), the most recently used at the front.
-	order    list.List
-	sessions map[string]*list.Element
-	people   map[string]*list.Element
-	tokens   map[[sha256.Size]byte]*list.Element
+	order   list.List
+	entries map[cacheKey]*list.Element
 	// tokenHashes is each kept token's hash by its id.
 	tokenHashes map[string][sha256.Size]byte
 	// drops counts every drop the cache has made (ForgetLogin, ForgetToken), so a keep knows
@@ -76,7 +74,7 @@ type Cache struct {
 	drops uint64
 }
 
-// cacheKind is which of a Cache's maps an entry is in.
+// cacheKind is which kind of credential a cacheEntry answers for.
 type cacheKind uint8
 
 const (
@@ -85,12 +83,18 @@ const (
 	tokenEntry
 )
 
-// cacheEntry is one kept answer: its kind and key, so a drop from the list can drop it from its
-// map, the moment on the cache's clock from which it no longer stands, and what it answers.
+// cacheKey keys one entry in Cache.entries: a login for sessionEntry and personEntry, and a
+// token's SHA-256 for tokenEntry.
+type cacheKey struct {
+	kind  cacheKind
+	login string
+	hash  [sha256.Size]byte
+}
+
+// cacheEntry is one kept answer: its key, so a drop from the list can drop it from entries, the
+// moment on the cache's clock from which it no longer stands, and what it answers.
 type cacheEntry struct {
-	kind       cacheKind
-	login      string
-	hash       [sha256.Size]byte
+	key        cacheKey
 	until      time.Time
 	generation int64
 	token      KeptToken
@@ -112,9 +116,7 @@ func NewCache(c clock.Clock) *Cache {
 	}
 	return &Cache{
 		clock:       c,
-		sessions:    make(map[string]*list.Element),
-		people:      make(map[string]*list.Element),
-		tokens:      make(map[[sha256.Size]byte]*list.Element),
+		entries:     make(map[cacheKey]*list.Element),
 		tokenHashes: make(map[string][sha256.Size]byte),
 	}
 }
@@ -138,7 +140,7 @@ func (c *Cache) Session(login string) (int64, bool) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	kept := c.standing(c.sessions[login])
+	kept := c.standing(c.entries[cacheKey{kind: sessionEntry, login: login}])
 	if kept == nil {
 		return 0, false
 	}
@@ -149,7 +151,7 @@ func (c *Cache) Session(login string) (int64, bool) {
 // membership confirmation has left, or IdentityCacheTTL on a server that confirms none. It
 // replaces the entry login's cookie held.
 func (c *Cache) KeepSession(login string, generation int64, read Read, stands time.Duration) {
-	c.keep(cacheEntry{kind: sessionEntry, login: login, generation: generation}, read, stands)
+	c.keep(cacheEntry{key: cacheKey{kind: sessionEntry, login: login}, generation: generation}, read, stands)
 }
 
 // Recorded reports whether an entry stands that says login is recorded (auth.PeopleStore.Record).
@@ -159,12 +161,12 @@ func (c *Cache) Recorded(login string) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.standing(c.people[login]) != nil
+	return c.standing(c.entries[cacheKey{kind: personEntry, login: login}]) != nil
 }
 
 // KeepRecorded keeps that login is recorded, for IdentityCacheTTL from read.
 func (c *Cache) KeepRecorded(login string, read Read) {
-	c.keep(cacheEntry{kind: personEntry, login: login}, read, IdentityCacheTTL)
+	c.keep(cacheEntry{key: cacheKey{kind: personEntry, login: login}}, read, IdentityCacheTTL)
 }
 
 // Token is the answer kept for the personal token whose SHA-256 is hash, and false when no entry
@@ -175,7 +177,7 @@ func (c *Cache) Token(hash [sha256.Size]byte) (KeptToken, bool) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	kept := c.standing(c.tokens[hash])
+	kept := c.standing(c.entries[cacheKey{kind: tokenEntry, hash: hash}])
 	if kept == nil {
 		return KeptToken{}, false
 	}
@@ -187,7 +189,7 @@ func (c *Cache) Token(hash [sha256.Size]byte) (KeptToken, bool) {
 // one. A caller keeps only a token a table holds, so tokens that resolve to nothing cannot fill the
 // cache.
 func (c *Cache) KeepToken(hash [sha256.Size]byte, token KeptToken, read Read, stands time.Duration) {
-	c.keep(cacheEntry{kind: tokenEntry, hash: hash, token: token}, read, stands)
+	c.keep(cacheEntry{key: cacheKey{kind: tokenEntry, hash: hash}, token: token}, read, stands)
 }
 
 // ForgetLogin drops login's entries, its cookie's and its record's, once a write that ends its
@@ -199,10 +201,10 @@ func (c *Cache) ForgetLogin(login string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.drops++
-	if element, held := c.sessions[login]; held {
+	if element, held := c.entries[cacheKey{kind: sessionEntry, login: login}]; held {
 		c.remove(element)
 	}
-	if element, held := c.people[login]; held {
+	if element, held := c.entries[cacheKey{kind: personEntry, login: login}]; held {
 		c.remove(element)
 	}
 }
@@ -217,7 +219,7 @@ func (c *Cache) ForgetToken(id string) {
 	defer c.mu.Unlock()
 	c.drops++
 	if hash, held := c.tokenHashes[id]; held {
-		c.remove(c.tokens[hash])
+		c.remove(c.entries[cacheKey{kind: tokenEntry, hash: hash}])
 	}
 }
 
@@ -250,20 +252,15 @@ func (c *Cache) keep(kept cacheEntry, read Read, stands time.Duration) {
 	if c.drops != read.drops || !c.clock.Now().Before(kept.until) {
 		return
 	}
-	if element := c.element(kept); element != nil {
+	if element := c.entries[kept.key]; element != nil {
 		// The same key is the same credential, so a token's id is the one its index holds.
 		*element.Value.(*cacheEntry) = kept
 		c.order.MoveToFront(element)
 	} else {
 		element = c.order.PushFront(&kept)
-		switch kept.kind {
-		case sessionEntry:
-			c.sessions[kept.login] = element
-		case personEntry:
-			c.people[kept.login] = element
-		case tokenEntry:
-			c.tokens[kept.hash] = element
-			c.tokenHashes[kept.token.ID] = kept.hash
+		c.entries[kept.key] = element
+		if kept.key.kind == tokenEntry {
+			c.tokenHashes[kept.token.ID] = kept.key.hash
 		}
 	}
 	for c.order.Len() > identityCacheEntries {
@@ -271,31 +268,11 @@ func (c *Cache) keep(kept cacheEntry, read Read, stands time.Duration) {
 	}
 }
 
-// element is the element holding the entry of kept's key, nil when none does. The caller holds the
-// lock.
-func (c *Cache) element(kept cacheEntry) *list.Element {
-	switch kept.kind {
-	case sessionEntry:
-		return c.sessions[kept.login]
-	case personEntry:
-		return c.people[kept.login]
-	default:
-		return c.tokens[kept.hash]
-	}
-}
-
-// remove drops the entry at element from the list and from its map. The caller holds the lock.
+// remove drops the entry at element from the list and from entries. The caller holds the lock.
 func (c *Cache) remove(element *list.Element) {
 	kept := c.order.Remove(element).(*cacheEntry)
-	switch kept.kind {
-	case sessionEntry:
-		delete(c.sessions, kept.login)
-	case personEntry:
-		delete(c.people, kept.login)
-	case tokenEntry:
-		delete(c.tokens, kept.hash)
-		if c.tokenHashes[kept.token.ID] == kept.hash {
-			delete(c.tokenHashes, kept.token.ID)
-		}
+	delete(c.entries, kept.key)
+	if kept.key.kind == tokenEntry && c.tokenHashes[kept.token.ID] == kept.key.hash {
+		delete(c.tokenHashes, kept.token.ID)
 	}
 }

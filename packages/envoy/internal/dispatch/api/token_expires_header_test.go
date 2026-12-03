@@ -27,8 +27,8 @@ func answeredBy(response *httptest.ResponseRecorder) tokenAnswered {
 	return tokenAnswered{status: response.Code, header: response.Header(), body: response.Body.String()}
 }
 
-// R7 (spec v6), part 1: each answer to a request a personal token makes carries
-// Dispatch-Token-Expires, the token's expires_at exactly as the token list answers it, and no
+// Each answer to a request a personal token makes carries Dispatch-Token-Expires, the token's
+// expires_at exactly as the token list answers it, and no
 // other answer does. The rows run on a server whose person signs in with a session cookie, the
 // credential a person mints and lists tokens with, beside the shared bearer (newCookieServerOn):
 // a token that writes, on a read of each version, on a write and on a write a later gate refuses

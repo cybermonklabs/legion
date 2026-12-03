@@ -996,8 +996,8 @@ func requireProofStoreRefusal(t *testing.T, response *httptest.ResponseRecorder)
 	}
 }
 
-// R4 of dispatch://INFRA-7327/spec: a proof store that cannot record a live token's proof refuses
-// the request 503 PROOF_STORE_UNAVAILABLE with Retry-After: 1, never as the broker's fault or as a
+// A proof store that cannot record a live token's proof refuses the request 503
+// PROOF_STORE_UNAVAILABLE with Retry-After: 1, never as the broker's fault or as a
 // refusal of the token, and its one log line names the store and the failure's class alone: not
 // the broker, not the database's words and not the token.
 func TestAProofStoreThatFailsGets503ProofStoreUnavailable(t *testing.T) {
@@ -1153,8 +1153,8 @@ func proofJTI(t *testing.T, proof string) string {
 	return claims.JTI
 }
 
-// R4 of dispatch://INFRA-7327/spec: the spend stays one statement on the primary. Every statement
-// the server's store sends is read off its connections (storetest.SentStore), the primary pool
+// The spend stays one statement on the primary. Every statement the server's store sends is read
+// off its connections (storetest.SentStore), the primary pool
 // store.DPoPProofs spends on among them. Each broker-token request, a whoami, a create that
 // resolves its caller twice and a replay of the whoami's proof, sends exactly one statement
 // naming dpop_proofs: the insert … on conflict of CheckAndSetDPoPProofUsed, bound to that

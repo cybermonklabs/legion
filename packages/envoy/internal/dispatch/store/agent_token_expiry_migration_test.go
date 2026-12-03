@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// agentTokenExpiryVersion is the migration that gives each personal token an expiry
-// (INFRA-7327, R1).
+// agentTokenExpiryVersion is the migration that gives each personal token an expiry.
 const agentTokenExpiryVersion = 20261202060032
 
 // TestTheExpiryMigrationGivesEachTokenNinetyDaysAndAnOldMintTheDefault: on a database at the

@@ -371,9 +371,9 @@ func cacheRows() []cacheRow {
 	}
 }
 
-// R3, "inside that time, repeated requests and socket checks on one credential run no identity
-// statement", c-c-identity-cache: for each credential the cache keeps (cacheRows), 100 requests
-// inside 5 seconds on the cache's clock, which moves just short of 5 seconds across them, run its
+// "Inside that time, repeated requests and socket checks on one credential run no identity
+// statement": for each credential the cache keeps (cacheRows), 100 requests inside 5 seconds on
+// the cache's clock, which moves just short of 5 seconds across them, run its
 // identity statements once, at the first request, and none after it; a token's use is written
 // once. Every answer to a token names the expiry the first did (Dispatch-Token-Expires), so a kept
 // answer is the same credential as a read one. Once the clock is at 5 seconds from the first read,
@@ -450,7 +450,7 @@ func TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement(t *testing.T) {
 	}
 }
 
-// R3, "each process sends a token's use update at most once a minute", across the entries a busy
+// "Each process sends a token's use update at most once a minute", across the entries a busy
 // token's requests refill: a token whose use SQL dates 59 seconds back is read three times, each
 // read past the entry of the one before on the cache's clock, and none of the three writes its
 // use, since the database finds a minute not yet passed at each; one whose use is dated 61
@@ -609,8 +609,8 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 	}
 }
 
-// R2 and R3, "the process that writes a revocation drops its own kept answer for that credential
-// at once", the state table of the drops: one row for each writer that ends a credential on the
+// "The process that writes a revocation drops its own kept answer for that credential at once",
+// the state table of the drops: one row for each writer that ends a credential on the
 // census (credentialWriters in internal/dispatch/identity, endsACredential), run on one process
 // through the routes a person and the sign-in issuer reach. In each row the credential resolves,
 // and a second request runs no identity statement, so the process holds an entry for it on a

@@ -1,8 +1,8 @@
 //go:build failover
 
-// The failover drill of R4 of dispatch://INFRA-7327/spec, the surface check c-c-proof-spend drives:
-// each broker-token proof is spent once across a failover of Dispatch's database, and a proof store
-// that does not answer refuses with a code and a log line of its own. It runs in a Job, never in a
+// The DPoP proof-spend failover drill: each broker-token proof is spent once across a failover of
+// Dispatch's database, and a proof store that does not answer refuses with a code and a log line of
+// its own. It runs in a Job, never in a
 // pod beside other agents, with
 //
 //	go test -tags failover -count=1 -v -run '^(TestAProofSpentBeforeAFailoverIsRefusedAfterIt|TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore|TestAMemoryProofStoreAcceptsTheReplayAfterARestart)$' ./cmd/dispatch
@@ -20,8 +20,7 @@
 // Each verdict goes into the log as a line that starts "failover verdict:", which the Job copies
 // out as it is produced. The drill's own judgment of the replay is failoverReplayProblems, and its
 // control, TestAMemoryProofStoreAcceptsTheReplayAfterARestart, holds that judgment to failing a
-// spend store that keeps its spends in process memory, as check c-c-proof-spend's negative control
-// asks.
+// spend store that keeps its spends in process memory.
 
 package main
 
@@ -356,7 +355,7 @@ func presentFailoverProof(t *testing.T, process *dispatchProcess, proof failover
 }
 
 // failoverReplayProblems is the drill's judgment of a proof presented again after the restart, the
-// same proof a server accepted before it: each way the answer breaks R4, none where it holds. A
+// same proof a server accepted before it: each problem with the answer, none where it holds. A
 // replay accepted is the failure the drill exists to find, a proof spent twice across the restart.
 // A refusal of any other code, or one that came after the proof's window (failoverWindow), when its
 // age alone would refuse it, proves nothing about the spend.
@@ -375,8 +374,8 @@ func failoverReplayProblems(replay failoverAnswer) []string {
 }
 
 // failoverStoreProblems is the drill's judgment of a fresh proof presented while Dispatch's
-// database is stopped, with logged the lines Dispatch wrote from the presentation on: each way it
-// breaks R4, none where it holds. The answer is the proof store's own refusal, 503
+// database is stopped, with logged the lines Dispatch wrote from the presentation on: each problem
+// with the answer or log, none where it holds. The answer is the proof store's own refusal, 503
 // PROOF_STORE_UNAVAILABLE with Retry-After, and the log line names the proof store and not the
 // secrets broker, which answered.
 func failoverStoreProblems(answer failoverAnswer, logged string) []string {
@@ -409,7 +408,7 @@ func reportFailover(t *testing.T, what string, answer failoverAnswer, problems [
 	}
 }
 
-// c-c-proof-spend on a database failover: a proof spent on the primary of a synchronous pair is
+// Proof spend across a database failover: a proof spent on the primary of a synchronous pair is
 // refused after the standby is promoted and Dispatch restarted on it, inside the proof's window.
 // The broker runs on a server of its own, so the token is still live after the failover, and a
 // fresh proof of it is served on the promoted standby: the refusal is the spend's, not the
@@ -455,7 +454,7 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	}
 }
 
-// c-c-proof-spend with the proof store stopped: a fresh proof presented while Dispatch's database
+// Proof spend with the proof store stopped: a fresh proof presented while Dispatch's database
 // is down is refused 503 PROOF_STORE_UNAVAILABLE with Retry-After, and Dispatch's log line names
 // its proof store and not the secrets broker, which runs on a server of its own and answered. A
 // fresh proof before the stop is served, so the refusal is the stop's.
@@ -490,9 +489,8 @@ func TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore(t *testing.
 	reportFailover(t, "a fresh proof while Dispatch's database is stopped", refused, failoverStoreProblems(refused, logged))
 }
 
-// failoverMemorySpends is a DPoP replay store that keeps its spends in process memory, as the
-// negative control of c-c-proof-spend asks: what one holds is gone when its process is, so a new
-// one is a restart.
+// failoverMemorySpends is a DPoP replay store that keeps its spends in process memory, for the
+// negative control: what one holds is gone when its process is, so a new one is a restart.
 type failoverMemorySpends struct {
 	mu    sync.Mutex
 	spent map[string]bool
@@ -563,7 +561,7 @@ func presentInProcess(t *testing.T, server http.Handler, proof failoverProof) fa
 	}
 }
 
-// The negative control of c-c-proof-spend: the drill's sequence on an in-process server whose
+// Negative control: the drill's sequence on an in-process server whose
 // replay store keeps its spends in memory, restarted as a new server with a new store. The store
 // forgets the spend with its process, so the replay is accepted, and the drill's own judgment
 // (failoverReplayProblems) reports it as the failure. A server that keeps one store and is not

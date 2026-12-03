@@ -500,7 +500,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer s.deliveryHub.Close(socket)
 	defer s.endLiveSubscriptions(socket)
 
-	pongWait := 2 * s.deps.StreamHeartbeat
+	pongWait := 2 * defaultStreamHeartbeat
 	conn.SetReadLimit(liveSocketReadLimit)
 	socket.awaitPong(pongWait)
 	conn.SetPongHandler(func(string) error {
@@ -512,7 +512,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(writerDone)
 		defer socket.ended()
-		socket.write(r.Context(), s.lifetime.Done(), s.deps.StreamHeartbeat, s.deps.LiveSocketPingClock, aged.C(), readerDone)
+		socket.write(r.Context(), s.lifetime.Done(), defaultStreamHeartbeat, s.deps.LiveSocketPingClock, aged.C(), readerDone)
 	}()
 
 	var readErr error

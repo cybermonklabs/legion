@@ -2,8 +2,8 @@ package api
 
 // auth_series.go is the time Dispatch spends deciding who a request comes from, served on
 // /metrics as the histogram envoy_dispatch_auth_duration_seconds, labelled by the credential the
-// request presented (R5 of dispatch://INFRA-7327/spec, which dispatch://INFRA-7159's judge and
-// production's scrape read by this name).
+// request presented (the load test's judge and production's scrape read it by this name, so it is
+// not renamed).
 //
 // A request resolves its caller at several places, with its handler's work between them (an
 // issue create is requireAuthenticated, then requireActor), so the series observes the sum of
@@ -210,11 +210,9 @@ func authCredentialOf(presented credentialKind, signIn identity.Identity, r *htt
 // cookie, and is read as one. TestEveryCredentialKindHasAnAuthLabel holds every implementation in
 // package identity to a label here.
 func signInCredential(signIn identity.Identity, r *http.Request) authCredential {
-	switch signIn := signIn.(type) {
+	switch signIn.(type) {
 	case nil, identity.NoBrowserIdentity:
 		return authNone
-	case documentSocketIdentity:
-		return signInCredential(signIn.signIn, r)
 	case identity.IAPIdentity:
 		return presentedAs(identity.HasIAPAssertion(r), authIAP)
 	case identity.HeaderIdentity:

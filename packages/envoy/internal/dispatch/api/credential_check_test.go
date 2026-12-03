@@ -1,16 +1,15 @@
 package api
 
-// The state table of revocation on a socket (R2 of dispatch://INFRA-7327/spec, "Revocation on a
-// socket"): a socket resolves its credential again every CredentialCheck, one second, apart from
-// the live socket's fifteen-second StreamHeartbeat, and the check reads the process's identity
-// cache and a broker token's kept answer, so a revocation committed on one process closes the
-// sockets it opened on another at the first check after the other's entry ends. The table's rows
-// run on two processes over one database, A and B, each a pool of its own, the revocation through
-// A and the socket on B, with fake clocks for B's cache and its checks. The rest of the file holds
-// the broker-token address-bucket check (TestTheSocketCheckSpendsNoAddressBucket), the 15-second
-// StreamHeartbeat check beside the 1-second credential check
-// (TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck), and the live socket's own
-// part, which writes no frame and takes no subscribe once its context ends.
+// The state table of revocation on a socket: a socket resolves its credential again every
+// CredentialCheck, one second, apart from the live socket's fifteen-second defaultStreamHeartbeat,
+// and the check reads the process's identity cache and a broker token's kept answer, so a
+// revocation committed on one process closes the sockets it opened on another at the first check
+// after the other's entry ends. The table's rows run on two processes over one database, A and B,
+// each a pool of its own, the revocation through A and the socket on B, with fake clocks for B's
+// cache and its checks. The rest of the file holds the broker-token address-bucket check
+// (TestTheSocketCheckSpendsNoAddressBucket), the 15-second heartbeat check beside the 1-second
+// credential check (TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck), and the live
+// socket's own part, which writes no frame and takes no subscribe once its context ends.
 
 import (
 	"bytes"
@@ -380,8 +379,8 @@ func ended(done <-chan struct{}) bool {
 	}
 }
 
-// R2's state table (dispatch://INFRA-7327/spec, "Revocation on a socket"): a revocation committed on A closes the socket B
-// holds for the credential at the first check after B's entry for it ends, at most the entry's 5
+// The state table of revocation on a socket: a revocation committed on A closes the socket B holds
+// for the credential at the first check after B's entry for it ends, at most the entry's 5
 // seconds and one check on B's clock, and a request on B is refused after it; while the credential
 // stands, B's checks read its entry and no statement; and a check of 15 seconds leaves the socket
 // open 10 seconds after the revocation. B's checks and its cache run on one fake the row moves a
@@ -632,10 +631,10 @@ func strangerAtTheSocketsAddress(t *testing.T, rig *documentSocketTokenRig) func
 }
 
 // A check asks a broker token's kept answer through ciphertoken.Verifier.LiveUntil, which spends
-// nothing of the source address's bucket, never Live, which spends one introspection at each kept
-// answer's end: a stranger who empties an address's bucket must not close every socket opened
-// from it. A live answer gives back what it took, so only an empty bucket tells the two apart: the
-// stranger empties it after the upgrade, with one token the broker never issued (asked about, and
+// nothing of the source address's bucket (unlike Verify, which spends one introspection per call):
+// a stranger who empties an address's bucket must not close every socket opened from it. A live
+// answer gives back what it took, so only an empty bucket tells the two apart: the stranger empties
+// it after the upgrade, with one token the broker never issued (asked about, and
 // not given back) and a second it is refused 429 for. 100 checks after that, across 20 of the
 // verifier's kept answers, each refreshed at the broker, leave the socket open and the bucket where
 // the stranger left it, refusing the stranger's third token 429 too. The verifier's clock is the
@@ -670,23 +669,20 @@ func TestTheSocketCheckSpendsNoAddressBucket(t *testing.T) {
 	}
 }
 
-// The live socket's ping and heartbeat frame keep StreamHeartbeat's fifteen seconds beside the
-// check's one second: a server built with neither set checks its sockets every second and pings
-// them every fifteen. The checks run on the server's clock and the pings on a fake of their own;
-// fifteen checks move the server's clock fifteen seconds with the socket's first ping still armed
-// at fifteen seconds on its own clock and no non-heartbeat frame sent (sentNothingUnread skips heartbeats), and the ping clock's move there sends the
-// heartbeat frame.
+// The live socket's ping and heartbeat frame keep defaultStreamHeartbeat's fifteen seconds beside
+// the check's one second: a server built with no CredentialCheck set checks its sockets every
+// second and pings them every fifteen. The checks run on the server's clock and the pings on a
+// fake of their own; fifteen checks move the server's clock fifteen seconds with the socket's first
+// ping still armed at fifteen seconds on its own clock and no non-heartbeat frame sent
+// (sentNothingUnread skips heartbeats), and the ping clock's move there sends the heartbeat frame.
 func TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	checks, pings := clocktest.New(start), clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{clock: checks, liveSocketClock: clocktest.Held(), liveSocketPingClock: pings}, nil)
-	heartbeat, check := rig.served.deps.StreamHeartbeat, rig.served.deps.CredentialCheck
-	if heartbeat != 15*time.Second || check != time.Second {
-		t.Fatalf("a server built with neither set has StreamHeartbeat %s and CredentialCheck %s, want 15s and 1s", heartbeat, check)
-	}
+	check := rig.served.deps.CredentialCheck
 	client := rig.dial(t, asUser("alice"))
-	firstPing := start.Add(heartbeat)
+	firstPing := start.Add(defaultStreamHeartbeat)
 	pings.AwaitArmedAt(t, "the socket's first ping", firstPing)
 	checksWhileOpen(t, checks, nil, start.Add(check), 15, check, client.open, "the socket")
 	client.sentNothingUnread(t, "the socket across fifteen checks inside its first heartbeat")
@@ -848,7 +844,7 @@ func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 			socket.stream <- liveStreamFrame{from: &liveSubscriptionStream{socket: socket}, frame: streamFrame}
 		}},
 		{"the heartbeat frame", func(t *testing.T, rig *refusedSocketRig, socket *liveSocket) {
-			next := rig.pings.Now().Add(rig.served.deps.StreamHeartbeat)
+			next := rig.pings.Now().Add(defaultStreamHeartbeat)
 			rig.pings.AwaitArmedAt(t, "the socket's first heartbeat", next)
 			rig.pings.Set(next)
 		}},

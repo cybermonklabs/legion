@@ -1,6 +1,6 @@
 //go:build twobuild
 
-// The expiry half of the two-build suite (R1 of dispatch://INFRA-7327/spec): a personal token
+// The expiry half of the two-build suite: a personal token
 // the previous build minted before this tree's migration 20261202060032_agent_token_expiry ran, a
 // token the previous build mints while this tree serves beside it, and what each build answers a
 // token past its expiry (twobuild_harness_test.go holds the harness both builds start with).
@@ -23,8 +23,8 @@ import (
 const agentTokenExpiryVersion = 20261202060032
 
 // A token the release before minted keeps working through the rollout and ends 90 days after the
-// migration (c-c-expiry's migration clause, and the rollout's): the row's database is migrated by
-// the previous build alone, as production's is before the release rolls (previousBuildDatabase).
+// migration: the row's database is migrated by the previous build alone, as production's is before
+// the release rolls (previousBuildDatabase).
 //
 //   - The migration's row: the previous build mints a token of alice's naming no expiry, then this
 //     tree boots beside it and migrates. The token's expires_at is 90 days after the migration ran

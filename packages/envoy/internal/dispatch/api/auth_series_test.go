@@ -183,8 +183,8 @@ func identityImplementations(t *testing.T) []string {
 // credentialKind server.go declares, read from its source so a kind added there cannot be missed,
 // under each sign-in a deployment can run, read from package identity's source the same way, and
 // a request that presents no credential at all, which is none. Each sign-in's own browser
-// credential is its own label, the document socket's timed Identity is read as the sign-in it
-// wraps, and a sign-in that reads nothing (NoBrowserIdentity) times every request under none.
+// credential is its own label, and a sign-in that reads nothing (NoBrowserIdentity) times every
+// request under none.
 func TestEveryCredentialKindHasAnAuthLabel(t *testing.T) {
 	t.Parallel()
 	signIns := map[string]struct {
@@ -214,13 +214,11 @@ func TestEveryCredentialKindHasAnAuthLabel(t *testing.T) {
 	bare := httptest.NewRequest(http.MethodGet, whoamiTarget, nil)
 
 	for name, row := range signIns {
-		for _, signIn := range []identity.Identity{row.signIn, DocumentSocketIdentity(row.signIn)} {
-			if got := signInCredential(signIn, carrying); got != row.label {
-				t.Errorf("%T (identity.%s) times a request carrying its credential under %q, want %q", signIn, name, got, row.label)
-			}
-			if got := signInCredential(signIn, bare); got != authNone {
-				t.Errorf("%T (identity.%s) times a request that presents no credential under %q, want %q", signIn, name, got, authNone)
-			}
+		if got := signInCredential(row.signIn, carrying); got != row.label {
+			t.Errorf("%T (identity.%s) times a request carrying its credential under %q, want %q", row.signIn, name, got, row.label)
+		}
+		if got := signInCredential(row.signIn, bare); got != authNone {
+			t.Errorf("%T (identity.%s) times a request that presents no credential under %q, want %q", row.signIn, name, got, authNone)
 		}
 	}
 	for kindName, kind := range declaredCredentialKinds(t) {
@@ -456,8 +454,8 @@ func TestARouteThatResolvesNoCallerRecordsNoAuthTime(t *testing.T) {
 	}
 }
 
-// The series is a histogram whose buckets hold the bounds R5 names, 2.5, 5, 10 and 25 ms, and the
-// larger ones up to a second, each written as /metrics writes it.
+// The series is a histogram whose buckets hold 2.5, 5, 10 and 25 ms, and the larger ones up to a
+// second, each written as /metrics writes it.
 func TestTheAuthHistogramCarriesItsBuckets(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()

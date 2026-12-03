@@ -71,8 +71,8 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 // proof that opened the connection, and that proof is spent: checking it again would be the
 // replay it looks like and would close a sound socket at its first check. It authenticated the
 // upgrade, so what is left to ask is whether the broker still holds the token live, which is
-// ciphertoken.Verifier.LiveUntil: the verifier's kept answer, or a fresh introspection once that
-// answer has ended, as Live reads it. Unlike Live it spends nothing of the source address's
+// ciphertoken.Verifier.LiveUntil: Verify spends the source address's rate bucket, whereas
+// LiveUntil reads the same kept answer (or introspects fresh once it ends) and spends none of that
 // bucket. The upgrade spent it, and a check each second would otherwise spend it at each kept
 // answer's end, so a stranger who empties an address's bucket would close every socket opened
 // from that address at its next introspection. Nothing is admitted through this, only kept.

@@ -1263,7 +1263,7 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	heartbeats := clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: heartbeats, liveSocketPingClock: heartbeats}, nil)
-	heartbeat := rig.served.deps.StreamHeartbeat
+	heartbeat := defaultStreamHeartbeat
 	answering := rig.open(t, gws.DefaultDialer, asUser("alice"))
 	var pings atomic.Int32
 	answering.conn.SetPingHandler(func(data string) error {
@@ -1315,7 +1315,7 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	pings, deadlines := clocktest.New(start), clocktest.New(start)
 	frames := &servedCloseFrames{}
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines, liveSocketPingClock: pings}, frames.listen)
-	heartbeat := rig.served.deps.StreamHeartbeat
+	heartbeat := defaultStreamHeartbeat
 	// Where a page that answers no ping ends with the wrong close, it does so through a race in the
 	// writer, so one silent page would show a regression only in some runs. Eight pages, each racing
 	// on its own, make it fail nearly every run: at an even race a run misses with odds of 1 in 256.
@@ -1384,7 +1384,7 @@ func TestAnIdleDeliverySocketIsSentAHeartbeat(t *testing.T) {
 	pings := clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), liveSocketPingClock: pings}, nil)
 	client := rig.dial(t, asUser("alice"))
-	first := start.Add(rig.served.deps.StreamHeartbeat)
+	first := start.Add(defaultStreamHeartbeat)
 	pings.AwaitArmedAt(t, "the socket's first heartbeat", first)
 	pings.Set(first)
 	if data := client.take(t, "the heartbeat"); string(data) != `{"type":"heartbeat"}` {

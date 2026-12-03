@@ -18,8 +18,8 @@ func keptToken(name string) ([sha256.Size]byte, KeptToken) {
 	return sha256.Sum256([]byte(name)), KeptToken{ID: "id-" + name, Name: name, Owner: "alice@d.example", Scopes: []string{"person"}}
 }
 
-// R3, "an entry lives 5 seconds from its read": each kind of entry, a cookie's, a person's record
-// and a personal token's, kept by a read that began 2 seconds before the keep, stands a nanosecond
+// "An entry lives 5 seconds from its read": each kind of entry, a cookie's, a person's record and
+// a personal token's, kept by a read that began 2 seconds before the keep, stands a nanosecond
 // short of 5 seconds from the read's start and is gone at 5 seconds, 3 seconds after the keep. The
 // time counts from the read, so the read's own latency shortens the entry and never lengthens it.
 func TestAnEntryLivesFiveSecondsFromItsRead(t *testing.T) {
@@ -57,8 +57,8 @@ func TestAnEntryLivesFiveSecondsFromItsRead(t *testing.T) {
 	}
 }
 
-// R3, "a kept answer never outlives the membership confirmation's age limit or the token's
-// expiry": a cookie whose confirmation stands 2 more seconds, and a token 3 seconds short of its
+// "A kept answer never outlives the membership confirmation's age limit or the token's expiry": a
+// cookie whose confirmation stands 2 more seconds, and a token 3 seconds short of its
 // expires_at, each by the database's measure at the read, end at that moment, not at 5 seconds.
 // A time the read says has run out already keeps nothing, and neither does a keep the clock has
 // passed the end of by the time it comes.
@@ -138,8 +138,8 @@ func TestTheCacheDropsTheLeastRecentlyUsedEntryPastItsBound(t *testing.T) {
 	}
 }
 
-// R3, "the process that writes a revocation drops its own kept answer for that credential at
-// once": ForgetLogin drops the login's cookie entry and its record, and no other login's;
+// "The process that writes a revocation drops its own kept answer for that credential at once":
+// ForgetLogin drops the login's cookie entry and its record, and no other login's;
 // ForgetToken drops a token's entry by its id, which is all a revoke and a scope change know of
 // it, and no other token's. A read that began before a drop keeps nothing, since the revocation
 // may have committed while it ran; one that began after it keeps its answer.

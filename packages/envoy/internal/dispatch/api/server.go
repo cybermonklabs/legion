@@ -194,10 +194,6 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files            files.Store
 	TestHooksEnabled bool
-	// StreamHeartbeat is how often a live socket pings its page and sends it a heartbeat frame;
-	// the page's pong deadline is two of them (serveLiveSocket). It is not how often a socket
-	// resolves its caller again, which is CredentialCheck.
-	StreamHeartbeat time.Duration
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
@@ -240,11 +236,11 @@ type Deps struct {
 	// server's clock through its credential checks or to a socket's age ends no read with it.
 	LiveSocketClock clock.Clock
 	// LiveSocketPingClock is what a GET /ws/live socket's heartbeat runs on: the ping, and the
-	// heartbeat frame beside it, its writer sends every StreamHeartbeat, arming each next one once
-	// the one before it is written (clock.Ticker). Nil is clock.Real(), as a deployment leaves it;
-	// only a test sets another, a clocktest fake it moves a heartbeat at a time. It is neither Clock
-	// nor LiveSocketClock, so a test that holds a socket's reads or moves the server's clock still
-	// has its sockets pinged on the wall clock.
+	// heartbeat frame beside it, its writer sends every defaultStreamHeartbeat, arming each next
+	// one once the one before it is written (clock.Ticker). Nil is clock.Real(), as a deployment
+	// leaves it; only a test sets another, a clocktest fake it moves a heartbeat at a time. It is
+	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
+	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
@@ -337,7 +333,9 @@ type Deps struct {
 	ParentStatusRule ParentStatusRule
 }
 
-// defaultStreamHeartbeat is Deps.StreamHeartbeat: how often a live socket pings its page and sends a heartbeat frame.
+// defaultStreamHeartbeat is how often a live socket pings its page and sends it a heartbeat frame;
+// the page's pong deadline is two of them (serveLiveSocket). It is not how often a socket resolves
+// its caller again, which is Deps.CredentialCheck.
 const defaultStreamHeartbeat = 15 * time.Second
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second, so a
@@ -573,7 +571,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
-		StreamHeartbeat:        defaultStreamHeartbeat,
 		CredentialCheck:        check,
 		RouteRosterTTL:         input.RouteRosterTTL,
 		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
@@ -1555,9 +1552,9 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // the handler, which holds pooled connections of its own while it admits the socket, so it marks a
 // context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
 // from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
-// The check is apart from StreamHeartbeat, the live socket's ping, so a check each second costs the
-// page no frame; it reads the process's identity cache and a broker token's kept answer, so it
-// costs no statement and no introspection while the entry it reads stands.
+// The check is apart from defaultStreamHeartbeat, the live socket's ping, so a check each second
+// costs the page no frame; it reads the process's identity cache and a broker token's kept
+// answer, so it costs no statement and no introspection while the entry it reads stands.
 //
 // A refusal that is only the credential's own life ending (identity.ErrCredentialExpired: an IAP
 // assertion, which lives about ten minutes while IAP signs a fresh one for every request it

@@ -1,8 +1,8 @@
 //go:build multiprocess
 
-// Revocation on a socket across two real envoy-dispatch processes built from this tree (R2 of
-// dispatch://INFRA-7327/spec): the surface check c-c-revoke drives. The two serve one Postgres and
-// one NATS, sign people in with the dev sign-in under one shared key, and check broker tokens at a
+// Revocation on a socket across two real envoy-dispatch processes built from this tree. The two
+// serve one Postgres and one NATS, sign people in with the dev sign-in under one shared key, and
+// check broker tokens at a
 // real broker, the broker's own handlers on Postgres (ciphertest.NewRig), which skips without
 // BROKER_TEST_DATABASE_URL. Each credential opens its sockets on B and is revoked through A, the
 // database or the broker, and the row measures, on the wall clock, the time from the revocation's
@@ -44,13 +44,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// revokeBound is R2's bound: within 10 seconds of a revocation each process refuses the credential
-// and closes each socket it opened.
+// revokeBound is the revocation bound: within 10 seconds of a revocation each process refuses the
+// credential and closes each socket it opened.
 const revokeBound = 10 * time.Second
 
-// revokeOpenBound is how soon after its socket's open each revocation is sent (c-c-revoke): within
-// 1 second, so a check of 15 seconds, the negative control's, first falls more than 10 seconds
-// after the revocation.
+// revokeOpenBound is how soon after its socket's open each revocation is sent: within 1 second, so
+// a check of 15 seconds, the negative control's, first falls more than 10 seconds after the
+// revocation.
 const revokeOpenBound = time.Second
 
 // revokeBrokerAfterOpen is when after its socket's open the broker token's revoke is sent: half a
@@ -253,7 +253,7 @@ func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Tim
 	return answered
 }
 
-// c-c-revoke on the multiprocess suite: on B, a cookie opens a live socket and a document socket,
+// Across two processes: on B, a cookie opens a live socket and a document socket,
 // and a personal token and a broker token each open a live socket, each subscribed to the event
 // feed, which a writer on A feeds an event every 200 ms; within a second of each open its
 // credential is revoked: a sign-out through A, a sign-in ended as Membership ends one (the

@@ -1,9 +1,8 @@
 //go:build multiprocess
 
-// A personal token's expiry on one real envoy-dispatch built from this tree (R1 of
-// dispatch://INFRA-7327/spec): the surface check c-c-expiry drives, one row for each clause of its
-// run but the migration's, which TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration
-// (twobuild_token_expiry_test.go) holds.
+// A personal token's expiry on one real envoy-dispatch built from this tree: one row for each
+// runtime clause, while TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration
+// (twobuild_token_expiry_test.go) holds the migration clause.
 
 package main
 
@@ -34,7 +33,7 @@ type expiringToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// On one envoy-dispatch process, c-c-expiry's run, row by row:
+// On one envoy-dispatch process, row by row:
 //
 //   - a token minted with expires_at 30 seconds ahead answers GET /api/v1/whoami 200 before that
 //     time and 401 TOKEN_EXPIRED, naming the expiry, once the database's clock has passed it, and
@@ -48,7 +47,7 @@ type expiringToken struct {
 //   - a token whose scopes change keeps its expires_at, in the patch's answer and in both lists.
 //
 // The wait for the expiry reads the database's clock, the one the server judges by, and is bounded
-// by the test binary's deadline alone; the 10 seconds after it are R2's bound itself.
+// by the test binary's deadline alone; the 10 seconds after it are the socket revocation bound.
 func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

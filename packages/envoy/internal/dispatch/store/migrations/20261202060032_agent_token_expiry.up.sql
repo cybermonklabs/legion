@@ -1,6 +1,6 @@
 -- 20261202060032_agent_token_expiry.up.sql — the moment each personal agent token stops working.
 --
--- INFRA-7327 (R1): a personal token expires. A mint may name its expiry, at most 366 days after the
+-- A personal token expires. A mint may name its expiry, at most 366 days after the
 -- mint, and one that names none gets 90 days after it (api/agent_tokens.go). From expires_at on,
 -- Dispatch refuses the token 401 TOKEN_EXPIRED, on both tables.
 --

@@ -1,8 +1,8 @@
 //go:build multiprocess
 
-// The authentication-time series on real envoy-dispatch processes built from this tree (R5 of
-// dispatch://INFRA-7327/spec): the surface check c-c-series drives. One process signs people in
-// with the dev sign-in and checks broker tokens at a real broker, the broker's own handlers on
+// The authentication-time series on real envoy-dispatch processes built from this tree. One process
+// signs people in with the dev sign-in and checks broker tokens at a real broker, the broker's own
+// handlers on
 // Postgres (ciphertest.NewRig), which skips without BROKER_TEST_DATABASE_URL; the other names its
 // people by header identity. Each row reads the process's GET /metrics before and after what it
 // sends, so the requests a row's setup sends are counted apart from the one it times.
@@ -30,10 +30,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// authSeriesMetric is the series c-c-series reads, by the name /metrics serves it under.
+// authSeriesMetric is the series read from /metrics, by the name /metrics serves it under.
 const authSeriesMetric = "envoy_dispatch_auth_duration_seconds"
 
-// authSeriesBounds are the bucket bounds R5 names, as /metrics writes them.
+// authSeriesBounds are the bucket bounds the histogram must carry, as /metrics writes them.
 var authSeriesBounds = []string{"0.0025", "0.005", "0.01", "0.025"}
 
 // authSeriesRead is one read of a process's GET /metrics: the series' count under each credential
@@ -103,7 +103,7 @@ func requireAuthSeriesStatus(t *testing.T, process *dispatchProcess, method, pat
 }
 
 // requireAuthSeriesBuckets fails unless each label the series holds on process carries a bucket of
-// each bound R5 names, and logs the series' lines it read.
+// each bound in authSeriesBounds, and logs the series' lines it read.
 func requireAuthSeriesBuckets(t *testing.T, process *dispatchProcess, name string) {
 	t.Helper()
 	read := readAuthSeries(t, process)
@@ -121,7 +121,7 @@ func requireAuthSeriesBuckets(t *testing.T, process *dispatchProcess, name strin
 	}
 }
 
-// c-c-series on two envoy-dispatch processes, each on a database of its own. On the dev sign-in
+// Two envoy-dispatch processes, each on a database of its own. On the dev sign-in
 // server, whose broker is the rig: a request with a sign-in cookie, a personal token, a
 // broker-issued token, the shared token, and none, each GET /api/v1/whoami, each counts 1 under its
 // label and nothing under any other; a live socket and a document socket opened with the cookie
