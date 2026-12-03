@@ -154,3 +154,17 @@ func TestTakeoverRecoveryScanLeavesFourConsumerSlotsFree(t *testing.T) {
 		})
 	}
 }
+
+func TestTakeoverRecoverySharesFormerHolderRecordsAcrossSweeps(t *testing.T) {
+	records := []bus.StoredTakeoverRecord{
+		{Subject: bus.TakeoverSubject("recovery-share-a", "ses_recovery_share", "a")},
+		{Subject: bus.TakeoverSubject("recovery-share-b", "ses_recovery_share", "b")},
+	}
+	state := &takeoverRecoverySweepState{}
+	if got := state.nextRecord("agent.ses_recovery_share", records); got.Subject != records[0].Subject {
+		t.Fatalf("the first recovery share is %s, want %s", got.Subject, records[0].Subject)
+	}
+	if got := state.nextRecord("agent.ses_recovery_share", records); got.Subject != records[1].Subject {
+		t.Fatalf("the second recovery share is %s, want %s", got.Subject, records[1].Subject)
+	}
+}

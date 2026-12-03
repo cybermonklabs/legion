@@ -58,7 +58,8 @@ func (b *takeoverRecoveryRequestBudget) used() int {
 // takeoverRecoverySweepState remembers the first subject that did not receive a scan attempt in
 // the last pass. It is owned by one kept-role sweep loop.
 type takeoverRecoverySweepState struct {
-	next int
+	next    int
+	records map[string]int
 }
 
 // nextBatches chooses up to two disjoint batches of at most 1,024 subjects. A short final batch
@@ -87,6 +88,15 @@ func (s *takeoverRecoverySweepState) nextBatches(subjects []string) [][]string {
 		selected = selected[n:]
 	}
 	return batches
+}
+
+func (s *takeoverRecoverySweepState) nextRecord(subject string, records []bus.StoredTakeoverRecord) bus.StoredTakeoverRecord {
+	if s.records == nil {
+		s.records = make(map[string]int)
+	}
+	next := s.records[subject] % len(records)
+	s.records[subject] = (next + 1) % len(records)
+	return records[next]
 }
 
 // takeoverRecoveryScanNames returns the only consumer names recovery scans may create. The edge
@@ -314,8 +324,10 @@ func scheduleTakeoverRecovery(ctx context.Context, cfg listenerDeliveryHandlerCo
 			}
 		}
 	}
-	for subject := range work.present {
-		ordinary = append(ordinary, bySubject[subject]...)
+	present := slices.Collect(maps.Keys(work.present))
+	slices.Sort(present)
+	for _, subject := range present {
+		ordinary = append(ordinary, state.nextRecord(subject, bySubject[subject]))
 	}
 	return ordinary, work
 }
