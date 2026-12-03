@@ -97,6 +97,7 @@ func TestTheRoomOperationsOnDispatchsUser(t *testing.T) {
 	t.Run("S6", rig.streamReadHoldsNoPlaintext)
 	t.Run("S7", rig.ciphertextOnWire)
 	t.Run("S8", rig.invalidKeys)
+	t.Run("S9", rig.verificationBeforeQueueBound)
 }
 
 type roomHub struct {
@@ -1357,6 +1358,41 @@ func (h roomHub) wrongKey(t *testing.T) {
 	require.Empty(t, dropped)
 }
 
+// S9: only a verified delivery reaches the drop function when the handler queue is full.
+func (h roomHub) verificationBeforeQueueBound(t *testing.T) {
+	log := make(chan envoybus.RoomMessage, 2)
+	load := h.heldHandler(t, envoybus.QueueBound{Messages: 1, Bytes: 1 << 20},
+		func(m envoybus.RoomMessage) { log <- m })
+	data := make([]byte, 8)
+	load.holdFirst(t, data)
+	load.pace(t, data, 2)
+	require.Equal(t, 1, load.sub.Retained().QueueMessages)
+
+	waitDrops := func(want uint64) {
+		testwait.Eventually(t, fmt.Sprintf("%d deliveries to be rejected or dropped", want), func() bool {
+			drops := load.sub.Dropped()
+			return drops.Unverified+drops.Queue >= want
+		})
+	}
+
+	wrong := dialRoomsWithKeys(t, "wrong-key", h.URL(), h.dispatchToken, [][]byte{nextRoomKey})
+	waitRoomConnection(t, wrong)
+	require.NoError(t, wrong.Publish(relaySubject, []byte("bad key")))
+	waitDrops(1)
+	require.Equal(t, envoybus.RoomDrops{Unverified: 1}, load.sub.Dropped())
+	require.Empty(t, log, "an unverified delivery must not reach the drop function")
+	require.Equal(t, 1, load.sub.Retained().QueueMessages)
+
+	sendNumbers(t, load.pub, data, 3, 3)
+	waitDrops(2)
+	require.Equal(t, envoybus.RoomDrops{Unverified: 1, Queue: 1}, load.sub.Dropped())
+	m := testwait.Receive(t, "the verified delivery passed to the drop function", log)
+	require.Equal(t, relaySubject, m.Subject)
+	require.Equal(t, 3, number(m))
+	require.Empty(t, log, "only the verified delivery reaches the drop function")
+	requireLoss(t, load.sub, false)
+}
+
 func (h roomHub) rotateKeys(t *testing.T) {
 	old := h.dispatch(t, "old")
 	rotated := dialRoomsWithKeys(t, "rotated", h.URL(), h.dispatchToken, [][]byte{nextRoomKey, roomKeys[0]})
@@ -1462,7 +1498,8 @@ func requireNoRoomDelivery(t *testing.T, sub *envoybus.RoomSubscription, inbox, 
 // S1: as the listener's user, the server's answer to two JetStream API requests whose reply
 // subject is a room subject lands on the subscription: the account info, and a direct get of a
 // key that user wrote in a bucket its grant writes, whose answer is that user's own bytes. Each
-// is counted as unverified and reaches neither the handler nor the drop function.
+// is counted as unverified and never reaches the handler. S9 checks the drop function with a
+// full queue.
 func (h roomHub) jetStreamAnswersOnARoomSubject(t *testing.T) {
 	receiver := h.dispatch(t, "receiver")
 	inbox, dropped := make(chan envoybus.RoomMessage, 4), make(chan envoybus.RoomMessage, 4)
