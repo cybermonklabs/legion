@@ -1,0 +1,810 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"maps"
+	"math"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+)
+
+// issueListMixName is the committed route mix of dispatch://INFRA-7548's issue list.
+const issueListMixName = "routes-INFRA-7548.txt"
+
+// issueListShares are production's shares, in percent, of GET /api/v1/issues's requests by the
+// size of their answers in the 24 hours from 2026-12-02T02:00Z (the spec's Problem, "The shares of
+// answer sizes"): below 2 KB, 2 KB to 100 KB, 100 KB to 1 MB, 1 MB to 5 MB, and 5 MB or more.
+var issueListShares = []float64{29.6, 45.1, 22.2, 1.2, 1.9}
+
+// issueListV1Rate is GET /api/v1/issues's rate a second in the forms of the size classes: ten
+// times its 43,016 requests of the 24 hours from 2026-11-30T04:00Z.
+const issueListV1Rate = 4.98
+
+// issueListForm is one form of the plan's table "The forms of the load": its name (the line's
+// caller), its template, the size class of a GET /api/v1/issues form whose rate is its class's
+// share split evenly over the class's forms (an index of issueListShares, -1 for a form of a rate
+// of its own), that rate, its identity, and its encoding and trees header.
+type issueListForm struct {
+	name, template string
+	class          int
+	rate           float64
+	identity       identity
+	gzip, trees    bool
+}
+
+// issueListForms are the table's forms, at the plan's rates: beside the classes, the web app's
+// priority page at 1 a second over its two forms, each /api/v2 route at 1 a second, and each new
+// filter at 1 a second, half on each /api/v2 route, a quarter of changed_after with
+// status=in_progress.
+var issueListForms = []issueListForm{
+	{"v1-big-poll", "/api/v1/issues?project={il_big_project}&updated_since={il_after_every_update}&limit=50", 0, 0, identityToken, false, false},
+	{"v1-leaf-children", "/api/v1/issues?parent={il_leaf}", 0, 0, identityToken, false, false},
+	{"v1-one-issue-project", "/api/v1/issues?project={il_one_issue_project}", 0, 0, identityToken, false, false},
+	{"v1-big-page-50", "/api/v1/issues?project={il_big_project}&limit=50&offset=1000", 1, 0, identityToken, false, false},
+	{"v1-small-project", "/api/v1/issues?project={il_project_12_to_49}", 1, 0, identityToken, false, false},
+	{"v1-parent-of-20", "/api/v1/issues?parent={il_parent_20}", 1, 0, identityToken, false, false},
+	{"v1-pinned", "/api/v1/issues?pinned=true", 1, 0, identityPerson, true, true},
+	{"v1-big-page-250", "/api/v1/issues?project={il_big_project}&limit=250&offset=2000", 2, 0, identityToken, false, false},
+	{"v1-project-108", "/api/v1/issues?project={il_project_108}", 2, 0, identityToken, false, false},
+	{"v1-open-priority", "/api/v1/issues?advances={il_open_priority}&open=true", 2, 0, identityPerson, true, true},
+	{"v1-big-in-progress", "/api/v1/issues?project={il_big_project}&status=in_progress", 2, 0, identityToken, false, false},
+	{"v1-project-2243", "/api/v1/issues?project={il_project_2243}", 3, 0, identityToken, false, false},
+	{"v1-big-open", "/api/v1/issues?project={il_big_project}&open=true", 3, 0, identityToken, false, false},
+	{"v1-big-project", "/api/v1/issues?project={il_big_project}", 4, 0, identityToken, false, false},
+	{"v1-open", "/api/v1/issues?open=true", 4, 0, identityToken, false, false},
+	{"v1-advances", "/api/v1/issues?advances={il_largest_priority}", -1, 0.5, identityPerson, true, true},
+	{"v1-advances-open", "/api/v1/issues?advances={il_largest_priority}&open=true", -1, 0.5, identityPerson, true, true},
+	{"v2-big-project", "/api/v2/issues?project={il_big_project}&limit=200", -1, 1, identityToken, false, false},
+	{"v2-project-page", "/api/v2/projects/{il_big_project}/issues?limit=50&offset=1000", -1, 1, identityToken, false, false},
+	{"v2-ancestor", "/api/v2/issues?ancestor={il_subtree_869}", -1, 0.5, identityToken, false, false},
+	{"v2-project-ancestor", "/api/v2/projects/{il_subtree_869_project}/issues?ancestor={il_subtree_869}", -1, 0.5, identityToken, false, false},
+	{"v2-changed-after", "/api/v2/issues?changed_after={il_changed_after}", -1, 0.375, identityToken, false, false},
+	{"v2-changed-after-in-progress", "/api/v2/issues?changed_after={il_changed_after}&status=in_progress", -1, 0.125, identityToken, false, false},
+	{"v2-project-changed-after", "/api/v2/projects/{il_big_project}/issues?changed_after={il_changed_after}", -1, 0.375, identityToken, false, false},
+	{"v2-project-changed-after-in-progress", "/api/v2/projects/{il_big_project}/issues?changed_after={il_changed_after}&status=in_progress", -1, 0.125, identityToken, false, false},
+	{"v2-keys", "/api/v2/issues?{il_keys_100}", -1, 0.5, identityToken, false, false},
+	{"v2-project-keys", "/api/v2/projects/{il_big_project}/issues?{il_keys_100}", -1, 0.5, identityToken, false, false},
+}
+
+// issueListRouteOf is the issue-list route a template reads, "" for none, and the new filter of
+// the route's that it carries, "" for none.
+func issueListRouteOf(template string) (route, filter string) {
+	path, query, _ := strings.Cut(template, "?")
+	switch {
+	case path == "/api/v1/issues":
+		route = "GET /api/v1/issues"
+	case path == "/api/v2/issues":
+		route = "GET /api/v2/issues"
+	case strings.HasPrefix(path, "/api/v2/projects/") && strings.HasSuffix(path, "/issues") && strings.Count(path, "/") == 5:
+		route = "GET /api/v2/projects/{key}/issues"
+	}
+	for _, name := range []string{"ancestor", "changed_after"} {
+		if strings.Contains("&"+query, "&"+name+"=") {
+			filter = name
+		}
+	}
+	if strings.Contains("&"+query, "&key=") || strings.Contains(query, "{il_keys_100}") {
+		filter = "key"
+	}
+	return route, filter
+}
+
+// issueListFixedPeople are the forms read as one fixed person (person:<login>), each with that
+// person: the pinned listing as the person who pins the corpus's issues (issuelistseed's person-0,
+// Corpus.PinnedBy), so its answer is those pins. Every other form's person, if any, is drawn.
+var issueListFixedPeople = map[string]string{"v1-pinned": issuelistseed.Login(0)}
+
+// testIssueListCorpus is a corpus with a value for every placeholder of the issue list's, whose
+// issues person-0 pins.
+func testIssueListCorpus() issuelistseed.Corpus {
+	c := issuelistseed.Corpus{
+		Profile: "production", Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 7558}},
+		LargestProject: "P01", ProjectOf2243: "P04", ProjectOf108: "P07", ProjectOf12To49: "P08", OneIssueProject: "P23",
+		Subtree869: "P02-17", ParentOf20: "P03-5", Leaf: "P01-7000",
+		Priorities:       []issuelistseed.PriorityList{{ID: "priority-01", Issues: 3865, Open: 1086}},
+		OpenListPriority: "priority-04", ChangedAfter: 47000,
+		AfterEveryUpdate: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC),
+		PinnedBy:         "person-0", Pinned: 40,
+	}
+	for n := range 100 {
+		c.Keys = append(c.Keys, "P01-"+strconv.Itoa(n*75+1))
+	}
+	return c
+}
+
+// TestTheIssueListMixNamesEveryFormAtItsRate holds routes-INFRA-7548.txt to the plan's table "The
+// forms of the load" and its rates: each form is a line, at its rate, with its identity (the
+// pinned listing read as the corpus's pinner, person:person-0), encoding, trees header and
+// User-Agent tag (its name), and the mix holds nothing the table does not name;
+// the /api/v1 forms of the size classes add up to 4.98 a second in production's shares, the
+// priority page's two forms to 1, each /api/v2 route's plain line to 1, and each new filter to 1,
+// half on each /api/v2 route, a quarter of changed_after with status=in_progress. Every line
+// renders over a corpus with no placeholder left, the keys as 100 key= pairs and the cursor as the
+// corpus's. Every other committed mix holds no form and no placeholder of the issue list's, as it
+// parsed before the forms existed.
+func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
+	mix, err := loadRouteMix(issueListMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	perClass := make([]int, len(issueListShares))
+	for _, f := range issueListForms {
+		if f.class >= 0 {
+			perClass[f.class]++
+		}
+	}
+	want := map[string]issueListForm{}
+	for _, f := range issueListForms {
+		if f.class >= 0 {
+			f.rate = issueListV1Rate * issueListShares[f.class] / 100 / float64(perClass[f.class])
+		}
+		want[f.name] = f
+	}
+	classRates := make([]float64, len(issueListShares))
+	rates := map[string]float64{}
+	total := 0.0
+	for _, rt := range mix.Routes {
+		f, ok := want[rt.Caller]
+		if !ok {
+			t.Errorf("the mix holds %s, which the table does not name", rt.Name)
+			continue
+		}
+		delete(want, rt.Caller)
+		if rt.Template != f.template || rt.Identity != f.identity || rt.person != issueListFixedPeople[f.name] || math.Abs(rt.Weight-f.rate) > 1e-9 {
+			t.Errorf("%s is %s as %s (the fixed person %q) at %g a second, want %s as %s (%q) at %g",
+				f.name, rt.Template, rt.Identity, rt.person, rt.Weight, f.template, f.identity, issueListFixedPeople[f.name], f.rate)
+		}
+		if rt.form == nil || rt.form.gzip != f.gzip || rt.form.trees != f.trees || rt.form.userAgent != issueListUserAgent+f.name {
+			t.Errorf("%s's form is %+v, want gzip %t, trees %t and the User-Agent %s%s", f.name, rt.form, f.gzip, f.trees, issueListUserAgent, f.name)
+		}
+		route, filter := issueListRouteOf(rt.Template)
+		switch {
+		case route == "":
+			t.Errorf("%s reads %s, no issue-list route", f.name, rt.Template)
+		case f.class >= 0:
+			classRates[f.class] += rt.Weight
+			rates["the size classes' forms"] += rt.Weight
+		case filter != "":
+			rates[filter] += rt.Weight
+			rates[filter+" on "+route] += rt.Weight
+			if strings.Contains(rt.Template, "status=in_progress") {
+				rates[filter+" with status=in_progress"] += rt.Weight
+			}
+		case route == "GET /api/v1/issues":
+			rates["the priority page's forms"] += rt.Weight
+		default:
+			rates[route] += rt.Weight
+		}
+		total += rt.Weight
+	}
+	for name := range want {
+		t.Errorf("the mix holds no line of the form %s", name)
+	}
+	for class, share := range issueListShares {
+		if got := classRates[class]; math.Abs(got-issueListV1Rate*share/100) > 1e-9 {
+			t.Errorf("size class %d is driven at %g a second, want %g%% of %g", class, got, share, issueListV1Rate)
+		}
+	}
+	for what, rate := range map[string]float64{
+		"the size classes' forms":                            issueListV1Rate,
+		"the priority page's forms":                          1,
+		"GET /api/v2/issues":                                 1,
+		"GET /api/v2/projects/{key}/issues":                  1,
+		"ancestor":                                           1,
+		"ancestor on GET /api/v2/issues":                     0.5,
+		"ancestor on GET /api/v2/projects/{key}/issues":      0.5,
+		"changed_after":                                      1,
+		"changed_after on GET /api/v2/issues":                0.5,
+		"changed_after on GET /api/v2/projects/{key}/issues": 0.5,
+		"changed_after with status=in_progress":              0.25,
+		"key":                                                1,
+		"key on GET /api/v2/issues":                          0.5,
+		"key on GET /api/v2/projects/{key}/issues":           0.5,
+	} {
+		if got := rates[what]; math.Abs(got-rate) > 1e-9 {
+			t.Errorf("%s are driven at %g a second, want %g", what, got, rate)
+		}
+	}
+	if math.Abs(total-10.98) > 1e-9 {
+		t.Errorf("the mix adds up to %g a second, want 10.98, the --requests of its step", total)
+	}
+
+	corpus := testIssueListCorpus()
+	if err := bindIssueList(corpus, "test", mix); err != nil {
+		t.Fatal(err)
+	}
+	for _, rt := range mix.Routes {
+		path := rt.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", "")
+		if strings.ContainsAny(path, "{}") {
+			t.Errorf("%s leaves a placeholder in %q", rt.Name, path)
+		}
+		_, filter := issueListRouteOf(rt.Template)
+		switch {
+		case filter == "key" && strings.Count(path, "key=") != 100:
+			t.Errorf("%s renders %d key= pairs, want the corpus's 100", rt.Name, strings.Count(path, "key="))
+		case filter == "changed_after" && !strings.Contains(path, "changed_after=47000"):
+			t.Errorf("%s renders %q, want the corpus's cursor 47000", rt.Name, path)
+		}
+	}
+
+	others, err := filepath.Glob("routes-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range others {
+		if name == issueListMixName {
+			continue
+		}
+		other, err := loadRouteMix(name)
+		if err != nil {
+			t.Fatalf("%s no longer parses: %v", name, err)
+		}
+		if routesUseIssueList(other) {
+			t.Errorf("%s uses a placeholder of the issue list's", name)
+		}
+		for _, rt := range other.Routes {
+			if rt.form != nil {
+				t.Errorf("%s: %s is a form of the issue list's", name, rt.Name)
+			}
+		}
+	}
+}
+
+// TestTheIssueListMixRefusesAWrongWordByItsLine: a form's line takes an encoding of identity or
+// gzip and then trees alone, and a fixed person's identity a login as the stack's people are
+// named; any other word, trees with no encoding, a word past trees, person: with no login or a
+// malformed one and a placeholder the issue list does not fill are refused by their line. A corpus
+// that holds no value of a placeholder a line uses is refused naming it, and so is a pinned=true
+// line whose person is not the one who pins the corpus's issues, or is drawn, naming both.
+func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
+	for name, line := range map[string]string{
+		"an unknown encoding":      "1 v1-x token GET /api/v1/issues br",
+		"trees with no encoding":   "1 v1-x token GET /api/v1/issues trees",
+		"a word other than trees":  "1 v1-x token GET /api/v1/issues gzip tree",
+		"a word past trees":        "1 v1-x token GET /api/v1/issues gzip trees again",
+		"an unknown placeholder":   "1 v1-x token GET /api/v1/issues?project={il_huge_project} identity",
+		"person: with no login":    "1 v1-x person: GET /api/v1/issues?pinned=true gzip trees",
+		"a malformed login":        "1 v1-x person:Person-0 GET /api/v1/issues?pinned=true gzip trees",
+		"a login with no number":   "1 v1-x person:person- GET /api/v1/issues?pinned=true gzip trees",
+		"a token of a fixed login": "1 v1-x token:person-0 GET /api/v1/issues identity",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseRouteMix("test", "# header\n1 other agent GET /api/v1/projects\n"+line+"\n")
+			var lineErr *routeMixError
+			if !errors.As(err, &lineErr) || lineErr.Line != 3 {
+				t.Fatalf("%q was refused with %v, want a refusal of line 3", line, err)
+			}
+		})
+	}
+	mix := mustMix(t, "1 v1-x token GET /api/v1/issues?project={il_project_2243} identity\n")
+	corpus := testIssueListCorpus()
+	corpus.ProjectOf2243 = ""
+	if err := bindIssueList(corpus, "corpus.json", mix); err == nil || !strings.Contains(err.Error(), "{il_project_2243}") {
+		t.Fatalf("a corpus with no project of 2,243 issues was bound with %v, want a refusal naming {il_project_2243}", err)
+	}
+	for line, reader := range map[string]string{
+		"1 v1-pinned person:person-3 GET /api/v1/issues?pinned=true gzip trees\n": "person-3",
+		"1 v1-pinned person GET /api/v1/issues?pinned=true gzip trees\n":          "a person drawn for each request",
+	} {
+		err := bindIssueList(testIssueListCorpus(), "corpus.json", mustMix(t, line))
+		if err == nil || !strings.Contains(err.Error(), "the pins of "+reader) || !strings.Contains(err.Error(), `"person-0" (pinned_by)`) {
+			t.Errorf("%q over a corpus person-0 pins was bound with %v, want a refusal naming %s and person-0", line, err, reader)
+		}
+	}
+	if err := bindIssueList(testIssueListCorpus(), "corpus.json", mustMix(t, "1 v1-pinned person:person-0 GET /api/v1/issues?pinned=true gzip trees\n")); err != nil {
+		t.Fatalf("the pinned line read as the corpus's pinner was refused: %v", err)
+	}
+}
+
+// TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody: against a stand-in server, an identity
+// form sends no Accept-Encoding and a gzip form Accept-Encoding: gzip with Dispatch-Trees: 1, each
+// with the User-Agent loadgen-issue-list/<form>, and a line of person:<login> sends every request
+// as that one person in the identity header, with no bearer; each reads its body to the last byte,
+// as the bytes came over the wire, and keeps none of a 2xx listing; a body that ends early is
+// counted apart from a transport error and from a status, each of which the route's summary counts
+// on its own; the forms' client waits 140 s, above the stream's bound, while every other route is
+// sent as it always was: Go's own Accept-Encoding and User-Agent, its answer decoded, under 30 s.
+func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
+	listing := bytes.Repeat([]byte(`{"key":"P01-1","title":"A title of the stand-in's listing"},`), 40000)
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	if _, err := zw.Write(listing); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	type sent struct{ encoding, trees, agent, user, bearer string }
+	var mu sync.Mutex
+	got := map[string]sent{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got[r.URL.Path+"?"+r.URL.RawQuery] = sent{r.Header.Get("Accept-Encoding"), r.Header.Get(dispatchTreesHeader), r.Header.Get("User-Agent"),
+			r.Header.Get("X-Dispatch-User"), r.Header.Get("Authorization")}
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/issues":
+			if r.Header.Get("Accept-Encoding") == encodingGzip {
+				w.Header().Set("Content-Encoding", encodingGzip)
+				_, _ = w.Write(zipped.Bytes())
+				return
+			}
+			_, _ = w.Write(listing)
+		case "/cut":
+			_, _ = w.Write(listing[:len(listing)/2])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		case "/busy":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"busy","code":"OVERLOADED"}`))
+		}
+	}))
+	defer srv.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := listener.Addr().String()
+	_ = listener.Close()
+
+	mix := mustMix(t, strings.Join([]string{
+		"1 v1-scripts token GET /api/v1/issues?project=P01 identity",
+		"1 v1-web person:person-4 GET /api/v1/issues?pinned=true gzip trees",
+		"1 v1-cut token GET /cut identity",
+		"1 v1-busy token GET /busy identity",
+		"1 v1-gone token GET /gone identity",
+		"1 pod agent GET /api/v1/issues?project=P02",
+	}, "\n"))
+	a, gone := newAPI(srv.URL, "token", 4), newAPI("http://"+closed, "token", 1)
+	cfg := runConfig{tokens: personTokens{}}
+	for n := range routePeople {
+		cfg.tokens[routePerson(n)] = "dsp_token_of_" + routePerson(n)
+	}
+	rng := rand.New(rand.NewPCG(3, 7))
+	ctx := context.Background()
+	results := map[string]callResult{}
+	var recs []reqRec
+	for i := range mix.Routes {
+		rt := &mix.Routes[i]
+		client := a
+		if rt.Caller == "v1-gone" {
+			client = gone
+		}
+		res, cursor := rt.send(ctx, client, rt.render(seedIssue{}, "", ""), cfg.requestIdentity(rt, rng))
+		if cursor != "" {
+			t.Errorf("%s has no cursor, and its answer moved one: %q", rt.Name, cursor)
+		}
+		results[rt.Caller] = res
+		recs = append(recs, requestRecord(rt, res, cursor))
+	}
+
+	for _, c := range []struct {
+		path string
+		want sent
+	}{
+		{"/api/v1/issues?project=P01", sent{encoding: "", trees: "", agent: issueListUserAgent + "v1-scripts"}},
+		{"/api/v1/issues?pinned=true", sent{encoding: encodingGzip, trees: "1", agent: issueListUserAgent + "v1-web", user: "person-4"}},
+		{"/cut?", sent{encoding: "", trees: "", agent: issueListUserAgent + "v1-cut"}},
+		{"/api/v1/issues?project=P02", sent{encoding: encodingGzip, trees: "", agent: "Go-http-client/1.1", bearer: "Bearer token"}},
+	} {
+		seen := got[c.path]
+		if c.want.user == "" && c.want.bearer == "" {
+			// A token form's bearer is one drawn person's own token.
+			if login, ok := strings.CutPrefix(seen.bearer, "Bearer dsp_token_of_"); !ok || !strings.HasPrefix(login, "person-") || seen.user != "" {
+				t.Errorf("GET %s was sent as %q with bearer %q, want a person's own token and no identity header", c.path, seen.user, seen.bearer)
+			}
+			seen.bearer = ""
+		}
+		if seen != c.want {
+			t.Errorf("GET %s was sent with Accept-Encoding %q, Dispatch-Trees %q, User-Agent %q, as %q with bearer %q, want %q, %q, %q, as %q with bearer %q",
+				c.path, seen.encoding, seen.trees, seen.agent, seen.user, seen.bearer, c.want.encoding, c.want.trees, c.want.agent, c.want.user, c.want.bearer)
+		}
+	}
+	for range 50 {
+		if id := cfg.requestIdentity(&mix.Routes[1], rng); id != (who{person: "person-4"}) {
+			t.Fatalf("a request of person:person-4 was sent as %+v, want person-4 in the identity header every time", id)
+		}
+	}
+	if res := results["v1-scripts"]; res.err != nil || res.status != http.StatusOK || res.bytes != int64(len(listing)) || res.body != nil || res.cut {
+		t.Errorf("the identity form read %d of %d bytes (status %d, %d kept, cut %t, %v), want every byte read and none kept", res.bytes, len(listing), res.status, len(res.body), res.cut, res.err)
+	}
+	if res := results["v1-web"]; res.err != nil || res.bytes != int64(zipped.Len()) || res.body != nil {
+		t.Errorf("the gzip form read %d of the %d gzipped bytes (%d kept, %v), want every byte as it came, none kept", res.bytes, zipped.Len(), len(res.body), res.err)
+	}
+	if res := results["v1-cut"]; !res.cut || res.err == nil || res.status != http.StatusOK || res.bytes == 0 || res.bytes >= int64(len(listing)) {
+		t.Errorf("a body cut after %d bytes read as cut %t, status %d, %d bytes, %v; want an early end after its status", len(listing)/2, res.cut, res.status, res.bytes, res.err)
+	}
+	if res := results["v1-busy"]; res.cut || res.status != http.StatusServiceUnavailable || res.code != "OVERLOADED" {
+		t.Errorf("a 503 read as status %d, code %q, cut %t; want its status and its code", res.status, res.code, res.cut)
+	}
+	if res := results["v1-gone"]; res.cut || res.err == nil || res.status != 0 {
+		t.Errorf("a refused dial read as status %d, cut %t, %v; want a transport error", res.status, res.cut, res.err)
+	}
+	if res := results["pod"]; res.err != nil || !bytes.Equal(res.body, listing) || res.bytes != 0 || res.cut {
+		t.Errorf("a route that is no form kept %d of the %d decoded bytes (%d counted, %v), want its answer decoded and kept as always", len(res.body), len(listing), res.bytes, res.err)
+	}
+
+	summary := summarizeRequests(recs, 0, 0, 0)
+	for _, c := range []struct {
+		caller                         string
+		earlyEnds, transport, failures int
+		status                         string
+	}{
+		{"v1-scripts", 0, 0, 0, "200"},
+		{"v1-web", 0, 0, 0, "200"},
+		{"v1-cut", 1, 0, 1, "200"},
+		{"v1-busy", 0, 0, 1, "503"},
+		{"v1-gone", 0, 1, 1, "0"},
+	} {
+		name := ""
+		for _, rt := range mix.Routes {
+			if rt.Caller == c.caller {
+				name = rt.Name
+			}
+		}
+		rs := summary.Routes[name]
+		if rs.EarlyEnds != c.earlyEnds || rs.TransportErrors != c.transport || rs.Failures != c.failures || rs.Status[c.status] != 1 {
+			t.Errorf("%s is summarized as %d early ends, %d transport errors, %d failures and status %v, want %d, %d, %d and one %s",
+				name, rs.EarlyEnds, rs.TransportErrors, rs.Failures, rs.Status, c.earlyEnds, c.transport, c.failures, c.status)
+		}
+	}
+	if summary.OK2xx != 3 {
+		t.Errorf("%d answers are counted 2xx, want the two whole listings of the forms and the route's: an early end is none", summary.OK2xx)
+	}
+
+	if a.forms.Timeout != issueListTimeout || issueListTimeout != 140*time.Second || a.client.Timeout != 30*time.Second {
+		t.Fatalf("the forms' client waits %v (issueListTimeout %v) and every other route's %v, want 140 s, above the stream's 130 s bound, and 30 s", a.forms.Timeout, issueListTimeout, a.client.Timeout)
+	}
+}
+
+// changedAfterPage reads a page of testdata/changedafter: its status, its body, its
+// changed_through and changed_complete, and the largest last_event_id of its items.
+type changedAfterPage struct {
+	status   int
+	body     []byte
+	through  int64
+	complete bool
+	largest  int64
+}
+
+func readChangedAfterPage(t *testing.T, name string, status int) changedAfterPage {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "changedafter", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := changedAfterPage{status: status, body: b}
+	if status != http.StatusOK {
+		return p
+	}
+	var page struct {
+		Items []struct {
+			LastEventID int64 `json:"last_event_id"`
+		} `json:"items"`
+		ChangedThrough  int64 `json:"changed_through"`
+		ChangedComplete bool  `json:"changed_complete"`
+	}
+	if err := json.Unmarshal(b, &page); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	p.through, p.complete = page.ChangedThrough, page.ChangedComplete
+	for _, item := range page.Items {
+		p.largest = max(p.largest, item.LastEventID)
+	}
+	return p
+}
+
+// pageServer answers each request with the next of pages, and the last of them once it has
+// answered them all, and records each request's changed_after and when it came.
+type pageServer struct {
+	mu     sync.Mutex
+	pages  []changedAfterPage
+	cursor []string
+	at     []time.Time
+}
+
+func (s *pageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	page := s.pages[min(len(s.cursor), len(s.pages)-1)]
+	s.cursor = append(s.cursor, r.URL.Query().Get("changed_after"))
+	s.at = append(s.at, time.Now())
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(page.status)
+	_, _ = w.Write(page.body)
+}
+
+func (s *pageServer) sent() ([]string, []time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.cursor), slices.Clone(s.at)
+}
+
+// TestTheLoadClientSendsTheNextCursorFromChangedThrough: a changed_after line sends as each
+// request's cursor the changed_through of its newest answer, the first the corpus's: over the
+// pages Dispatch answered (testdata/changedafter), the next cursor is each page's changed_through,
+// never its largest item's last_event_id, the horizon after the final page, and after the base's
+// refusal (base-refused.json, 400 QUERY_KEY_UNKNOWN) the seed cursor again, with one refusal and
+// no fault counted. Driven by the step's own generator at 1 request a second, across three
+// incomplete pages and then a complete one, the line sends exactly the requests its schedule
+// offers, each in its own slot and none sooner, so a read on from an incomplete page waits for
+// the line's next slot as a poll does.
+func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
+	full := readChangedAfterPage(t, "full.json", http.StatusOK)
+	examinedNone := readChangedAfterPage(t, "examined-none.json", http.StatusOK)
+	final := readChangedAfterPage(t, "final-with-item.json", http.StatusOK)
+	incomplete := readChangedAfterPage(t, "incomplete-with-item.json", http.StatusOK)
+	completeEmpty := readChangedAfterPage(t, "complete-empty.json", http.StatusOK)
+	refused := readChangedAfterPage(t, "base-refused.json", http.StatusBadRequest)
+	// The pages hold what their rows say: a page whose changed_through stands above its one
+	// item's id, the horizon of a final page and an early match of an incomplete one.
+	if !final.complete || final.through <= final.largest || incomplete.complete || incomplete.through <= incomplete.largest ||
+		full.complete || examinedNone.complete || !completeEmpty.complete || errorCode(refused.body) != "QUERY_KEY_UNKNOWN" {
+		t.Fatalf("the captured pages are not the rows they are named for: final %+v, incomplete %+v", final, incomplete)
+	}
+	const line = "1 v2-changed-after token GET /api/v2/issues?changed_after={il_changed_after} identity\n"
+	corpus := issuelistseed.Corpus{ChangedAfter: 3000}
+	seed := strconv.FormatInt(corpus.ChangedAfter, 10)
+	ctx := context.Background()
+
+	t.Run("each page's changed_through, and the seed again after a refusal", func(t *testing.T) {
+		pages := []changedAfterPage{full, examinedNone, final, incomplete, completeEmpty, refused, full}
+		server := &pageServer{pages: pages}
+		srv := httptest.NewServer(server)
+		defer srv.Close()
+		mix := mustMix(t, line)
+		if err := bindIssueList(corpus, "test", mix); err != nil {
+			t.Fatal(err)
+		}
+		rt := &mix.Routes[0]
+		a := newAPI(srv.URL, "token", 4)
+		var recs []reqRec
+		for range pages {
+			res, cursor := rt.send(ctx, a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+			recs = append(recs, requestRecord(rt, res, cursor))
+		}
+		want := []string{seed}
+		for _, p := range pages[:len(pages)-1] {
+			next := seed
+			if p.status == http.StatusOK {
+				next = strconv.FormatInt(p.through, 10)
+			}
+			want = append(want, next)
+		}
+		sent, _ := server.sent()
+		if !slices.Equal(sent, want) {
+			t.Fatalf("the line sent changed_after %v, want %v: each page's changed_through, the seed cursor first and after the refusal", sent, want)
+		}
+		for i, p := range pages[:len(pages)-1] {
+			if p.largest != 0 && p.largest != p.through && sent[i+1] == strconv.FormatInt(p.largest, 10) {
+				t.Errorf("after page %d the line sent its largest item's id %d, not its changed_through %d", i, p.largest, p.through)
+			}
+		}
+		rs := summarizeRequests(recs, 0, 0, 0).Routes[rt.Name]
+		if rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: 6, Refusals: 1}) || rs.Codes["400 QUERY_KEY_UNKNOWN"] != 1 || rs.TransportErrors != 0 || rs.EarlyEnds != 0 {
+			t.Fatalf("the line's summary is %+v (cursor %+v), want 6 pages, the one refusal of 400 QUERY_KEY_UNKNOWN and no fault", rs, rs.Cursor)
+		}
+	})
+
+	t.Run("a read on from an incomplete page takes the line's next slot", func(t *testing.T) {
+		pages := []changedAfterPage{full, examinedNone, incomplete, final, completeEmpty}
+		mix := mustMix(t, strings.Replace(line, " token ", " agent ", 1))
+		if err := bindIssueList(corpus, "test", mix); err != nil {
+			t.Fatal(err)
+		}
+		sf := planFixtureSeed(1)
+		lg := log.New(io.Discard, "", 0)
+		// The first seed whose schedule, at the line's 1 a second over 7 s, offers at least six
+		// requests 300 ms or more apart, so each answer is read before the next slot comes. The
+		// walk draws what runRequests draws for each arrival, so it is the run's own schedule.
+		var cfg runConfig
+		var slots []time.Duration
+		for rngSeed := uint64(1); rngSeed <= 1000 && slots == nil; rngSeed++ {
+			c := runConfig{sessions: 1, requests: 1, duration: 7 * time.Second, routes: mix, rngSeed: rngSeed}
+			st := newStep(c, sf, lg, 0)
+			st.openWindow(time.Time{})
+			var at []time.Duration
+			openLoopPlan(c.rngSeed, requestStream, st.ratePlan(c.requests), st.winStart, st.winEnd, func(r *rand.Rand, next time.Time, _ bool) bool {
+				rt, _ := st.requestPath(st.pops[0], r)
+				_ = st.cfg.requestIdentity(rt, r)
+				at = append(at, next.Sub(st.start))
+				return true
+			})
+			apart := len(at) >= 6
+			for k := 1; k < len(at) && apart; k++ {
+				apart = at[k]-at[k-1] >= 300*time.Millisecond
+			}
+			if apart {
+				cfg, slots = c, at
+			}
+		}
+		if slots == nil {
+			t.Fatal("no rng seed of 1 to 1000 gives six requests 300 ms apart in 7 s at 1 a second")
+		}
+		t.Logf("rng seed %d: %d slots in 7 s at 1 a second, at %v", cfg.rngSeed, len(slots), slots)
+		server := &pageServer{pages: pages}
+		srv := httptest.NewServer(server)
+		defer srv.Close()
+		st := newStep(cfg, sf, lg, 0)
+		p := st.pops[0]
+		st.openWindow(time.Now())
+		var done <-chan struct{}
+		p.reqs, done = st.runRequests(ctx, newAPI(srv.URL, "token", 4), p)
+		<-done
+
+		sent, at := server.sent()
+		if len(sent) != len(slots) {
+			t.Fatalf("the line sent %d requests over its %d slots, want one a slot: a read on from an incomplete page goes in the next slot, never beside it", len(sent), len(slots))
+		}
+		want := []string{seed}
+		for k := 1; k < len(slots); k++ {
+			want = append(want, strconv.FormatInt(pages[min(k-1, len(pages)-1)].through, 10))
+		}
+		if !slices.Equal(sent, want) {
+			t.Fatalf("the line sent changed_after %v, want %v: the previous page's changed_through in each slot", sent, want)
+		}
+		for k, offset := range slots {
+			slot := st.start.Add(offset)
+			if at[k].Before(slot) {
+				t.Errorf("request %d came %v before its slot", k, slot.Sub(at[k]))
+			}
+			if k+1 < len(slots) && !at[k].Before(st.start.Add(slots[k+1])) {
+				t.Errorf("request %d came at the next slot or after it, %v past its own", k, at[k].Sub(slot))
+			}
+		}
+		rs := summarizeRequests(p.reqs.recs.snapshot(), 0, 0, 0).Routes[mix.Routes[0].Name]
+		if rs.Count != len(slots) || rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: len(slots)}) {
+			t.Fatalf("the window recorded %d requests (cursor %+v), want all %d, each a page", rs.Count, rs.Cursor, len(slots))
+		}
+	})
+}
+
+// issueListAgentToken is the shared agent bearer of the Dispatch the seed's test starts: a fixture
+// value, no secret.
+const issueListAgentToken = "issue-list-agent-token-not-a-secret"
+
+// startIssueListDispatch builds Dispatch from this tree and starts it on the database
+// databaseURL names, with the identity header the stack's Dispatch takes, no NATS and nothing of
+// the caller's environment or home, on a loopback port the test holds; it answers Dispatch's base
+// URL once /healthz answers 200.
+func startIssueListDispatch(t *testing.T, databaseURL string) string {
+	t.Helper()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch"})
+	home := t.TempDir()
+	held := cmdtest.HoldPort(t)
+	cmd := exec.Command(binary)
+	cmd.Dir = home
+	cmd.Env = []string{
+		"HOME=" + home,
+		"TMPDIR=" + home,
+		"XDG_CONFIG_HOME=" + home,
+		"XDG_DATA_HOME=" + home,
+		"DATABASE_URL=" + databaseURL,
+		"DISPATCH_AGENT_TOKEN=" + issueListAgentToken,
+		"DISPATCH_IDENTITY=header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
+		"DISPATCH_LISTEN_HOST=127.0.0.1",
+		"DISPATCH_PORT=" + strconv.Itoa(held.Port),
+		"DISPATCH_WEB_DIST=" + home,
+		"DISPATCH_NATS_DISABLED=1",
+	}
+	held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	process := cmdtest.Start(t, "Dispatch", cmd)
+	base := "http://127.0.0.1:" + strconv.Itoa(held.Port)
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
+	deadline := time.Now().Add(180 * time.Second)
+	for {
+		if response, err := client.Get(base + "/healthz"); err == nil {
+			_, _ = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return base
+			}
+		}
+		select {
+		case <-process.Exited:
+			t.Fatalf("Dispatch exited before it was healthy:\n%s", process.Output.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Dispatch was not healthy within 180 s:\n%s", process.Output.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// TestTheIssueListSeedWritesProductionsShape seeds the issue list's corpus as `loadgen
+// seed-issue-lists` seeds it (seedIssueLists, issuelistseed.Production) and reads its counts back
+// as the command does: production's 25 projects at their counts, 5,012 of 17,502 issues open, the
+// largest project of 7,558 issues, 869 issues below the subtree's root (the root not counted), the
+// deepest issue 6 levels below its root, and the four largest priorities' lists and open counts;
+// the corpus file reads back with the values the mix's placeholders take. Through the /api/v1 list
+// of the largest project, which a Dispatch built from this tree answers as the mix's line asks it,
+// an issue takes 1,100 to 1,350 bytes, production's 1,250 or so.
+func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
+	ctx := context.Background()
+	db := storetest.Open(t)
+	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
+	corpus, counts, err := seedIssueLists(ctx, db.Pool, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range counts.lines(corpus) {
+		t.Logf("seed-issue-lists: %s", line)
+	}
+	sizes := []int{7558, 2816, 2397, 2243, 1094, 1050, 108, 49, 39, 25, 22, 22, 17, 12, 12, 9, 8, 6, 5, 4, 2, 2, 1, 1, 0}
+	if len(counts.Projects) != len(sizes) || len(corpus.Projects) != len(sizes) {
+		t.Fatalf("the corpus names %d projects and %d read back, want production's %d", len(corpus.Projects), len(counts.Projects), len(sizes))
+	}
+	for i, size := range sizes {
+		if got := counts.Projects[i]; got.Issues != size || got != corpus.Projects[i] {
+			t.Errorf("project %s holds %d issues (%d open), want %d, as the corpus says (%+v)", got.Key, got.Issues, got.Open, size, corpus.Projects[i])
+		}
+	}
+	if counts.Issues != 17502 || counts.Open != 5012 || counts.Events != corpus.Events {
+		t.Errorf("%d issues (%d open) and %d events read back, want 17,502 (5,012 open) and the corpus's %d", counts.Issues, counts.Open, counts.Events, corpus.Events)
+	}
+	if corpus.LargestProject != counts.Projects[0].Key || counts.Projects[0].Issues != 7558 {
+		t.Errorf("the corpus names %s its largest project; %s holds %d issues", corpus.LargestProject, counts.Projects[0].Key, counts.Projects[0].Issues)
+	}
+	if counts.Subtree869 != 869 || counts.Deepest != 6 {
+		t.Errorf("%d issues stand below %s and the deepest issue %d levels below its root, want 869 and 6", counts.Subtree869, corpus.Subtree869, counts.Deepest)
+	}
+	largest := []issuelistseed.PriorityList{{ID: "priority-01", Issues: 3865, Open: 1086}, {ID: "priority-02", Issues: 2964, Open: 1284},
+		{ID: "priority-03", Issues: 1588, Open: 677}, {ID: "priority-04", Issues: 650, Open: 426}}
+	if len(counts.Priorities) < len(largest) || !slices.Equal(counts.Priorities[:len(largest)], largest) || !slices.Equal(counts.Priorities, corpus.Priorities) || counts.Advancing != 11106 {
+		t.Errorf("the priorities' lists read back as %+v with %d issues advancing one, want the four largest %+v, the corpus's %+v and 11,106", counts.Priorities, counts.Advancing, largest, corpus.Priorities)
+	}
+	read, err := readIssueListCorpus(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, wantValues := issueListValues(read), issueListValues(corpus)
+	if !maps.Equal(values, wantValues) || read.ChangedAfter != corpus.ChangedAfter || read.ChangedAfter <= 0 {
+		t.Errorf("the corpus file reads back as %v (cursor %d), want %v (cursor %d)", values, read.ChangedAfter, wantValues, corpus.ChangedAfter)
+	}
+
+	mix, err := loadRouteMix(issueListMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindIssueList(read, out, mix); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(mix.Routes, func(rt route) bool { return rt.Caller == "v1-big-project" })
+	if i < 0 {
+		t.Fatal("the mix holds no form v1-big-project")
+	}
+	rt := &mix.Routes[i]
+	base := startIssueListDispatch(t, db.Pool.Config().ConnString())
+	res := newAPI(base, issueListAgentToken, 4).callForm(ctx, rt.render(seedIssue{}, "", ""), who{person: corpus.PinnedBy}, rt.form, true)
+	var items []json.RawMessage
+	if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &items) != nil || len(items) != 7558 {
+		t.Fatalf("GET %s answered %d with %d issues (%v), want 200 and the 7,558 issues", rt.render(seedIssue{}, "", ""), res.status, len(items), res.err)
+	}
+	if perIssue := res.bytes / int64(len(items)); perIssue < 1100 || perIssue > 1350 {
+		t.Errorf("the /api/v1 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, res.bytes)
+	}
+	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
+}

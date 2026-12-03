@@ -1065,9 +1065,10 @@ export SEED_COUNTS_SQL
 # ---- the seed's writes ------------------------------------------------------------------------------
 
 # SEED_CORPORA are the corpora `stack.sh seed --corpus` takes: dispatch-seed, the ten-times corpus of
-# cmd/dispatch-seed at scale 1 under the stack's own seed and the list seed (README.md, "The seed").
+# cmd/dispatch-seed at scale 1 under the stack's own seed and the list seed, and issue-lists, the
+# issue list's corpus of production's shape under the stack's own seed (README.md, "The seed").
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
-SEED_CORPORA=(dispatch-seed)
+SEED_CORPORA=(dispatch-seed issue-lists)
 
 # dispatch_seed_tree BUILD_JSON: the packages/envoy tree the Dispatch build that BUILD_JSON records
 # (bin/envoy-dispatch.json) was built from: its dispatch_src, which stack.sh setup writes, the
@@ -1102,11 +1103,13 @@ run_dispatch_seed() {
 # dispatch-seed, Dispatch stops, cmd/dispatch-seed fills the database from the build's own tree
 # (run_dispatch_seed) with no server's loops writing beside it (cmd/dispatch-seed's Seed: "rather
 # than by booting a server, whose loops would write to the data set it is building"), and Dispatch
-# starts again; then the stack's own seed through the API (loadgen seed), its references
-# (loadgen seed-refs), with CORPUS the list seed and the people's tokens (loadgen seed-lists), and
-# last loadgen seed-finish, which waits for the outbox and the block index and installs the commit
-# recorder; then Dispatch stops. Each step but the corpus's is seed_step NAME, which stack.sh
-# defines (a test defines its own), and so is seed_database_url, the URL of that database.
+# starts again; with CORPUS issue-lists, the issue list's corpus by SQL (loadgen
+# seed-issue-lists); then the stack's own seed through the API (loadgen seed), its references
+# (loadgen seed-refs), with CORPUS dispatch-seed the list seed and the people's tokens (loadgen
+# seed-lists), with CORPUS issue-lists the people's tokens alone (loadgen seed-tokens), and last
+# loadgen seed-finish, which waits for the outbox and the block index and installs the commit
+# recorder; then Dispatch stops. Each step but cmd/dispatch-seed's is seed_step NAME, which
+# stack.sh defines (a test defines its own), and so is seed_database_url, the URL of that database.
 seed_writes() {
   local corpus=$1 tree
   seed_step start-dispatch
@@ -1118,9 +1121,11 @@ seed_writes() {
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
     seed_step start-dispatch
   fi
+  [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
   seed_step seed-refs
   [ "$corpus" != dispatch-seed ] || seed_step seed-lists
+  [ "$corpus" != issue-lists ] || seed_step seed-tokens
   seed_step seed-finish
   seed_step stop-dispatch
 }

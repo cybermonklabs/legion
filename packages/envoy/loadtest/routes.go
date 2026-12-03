@@ -22,14 +22,19 @@ var defaultRouteMixText string
 
 // route is one GET of a route-mix file:
 //
-//	<weight> <caller> <identity: person|agent|token> GET <path template>
+//	<weight> <caller> <identity: person|person:<login>|agent|token> GET <path template> [identity|gzip [trees]]
 //
-// Its name in summaries and tables is "<caller> GET <template>".
+// Its name in summaries and tables is "<caller> GET <template>". A line that names an encoding
+// after its template is one form of the issue list's load (routeForm, routes-INFRA-7548.txt),
+// whose caller is the form's name.
 type route struct {
 	Name     string
 	Weight   float64
 	Caller   string
 	Identity identity
+	// person is the one person a line of person:<login> sends every request as, its Identity
+	// identityPerson; "" for every other line, a person line's person drawn for each request.
+	person   string
 	Template string
 	// holes are the template's placeholders, in the order it uses them, and need what the route
 	// needs of the proposal it lands on under a loop seed (loopPlaceholders). A route that uses
@@ -39,13 +44,22 @@ type route struct {
 	// the last piece follows the last hole, so a render is one pass with no replacer to build.
 	lits []string
 	need loopNeed
+	// form is the issue list's request shape of a line that names an encoding, nil for every
+	// other line.
+	form *routeForm
+	// issueList holds the values of the issue list's placeholders (issueListPlaceholders) and
+	// cursor the changed_after cursor of a line that uses {il_changed_after}: bindIssueList sets
+	// them from the issue list's corpus, and both are nil on a route that uses none.
+	issueList map[string]string
+	cursor    *changedAfterLine
 }
 
 // identity is who a route's request is sent as. A person's request names one of the people
-// person-0 to person-6 in the trusted identity header; an agent's carries the stack's shared
-// bearer; a token's carries one of those people's own personal agent token (tokens.json, which
-// loadgen seed-lists mints), so the request resolves as that person's token
-// (accesslog.KindToken), the credential the command lines read with.
+// person-0 to person-6 in the trusted identity header, drawn for each request, or, on a line of
+// person:<login>, that one person (route.person); an agent's carries the stack's shared bearer; a
+// token's carries one of those people's own personal agent token (tokens.json, which loadgen
+// seed-lists mints), so the request resolves as that person's token (accesslog.KindToken), the
+// credential the command lines read with.
 type identity string
 
 const (
@@ -61,6 +75,13 @@ const routePeople = 7
 
 // routePerson is the n'th of those people.
 func routePerson(n int) string { return fmt.Sprintf("person-%d", n) }
+
+// isPersonLogin says whether login is named as the stack's people are, person-<n>: the logins a
+// line of person:<login> may name.
+func isPersonLogin(login string) bool {
+	n, ok := strings.CutPrefix(login, "person-")
+	return ok && n != "" && strings.Trim(n, "0123456789") == ""
+}
 
 type routeMix struct {
 	Source string
@@ -80,10 +101,10 @@ func (e *routeMixError) Error() string {
 }
 
 // routePlaceholders are the template placeholders a route may use, in the order the refusal
-// lists them.
-var routePlaceholders = []string{"key", "project", "artifact_id", "key_ref", "event_head",
+// lists them: the seed's and the loop's, then the issue list's (issueListPlaceholders).
+var routePlaceholders = append([]string{"key", "project", "artifact_id", "key_ref", "event_head",
 	"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
-	"search_term", "status_term"}
+	"search_term", "status_term"}, issueListPlaceholders...)
 
 // eventHeadHole is the placeholder of the event log's newest id when the run began (runConfig's
 // eventHead), which `loadgen run` reads once, before the warm-up, only for a mix that uses it: a
@@ -123,8 +144,10 @@ func loadRouteMix(path string) (routeMix, error) {
 
 // parseRouteMix reads a route-mix file. Blank lines and lines starting with # are skipped. A
 // method other than GET (writes are the event generator's), a missing or extra field, a weight
-// that is not a positive number, an identity other than person, agent or token, a template that
-// is not a path, an unknown placeholder and a repeated route are refused with their line number.
+// that is not a positive number, an identity other than person, person:<login>, agent or token, a
+// login that is not person-<n>, a template that is not a path, an unknown placeholder, an encoding
+// other than identity or gzip, a word after it other than trees and a repeated route are refused
+// with their line number.
 func parseRouteMix(source, text string) (routeMix, error) {
 	m := routeMix{Source: source}
 	seen := map[string]int{}
@@ -138,18 +161,24 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) != 5 {
-			return fail("has %d fields, want 5: <weight> <caller> <person|agent|token> GET <path template>", len(f))
+		if len(f) < 5 || len(f) > 7 {
+			return fail("has %d fields, want 5 to 7: <weight> <caller> <person|person:<login>|agent|token> GET <path template> [identity|gzip [trees]]", len(f))
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
 		if err != nil || !finite(w) || w <= 0 {
 			return fail("weight %q is not a positive number", f[0])
 		}
-		ident := identity(f[2])
+		ident, person := identity(f[2]), ""
+		if login, fixed := strings.CutPrefix(f[2], string(identityPerson)+":"); fixed {
+			if !isPersonLogin(login) {
+				return fail("identity %q names no login of the stack's people: person:<login> takes a login person-<n>", f[2])
+			}
+			ident, person = identityPerson, login
+		}
 		switch ident {
 		case identityPerson, identityAgent, identityToken:
 		default:
-			return fail("identity %q is none of person, agent and token", f[2])
+			return fail("identity %q is none of person, person:<login>, agent and token", f[2])
 		}
 		if f[3] != "GET" {
 			return fail("method %q is refused: only GET routes are requests (writes are the event generator's)", f[3])
@@ -162,8 +191,12 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Identity: ident,
-			Template: f[4], holes: holes, lits: lits, need: need}
+		form, err := parseRouteForm(f[1], f[5:])
+		if err != nil {
+			return fail("%v", err)
+		}
+		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Identity: ident, person: person,
+			Template: f[4], holes: holes, lits: lits, need: need, form: form}
 		if first, dup := seen[r.Name]; dup {
 			return fail("repeats route %q of line %d", r.Name, first)
 		}
@@ -253,15 +286,34 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	return nil
 }
 
-// render fills the template for one issue and one project, and {event_head} with eventHead.
+// render fills the template for one issue and one project, {event_head} with eventHead, and the
+// issue list's placeholders from the values bindIssueList gave the route (writeIssueList). A
+// placeholder only the loop's own seed fills stays as the template holds it, which
+// checkRouteMixSeed refuses before any run renders one.
 func (r route) render(is seedIssue, project, eventHead string) string {
-	return strings.NewReplacer(
-		"{key}", is.Key,
-		"{project}", project,
-		"{artifact_id}", is.ArtifactID,
-		"{key_ref}", url.QueryEscape("dispatch://"+is.Key),
-		"{"+eventHeadHole+"}", eventHead,
-	).Replace(r.Template)
+	var b strings.Builder
+	b.Grow(len(r.Template) + 64)
+	for i, lit := range r.lits {
+		b.WriteString(lit)
+		if i >= len(r.holes) {
+			break
+		}
+		switch hole := r.holes[i]; hole {
+		case "key":
+			b.WriteString(is.Key)
+		case "project":
+			b.WriteString(project)
+		case "artifact_id":
+			b.WriteString(is.ArtifactID)
+		case "key_ref":
+			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		case eventHeadHole:
+			b.WriteString(eventHead)
+		default:
+			r.writeIssueList(&b, hole)
+		}
+	}
+	return b.String()
 }
 
 // renderLoop fills the template on proposal at of a loop seed: its issue key, the seed's project,
@@ -310,6 +362,8 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 			b.WriteString(status)
 		case eventHeadHole:
 			b.WriteString(eventHead)
+		default:
+			r.writeIssueList(&b, r.holes[i])
 		}
 	}
 	return b.String()

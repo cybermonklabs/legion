@@ -76,11 +76,12 @@ func writeTokens(path string, tokens personTokens) error {
 }
 
 // readTokens reads the tokens file at path and refuses one that lacks a token of any of the
-// routePeople people, naming the person and loadgen seed-lists, which writes the file.
+// routePeople people, naming the person and loadgen seed-tokens, which writes the file (loadgen
+// seed-lists runs it too).
 func readTokens(path string) (personTokens, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read the people's agent tokens (loadgen seed-lists writes them): %w", err)
+		return nil, fmt.Errorf("read the people's agent tokens (loadgen seed-tokens writes them, and loadgen seed-lists runs it): %w", err)
 	}
 	var tokens personTokens
 	if err := json.Unmarshal(b, &tokens); err != nil {
@@ -88,21 +89,24 @@ func readTokens(path string) (personTokens, error) {
 	}
 	for n := range routePeople {
 		if tokens[routePerson(n)] == "" {
-			return nil, fmt.Errorf("tokens file %s holds no token of %s: run loadgen seed-lists, which mints one for each of person-0 to person-%d", path, routePerson(n), routePeople-1)
+			return nil, fmt.Errorf("tokens file %s holds no token of %s: run loadgen seed-tokens, which mints one for each of person-0 to person-%d (loadgen seed-lists runs it too)", path, routePerson(n), routePeople-1)
 		}
 	}
 	return tokens, nil
 }
 
 // requestIdentity is who one request of route rt is sent as: one of the people, drawn from r, in
-// the identity header, or as that person's own agent token, or the stack's shared bearer. The
-// person is drawn only for the two identities that name one, as a person's route always drew it,
-// so a mix with no token route draws the very schedule it drew before the identity existed.
+// the identity header, or a line's one person there (person:<login>), or a drawn person's own
+// agent token, or the stack's shared bearer. The person is drawn only for the two identities that
+// name a drawn one, as a person's route always drew it, so a mix with no token route and no fixed
+// person draws the very schedule it drew before those identities existed.
 func (cfg *runConfig) requestIdentity(rt *route, r *rand.Rand) who {
-	switch rt.Identity {
-	case identityPerson:
+	switch {
+	case rt.Identity == identityPerson && rt.person != "":
+		return who{person: rt.person}
+	case rt.Identity == identityPerson:
 		return who{person: routePerson(r.IntN(routePeople))}
-	case identityToken:
+	case rt.Identity == identityToken:
 		return who{token: cfg.tokens[routePerson(r.IntN(routePeople))]}
 	}
 	return who{}

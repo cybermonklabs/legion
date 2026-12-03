@@ -14,7 +14,7 @@
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
-#   stack.sh seed [--force] [--min-events N] [--corpus dispatch-seed]
+#   stack.sh seed [--force] [--min-events N] [--corpus dispatch-seed|issue-lists]
 #                           seed through Dispatch, then its production-shaped references (37 to 50 min
 #                           on 2 vCPU in all), drain the outbox, vacuum, install the commit-time trigger,
 #                           write seed.meta.json and keep the result as the template database
@@ -24,8 +24,10 @@
 #                           --corpus dispatch-seed first fills the database with cmd/dispatch-seed
 #                           --scale 1 --no-migrate, from the tree the Dispatch build was made from,
 #                           once that build's boot has migrated it, and runs loadgen seed-lists after
-#                           seed-refs (common.sh seed_writes); a seed of another corpus is refused
-#                           unless --force.
+#                           seed-refs; --corpus issue-lists first writes the issue list's corpus
+#                           (loadgen seed-issue-lists) on the database that build's boot migrated,
+#                           and runs loadgen seed-tokens after seed-refs (common.sh seed_writes); a
+#                           seed of another corpus is refused unless --force.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
 #                           and the listener, start Dispatch (its log to LOG) and wait for /healthz.
@@ -1036,6 +1038,19 @@ seed_step() {
       note "writing the list seed and the people's agent tokens; log $LOGS/seed-lists.log"
       loadgen seed-lists 2>&1 | tee "$LOGS/seed-lists.log" >&2
       ;;
+    seed-issue-lists)
+      # The issue list's corpus (issuelistseed.Production) by SQL on the database Dispatch serves,
+      # which its boot migrated, before the stack's own seed; it keeps the corpus in
+      # $ROOT/issue-list-corpus.json, which the issue list's route mix reads.
+      note "writing the issue list's corpus; log $LOGS/seed-issue-lists.log"
+      loadgen seed-issue-lists 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
+      ;;
+    seed-tokens)
+      # The people's agent tokens through Dispatch's own route, so each token is a row of the
+      # template.
+      note "minting the people's agent tokens; log $LOGS/seed-tokens.log"
+      loadgen seed-tokens 2>&1 | tee "$LOGS/seed-tokens.log" >&2
+      ;;
     seed-finish)
       # loadgen seed-finish (seedfinish.go), while Dispatch still runs: it waits until the outbox
       # has published every seed event, then until Dispatch's block-index backfill owes nothing
@@ -1098,22 +1113,32 @@ cmd_seed() {
     note "seed extended by $added events; $(jq -c . "$SEED_META")"
     return 0
   fi
-  # This drops the template, seed.meta.json and seed.json below, and reaches seed-refs only after
-  # the 14 to 27 minutes of loadgen seed. A loadgen built from a checkout older than the references
-  # (README.md, "Before and after across commits") knows no seed-refs and would exit 2 there, with
-  # the old seed already gone, so it is asked first, and so is seed-lists for a corpus seed.
+  # This drops the template, seed.meta.json, seed.json and the issue list's corpus file below, and
+  # reaches seed-refs only after the 14 to 27 minutes of loadgen seed. A loadgen built from a
+  # checkout older than the references (README.md, "Before and after across commits") knows no
+  # seed-refs and would exit 2 there, with the old seed already gone, so it is asked first, and so
+  # is each command of a corpus seed.
   loadgen seed-refs -h >/dev/null 2>&1 ||
     die "the loadgen at $BIN was built from a checkout that has no seed-refs; seed with a loadgen that has it, then run the older build on that seed"
-  if [ -n "$corpus" ]; then
-    loadgen seed-lists -h >/dev/null 2>&1 ||
-      die "the loadgen at $BIN was built from a checkout that has no seed-lists, which --corpus $corpus runs; set up with a checkout that has it"
-    dispatch_seed_tree "$BIN/envoy-dispatch.json" >/dev/null
-  fi
+  local command
+  case $corpus in
+    dispatch-seed)
+      loadgen seed-lists -h >/dev/null 2>&1 ||
+        die "the loadgen at $BIN was built from a checkout that has no seed-lists, which --corpus $corpus runs; set up with a checkout that has it"
+      dispatch_seed_tree "$BIN/envoy-dispatch.json" >/dev/null
+      ;;
+    issue-lists)
+      for command in seed-issue-lists seed-tokens; do
+        loadgen "$command" -h >/dev/null 2>&1 ||
+          die "the loadgen at $BIN was built from a checkout that has no $command, which --corpus $corpus runs; set up with a checkout that has it"
+      done
+      ;;
+  esac
   local started=$SECONDS
   stop_one dispatch
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'drop database if exists dispatch_seed' >/dev/null
-  rm -f -- "$SEED_META" "$ROOT/seed.json"
+  rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/issue-list-corpus.json"
   sql postgres 'create database dispatch' >/dev/null
   trap 'stop_one dispatch' EXIT
   seed_writes "$corpus"

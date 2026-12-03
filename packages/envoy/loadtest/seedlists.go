@@ -42,11 +42,11 @@ func seedLists(ctx context.Context, db listseed.DB, sizes listseed.Sizes) (lists
 
 // runSeedLists is `loadgen seed-lists`, which `stack.sh seed --corpus dispatch-seed` runs while
 // Dispatch serves the database the seed builds: the list seed (listseed.Seed, the one body the
-// page tests seed too) at listSeedSizes, over a direct connection to Postgres, then one personal
-// agent token for each of person-0 to person-6, minted through Dispatch's own route as that
-// person, so each token is a row of the seed's template and of every clone of it. The tokens are
-// kept in $LOADTEST_ROOT/tokens.json, readable by its owner alone, which a route of the token
-// identity reads.
+// page tests seed too) at listSeedSizes, over a direct connection to Postgres, then the token half
+// that loadgen seed-tokens runs alone (seedTokens): one personal agent token for each of person-0
+// to person-6, minted through Dispatch's own route as that person, so each token is a row of the
+// seed's template and of every clone of it. The tokens are kept in $LOADTEST_ROOT/tokens.json,
+// readable by its owner alone, which a route of the token identity reads.
 func runSeedLists(args []string) error {
 	fs := flag.NewFlagSet("seed-lists", flag.ExitOnError)
 	var ef endpointFlags
@@ -85,11 +85,8 @@ func runSeedLists(args []string) error {
 	fmt.Printf("seed-lists: %d roster sessions, %d asks, %s with %d comments and %d events, document %s with %d comments, %d people (person-0 to person-%d)\n",
 		len(corpus.Sessions), len(corpus.Asks)+2, listseed.BigIssue, sizes.IssueComments, sizes.IssueEvents,
 		corpus.BigDocument, sizes.DocumentComments, len(corpus.People), len(corpus.People)-1)
-	tokens, err := mintTokens(ctx, newAPI(ep.dispatch, ep.token, 4))
+	tokens, err := seedTokens(ctx, ep, *tokensOut)
 	if err != nil {
-		return err
-	}
-	if err := writeTokens(*tokensOut, tokens); err != nil {
 		return err
 	}
 	fmt.Printf("seed-lists: %d personal agent tokens in %s\n", len(tokens), *tokensOut)

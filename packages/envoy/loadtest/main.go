@@ -24,6 +24,11 @@ commands:
                    with 10,000 marks and threads, an issue and a document with 10,000 comments) by SQL,
                    then one personal agent token for each of person-0 to person-6 through Dispatch;
                    writes tokens.json (mode 600)
+  seed-issue-lists the issue list's corpus of dispatch://INFRA-7548 (issuelistseed.Seed, Production: 17,502
+                   issues in 25 projects, the largest of 7,558) by SQL; writes issue-list-corpus.json and
+                   prints the counts it reads back
+  seed-tokens      one personal agent token for each of person-0 to person-6 through Dispatch, the
+                   token half of seed-lists; writes tokens.json (mode 600)
   probe            one write of each kind of a step's write mix and one read with each identity, on
                    the clone the step measures (run-step.sh --probe); exit 1 on a write or read that
                    was not answered 2xx, or a marked write with no commit row
@@ -106,6 +111,10 @@ func main() {
 		err = runSeedRefs(os.Args[2:])
 	case "seed-lists":
 		err = runSeedLists(os.Args[2:])
+	case "seed-issue-lists":
+		err = runSeedIssueLists(os.Args[2:])
+	case "seed-tokens":
+		err = runSeedTokens(os.Args[2:])
 	case "probe":
 		err = runProbe(os.Args[2:])
 	case "roster-front":

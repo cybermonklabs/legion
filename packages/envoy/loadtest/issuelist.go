@@ -1,0 +1,379 @@
+package main
+
+import (
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+)
+
+// The load of dispatch://INFRA-7548's issue list (routes-INFRA-7548.txt): each line of its mix is
+// one form of GET /api/v1/issues, GET /api/v2/issues or GET /api/v2/projects/{key}/issues, at its
+// rate a second, sent with the headers of the clients that send it in production, over the corpus
+// `loadgen seed-issue-lists` writes (issuelistseed.Production), whose keys the line's placeholders
+// take.
+
+// issueListCorpusFileName is the issue list's corpus under $LOADTEST_ROOT, which loadgen
+// seed-issue-lists writes (issuelistseed.Corpus) and the issue list's placeholders read.
+const issueListCorpusFileName = "issue-list-corpus.json"
+
+// issueListTimeout is the client's bound on one request of an issue-list form: above the bound of
+// Dispatch's streamed listing (internal/dispatch/api's DefaultIssueStreamBound, 130 s), so no
+// client of a run closes a request that Dispatch still streams, and a stream that reaches its bound
+// is ended by the server, which logs it, never by the client.
+const issueListTimeout = 140 * time.Second
+
+// The encodings a form's line names: identity sends no Accept-Encoding, as the scripts' urllib and
+// curl send none, and gzip sends Accept-Encoding: gzip, as the web app does.
+const (
+	encodingIdentity = "identity"
+	encodingGzip     = "gzip"
+)
+
+// treesWord is the line's word after its encoding that sends Dispatch-Trees: 1, the web app's ask
+// for the issue trees its pages draw.
+const treesWord = "trees"
+
+// dispatchTreesHeader is the header of that ask (internal/dispatch/api's displayTreesHeader).
+const dispatchTreesHeader = "Dispatch-Trees"
+
+// issueListUserAgent begins the User-Agent of each request of a form, which ends with the form's
+// name, its line's caller: the access-log judge joins Dispatch's request lines to the forms by it,
+// since the line holds no query.
+const issueListUserAgent = "loadgen-issue-list/"
+
+// routeForm is the request shape of a line that names an encoding after its template: one form of
+// the issue list's load. Its requests ride the forms' own client (api.forms), which adds no
+// Accept-Encoding and decodes nothing, under issueListTimeout; they carry the form's encoding, the
+// trees header where the line names it, and the form's User-Agent; and each body is read to its
+// last byte, one that ends early counted apart from a transport error (callResult.cut).
+type routeForm struct {
+	gzip      bool
+	trees     bool
+	userAgent string
+}
+
+// parseRouteForm reads the words of a line after its template: none is no form, else the encoding
+// and then trees or nothing. caller is the line's caller, the form's name.
+func parseRouteForm(caller string, words []string) (*routeForm, error) {
+	if len(words) == 0 {
+		return nil, nil
+	}
+	f := &routeForm{userAgent: issueListUserAgent + caller}
+	switch words[0] {
+	case encodingIdentity:
+	case encodingGzip:
+		f.gzip = true
+	case treesWord:
+		return nil, fmt.Errorf("names %s with no encoding before it: a form names its encoding (%s or %s), then %s", treesWord, encodingIdentity, encodingGzip, treesWord)
+	default:
+		return nil, fmt.Errorf("encoding %q is neither %s nor %s", words[0], encodingIdentity, encodingGzip)
+	}
+	if len(words) > 1 {
+		if words[1] != treesWord {
+			return nil, fmt.Errorf("%q after the encoding is not %s", words[1], treesWord)
+		}
+		f.trees = true
+	}
+	return f, nil
+}
+
+// setHeaders sets the form's headers on a request: Accept-Encoding: gzip for gzip (none for
+// identity, since the forms' transport adds none), Dispatch-Trees: 1 for trees, and the form's
+// User-Agent.
+func (f *routeForm) setHeaders(h http.Header) {
+	if f.gzip {
+		h.Set("Accept-Encoding", encodingGzip)
+	}
+	if f.trees {
+		h.Set(dispatchTreesHeader, "1")
+	}
+	h.Set("User-Agent", f.userAgent)
+}
+
+// read reads an answer's body to its last byte and answers how many bytes of it came over the
+// wire. A 2xx body is kept only where keep says so (a changed_after line's page, which its cursor
+// reads) and is discarded as it arrives otherwise, so a listing of megabytes takes none of the
+// client's memory; a body outside 2xx is kept for its error code. A kept body that Dispatch
+// gzipped is decoded. The error is a body that ended before its last byte, or one that does not
+// decode.
+func (f *routeForm) read(resp *http.Response, keep bool) ([]byte, int64, error) {
+	wire := &countedReader{r: resp.Body}
+	if !keep && resp.StatusCode/100 == 2 {
+		_, err := io.Copy(io.Discard, wire)
+		return nil, wire.n, err
+	}
+	var body io.Reader = wire
+	if resp.Header.Get("Content-Encoding") == encodingGzip {
+		gz, err := gzip.NewReader(wire)
+		if err != nil {
+			return nil, wire.n, err
+		}
+		body = gz
+	}
+	b, err := io.ReadAll(body)
+	return b, wire.n, err
+}
+
+// countedReader counts the bytes read through it.
+type countedReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countedReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// send sends one request of the route to path as w: a form through the forms' client with its
+// headers (api.callForm), keeping the body of a changed_after line's page for its cursor, and any
+// other route as a route has always been sent (api.call). It answers what the answer did to the
+// line's cursor (changedAfterLine.observe), "" for a route with none.
+func (rt *route) send(ctx context.Context, a *api, path string, w who) (callResult, string) {
+	var res callResult
+	if rt.form != nil {
+		res = a.callForm(ctx, path, w, rt.form, rt.cursor != nil)
+	} else {
+		res = a.call(ctx, http.MethodGet, path, w, nil)
+	}
+	if rt.cursor == nil {
+		return res, ""
+	}
+	return res, rt.cursor.observe(res)
+}
+
+// changedAfterHole is the placeholder of a changed_after line's own cursor (changedAfterLine).
+const changedAfterHole = "il_changed_after"
+
+// issueListPlaceholders are the placeholders of the issue list's mix, in the order the refusal of
+// an unknown placeholder lists them. Each takes its value from the corpus loadgen
+// seed-issue-lists wrote (issueListValues), {il_changed_after} from its line's cursor.
+var issueListPlaceholders = []string{
+	"il_big_project", "il_project_2243", "il_project_108", "il_project_12_to_49", "il_one_issue_project",
+	"il_subtree_869", "il_subtree_869_project", "il_parent_20", "il_leaf",
+	"il_largest_priority", "il_open_priority", "il_keys_100", changedAfterHole, "il_after_every_update",
+}
+
+// issueListValues are the values the issue list's placeholders take from corpus, each URL-escaped
+// for a query: {il_big_project} the largest project (7,558 issues in Production);
+// {il_project_2243}, {il_project_108}, {il_project_12_to_49} and {il_one_issue_project} the projects
+// of 2,243, 108, 12 to 49 issues and one issue; {il_subtree_869} the root of the 869-issue subtree
+// and {il_subtree_869_project} its project; {il_parent_20} an issue with 20 children; {il_leaf} an
+// issue with none; {il_largest_priority} the priority of the largest list and {il_open_priority}
+// the one whose open list holds 100 to 600 issues; {il_keys_100} the corpus's 100 keys as 100
+// key= pairs; and {il_after_every_update} a moment after every issue's update, in RFC 3339. A value
+// the corpus does not hold, the 100 keys among them, is "", which bindIssueList refuses.
+func issueListValues(c issuelistseed.Corpus) map[string]string {
+	largest := ""
+	if len(c.Priorities) > 0 {
+		largest = c.Priorities[0].ID
+	}
+	keys := ""
+	if len(c.Keys) == 100 {
+		pairs := make([]string, len(c.Keys))
+		for i, key := range c.Keys {
+			pairs[i] = "key=" + url.QueryEscape(key)
+		}
+		keys = strings.Join(pairs, "&")
+	}
+	moment := ""
+	if !c.AfterEveryUpdate.IsZero() {
+		moment = c.AfterEveryUpdate.UTC().Format(time.RFC3339)
+	}
+	subtreeProject := ""
+	if cut := strings.LastIndexByte(c.Subtree869, '-'); cut > 0 {
+		subtreeProject = c.Subtree869[:cut]
+	}
+	values := map[string]string{
+		"il_big_project":         c.LargestProject,
+		"il_project_2243":        c.ProjectOf2243,
+		"il_project_108":         c.ProjectOf108,
+		"il_project_12_to_49":    c.ProjectOf12To49,
+		"il_one_issue_project":   c.OneIssueProject,
+		"il_subtree_869":         c.Subtree869,
+		"il_subtree_869_project": subtreeProject,
+		"il_parent_20":           c.ParentOf20,
+		"il_leaf":                c.Leaf,
+		"il_largest_priority":    largest,
+		"il_open_priority":       c.OpenListPriority,
+		"il_after_every_update":  moment,
+	}
+	for hole, value := range values {
+		values[hole] = url.QueryEscape(value)
+	}
+	values["il_keys_100"] = keys
+	return values
+}
+
+// readIssueListCorpus reads the issue list's corpus that loadgen seed-issue-lists wrote.
+func readIssueListCorpus(path string) (issuelistseed.Corpus, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return issuelistseed.Corpus{}, fmt.Errorf("read the issue list's corpus (loadgen seed-issue-lists writes it, which stack.sh seed --corpus issue-lists runs): %w", err)
+	}
+	var c issuelistseed.Corpus
+	if err := json.Unmarshal(b, &c); err != nil {
+		return issuelistseed.Corpus{}, fmt.Errorf("issue list corpus %s: %w", path, err)
+	}
+	return c, nil
+}
+
+// routesUseIssueList says whether a route of any of the mixes uses a placeholder of the issue
+// list's.
+func routesUseIssueList(mixes ...routeMix) bool {
+	for _, m := range mixes {
+		for _, rt := range m.Routes {
+			if slices.ContainsFunc(rt.holes, isIssueListHole) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isIssueListHole(hole string) bool { return slices.Contains(issueListPlaceholders, hole) }
+
+// bindIssueList gives each route of mixes that uses a placeholder of the issue list's the values
+// of corpus (issueListValues), and each that uses {il_changed_after} a cursor of its own, which
+// starts at the corpus's (issuelistseed.Corpus.ChangedAfter). It refuses a placeholder the corpus
+// holds no value of, naming it, its route and the corpus file source, so no request goes out with
+// an empty key in it; and a line of pinned=true that reads as anyone but the person who pins the
+// corpus's issues (Corpus.PinnedBy), naming both, since anyone else's pins are none and the form's
+// answer would leave its size class. A mix given twice (the one population's routes as both of a
+// step's mixes) is bound once.
+func bindIssueList(corpus issuelistseed.Corpus, source string, mixes ...routeMix) error {
+	values := issueListValues(corpus)
+	for _, m := range mixes {
+		for i := range m.Routes {
+			rt := &m.Routes[i]
+			if _, query, _ := strings.Cut(rt.Template, "?"); strings.Contains("&"+query+"&", "&pinned=true&") &&
+				(rt.person == "" || rt.person != corpus.PinnedBy) {
+				reader := "a person drawn for each request"
+				if rt.person != "" {
+					reader = rt.person
+				}
+				return fmt.Errorf("route mix %s: %s reads the pins of %s, and the issue list's corpus %s pins its issues as %q (pinned_by): name it as person:%s", m.Source, rt.Name, reader, source, corpus.PinnedBy, corpus.PinnedBy)
+			}
+			if !slices.ContainsFunc(rt.holes, isIssueListHole) {
+				continue
+			}
+			for _, hole := range rt.holes {
+				switch {
+				case hole == changedAfterHole && corpus.ChangedAfter <= 0:
+					return fmt.Errorf("route mix %s: %s uses {%s}, and the issue list's corpus %s names no cursor (changed_after)", m.Source, rt.Name, hole, source)
+				case hole == changedAfterHole:
+					if rt.cursor == nil {
+						rt.cursor = newChangedAfterLine(corpus.ChangedAfter)
+					}
+				case isIssueListHole(hole) && values[hole] == "":
+					return fmt.Errorf("route mix %s: %s uses {%s}, and the issue list's corpus %s holds no value of it", m.Source, rt.Name, hole, source)
+				}
+			}
+			rt.issueList = values
+		}
+	}
+	return nil
+}
+
+// writeIssueList writes the value of a placeholder of the issue list's: its line's cursor for
+// {il_changed_after}, else the corpus's value, both of which bindIssueList gave the route. A
+// placeholder with no value bound is written as the template holds it.
+func (r route) writeIssueList(b *strings.Builder, hole string) {
+	if hole == changedAfterHole && r.cursor != nil {
+		b.WriteString(strconv.FormatInt(r.cursor.next.Load(), 10))
+		return
+	}
+	if value, ok := r.issueList[hole]; ok {
+		b.WriteString(value)
+		return
+	}
+	b.WriteString("{" + hole + "}")
+}
+
+// changedAfterLine is the cursor one changed_after line of the mix pages with, as a caller that
+// follows the issues' changes does: each request sends as changed_after the changed_through of the
+// newest answer of its own line, and the first the corpus's cursor. A read on from a page that
+// said changed_complete: false goes in the line's next slot of the open loop, never sooner, since
+// a line sends only in its own slots: the cursor moves when an answer is read, and a slot sends
+// where it stands. A refusal, as the base answers each new filter (400 QUERY_KEY_UNKNOWN), sends
+// the seed cursor again in the next slot; any other failure sends the same cursor again.
+type changedAfterLine struct {
+	seed int64
+	next atomic.Int64
+}
+
+func newChangedAfterLine(seed int64) *changedAfterLine {
+	c := &changedAfterLine{seed: seed}
+	c.next.Store(seed)
+	return c
+}
+
+// The outcomes of one answer to a changed_after line (changedAfterLine.observe), which the line's
+// route summary counts (cursorSummary).
+const (
+	cursorPage    = "page"
+	cursorRefusal = "refusal"
+	cursorFault   = "fault"
+)
+
+// observe moves the line's cursor by one answer, and says which outcome the answer was: a page, a
+// 200 whose changed_through the next request sends (never its largest item's last_event_id: a
+// read that examined issues past its last match answers a changed_through above it, the horizon
+// on its final page); a refusal, a 4xx other than the outage statuses (httpoutage.Is: 408 and
+// 429), after which the seed cursor is sent again; or a fault, any other answer (a transport
+// error, a body that ended early, a 5xx, a 200 with no changed_through), after which the cursor
+// stays where it is.
+func (c *changedAfterLine) observe(res callResult) string {
+	switch {
+	case res.err != nil:
+		return cursorFault
+	case res.status == http.StatusOK:
+		var page struct {
+			ChangedThrough *int64 `json:"changed_through"`
+		}
+		if json.Unmarshal(res.body, &page) != nil || page.ChangedThrough == nil {
+			return cursorFault
+		}
+		c.next.Store(*page.ChangedThrough)
+		return cursorPage
+	case res.status/100 == 4 && !httpoutage.Is(res.status):
+		c.next.Store(c.seed)
+		return cursorRefusal
+	}
+	return cursorFault
+}
+
+// cursorSummary is what a changed_after line's answers in the window did to its cursor
+// (changedAfterLine.observe): the pages it read on from, the refusals after which it sent the seed
+// cursor again, and the faults after which it sent the same cursor again.
+type cursorSummary struct {
+	Pages    int `json:"pages"`
+	Refusals int `json:"refusals"`
+	Faults   int `json:"faults"`
+}
+
+// add counts one answer's outcome.
+func (s *cursorSummary) add(outcome string) {
+	switch outcome {
+	case cursorPage:
+		s.Pages++
+	case cursorRefusal:
+		s.Refusals++
+	default:
+		s.Faults++
+	}
+}

@@ -194,6 +194,7 @@ func runLoad(args []string) error {
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	tokensPath := fs.String("tokens", "", "the people's own agent tokens, which a route of the token identity sends (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-lists writes); read only when a route mix holds such a route")
+	issueListCorpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders of a route take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes); read only when a route mix holds such a placeholder")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
 	baselineRequests := fs.Float64("baseline-requests", -1, "the portion of -requests the baseline population sends, over the production routes loadgen holds embedded; the remainder is the loop's, over -route-mix. Required with -seed and -loop-seed together, and refused without them")
@@ -444,6 +445,20 @@ func runLoad(args []string) error {
 			return err
 		}
 	}
+	// A route of the issue list's mix takes its placeholders from the corpus seed-issue-lists wrote:
+	// the file is read, and a placeholder it holds no value of refused, before the first connection.
+	if routesUseIssueList(routes, baselineRoutes) {
+		if *issueListCorpusPath == "" {
+			*issueListCorpusPath = filepath.Join(loadtestRoot(), issueListCorpusFileName)
+		}
+		corpus, err := readIssueListCorpus(*issueListCorpusPath)
+		if err != nil {
+			return err
+		}
+		if err := bindIssueList(corpus, *issueListCorpusPath, routes, baselineRoutes); err != nil {
+			return err
+		}
+	}
 	if *editors > 0 && *editorDocs > len(sf.Issues) {
 		return fmt.Errorf("-editor-docs %d is more than the seed's %d specs", *editorDocs, len(sf.Issues))
 	}
@@ -571,6 +586,12 @@ type reqRec struct {
 	transport bool
 	// connFailure is the class of a request that got no complete response (connFailureOf).
 	connFailure string
+	// cut says an issue-list form's answer came with its status and its body ended before its
+	// last byte (callResult.cut): it is no transport error and no 2xx answer.
+	cut bool
+	// cursor is what the answer did to a changed_after line's cursor (changedAfterLine.observe),
+	// "" for a route with none.
+	cursor string
 	// at is when the client began the request, Unix ns.
 	at       int64
 	latency  time.Duration // arrival (or start, when the write never completed) to response read
@@ -579,7 +600,7 @@ type reqRec struct {
 
 type routeSummary struct {
 	Count    int `json:"count"`
-	Failures int `json:"failures"` // non-2xx or transport error, tolerated answers apart
+	Failures int `json:"failures"` // non-2xx, transport error or early end, tolerated answers apart
 	// Tolerated counts the non-2xx answers the action expected (reqRec.tolerated).
 	Tolerated int            `json:"tolerated,omitempty"`
 	LatencyMs stat           `json:"latency_ms"`
@@ -588,9 +609,15 @@ type routeSummary struct {
 	// ("<status>" alone when the body named none).
 	Codes           map[string]int `json:"codes,omitempty"`
 	TransportErrors int            `json:"transport_errors"`
+	// EarlyEnds counts an issue-list form's answers whose body ended before its last byte, by
+	// their status in Status and apart from TransportErrors, which got none: a stream Dispatch
+	// broke off. Every other route counts such an answer a transport error, as it always has.
+	EarlyEnds int `json:"early_ends,omitempty"`
 	// Refusals counts the route's answers that carry a refusal code (refusalCodes), by code; a
 	// code with none is absent.
 	Refusals map[string]int `json:"refusals,omitempty"`
+	// Cursor is what a changed_after line's answers did to its cursor; nil for every other route.
+	Cursor *cursorSummary `json:"cursor,omitempty"`
 }
 
 type requestsSummary struct {
@@ -1376,16 +1403,23 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 			st.inflight.Add(1)
 			wg.Go(func() {
 				defer st.inflight.Add(-1)
-				res := a.call(ctx, "GET", path, id, nil)
+				res, cursor := rt.send(ctx, a, path, id)
 				if !in {
 					return
 				}
-				load.recs.add(reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
-					at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait})
+				load.recs.add(requestRecord(rt, res, cursor))
 			})
 		})
 	}()
 	return load, closed
+}
+
+// requestRecord is the record of one request of route rt that the generator sent in the window:
+// an issue-list form's body that ended early counted apart from a transport error (callResult.cut),
+// and cursor what the answer did to a changed_after line's cursor.
+func requestRecord(rt *route, res callResult, cursor string) reqRec {
+	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil && !res.cut, cut: res.cut, cursor: cursor,
+		code: res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
 }
 
 // requestPath draws one request of a population's route mix: the route, and the path it reads.
@@ -1845,6 +1879,9 @@ func summarizeRequests(reqs []reqRec, dropped int, target, durationS float64) re
 			rs.TransportErrors++
 		}
 		switch {
+		case r.cut:
+			rs.EarlyEnds++
+			rs.Failures++
 		case !r.transport && r.status/100 == 2:
 			out.OK2xx++
 		case !r.transport && r.tolerated:
@@ -1863,6 +1900,12 @@ func summarizeRequests(reqs []reqRec, dropped int, target, durationS float64) re
 				rs.Refusals = map[string]int{}
 			}
 			rs.Refusals[r.code]++
+		}
+		if r.cursor != "" {
+			if rs.Cursor == nil {
+				rs.Cursor = &cursorSummary{}
+			}
+			rs.Cursor.add(r.cursor)
 		}
 		out.Routes[r.route] = rs
 	}

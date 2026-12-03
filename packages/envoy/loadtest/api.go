@@ -26,6 +26,10 @@ type api struct {
 	base   string
 	token  string
 	client *http.Client
+	// forms is the client of the issue list's forms (routeForm, callForm): a transport of its own
+	// that adds no Accept-Encoding and decodes no answer, so a form sends the encoding its line
+	// names, or none, and reads the bytes Dispatch wrote, under issueListTimeout.
+	forms *http.Client
 }
 
 func newAPI(base, token string, maxIdle int) *api {
@@ -35,7 +39,10 @@ func newAPI(base, token string, maxIdle int) *api {
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
+	forms := tr.Clone()
+	forms.DisableCompression = true
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second},
+		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
 }
 
 // who is a request's identity: a person through the identity header when person is set, else
@@ -70,6 +77,11 @@ type callResult struct {
 	err  error
 	// connFailure classifies err (connFailureOf), "" when err is nil.
 	connFailure string
+	// cut says an issue-list form's answer came with its status and its body ended before its
+	// last byte, a stream Dispatch broke off, which err holds; bytes is how many bytes of the body
+	// the form read, as they came over the wire. Both are a form's alone (callForm).
+	cut   bool
+	bytes int64
 }
 
 // connInfo is what the client's trace said about the connection a request rode (httptrace
@@ -278,6 +290,20 @@ func (a *api) callRaw(ctx context.Context, method, path string, w who, contentTy
 
 // callRawKeyed is callRaw under an idempotency key; an empty key sends none.
 func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+	return a.roundTrip(ctx, method, path, w, contentType, payload, key, nil, false)
+}
+
+// callForm sends one GET of an issue-list form through the forms' own client (api.forms), with
+// the form's headers (routeForm.setHeaders), and reads its body to the last byte
+// (routeForm.read): kept where keep says so or the answer is no 2xx, discarded as it arrives
+// otherwise. A body that ends early is cut, apart from an answer that never came.
+func (a *api) callForm(ctx context.Context, path string, w who, form *routeForm, keep bool) callResult {
+	return a.roundTrip(ctx, http.MethodGet, path, w, "", nil, "", form, keep)
+}
+
+// roundTrip sends one request and reads its answer, with what the client's trace saw of it; form
+// is the issue-list form a request of callForm is one of, nil for every other request.
+func (a *api) roundTrip(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, form *routeForm, keep bool) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -323,13 +349,23 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	if key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
+	client := a.client
+	if form != nil {
+		client = a.forms
+		form.setHeaders(req.Header)
+	}
 	res := callResult{start: time.Now().UnixNano()}
-	resp, err := a.client.Do(req)
+	resp, err := client.Do(req)
 	if err == nil {
 		res.status = resp.StatusCode
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
-		res.body, err = io.ReadAll(resp.Body)
+		if form != nil {
+			res.body, res.bytes, err = form.read(resp, keep)
+			res.cut = err != nil
+		} else {
+			res.body, err = io.ReadAll(resp.Body)
+		}
 		_ = resp.Body.Close()
 	}
 	res.end = time.Now().UnixNano()
