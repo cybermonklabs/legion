@@ -27,8 +27,9 @@ export interface CommandLogCall {
 }
 
 interface PassingPodCall {
-  argv: readonly string[];
-  window: TranscriptCallWindow;
+  started: bigint;
+  ended: bigint;
+  next: PassingPodCall | undefined;
 }
 
 // Observed in controller-p0-claude-head-2, store implementer-2246-review5-fa4c310d-20261202T212646Z,
@@ -173,24 +174,29 @@ function isHarnessEnvChange(name: string): boolean {
 }
 
 function takePassingCall(
-  candidates: readonly PassingPodCall[],
-  used: Set<PassingPodCall>,
+  pending: Map<string, PassingPodCall>,
   argv: readonly string[],
   at: string
 ): boolean {
+  const key = JSON.stringify(argv);
+  const first = pending.get(key);
+  if (first === undefined) return false;
   const time = parseInstant(at);
   if (time === undefined) return false;
-  for (const candidate of candidates) {
-    const { started, ended } = candidate.window;
-    if (
-      used.has(candidate) ||
-      time < started ||
-      time > ended ||
-      candidate.argv.length !== argv.length ||
-      !candidate.argv.every((word, i) => word === argv[i])
-    )
+  let previous: PassingPodCall | undefined;
+  for (
+    let candidate: PassingPodCall | undefined = first;
+    candidate !== undefined && candidate.started <= time;
+    candidate = candidate.next
+  ) {
+    // An earlier timestamp may appear in a later pod row. Keep unmatched windows.
+    if (time > candidate.ended) {
+      previous = candidate;
       continue;
-    used.add(candidate);
+    }
+    if (previous !== undefined) previous.next = candidate.next;
+    else if (candidate.next !== undefined) pending.set(key, candidate.next);
+    else pending.delete(key);
     return true;
   }
   return false;
@@ -209,28 +215,44 @@ export function controllerP0Intake(
     const credential = readBunCredentialInvocation(argv, dispatchBrokerMode);
     if (credential !== undefined) credentialCalls.push({ source: "calls.jsonl", ...credential });
   }
-  const candidates: PassingPodCall[] = [];
+  const candidates = new Map<string, PassingPodCall[]>();
   for (const { tool, args, window } of calls) {
     if (tool !== "bash" || typeof args !== "object" || args === null) continue;
     const source = (args as Record<string, unknown>).command;
     if (typeof source !== "string") continue;
     for (const { own, description, podArgv } of scanCredentialInvocations(source)) {
       credentialCalls.push({ source: "bash", own, description });
-      if (window !== undefined && podArgv !== undefined) candidates.push({ argv: podArgv, window });
+      if (window !== undefined && podArgv !== undefined) {
+        const key = JSON.stringify(podArgv);
+        let windows = candidates.get(key);
+        if (windows === undefined) {
+          windows = [];
+          candidates.set(key, windows);
+        }
+        windows.push({ started: window.started, ended: window.ended, next: undefined });
+      }
     }
   }
-  // Transcript files are read separately. Sort by call start, preserving shell order within a call.
-  candidates.sort((a, b) =>
-    a.window.started < b.window.started ? -1 : a.window.started > b.window.started ? 1 : 0
-  );
-  const used = new Set<PassingPodCall>();
+  // Sort within each argv, then link only the unused windows in oldest-first order.
+  const pending = new Map<string, PassingPodCall>();
+  for (const [key, windows] of candidates) {
+    windows.sort((a, b) => (a.started < b.started ? -1 : a.started > b.started ? 1 : 0));
+    let next: PassingPodCall | undefined;
+    for (let i = windows.length - 1; i >= 0; i--) {
+      const window = windows[i];
+      if (window === undefined) continue;
+      window.next = next;
+      next = window;
+    }
+    if (next !== undefined) pending.set(key, next);
+  }
   for (const call of podCalls) {
     if (call.tool !== "agent-secrets") continue;
     const { at, argv, changedEnvNames } = call;
     const { own, description, podArgv, identity } = classifyAgentSecrets(argv);
     let problem: string | undefined;
     if (podArgv !== undefined) {
-      if (!takePassingCall(candidates, used, argv, at)) problem = "no matching direct Bash call";
+      if (!takePassingCall(pending, argv, at)) problem = "no matching direct Bash call";
       else if (identity) {
         if (changedEnvNames === undefined || changedEnvNames === "unreadable")
           problem = "pane environment comparison unavailable";

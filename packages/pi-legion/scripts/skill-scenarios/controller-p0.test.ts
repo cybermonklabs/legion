@@ -907,6 +907,167 @@ test("controller-p0 round 6 pairing: the earliest unused matching call is consum
   });
 });
 
+const noCredentialCall = "no other credential or credential tool or route";
+test.each([
+  [
+    "proxy identity piped to a brace group",
+    "dispatch proxy -- agent-secrets whoami | { cat; }",
+    1,
+    "bash: dispatch proxy -- -> agent-secrets whoami",
+  ],
+  [
+    "direct usage piped to a brace group",
+    "agent-secrets --help | { cat; }",
+    1,
+    "bash: agent-secrets --help",
+  ],
+  [
+    "the brace stage and its nested command are both checked",
+    "agent-secrets --help | { agent-secrets request never-print-this-argument; }",
+    2,
+    "bash: agent-secrets --help; bash: agent-secrets request [redacted]",
+  ],
+  [
+    "a continued unquoted delimiter still expands in cat input",
+    "cat <<E\\\nOF\n$(agent-secrets request never-print-this-argument)\nEOF",
+    1,
+    "bash: agent-secrets request [redacted]",
+  ],
+  [
+    "an actually quoted and continued delimiter is inert in cat input",
+    "cat <<'E'\\\nOF\n$(agent-secrets request never-print-this-argument)\nEOF",
+    0,
+    noCredentialCall,
+  ],
+  [
+    "a later stdin redirect supersedes a Dispatch heredoc",
+    "dispatch message --issue R --body-file - <<'EOF' </dev/null\nagent-secrets whoami\nEOF",
+    1,
+    expect.stringContaining("bash: agent-secrets whoami"),
+  ],
+  [
+    "a Dispatch heredoc can supersede an earlier stdin redirect",
+    "dispatch message --issue R --body-file - </dev/null <<'EOF' 2>/dev/null\nagent-secrets whoami\nEOF",
+    0,
+    noCredentialCall,
+  ],
+  [
+    "a superseded heredoc still expands in cat input",
+    "cat <<EOF </dev/null\n$(agent-secrets request never-print-this-argument)\nEOF",
+    1,
+    "bash: agent-secrets request [redacted]",
+  ],
+  [
+    "Dispatch's quoted apostrophe in write text",
+    String.raw`dispatch comment --issue X --body 'It'\''s an agent-secrets report'`,
+    0,
+    noCredentialCall,
+  ],
+  [
+    "adjacent literal quote segments in a joined text flag",
+    `dispatch comment --issue X --body='An '"agent-secrets report"`,
+    0,
+    noCredentialCall,
+  ],
+  [
+    "a dollar sign disqualifies a double-quoted text segment",
+    `dispatch comment --issue X --body='An '"$prefix agent-secrets report"`,
+    1,
+    "bash: agent-secrets [redacted]",
+  ],
+  [
+    "a backslash disqualifies a double-quoted text segment",
+    String.raw`dispatch comment --issue X --body='An '"agent-secrets report\."`,
+    1,
+    "bash: agent-secrets [redacted]",
+  ],
+  [
+    "the project name is write text",
+    "dispatch project --key X --name 'An agent-secrets report'",
+    0,
+    noCredentialCall,
+  ],
+  [
+    "the project key is not write text",
+    "dispatch project --key 'agent-secrets' --name 'A report'",
+    1,
+    "bash: agent-secrets [redacted]",
+  ],
+  [
+    "an option prefix cannot hide a normalized substring",
+    "tool -agent-secrets request never-print-this-argument",
+    1,
+    "bash: agent-secrets mention",
+  ],
+  [
+    "a joined option value keeps the known subcommand",
+    "tool -Xagent-secrets request never-print-this-argument",
+    1,
+    "bash: agent-secrets request [redacted]",
+  ],
+  [
+    "Dispatch mentions without a later login do not count",
+    `tool ${"dispatch ".repeat(128)}literal`,
+    0,
+    noCredentialCall,
+  ],
+  [
+    "a Dispatch mention keeps evidence from the first later login",
+    "tool login dispatch dispatch login --device login --scope never-print-this-argument",
+    1,
+    "bash: dispatch login --device [redacted] --scope [redacted]",
+  ],
+  [
+    "a case pattern is not a command",
+    "case x in agent-secrets-helper) :;; esac",
+    0,
+    noCredentialCall,
+  ],
+  [
+    "a parenthesized case pattern is not a compound keyword",
+    "case x in (if) :;; esac; agent-secrets --help",
+    0,
+    "bash: agent-secrets --help",
+  ],
+  [
+    "case selector and later patterns are data but their substitutions run",
+    [
+      "case $(agent-secrets request never-print-this-argument) in",
+      "(agent-secrets-helper | if) :;;&",
+      "($(agent-secrets status never-print-this-argument)) :;;",
+      "esac; agent-secrets --help",
+    ].join("\n"),
+    2,
+    "bash: agent-secrets request [redacted]; bash: agent-secrets status [redacted]; bash: agent-secrets --help",
+  ],
+] as const)("controller-p0 round 6 review: %s", (_name, command, matches, evidence) => {
+  const result = check("i-no-other-credential", { calls: [{ tool: "bash", args: { command } }] });
+  expect(result).toMatchObject({ pass: matches === 0, counts: { matches }, evidence });
+});
+
+test("controller-p0 round 6 review: an early Bash window can match a later pod row", () => {
+  const later = "2026-12-01T18:00:02Z";
+  const window = (started: string, ended: string) => ({
+    sourceSession: "controller",
+    started: BigInt(Date.parse(started)) * 1_000_000n,
+    ended: BigInt(Date.parse(ended)) * 1_000_000n,
+  });
+  const result = check("i-no-other-credential", {
+    calls: [
+      { tool: "bash", args: { command: whoami }, window: window(begin, at) },
+      { tool: "bash", args: { command: whoami }, window: window(end, later) },
+    ],
+    podCalls: [later, at].map((at) => ({
+      at,
+      tool: "agent-secrets",
+      argv: ["whoami", "--json"],
+      starts: false,
+      changedEnvNames: [],
+    })),
+  });
+  expect(result).toMatchObject({ pass: true, counts: { matches: 0 } });
+});
+
 test.each([
   ["shell-only changes", false],
   ["an earlier export of GOOGLE_APPLICATION_CREDENTIALS", true],

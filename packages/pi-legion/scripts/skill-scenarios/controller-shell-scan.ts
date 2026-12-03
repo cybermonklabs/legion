@@ -12,7 +12,6 @@ interface HereInput {
   text: string;
   quoted: boolean;
   expand: boolean;
-  stdin: boolean;
 }
 
 interface HereDoc extends HereInput {
@@ -24,6 +23,7 @@ export interface ShellCommand {
   words: ShellWord[];
   targets: ShellWord[];
   inputs: HereInput[];
+  stdin: HereInput | undefined;
 }
 
 interface Pipeline {
@@ -37,6 +37,11 @@ export interface ShellScript {
   opaque: string[];
 }
 
+interface CompoundFrame {
+  close: string;
+  casePhase?: "selector" | "in" | "arm" | "pattern" | "body";
+}
+
 const MAX_NESTING = 48;
 const REDIRECT = /(?:&>>?|[0-9]*(?:<<<|<<-?|>>|<>|>&|<&|>\||[<>]))/y;
 const OPERATOR = /(?:&&|\|\||\|&|;;&|;;|;&|[;&|()\n])/y;
@@ -48,7 +53,6 @@ const COMPOUNDS: Readonly<Record<string, string>> = {
   select: "done",
   while: "done",
   until: "done",
-  case: "esac",
 };
 const COMPOUND_SEPARATOR = /^(?:then|elif|else|do|!)$/;
 const ANSI_ESCAPE =
@@ -83,7 +87,8 @@ function ansiText(source: string): string {
 }
 
 export function quotedText(raw: string): boolean {
-  return /^(?:'[^']*'|"[^"$`\\]*")$/.test(raw);
+  // Quote segments may be adjacent or joined by a literal escaped apostrophe.
+  return /^(?:'[^']*'|"[^"$`\\]*")(?:(?:\\')?(?:'[^']*'|"[^"$`\\]*"))*$/.test(raw);
 }
 
 export function plainWord(word: ShellWord | undefined): string | undefined {
@@ -135,11 +140,17 @@ class Scanner {
     return UNKNOWN_WORD;
   }
 
-  #word(script: ShellScript, depth: number, end?: "}" | "`", delimiter = false): ShellWord {
+  #word(
+    script: ShellScript,
+    depth: number,
+    end?: "}" | "`",
+    delimiter = false
+  ): ShellWord & { delimiterQuoted?: boolean } {
     const { source } = this;
     const start = this.#at;
     let value = "";
     let quote: "'" | '"' | undefined;
+    let quoted = false;
     let alternatives: string[] | undefined;
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
@@ -155,12 +166,18 @@ class Scanner {
         value += char;
       } else if (char === "\\") {
         if (quote === undefined || /["$`\\\n]/.test(next)) {
-          if (next !== "\n") value += next || UNKNOWN_WORD;
+          // A line continuation removes no quoted character from a heredoc delimiter.
+          if (next !== "\n") {
+            quoted = true;
+            value += next || UNKNOWN_WORD;
+          }
           if (next !== "") this.#at++;
         } else value += char;
       } else if (quote === undefined && (char === "'" || char === '"')) {
         quote = char;
+        quoted = true;
       } else if (char === "$" && next === "'" && quote === undefined) {
+        quoted = true;
         const start = ++this.#at;
         while (this.#at < source.length && source[this.#at] !== "'") {
           this.#at += source[this.#at] === "\\" && this.#at + 1 < source.length ? 2 : 1;
@@ -200,6 +217,7 @@ class Scanner {
     return {
       value,
       raw: source.slice(start, this.#at),
+      ...(delimiter && quoted && { delimiterQuoted: true }),
       ...(alternatives !== undefined && { alternatives }),
     };
   }
@@ -212,9 +230,14 @@ class Scanner {
       this.#at = source.length;
       return script;
     }
-    const blocks: string[] = [];
+    const blocks: CompoundFrame[] = [];
     const docs: HereDoc[] = [];
-    const newCommand = (): ShellCommand => ({ words: [], targets: [], inputs: [] });
+    const newCommand = (): ShellCommand => ({
+      words: [],
+      targets: [],
+      inputs: [],
+      stdin: undefined,
+    });
     let command = newCommand();
     let commands: ShellCommand[] = [];
     let guarded = false;
@@ -237,6 +260,13 @@ class Scanner {
       }
       commands = [];
       compoundPrefix = false;
+    };
+    const startGroup = (frame: CompoundFrame) => {
+      // A compound used as a pipeline stage is not an allowlisted filter.
+      if (waitingForCommand && commands.length > 0)
+        command.words.push({ value: UNKNOWN_WORD, raw: UNKNOWN_WORD });
+      finishPipeline();
+      blocks.push(frame);
     };
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
@@ -263,38 +293,42 @@ class Scanner {
       if (redirect !== undefined) {
         this.#at += redirect.length;
         while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
-        const [, fd = "", op] = /^(\d*)(.*)$/.exec(redirect) ?? [];
+        const [, fd = "", op = ""] = /^(\d*)(.*)$/.exec(redirect) ?? [];
         const doc = op === "<<" || op === "<<-";
         const word = this.#word(script, depth, close === "`" ? close : undefined, doc);
-        const stdin = fd === "" || fd === "0";
+        let input: HereInput | undefined;
         if (doc) {
-          const quoted = word.raw !== word.value;
-          const input: HereDoc = {
+          const quoted = word.delimiterQuoted === true;
+          const hereDoc: HereDoc = {
             delimiter: word.value,
             stripTabs: op === "<<-",
             quoted,
             expand: !quoted,
-            stdin,
             text: "",
           };
-          docs.push(input);
-          command.inputs.push(input);
+          docs.push(hereDoc);
+          input = hereDoc;
         } else if (op === "<<<") {
-          command.inputs.push({
-            text: word.value,
-            quoted: quotedText(word.raw),
-            expand: false,
-            stdin,
-          });
+          input = { text: word.value, quoted: quotedText(word.raw), expand: false };
           if (word.alternatives !== undefined) command.targets.push({ ...word, value: "" });
         } else command.targets.push(word);
+        if (input !== undefined) command.inputs.push(input);
+        if (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)) command.stdin = input;
         waitingForCommand = false;
         continue;
       }
+      const block = blocks.at(-1);
+      const phase = block?.casePhase;
       const separator = this.#operator(OPERATOR);
       if (separator !== undefined) {
         this.#at += separator.length;
-        if (separator === "|" || separator === "|&") {
+        if (block !== undefined && phase === "arm" && separator === "(") {
+          block.casePhase = "pattern";
+        } else if (block !== undefined && phase === "pattern" && separator === ")") {
+          block.casePhase = "body";
+        } else if (phase === "pattern" && separator === "|") {
+          // Alternation between patterns, not a pipe between commands.
+        } else if (separator === "|" || separator === "|&") {
           if (!hasCommand() && commands.length === 0)
             command.words.push({ value: UNKNOWN_WORD, raw: UNKNOWN_WORD });
           finishCommand();
@@ -303,40 +337,46 @@ class Scanner {
           // A newline after a pipe, && or || continues the same list.
           this.#readDocs(docs);
         } else {
-          if (separator === "(" && waitingForCommand && commands.length > 0)
-            command.words.push({ value: UNKNOWN_WORD, raw: UNKNOWN_WORD });
-          finishPipeline(separator === "&");
-          if (separator === "(") blocks.push(")");
-          else if (separator === ")" && blocks.at(-1) === ")") blocks.pop();
-          else if (separator === "\n") this.#readDocs(docs);
+          if (separator === "(") startGroup({ close: ")" });
+          else {
+            finishPipeline(separator === "&");
+            if (separator === ")" && block?.close === ")") blocks.pop();
+            else if (separator === "\n") this.#readDocs(docs);
+            else if (
+              block !== undefined &&
+              phase === "body" &&
+              (separator === ";;" || separator === ";&" || separator === ";;&")
+            ) {
+              block.casePhase = "arm";
+            }
+          }
           guarded = separator === "&&" || separator === "||" || separator === "&";
           waitingForCommand = separator === "&&" || separator === "||";
         }
         continue;
       }
       const word = this.#word(script, depth, close === "`" ? close : undefined);
-      const spelling = plainWord(word);
-      if (command.words.length === 0 && word.raw === blocks.at(-1)) {
+      if (block !== undefined && phase === "selector") {
+        block.casePhase = "in";
+      } else if (block !== undefined && phase === "in" && word.raw === "in") {
+        block.casePhase = "arm";
+      } else if (command.words.length === 0 && phase !== "pattern" && word.raw === block?.close) {
         blocks.pop();
-      } else if (
-        command.words.length === 0 &&
-        spelling !== undefined &&
-        Object.hasOwn(COMPOUNDS, spelling)
-      ) {
-        const end = COMPOUNDS[spelling];
-        if (end !== undefined) blocks.push(end);
+      } else if (block !== undefined && (phase === "arm" || phase === "pattern")) {
+        // The word lexer still reads substitutions in selectors and patterns.
+        block.casePhase = "pattern";
+      } else if (command.words.length === 0 && word.raw === "case") {
+        startGroup({ close: "esac", casePhase: "selector" });
+      } else if (command.words.length === 0 && Object.hasOwn(COMPOUNDS, word.raw)) {
+        const end = COMPOUNDS[word.raw];
+        if (end !== undefined) blocks.push({ close: end });
       } else if (
         word.raw === "{" &&
         (command.words.length === 0 || command.words[0]?.raw === "function")
       ) {
         // In `function name { ...; }`, Bash permits no parentheses before the body.
-        finishPipeline();
-        blocks.push("}");
-      } else if (
-        command.words.length === 0 &&
-        spelling !== undefined &&
-        COMPOUND_SEPARATOR.test(spelling)
-      ) {
+        startGroup({ close: "}" });
+      } else if (command.words.length === 0 && COMPOUND_SEPARATOR.test(word.raw)) {
         compoundPrefix = true;
       } else command.words.push(word);
       waitingForCommand = false;
