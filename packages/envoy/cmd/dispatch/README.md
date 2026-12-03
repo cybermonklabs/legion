@@ -4392,9 +4392,12 @@ The reads of the `block_refs` rows themselves, a document's links out (`refs.Edg
 
 ### Rolling back below the issue room
 
-This release makes the spec, `verification-md` and `plan-md` of each new issue fragments of one issue room, which the issue's `tree` artifact holds, and it gives each new issue a decisions query row.
+This release makes the spec, `verification-md` and `plan-md` of each new issue fragments of one issue room, which the issue's tree artifact holds, and it gives each new issue a decisions query row.
+The tree artifact is stored as an `artifacts` row of kind `file` with no file bytes, marked by its `issue_trees` row, and every read of this release answers its kind as `tree` (`model.ArtifactKindSQL`): no migration changes `artifacts_kind_check`, which would take ACCESS EXCLUSIVE on a table the release before's long reads hold.
 A build of the release before reads both rows as documents of the issue.
-So after a rollback, that build lists the tree artifact and the decisions artifact of each converted issue in the project's document list (`GET /api/v1/projects/{key}/artifacts`), and this release leaves both out.
+So after a rollback, that build lists the tree artifact, as a file, and the decisions artifact of each converted issue in its issue's and its project's document lists (`GET /api/v1/issues/{key}`, `GET /api/v1/projects/{key}/artifacts`), and this release leaves both out.
+That build's download of the tree's version answers `500 FILE_MISSING` (`503 FILE_STORE_UNCONFIGURED` where it has no file store), since the version holds Markdown and no bytes, and its upload of a binary named `tree` onto a converted issue, which would append a version with file bytes to the tree, is refused by the trigger `issue_tree_versions_hold_no_file` (`20261203134807_issue_tree_marker_rules`), which that build answers `500 INTERNAL`.
+The triggers of that migration hold a marked row to a file with no file bytes and its kind unchanged, so no build can store a version of file bytes on a tree.
 Every other read that `TestTheStoreCensusReadsZeroDifferences` (build tag `basebuild`) compares between the two builds answers the same, and that test names the two artifacts.
 No issue is born converted while a process of the release before is live (`fleetServesIssueRoom`), so a rolling update lists no such artifact: only a rollback after an issue was born converted does.
 
