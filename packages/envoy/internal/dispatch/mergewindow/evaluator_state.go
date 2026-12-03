@@ -21,8 +21,14 @@ import (
 )
 
 // passRetry is the schedule of a repository's next pass after a pass that did not complete,
-// read by the failures before it (finishPass): 5 s after the first, doubling to a minute.
+// read by the failures before it (passRetryAfter): 5 s after the first, doubling to a minute.
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
+
+// passRetryAfter is how long after a pass that did not complete, with failures failed passes of
+// the same input before it, the repository's next pass is due (finishPass).
+func passRetryAfter(failures int) time.Duration {
+	return passRetry.Ceiling(failures + 1)
+}
 
 type passState struct {
 	completed, pending string
@@ -58,7 +64,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		return time.Time{}
 	}
 	if due.IsZero() {
-		due = e.clock().Now().Add(passRetry.Ceiling(failures + 1))
+		due = e.clock().Now().Add(passRetryAfter(failures))
 	}
 	_, err := lease.Exec(ctx, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
 	if err != nil {
