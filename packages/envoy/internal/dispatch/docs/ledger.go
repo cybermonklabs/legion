@@ -1218,11 +1218,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	// queued on that lock - a browser's append, which reads its room's cursor once it holds it -
 	// finds the cursor at the head the rollback leaves.
 	marks := l.takeRoomCursors()
-	commitCtx := ctx
-	if marks.moved() {
-		commitCtx = store.WithStepRefused(ctx, func(error) { marks.setBack() })
-	}
-	err = l.service.commitConsuming(commitCtx, l.tx, captures, func(error) {
+	err = l.service.commitConsuming(marks.commitContext(ctx), l.tx, captures, func(error) {
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
 		// history the commit left from here.
 		l.endRebuilds()
@@ -1426,6 +1422,17 @@ func (marks *roomCursorMarks) markResident(s *Service, room string) {
 // moved reports whether the commit moved anything a refusal would set back.
 func (marks *roomCursorMarks) moved() bool {
 	return len(marks.cursors) > 0 || len(marks.loads) > 0
+}
+
+// commitContext is ctx for the commit that moved marks: where it moved anything, ctx carrying a
+// step refusal that sets them back (setBack) before the transaction rolls back
+// (store.WithStepRefused). The refusal sets back these marks, not a copy, so failStarted reads the
+// rooms setBack found started.
+func (marks *roomCursorMarks) commitContext(ctx context.Context) context.Context {
+	if !marks.moved() {
+		return ctx
+	}
+	return store.WithStepRefused(ctx, func(error) { marks.setBack() })
 }
 
 // setBack sets each marked cursor back to where it stood when it was marked, and takes off each

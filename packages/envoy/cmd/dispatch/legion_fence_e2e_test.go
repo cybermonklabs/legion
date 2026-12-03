@@ -156,16 +156,6 @@ func servedDaemonActor(project string) map[string]string {
 	return map[string]string{"kind": "session", "id": ciphertoken.LegionDaemonSessionPrefix + project}
 }
 
-// servedJSON is value as a request body.
-func servedJSON(t *testing.T, value any) string {
-	t.Helper()
-	body, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encode a request body: %v", err)
-	}
-	return string(body)
-}
-
 // daemonWrite sends method path with body as project's daemon: its own broker token with a fresh
 // proof of its key, Legion-Epoch epoch where epoch is not empty, and header's other fields.
 func (s *servedFence) daemonWrite(t *testing.T, project, method, path, epoch string, header http.Header, body string) httpAnswer {
@@ -187,7 +177,7 @@ func (s *servedFence) daemonWrite(t *testing.T, project, method, path, epoch str
 // answers 200 with that fence.
 func (s *servedFence) raise(t *testing.T, project string, epoch int64) {
 	t.Helper()
-	answer := s.daemonWrite(t, project, http.MethodPut, "/api/v1/projects/"+project+"/legion/fence", "", nil, servedJSON(t, map[string]any{"epoch": epoch}))
+	answer := s.daemonWrite(t, project, http.MethodPut, "/api/v1/projects/"+project+"/legion/fence", "", nil, encodedBody(t, map[string]any{"epoch": epoch}))
 	var fence struct {
 		Project string `json:"project"`
 		Epoch   int64  `json:"epoch"`
@@ -422,7 +412,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	write := func(method, path string, header http.Header, body map[string]any) func(t *testing.T, epoch string) httpAnswer {
 		return func(t *testing.T, epoch string) httpAnswer {
 			t.Helper()
-			return served.daemonWrite(t, servedFenceA, method, path, epoch, header, servedJSON(t, body))
+			return served.daemonWrite(t, servedFenceA, method, path, epoch, header, encodedBody(t, body))
 		}
 	}
 	upload := func(content []byte) func(t *testing.T, epoch string) httpAnswer {
@@ -622,7 +612,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	}
 
 	t.Run("a daemon of FENCEC, which has no fence", func(t *testing.T) {
-		patch := servedJSON(t, map[string]any{"status": "in_progress", "actor": servedDaemonActor(servedFenceC)})
+		patch := encodedBody(t, map[string]any{"status": "in_progress", "actor": servedDaemonActor(servedFenceC)})
 		before, checks := served.fingerprint(t), served.fenceChecks(t)
 		if answer := served.daemonWrite(t, servedFenceC, http.MethodPatch, "/api/v1/issues/"+unfencedIssue, servedFenceC+"/1", nil, patch); answer.status != http.StatusConflict || answer.code() != contracts.EpochNotRaisedCode {
 			t.Errorf("FENCEC's daemon's write at FENCEC/1 answered %s, want 409 %s", answer, contracts.EpochNotRaisedCode)
@@ -703,7 +693,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 				if len(expected) > 0 {
 					body["expected_revision"] = expected[0]
 				}
-				return served.daemonWrite(t, servedFenceA, http.MethodPut, path, "", nil, servedJSON(t, body))
+				return served.daemonWrite(t, servedFenceA, http.MethodPut, path, "", nil, encodedBody(t, body))
 			}
 			// stores sends the PUT, requires that it stored holders, and answers the revision it
 			// answered, which must be the one a read of the set gives.
@@ -772,7 +762,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			failures := make([]error, len(sets))
 			var sent sync.WaitGroup
 			for index, set := range sets {
-				body := servedJSON(t, map[string]any{"holders": set, "actor": servedDaemonActor(servedFenceA), "expected_revision": stored})
+				body := encodedBody(t, map[string]any{"holders": set, "actor": servedDaemonActor(servedFenceA), "expected_revision": stored})
 				signed := served.daemon.Signed(t, http.MethodPut, servedFenceOrigin+path, servedDaemonToken(servedFenceA))
 				header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 				sent.Go(func() { answers[index], failures[index] = served.process.trySend(http.MethodPut, path, body, header) })

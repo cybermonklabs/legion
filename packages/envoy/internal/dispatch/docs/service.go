@@ -2246,11 +2246,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
-	commitCtx := ctx
-	if marks.moved() {
-		commitCtx = store.WithStepRefused(ctx, func(error) { marks.setBack() })
-	}
-	if err := s.commitConsuming(commitCtx, tx, captures, ended); err != nil {
+	if err := s.commitConsuming(marks.commitContext(ctx), tx, captures, ended); err != nil {
 		if errors.As(err, new(*store.RolledBackBeforeCommit)) {
 			return false, err
 		}
