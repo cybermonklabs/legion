@@ -147,6 +147,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
+	// The roles whose start waits because their issue's pod was built before the deployment
+	// defined them, by issue: a start waiting on its backoff, of a role the pod runs no process of.
+	waitingForPod, err := in.Store.StartsWaitingForPod(ctx, in.Tx, in.Project)
+	if err != nil {
+		return api.State{}, err
+	}
 	giveUps, err := in.Store.OpenIntakeGiveUps(ctx, in.Tx, in.Project, stateNewestGiveUps)
 	if err != nil {
 		return api.State{}, err
@@ -183,6 +189,16 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	gatesOf, err := in.Store.Gates(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
+	}
+	// The refusal for good of each issue's branch row at the generation it stands in now, in one
+	// statement for the project's issues (record.Store.BranchRefusals), by issue.
+	refusals, err := in.Store.BranchRefusals(ctx, in.Tx, in.Project)
+	if err != nil {
+		return api.State{}, err
+	}
+	refusedBranches := make(map[string]record.BranchRefusal, len(refusals))
+	for _, refusal := range refusals {
+		refusedBranches[refusal.Issue] = refusal
 	}
 
 	// The wake each claim's own view names, read from the one list the state names under
@@ -254,6 +270,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Priority: &priority,
 			Workers:  map[claim.Role]api.PhaseView{},
 		}
+		for _, role := range waitingForPod[issue.Key] {
+			view.StartWaitsForPod = append(view.StartWaitsForPod, string(role))
+		}
 		// The priority Dispatch resolves the issue to, absent where Dispatch sent none
 		// (api.Issue.ResolvedPriority), and the issue it resolves it from, empty where it is the
 		// issue's own or none (api.Issue.PriorityFrom): an issue Dispatch resolved no priority
@@ -316,6 +335,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return api.State{}, err
 		}
 		view.CloseWait = closeWait
+		// The refusal for good of the issue's branch row, where one stands at its generation.
+		if refusal, refused := refusedBranches[issue.Key]; refused {
+			view.BranchRefused = &api.BranchRefusedView{Row: refusal.Row, Write: refusal.Write, Kind: refusal.Kind, Reason: refusal.Reason,
+				At: refusal.RefusedAt}
+		}
 
 		rows := phases[issue.Key]
 		// The reviewer's row now (record.PhaseRowOf), the role's one row while the phases table keys
@@ -753,12 +777,15 @@ func (l *listedIssue) showWorker(role claim.Role, worker shownWorker) {
 }
 
 // putListed puts onto view, an issue of either view of the state (Project, Observe), what
-// listIssues decided of it: the phase, the tree and the wait its own record decides, the slot it
-// holds, and the claims its `architect` and its `workers` show (putClaims). It is the one place
-// those members are built from the records, so each member the observed view reads (api's
-// observedOf) is the full view's.
+// listIssues decided of it: the phase, the tree, the wait and the running step's role its own
+// record decides, the slot it holds, and the claims its `architect` and its `workers` show
+// (putClaims). It is the one place those members are built from the records, so each member the
+// observed view reads (api's observedOf) is the full view's. The step role is named where the issue
+// stands at step or its hold took it out of step, beside the phase that hold left
+// (api.Issue.StepRole, record.ObservationOf); at every other phase the phase names the role, so the
+// view names none.
 func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimView) {
-	view.Phase, view.WaitingOn = l.observed.Phase, l.observed.WaitingOn
+	view.Phase, view.WaitingOn, view.StepRole = l.observed.Phase, l.observed.WaitingOn, l.observed.StepRole
 	if l.observed.Tree != nil {
 		view.Tree = *l.observed.Tree
 	}
@@ -773,7 +800,7 @@ func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimV
 // its handoff, its pass, its rounds and its counts of the moves back. Those counts ride with the
 // claim: a role whose claim has gone shows none of them, and the record keeps them for the role's
 // next claim. The architect's own row is read all the same by Project, for the entry of a root at
-// admitted (phase.RoleFor). view's `workers` is made here where it is nil and a worker is shown.
+// admitted (record.Issue.RoleAt). view's `workers` is made here where it is nil and a worker is shown.
 func (l listedIssue) putClaims(view *api.Issue, views map[claim.Token]api.ClaimView) {
 	if l.architect != nil {
 		architect := views[l.architect.Token]

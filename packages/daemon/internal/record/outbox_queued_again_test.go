@@ -100,7 +100,7 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 			}
 			retry := func(lease string, at time.Time) {
 				t.Helper()
-				inTx(t, st, func(tx pgx.Tx) { must(t, records.RetryOutbox(ctx, tx, id, lease, at, "Dispatch is down")) })
+				inTx(t, st, func(tx pgx.Tx) { must(t, records.RetryOutbox(ctx, tx, id, lease, at, "Dispatch is down", nil)) })
 			}
 			renew := func(lease string, until time.Time) (bool, bool) {
 				t.Helper()

@@ -212,6 +212,22 @@ type IdleRoot struct {
 // roleWaitsForItsPod), and operators read it there.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
+// StartWaitsForPodSQL is the predicate of a start that waits because the issue's pod was built
+// before the deployment defined its role, over row, an SQL name of the outbox row: a supervise
+// start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
+// the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
+// end of a try, and every write that resets the row's attempt clears it too, so the column alone
+// says the row waits so, from when.
+//
+// It is the one statement of that rule, and every reader of it embeds this text: the store's idle
+// view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
+// (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
+// (record.Postgres.StartsWaitingForPod). It lives here because store and record import neither
+// each other, and both import this package.
+func StartWaitsForPodSQL(row string) string {
+	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
+}
+
 // StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
 // expressions of the issue's key and of its run's generation: the role of the plan_steps row at
 // the place of the run's task where that place is a step (plan_tasks.running_kind 'step'),
@@ -224,8 +240,9 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 //
 // It is the one statement of that rule, and its one reader embeds this text: the value each write
 // of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
-// record and the idle view read no role of it: they read each running step of the issue
-// (RunningColumn).
+// record reads that stored value back (record.Issue.ObservedStepRole), the step role the state
+// route serves and the state events compare, and computes none; its running steps and the idle
+// view read each running step of the issue (RunningColumn).
 func StepRoleSQL(key, generation string) string {
 	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
@@ -335,8 +352,18 @@ type IdleView struct {
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
 	// message to a role with no claim this pod answers: such a role comes back only by a start or
 	// a resume, the operator's or the controller's, which brings a pod of its own (store's
-	// idleWaitingRow). The rule reads only whether there is one, so the store reads only that.
+	// idleWaitingRow). A start that waits because the pod was built before its role
+	// (StartWaitsForPodSQL) is no such delivery either: the pod cannot run it, so it is counted
+	// in StartsWaitingForPod instead. The rule reads only whether there is one, so the store reads
+	// only that.
 	Waiting bool
+	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
+	// start waits because the issue's pod was built before the deployment defined them (an outbox
+	// start row StartWaitsForPodSQL holds): only the pod's update round
+	// or its release lets them start.
+	StartsWaitingForPod []claim.Role
+	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
+	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
@@ -392,8 +419,17 @@ type IdleView struct {
 	// PauseUnused is whether nothing a pause left still needs the held pod, as the store's
 	// unusedPausePod reads it (the predicate the update round's read of the hold shares). It says
 	// nothing of the disk: the release of such a pod reads a pod-owned disk first
-	// (workflow.UnownedPodRelease).
+	// (workflow.UnownedPodRelease). The store leaves it false where roles of PauseRolesOnly still
+	// need the pod; a reader that asks the runtime sets it where the issue's live pod was built
+	// without every one of those roles (runtime.IssuePodRoles).
 	PauseUnused bool
+	// PauseRolesOnly is, where a hold stands over a pod that is not yet unused (PauseHeld and not
+	// PauseUnused), no pause of the project stands, no held outbox row is queued, and no claim
+	// records a process, each role that still needs the pod — by a claim that may run without a
+	// recorded process or a launch a pause still owes — in role order; nil otherwise. Where the
+	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacksRole), the hold reads
+	// as unused while PauseHeld stays true for the all-heads read.
+	PauseRolesOnly []claim.Role
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
@@ -595,6 +631,12 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 // TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
 // decline's last check (StartedSince).
 func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
+
+// CheckedSince is whether the decline's last check began at at or after it, read against the
+// moment the oldest start or claim that waits on the pod began to wait: a decline checked before
+// every such wait began was read for nothing that waits now, so it holds back no update round for
+// them. A check at the very moment the wait began is read as one made for it.
+func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
 // DeclineUnreadRetry has passed at now since its last check (Stands).

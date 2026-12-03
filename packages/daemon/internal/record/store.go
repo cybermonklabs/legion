@@ -52,8 +52,9 @@ var _ Store = (*Postgres)(nil)
 func NewStore() *Postgres { return &Postgres{} }
 
 // PublishState turns the state events on: from this call on, each write of an issue or a slot that
-// moves what Dispatch observes of it — the issue's phase, tree or waitingOn (PutIssue,
-// ObservationOf), its slot's index (PutSlot, ReleaseSlot, ReleaseSlotForWait, ReleaseTreeSlots) —
+// moves what Dispatch observes of it — the issue's phase, tree, waitingOn or step role (PutIssue,
+// IssueObservation, scanObservedIssue), its slot's index (PutSlot, ReleaseSlot,
+// ReleaseSlotForWait, ReleaseTreeSlots) —
 // queues one state_change row for each issue it moved, naming each field of it the write moved, in
 // the write's own transaction, so the change and its event commit together or not at all, and a
 // write of the admission block that moves it queues its state_admission row (QueueAdmissionBlock).
@@ -149,7 +150,8 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // no document (PutIssue). It reads claim_left, the entry of the newest claim release that left the
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and
 // branch_started_generation, the newest generation whose start of the working copy at the issue's
-// branch has run (MarkBranchStarted), as it stands. The four issues.memory_*
+// branch has run (MarkBranchStarted), as it stands, and observed_step_role, the step role the
+// issue's last write recorded (Issue.ObservedStepRole), as it stands. The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
@@ -160,7 +162,7 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // below), never text built again at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, claim_left, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), claim_left, ` +
 	pods.RunningColumn("issues.key", "issues.generation")
 
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
@@ -828,6 +830,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
 	var claimLeft, running []byte
+	var observedStepRole string
 	var mergedAt *time.Time
 	var closeWait []byte
 	var nextChange, branchStarted int64
@@ -842,7 +845,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&claimLeft, &running); err != nil {
+		&observedStepRole, &claimLeft, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -924,6 +927,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.ClaimLeft = &left
 	}
 	issue.Generation = uint64(generation)
+	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
 	// so its column is not decoded.
 	if standsAtStep(issue.WorkingPhase()) {
@@ -4466,10 +4470,11 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 }
 
 // outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
-// of a row no pause held (OutboxRow.HeldByPause), and the three state columns are null on every
-// row but a committed state row's (OutboxRow.StateSeq).
+// of a row no pause held (OutboxRow.HeldByPause), awaits_pod_since is null on every row whose last
+// try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
+// are null on every row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
@@ -4618,7 +4623,12 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 //
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
-// task into it.
+// task into it. Its wait for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes)
+// does not: the insert names no such column, so the row written holds none, whichever role it
+// starts. That wait was the replaced start's, and whether the new start waits is its own next
+// try's to record. Its last error may still be the text of that wait, which no reader decides on
+// (pods.StartWaitsForPodSQL tests the column), so it reads as waiting nowhere until a try of it
+// waits.
 //
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on
@@ -5104,6 +5114,68 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 	return held, nil
 }
 
+// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because the
+// issue's pod was built before the deployment defined them: a supervise start whose
+// awaits_pod_since RetryOutbox set (pods.StartWaitsForPodSQL, the one test the idle view and the
+// release read too). Each role once, in the order of its rows. It answers the roles alone; the
+// column holds when each wait began, by the daemon's clock, and no row's last error is read.
+func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error) {
+	rows, err := tx.Query(ctx, `select issue, payload->>'role' from outbox
+		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
+	if err != nil {
+		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
+	}
+	defer rows.Close()
+	waiting := map[string][]claim.Role{}
+	for rows.Next() {
+		var issue string
+		var role claim.Role
+		if err := rows.Scan(&issue, &role); err != nil {
+			return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
+		}
+		if !slices.Contains(waiting[issue], role) {
+			waiting[issue] = append(waiting[issue], role)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
+	}
+	return waiting, nil
+}
+
+// StartsWaitingForPodSince is, for each issue of project, the roles whose start row waits for the
+// issue's pod (pods.StartWaitsForPodSQL), each once and in the order of its oldest such row, as
+// StartsWaitingForPod lists them, and each with when its wait began: the oldest awaits_pod_since of
+// that role's waiting rows. RetryOutbox writes that column, by the daemon's clock, at the first
+// try of a row that ends in the wait and keeps it at each later one, so it is the moment the wait
+// began; a row's created_at is not, since a start may begin to wait long after its row was queued.
+// It is the daemon's one read of the starts that wait: the walk's, and a launch's reading of a
+// round found open at the boot (internal/daemon's startsWaitingForPod). The roles open a round
+// over the pod, or keep one found open at the boot going, and the walk reads the dates against
+// the moment of a decline of it.
+func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', min(awaits_pod_since) from outbox
+		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
+		group by issue, payload->>'role' order by min(id)`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+	}
+	defer rows.Close()
+	waiting := map[string][]WaitingStart{}
+	for rows.Next() {
+		var issue string
+		var start WaitingStart
+		if err := rows.Scan(&issue, &start.Role, &start.Since); err != nil {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+		}
+		waiting[issue] = append(waiting[issue], start)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+	}
+	return waiting, nil
+}
+
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
 // outboxLaneFree).
 var heldRowsSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
@@ -5437,8 +5509,9 @@ func heldUnder(p string) string {
 // finishLease ends the run of row id that leaseToken holds, and answers whether that lease held
 // it. A row the run still holds as it claimed it is deleted. A row an enqueue queued again while
 // the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
-// after the delete: no lease, no attempt and no error, due at the next_at it holds, which is past,
-// so the lane's next list runs it again at once with what the change made. The delete is the first
+// after the delete: no lease, no attempt, no error and no wait for its pod (awaits_pod_since), due
+// at the next_at it holds, which is past, so the lane's next list runs it again at once with what
+// the change made. The delete is the first
 // statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
 // delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
 // enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
@@ -5450,7 +5523,7 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = ''
+	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -5530,9 +5603,16 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 // and lastErr as its last error. The run failed whatever it carried, so a row queued again waits
 // its backoff as any other. lastErr is a far side's error text, so the row holds
 // storetext.FarSideError of it, and the caller logs the whole text (storetext.LogWhole).
-func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
+//
+// awaitsPodAt is the moment, by the daemon's clock, of a try that ended in a wait for the issue's
+// pod (runtime.ErrAwaitsPodUpdate), nil for a try that ended any other way. The same statement
+// writes the row's awaits_pod_since from it: a first wait sets the column to awaitsPodAt, a later
+// one keeps the moment the first set, and any other end clears it. That column, and never the
+// text of lastErr, is what every reader of such a wait tests (pods.StartWaitsForPodSQL).
+func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
 	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr)); err != nil {
+		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil
@@ -5869,7 +5949,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)
