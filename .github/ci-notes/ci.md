@@ -4251,7 +4251,8 @@ GitHub refuses a run whose calling job grants less than the called workflow decl
 even if a job that needs the scope would skip.
 The browser-image and pgvector-textsearch-image callers grant `contents: read` for checkout
 and `packages: write` for the build and publish jobs.
-The report job needs `actions: read` and `checks: write` for its ci-ok report.
+The `prepare`, `build` and `publish` jobs need `actions: read` and `checks: write` for the ci-ok
+report step that ends each job.
 The `attest` job needs `id-token: write` and `attestations: write`.
 It runs after a successful publish even on a pull request, because a later push pins the digest
 from that run in .github/ci-images.yaml.
