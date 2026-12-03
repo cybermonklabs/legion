@@ -131,11 +131,12 @@ const lockNotAvailable = "55P03"
 // Postgres give up at 1 ms while its errors said 1.5ms. One above 2147483647 ms would fail only
 // when Postgres refused it, after PinSession had already reset the session's search_path.
 //
-// A RetryBudget is zero, which is LockTimeoutRetryBudget, or else positive. RetryLockTimeouts and
-// RetryVersionTableLockTimeouts, the two functions that read it, refuse a negative one with an
-// error before the first attempt (errNegativeRetryBudget), as Pin refuses a Timeout, rather than
-// read it as a budget already spent, which would end the retries at the first timed-out attempt
-// whatever the holder.
+// A RetryBudget is zero, which is LockTimeoutRetryBudget, or else positive. BeforeStep refuses a
+// negative one with an error (errNegativeRetryBudget), and so do RetryLockTimeouts and
+// RetryVersionTableLockTimeouts before their first attempt, since each calls it, as Pin refuses a
+// Timeout, rather than read it as a budget already spent, which would end the retries at the first
+// timed-out attempt whatever the holder. runDeadline, which a run's Exec and ExecNonTransactional
+// read, does not check it.
 type Locking struct {
 	// Timeout is the lock_timeout the runner sets for each transactional migration and for its own
 	// statements, and the census for its own reads: zero is LockTimeout, and otherwise it is a
@@ -154,7 +155,7 @@ type Locking struct {
 	// LockTimeoutRetryBudget, and otherwise it is positive. A negative RetryBudget is refused, as
 	// the type's doc says. A step is tried again only while its next attempt would start within
 	// it. For a run (ForRun) it also sets the run's deadline, when the run began plus
-	// RetryBudget: a step due after it makes no attempt and fails the start (retryLockTimeouts),
+	// RetryBudget: a step due after it makes no attempt and fails the start (BeforeStep),
 	// every other step makes its first, and from the deadline on, while it can read, the lock
 	// watch of Exec and ExecNonTransactional cancels a wait of the runner's backend that holds
 	// readers (cancelWaitQuery); every other wait keeps its own bound.
@@ -444,9 +445,9 @@ const deadlineInterval = 100 * time.Millisecond
 // own.
 const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
-// errNegativeRetryBudget is what RetryLockTimeouts and RetryVersionTableLockTimeouts refuse a
-// Locking whose RetryBudget is negative with, before the first attempt, so the package's tests
-// tell that refusal from an attempt's failure.
+// errNegativeRetryBudget is what BeforeStep, and so RetryLockTimeouts and
+// RetryVersionTableLockTimeouts before their first attempt, refuse a Locking whose RetryBudget is
+// negative with, so the package's tests tell that refusal from an attempt's failure.
 var errNegativeRetryBudget = errors.New("a Locking's RetryBudget is zero, for LockTimeoutRetryBudget, or positive")
 
 // errRunDeadlinePassed is what BeforeStep returns for a step of a run (Locking.ForRun) due after
@@ -463,9 +464,13 @@ var errRunDeadlinePassed = errors.New("the run's deadline passed before it began
 // a run's (ForRun) whose deadline had passed, it returns errRunDeadlinePassed, naming the step, the
 // time since the run began and the budget, and the runner begins nothing and returns it, so the
 // start fails at that step and the next start runs it. A step due exactly at the deadline still
-// begins, as triesAgain lets an attempt due exactly at the budget run. Where l is no run's, or the
-// deadline is still ahead, it returns nil.
+// begins, as triesAgain lets an attempt due exactly at the budget run. Where l's RetryBudget is
+// negative, it returns errNegativeRetryBudget, whether or not l is a run's. Where l is no run's, or
+// the deadline is still ahead, it returns nil.
 func (l Locking) BeforeStep(what, name string) error {
+	if l.RetryBudget < 0 {
+		return fmt.Errorf("%s %s: %w; its RetryBudget is %v", what, name, errNegativeRetryBudget, l.RetryBudget)
+	}
 	if !l.hasRunStart {
 		return nil
 	}
@@ -592,9 +597,6 @@ func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string
 // waits), or Pin's (l's timeoutSetting) for a version table step that Postgres cancelled with a
 // bare SQLSTATE 55P03; and, on every attempt but the last, the pause before the next.
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
-	if l.RetryBudget < 0 {
-		return fmt.Errorf("%s %s: %w; its RetryBudget is %v", what, name, errNegativeRetryBudget, l.RetryBudget)
-	}
 	if err := l.BeforeStep(what, name); err != nil {
 		return err
 	}

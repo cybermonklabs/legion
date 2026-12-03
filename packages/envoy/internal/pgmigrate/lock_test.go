@@ -625,6 +625,15 @@ func TestALockingRefusesANegativeRetryBudget(t *testing.T) {
 			}
 		})
 	}
+	t.Run("BeforeStep", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Unix(0, 0).UTC())
+		for _, l := range []Locking{{RetryBudget: -time.Second, Clock: fake}, Locking{RetryBudget: -time.Second, Clock: fake}.ForRun()} {
+			if err := l.BeforeStep("a migration", "0001_held.up.sql"); !errors.Is(err, errNegativeRetryBudget) {
+				t.Errorf("BeforeStep under a RetryBudget of %v (run %v) returned %v, want errNegativeRetryBudget", l.RetryBudget, l.hasRunStart, err)
+			}
+		}
+	})
 }
 
 // awaitRetryPause waits until fake holds a timer due at at: the pause that a retry, run on a
