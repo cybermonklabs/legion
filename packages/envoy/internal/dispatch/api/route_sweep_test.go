@@ -271,7 +271,7 @@ func sweepNamesAMount(table sweepMountTable, key string) bool {
 // at a time. The test logs what it does not compare (sweepUncompared and sweepHiddenRowResiduals).
 func TestNoRouteGivesAReaderAPrivateProjectItMayNotSee(t *testing.T) {
 	t.Parallel()
-	for _, field := range sweepUncompared {
+	for _, field := range append(slices.Clone(sweepUncompared), sweepCreatedFields) {
 		t.Logf("not compared: %s: %s", field.path, field.reason)
 	}
 	for _, field := range sweepHiddenRowResiduals {

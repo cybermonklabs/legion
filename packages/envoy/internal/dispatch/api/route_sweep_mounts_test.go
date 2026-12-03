@@ -48,7 +48,8 @@ const sweepPositionsResidual = "a position of the one event sequence over every 
 
 // sweepUncompared is every member the sweep does not compare, each with its reason: the event ids
 // and the log positions, the time of a read and each validator made from them, and the two members
-// a search answers of its own call. No other id, ETag, time or count is left out. The members of a
+// a search answers of its own call. Beside them, a write's 201 Created object leaves out the
+// members sweepCreatedFields names. No other id, ETag, time or count is left out. The members of a
 // body are blanked before two answers are compared (sweepComparable); a header is never compared,
 // only searched for a marker.
 var sweepUncompared = []sweepUncomparedField{
@@ -980,6 +981,12 @@ func sameAsMissing(hiddenAnswer, missingAnswer *httptest.ResponseRecorder, hidde
 	}
 	return ""
 }
+
+// sweepCreatedFields names the members of a 201 Created object that each of two creates makes of
+// its own, with the reason the test logs for them: sweepBlankCreatedFields blanks them before the
+// hidden item's created answer is compared with the missing id's.
+var sweepCreatedFields = sweepUncomparedField{"/id, /created_at and /ends_at of a write's 201 Created object",
+	"the fresh id and times each of two creates makes of its own, so any two creates differ in them (sweepBlankCreatedFields)"}
 
 // sweepBlankCreatedFields blanks top-level id, created_at and ends_at on a 201 Created JSON object
 // so two independent creates (hidden vs missing) are compared on every other field.

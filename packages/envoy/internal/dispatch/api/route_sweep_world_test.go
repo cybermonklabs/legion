@@ -217,8 +217,6 @@ var sweepClockAt = sync.OnceValue(func() time.Time { return time.Now().UTC().Tru
 // sweepWorld is one clone of a sweep template, the server on it and what its credentials are.
 type sweepWorld struct {
 	*rlsServer
-	// full is whether the clone is of sweep-full; a world of sweep-visible holds no hidden row.
-	full     bool
 	clock    *clocktest.Fake
 	broker   *ciphertokentest.StubBroker
 	caller   *brokerCaller
@@ -327,7 +325,6 @@ func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 	}
 	fakeListenerURL, listener := newFakeListener(t, nil, nil)
 	world := &sweepWorld{
-		full:     full,
 		clock:    clocktest.New(sweepClockAt()),
 		broker:   ciphertokentest.NewStubBroker(t),
 		caller:   newBrokerCaller(t),
