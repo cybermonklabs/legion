@@ -413,8 +413,8 @@ type inboxQuery struct {
 	AsOf string `query:"as_of"`
 }
 
-// landingQuery is GET /api/v1/landing's query: which page is being landed on, and what that
-// page needs to be read.
+// landingQuery is GET /api/v1/landing's query: which page is being landed on, what that page
+// needs to be read, and the issue page's tab whose own reads the landing carries.
 type landingQuery struct {
 	// Page is the page the answer's `page` carries; any other value is 400 LANDING_INPUT.
 	Page string `query:"page" enum:"issue,board,inbox,document"`
@@ -424,6 +424,12 @@ type landingQuery struct {
 	Project string `query:"project"`
 	// Slug is the document a document page opens, required for it.
 	Slug string `query:"slug"`
+	// Tab is the issue page's tab whose own reads the answer carries beside the issue page's
+	// parts: the plan's or the Verification document's reads (tab_document), or the
+	// Conversation's asks with their threads and its handoffs (ask_threads, handoffs). It is taken
+	// with page=issue alone; any other value, and a tab named on another page, is 400
+	// LANDING_INPUT.
+	Tab string `query:"tab" enum:"plan,verification,conversation"`
 }
 
 // myAnswersQuery is the offset page GET /api/v1/me/answers and

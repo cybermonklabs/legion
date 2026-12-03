@@ -1,6 +1,18 @@
-import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
-import type { EditorReferences, OfferedReference, ReferenceTarget } from "@legion/proof-editor";
-import { useQueryClient } from "@tanstack/react-query";
+import {
+  HARD_BREAK_PIECE,
+  mentionDrawn,
+  referenceReading,
+  type WordsPiece,
+  wordsFormatting,
+  wordsPieceUnder,
+} from "@legion/contracts/dispatch-mentions";
+import type {
+  EditorReferences,
+  OfferedReference,
+  ReferenceCandidate,
+  ReferenceTarget,
+} from "@legion/proof-editor";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -11,6 +23,8 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { liveTextQueryOptions } from "../../api/queries";
+import type { DisplayTree } from "../../api/types";
 import { isPartyRoute } from "../refs/party-references";
 import {
   fetchReferenceHref,
@@ -47,7 +61,25 @@ import type { EditorHandle } from "./editor";
  * address names a party - and hands back a title for each: a plain candidate's in `targets` and
  * a mention's in `mentions`. The document's stored text never changes (`@legion/proof-editor`'s
  * `src/reference-decorations.ts`).
+ *
+ * Until the editor has offered anything, the candidates are read from the document's live text
+ * the page already holds (`liveTextQueryOptions`, which the landing seeds and the editor's own
+ * admission read writes), by the editor's own walk over the server's reading of that text
+ * (`treeOffers`): the editor exists only once that admission read and its sync have answered,
+ * and every name its text cites would otherwise be read only after them. The editor's offer
+ * replaces those candidates the moment it comes, since its text is the one the author edits.
  */
+
+/** The blocks whose text is code, which the editor reads no reference in: the node types Proof's
+ *  schema marks `code` - a fenced or indented code block and the document's front matter. */
+const CODE_BLOCKS: ReadonlySet<string> = new Set(["code_block", "frontmatter"]);
+/** The mark Proof's schema marks `code`, whose characters the editor reads no reference in. */
+const CODE_MARK = "inlineCode";
+/** Stand in for a link's own text and an inline node other than a hard break, and for code's
+ *  characters, as the editor masks each (`@legion/proof-editor`'s `src/reference-decorations.ts`),
+ *  so the one reader reads the same text either way. */
+const LINK_MASK = "<";
+const CODE_MASK = "`";
 
 /** The empty answers, shared so an editor whose text cites nothing keeps one identity across
  *  renders and never hands the plugin a fresh value that says the same thing. */
@@ -146,13 +178,14 @@ export function DocumentReferences({
   source: TextSource | undefined;
 }): ReactNode {
   // The references the editor last offered: every candidate its reader found in the document,
-  // which is what this resolves - never the markdown the page loaded, which a typed reference is
-  // not in.
-  const [offered, setOffered] = useState<readonly OfferedReference[]>(NO_OFFERS);
+  // which is what this resolves; undefined while it has offered none, when the candidates are
+  // read from the live text the page holds (`treeOffers`).
+  const [offered, setOffered] = useState<readonly OfferedReference[]>();
   const [names, setNames] = useState<Readonly<Record<string, ReferenceName>>>(NO_NAMES);
 
   const onKeys = useCallback((keys: readonly OfferedReference[]) => {
     setOffered((current) =>
+      current !== undefined &&
       current.length === keys.length &&
       current.every(
         (one, index) => one.key === keys[index]?.key && one.mention === keys[index]?.mention
@@ -191,13 +224,25 @@ export function DocumentReferences({
       })),
     []
   );
+  // The document's live text as the page holds it, watched by an observer that sends no read of
+  // its own (`enabled: false`): what the editor will hold, read before it exists.
+  const held = useQuery({
+    ...liveTextQueryOptions(source?.kind === "artifact" ? source.id : ""),
+    enabled: false,
+  });
+  const reading = held.data?.markdown_tree;
+  const heldOffers = useMemo(
+    () => (reading === undefined ? NO_OFFERS : treeOffers(reading, scan)),
+    [reading, scan]
+  );
+  const candidates = offered ?? heldOffers;
 
   // A mention's key is its link's whole address, which needs no fact to read and is a mention
   // only where it names a party; every other key is read by the one reader with its facts.
   const { mentioned, readable } = useMemo(() => {
     const mentions: ResolvedReference[] = [];
     const others: string[] = [];
-    for (const { key, mention } of offered) {
+    for (const { key, mention } of candidates) {
       if (!mention) {
         others.push(key);
         continue;
@@ -219,14 +264,14 @@ export function DocumentReferences({
       }
     }
     return { mentioned: mentions, readable: others };
-  }, [offered]);
+  }, [candidates]);
 
   // Each candidate is read as the whole mention it was, on its own: the editor's words never
   // become one text, so nothing another word holds can end this one (`readTextCandidates`).
-  const { reading } = useTextReferences(readable, source);
+  const { reading: named } = useTextReferences(readable, source);
   const resolved = useMemo(() => {
     const found: ResolvedReference[] = [...mentioned];
-    for (const reference of reading.references) {
+    for (const reference of named.references) {
       if (reference.reference === undefined || reference.route === undefined) {
         continue;
       }
@@ -240,14 +285,14 @@ export function DocumentReferences({
       });
     }
     return found;
-  }, [mentioned, reading]);
+  }, [mentioned, named]);
 
   const { mentions, targets } = useMemo(() => {
     const answers = {
       mentions: new Map<string, ReferenceTarget | null>(),
       targets: new Map<string, ReferenceTarget | null>(),
     };
-    for (const { key, mention } of offered) {
+    for (const { key, mention } of candidates) {
       (mention ? answers.mentions : answers.targets).set(key, null);
     }
     for (const one of resolved) {
@@ -265,7 +310,7 @@ export function DocumentReferences({
       });
     }
     return answers;
-  }, [names, offered, resolved]);
+  }, [candidates, names, resolved]);
 
   const references: EditorReferences = useMemo(
     () => ({ mentions, onKeys, scan, targets }),
@@ -295,6 +340,165 @@ export function DocumentReferences({
         <ReferenceTitle key={reference} onName={onName} reference={reference} route={route} />
       ))}
     </RecordIssue.Provider>
+  );
+}
+
+/** A link mark of the server's reading, as the editor reads one: its address and title, which two
+ *  runs of text must share to be one link (`Mark.eq`). */
+interface TreeLink {
+  readonly href: unknown;
+  readonly title: unknown;
+}
+
+/** A run of text one link covers in a block of the server's reading, as the editor gathers one:
+ *  where it ends in the block's text, its words, and the formatting over each piece of them. */
+interface TreeLinkRun {
+  readonly link: TreeLink;
+  readonly pieces: WordsPiece[];
+  end: number;
+  words: string;
+}
+
+/** The names of the marks over a node of the server's reading, and the link among them. */
+function treeMarks(node: DisplayTree): { names: readonly string[]; link: TreeLink | undefined } {
+  const names: string[] = [];
+  let link: TreeLink | undefined;
+  for (const mark of Array.isArray(node.marks) ? (node.marks as unknown[]) : []) {
+    if (typeof mark !== "object" || mark === null) continue;
+    const { attrs, type } = mark as { attrs?: { href?: unknown; title?: unknown }; type?: unknown };
+    if (typeof type !== "string") continue;
+    names.push(type);
+    if (type === "link") link = { href: attrs?.href, title: attrs?.title };
+  }
+  return { link, names };
+}
+
+/** The formatting over a text node whose marks are `names` (`wordsPieceUnder`), read by Proof's
+ *  schema, where `inlineCode` is the one mark that is code. */
+function treePiece(names: readonly string[]): WordsPiece {
+  return wordsPieceUnder(
+    names.map((name) => ({ type: { name, spec: { code: name === CODE_MARK } } }))
+  );
+}
+
+/**
+ * What the editor would offer for a document whose reading the server sent (`markdown_tree`), by
+ * the editor's own walk (`blockCandidates` in `@legion/proof-editor`'s
+ * `src/reference-decorations.ts`) over the same tree, so a block's attributes - a task's
+ * `serves=`, a block's id - are never read as a citation: every text block but a code block, its
+ * text with code and each link's own text masked, read by `scan`, and each link read by the rule
+ * every reader of a record reads one by (`referenceReading`) - one whose words are its own
+ * address is a candidate of that address, one whose words are a mention a mention of it, and one
+ * whose words its author wrote is none. The keys are distinct and sorted as the editor reports
+ * them (`EditorReferences.onKeys`): by key, a key's plain candidate before its mention.
+ */
+function treeOffers(
+  tree: DisplayTree,
+  scan: (text: string) => readonly ReferenceCandidate[]
+): readonly OfferedReference[] {
+  const offers = new Map<string, OfferedReference>();
+  const offer = (key: string, mention: boolean): void => {
+    const id = `${mention ? 1 : 0}${key}`;
+    if (!offers.has(id)) offers.set(id, { key, mention });
+  };
+  const readBlock = (children: readonly DisplayTree[]): void => {
+    let text = "";
+    const runs: TreeLinkRun[] = [];
+    for (const [index, child] of children.entries()) {
+      if (child.type !== "text" || typeof child.text !== "string") {
+        // A hard break is the line feed its type reads as, and joins the link whose words it
+        // cuts, which the text on both sides of it carries; every other inline node stands as
+        // one masked character, as no reference runs through it.
+        const last = runs.at(-1);
+        const next = children[index + 1];
+        const after = next?.type === "text" ? treeMarks(next).link : undefined;
+        if (
+          child.type === "hardbreak" &&
+          last !== undefined &&
+          last.end === text.length &&
+          after !== undefined &&
+          after.href === last.link.href &&
+          after.title === last.link.title
+        ) {
+          last.end += 1;
+          last.words += " ";
+          last.pieces.push(HARD_BREAK_PIECE);
+        }
+        text += child.type === "hardbreak" ? "\n" : LINK_MASK;
+        continue;
+      }
+      const words = child.text;
+      const { link, names } = treeMarks(child);
+      if (link !== undefined) {
+        const last = runs.at(-1);
+        if (
+          last !== undefined &&
+          last.end === text.length &&
+          last.link.href === link.href &&
+          last.link.title === link.title
+        ) {
+          last.end += words.length;
+          last.words += words;
+          last.pieces.push(treePiece(names));
+        } else {
+          runs.push({ end: text.length + words.length, link, pieces: [treePiece(names)], words });
+        }
+        text += LINK_MASK.repeat(words.length);
+        continue;
+      }
+      text += names.includes(CODE_MARK) ? CODE_MASK.repeat(words.length) : words;
+    }
+    let reached = 0;
+    for (const candidate of scan(text)) {
+      if (
+        candidate.start < reached ||
+        candidate.end <= candidate.start ||
+        candidate.end > text.length
+      ) {
+        continue;
+      }
+      reached = candidate.end;
+      offer(candidate.key, false);
+    }
+    for (const run of runs) {
+      const { href } = run.link;
+      if (typeof href !== "string") continue;
+      const reads = referenceReading({
+        address: href,
+        party: true,
+        words: run.words,
+        wordsFormatting: wordsFormatting(run.pieces),
+      });
+      if (reads === "words") continue;
+      // The whole address and nothing else: the reader must read the link's destination as one
+      // reference running end to end.
+      const [only, ...others] = scan(href);
+      if (
+        only !== undefined &&
+        others.length === 0 &&
+        only.start === 0 &&
+        only.end === href.length
+      ) {
+        offer(only.key, reads === "mention");
+      }
+    }
+  };
+  const walk = (node: DisplayTree): void => {
+    const children = Array.isArray(node.content) ? (node.content as DisplayTree[]) : [];
+    // A text block holds its text as its own children; every other block holds blocks.
+    if (children.some((child) => child.type === "text")) {
+      if (!CODE_BLOCKS.has(node.type)) readBlock(children);
+      return;
+    }
+    for (const child of children) walk(child);
+  };
+  walk(tree);
+  return [...offers.values()].sort((left, right) =>
+    left.key === right.key
+      ? Number(left.mention) - Number(right.mention)
+      : left.key < right.key
+        ? -1
+        : 1
   );
 }
 

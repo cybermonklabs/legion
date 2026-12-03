@@ -2252,10 +2252,12 @@ export class DispatchApiClient {
 
   /** `GET /api/v1/landing`: one page's whole cold read - the viewer, the shell every page draws,
    *  and the part of the answer this page needs - in place of the wave of reads each of those
-   *  parts costs on its own. `page` names which part the answer carries, and `key`, `project`
-   *  and `slug` name what that page is about; the route refuses a page it does not know and a
-   *  page whose names are absent with `400 LANDING_INPUT`. A Dispatch older than the route
-   *  answers 404, which is what the caller falls back on (`api/queries.ts`, `readLanding`).
+   *  parts costs on its own. `page` names which part the answer carries, `key`, `project` and
+   *  `slug` name what that page is about, and `tab` names the issue page's Plan, Verification or
+   *  Conversation tab, whose own reads the answer then carries too; the route refuses a page it
+   *  does not know, a page whose names are absent, and a tab it carries no reads of or of a page
+   *  other than the issue's with `400 LANDING_INPUT`. A Dispatch older than the route answers
+   *  404, which is what the caller falls back on (`api/queries.ts`, `readLanding`).
    *
    *  It sends `Dispatch-Asks: 1` (`readsAsks`) as `getArtifactText` does, so the text a page
    *  opens, which the answer carries and the page seeds as that read's answer, is the markdown

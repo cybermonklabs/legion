@@ -255,6 +255,77 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		t.Errorf("the landing's unread_replies = %d, want the %d its route counts", carried, unread.Total)
 	}
 
+	// The tabs whose own reads a landing carries, each read at a landing of its own. The plan's
+	// and the Verification document's reads are what the same four routes answer for that
+	// document, as the primary document's are above, and its blocks are that part's alone: the
+	// role documents' list leaves them out, as it leaves out the primary document's. A handoff is
+	// recorded first, so the Conversation's handoffs part carries a row rather than the empty list.
+	recordedHandoff(t, handler, issue.Key, "plan", `{"summary": "a handoff the landing carries"}`)
+	for _, tab := range []struct{ name, document string }{
+		{"plan", plan.Artifact.ID},
+		{"verification", verification.Artifact.ID},
+	} {
+		tabPage := readLanding(t, handler, "/api/v1/landing?page=issue&key="+issue.Key+"&tab="+tab.name).partOf(t, "issue")
+		document := membersOf(t, "page.issue.tab_document", tabPage["tab_document"])
+		for _, part := range []struct{ member, route string }{
+			{"artifact", "/api/v1/artifacts/" + tab.document},
+			{"text", "/api/v1/artifacts/" + tab.document + "/text"},
+			{"blocks", "/api/v1/artifacts/" + tab.document + "/blocks"},
+			{"read", "/api/v1/me/documents/" + tab.document + "/read"},
+		} {
+			assertSameJSON(t, fmt.Sprintf("page.issue.tab_document.%s (tab=%s)", part.member, tab.name),
+				document[part.member], getBody(t, handler, part.route))
+		}
+		var listed []struct {
+			ArtifactID string `json:"artifact_id"`
+		}
+		if err := json.Unmarshal(tabPage["document_blocks"], &listed); err != nil {
+			t.Fatalf("decode the landing's page.issue.document_blocks (tab=%s) %s: %v", tab.name, tabPage["document_blocks"], err)
+		}
+		listedIDs := make([]string, len(listed))
+		for index, blocks := range listed {
+			listedIDs[index] = blocks.ArtifactID
+		}
+		if len(listedIDs) != len(wantRoles)-1 || slices.Contains(listedIDs, tab.document) {
+			t.Errorf("page.issue.document_blocks (tab=%s) lists %v, want the other two role documents and not %s, whose blocks tab_document carries",
+				tab.name, listedIDs, tab.document)
+		}
+		// The Conversation's parts are read for its own landing alone, and are null in every
+		// other.
+		for _, member := range []string{"ask_threads", "handoffs"} {
+			if string(tabPage[member]) != "null" {
+				t.Errorf("a landing at tab=%s carries page.issue.%s = %s, want null", tab.name, member, tabPage[member])
+			}
+		}
+	}
+	conversation := readLanding(t, handler, "/api/v1/landing?page=issue&key="+issue.Key+"&tab=conversation").partOf(t, "issue")
+	askThreads := getBody(t, handler, "/api/v1/issues/"+issue.Key+"/asks?state=all&thread=1")
+	var threadedAsks []struct {
+		Thread json.RawMessage `json:"thread"`
+	}
+	if err := json.Unmarshal(askThreads, &threadedAsks); err != nil {
+		t.Fatalf("decode GET /api/v1/issues/%s/asks?state=all&thread=1 %s: %v", issue.Key, askThreads, err)
+	}
+	if len(threadedAsks) != 1 || len(threadedAsks[0].Thread) == 0 {
+		t.Fatalf("GET /api/v1/issues/%s/asks?state=all&thread=1 answered %s, want the one ask with its thread", issue.Key, askThreads)
+	}
+	assertSameJSON(t, "page.issue.ask_threads", conversation["ask_threads"], askThreads)
+	handoffs := getBody(t, handler, "/api/v1/issues/"+issue.Key+"/handoffs")
+	var listedHandoffs []json.RawMessage
+	if err := json.Unmarshal(handoffs, &listedHandoffs); err != nil || len(listedHandoffs) == 0 {
+		t.Fatalf("GET /api/v1/issues/%s/handoffs answered %s, want the handoff recorded above (%v)", issue.Key, handoffs, err)
+	}
+	assertSameJSON(t, "page.issue.handoffs", conversation["handoffs"], handoffs)
+	if string(conversation["tab_document"]) != "null" {
+		t.Errorf("a landing at tab=conversation carries page.issue.tab_document = %s, want null", conversation["tab_document"])
+	}
+	// A landing that names no tab carries none of the tabs' parts.
+	for _, member := range []string{"tab_document", "ask_threads", "handoffs"} {
+		if string(page[member]) != "null" {
+			t.Errorf("an issue landing with no tab carries page.issue.%s = %s, want null", member, page[member])
+		}
+	}
+
 	// The three pages the issue landing does not answer are null, so a client reading the wrong
 	// member finds nothing rather than another page's data.
 	for _, member := range []string{"board", "inbox", "document"} {
@@ -457,19 +528,27 @@ func TestLandingCredentialRequestsAreTheValuesTheRouteRelays(t *testing.T) {
 
 // A page the route does not know is refused by name, and so is a page that needs a parameter the
 // request did not carry: a landing answered empty would have the dashboard draw nothing, where a
-// refusal has it read its page for itself.
+// refusal has it read its page for itself. So is a tab the landing carries no reads of, a tab
+// named with no value and a tab named on a page that has none: answered without the tab's parts,
+// the page would wait a wave on reads it asked the landing for. A refusal of a tab's value names
+// the three tabs the landing carries.
 func TestLandingRefusesAPageItDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	for _, refused := range []struct {
 		name   string
 		target string
+		// names is what the refusal's reason must name, "" for nothing in particular.
+		names string
 	}{
-		{"an unknown page", "/api/v1/landing?page=timeline"},
-		{"no page at all", "/api/v1/landing"},
-		{"an issue page with no key", "/api/v1/landing?page=issue"},
-		{"a board with no project", "/api/v1/landing?page=board"},
-		{"a document page with no slug", "/api/v1/landing?page=document&project=LAND"},
+		{"an unknown page", "/api/v1/landing?page=timeline", ""},
+		{"no page at all", "/api/v1/landing", ""},
+		{"an issue page with no key", "/api/v1/landing?page=issue", ""},
+		{"a board with no project", "/api/v1/landing?page=board", ""},
+		{"a document page with no slug", "/api/v1/landing?page=document&project=LAND", ""},
+		{"a tab the landing carries no reads of", "/api/v1/landing?page=issue&key=LAND-1&tab=steps", landingTabList},
+		{"a tab named with no value", "/api/v1/landing?page=issue&key=LAND-1&tab=", landingTabList},
+		{"a tab of a page with no tabs", "/api/v1/landing?page=board&project=LAND&tab=plan", "page=issue"},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, refused.target, nil, "alice")
@@ -482,6 +561,9 @@ func TestLandingRefusesAPageItDoesNotKnow(t *testing.T) {
 			}
 			if refusal.Error == "" {
 				t.Errorf("GET %s refused with no reason to act on", refused.target)
+			}
+			if !strings.Contains(refusal.Error, refused.names) {
+				t.Errorf("GET %s refused with %q, want a reason that names %s", refused.target, refusal.Error, refused.names)
 			}
 		})
 	}
@@ -588,7 +670,9 @@ func TestLandingCarriesTheTextInTheFormItsRequestReads(t *testing.T) {
 // landing: the shell is still what every page draws, and the dashboard reads the issue itself,
 // which answers the 404 it already draws. The decisions and threads parts are no exception to
 // that rule: each one's own route answers an issue it has no row of with empty content rather
-// than a refusal (getIssueDecisions, listMyReplies), and the landing carries exactly that.
+// than a refusal (getIssueDecisions, listMyReplies), and the landing carries exactly that. Nor
+// are the Conversation's asks with their threads and its handoffs, whose routes answer the empty
+// list for such a key (listIssueAsks, listHandoffs); a tab's document is the issue's, and is null.
 func TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -607,6 +691,16 @@ func TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell(t *testing.T) {
 	assertSameJSONExcept(t, "page.issue.threads", issue["threads"],
 		getBody(t, handler, "/api/v1/me/replies?issue=LAND-404&state=unread"), "as_of")
 	assertSameJSON(t, "shell.projects", landing.Shell["projects"], getBody(t, handler, "/api/v1/projects"))
+
+	plan := readLanding(t, handler, "/api/v1/landing?page=issue&key=LAND-404&tab=plan").partOf(t, "issue")
+	if string(plan["tab_document"]) != "null" {
+		t.Errorf("an unknown issue's page.issue.tab_document (tab=plan) = %s, want null", plan["tab_document"])
+	}
+	conversation := readLanding(t, handler, "/api/v1/landing?page=issue&key=LAND-404&tab=conversation").partOf(t, "issue")
+	assertSameJSON(t, "page.issue.ask_threads", conversation["ask_threads"],
+		getBody(t, handler, "/api/v1/issues/LAND-404/asks?state=all&thread=1"))
+	assertSameJSON(t, "page.issue.handoffs", conversation["handoffs"],
+		getBody(t, handler, "/api/v1/issues/LAND-404/handoffs"))
 }
 
 // A routed issue makes the database parts read the route roster from the listener: the inbox
@@ -889,6 +983,8 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 		null []string
 	}{
 		{"an issue key that is no issue", "/api/v1/landing?page=issue&key=LAND-404", "issue", []string{"issue"}},
+		{"an issue key that is no issue, at its Plan tab", "/api/v1/landing?page=issue&key=LAND-404&tab=plan", "issue", []string{"issue", "tab_document"}},
+		{"an issue key that is no issue, at its Conversation", "/api/v1/landing?page=issue&key=LAND-404&tab=conversation", "issue", []string{"issue"}},
 		{"a slug that is no document", "/api/v1/landing?page=document&project=LAND&slug=no-such-document", "document", []string{"artifact", "references"}},
 		{"a filename two documents share", "/api/v1/landing?page=document&project=LAND&slug=" + shared.Name, "document",
 			[]string{"artifact", "text", "blocks", "asks", "subscribers", "comments", "references"}},

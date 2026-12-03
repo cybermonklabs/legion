@@ -9236,7 +9236,7 @@
     },
     "/api/v1/landing": {
       "get": {
-        "description": "One page of the dashboard read cold, in one request in place of ten to twenty-two: {viewer, shell, page}. viewer is what GET /auth/whoami answers (event_head, kind, login), with that route's own refusals, 503 EVENT_HEAD_UNAVAILABLE while no event id is proven final and 503 EVENT_HEAD_READ_FAILED when the head could not be read, since the page resumes its event feed from that id. shell is what every page reads whatever its route: the inbox, the caller's pinned issues, the projects, the caller's agent state, the unread-reply count, the pending credential requests (null without a secrets broker), the two priority fault counts (what GET /api/v1/priorities?summary=true answers) and the agent list. page carries what the page ?page= names reads before it draws: issue (with ?key=), board (?project=), inbox, or document (?project= and ?slug=); any other value, and a page without the parameter it needs, is 400 LANDING_INPUT naming what it takes. A document's text in page is in the form its text route serves the same request: under Dispatch-Asks: 1 markdown with none of an ask block's server-owned attributes, and without it the form kept for one release. Every part but the viewer is null when it could not be read or does not exist - an issue key that is no issue, a slug that is no document, a listener or GitHub that did not answer within a second - and the client then reads that part from the route it stands in for. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "One page of the dashboard read cold, in one request in place of ten to twenty-two: {viewer, shell, page}. viewer is what GET /auth/whoami answers (event_head, kind, login), with that route's own refusals, 503 EVENT_HEAD_UNAVAILABLE while no event id is proven final and 503 EVENT_HEAD_READ_FAILED when the head could not be read, since the page resumes its event feed from that id. shell is what every page reads whatever its route: the inbox, the caller's pinned issues, the projects, the caller's agent state, the unread-reply count, the pending credential requests (null without a secrets broker), the two priority fault counts (what GET /api/v1/priorities?summary=true answers) and the agent list. page carries what the page ?page= names reads before it draws: issue (with ?key=), board (?project=), inbox, or document (?project= and ?slug=); any other value, and a page without the parameter it needs, is 400 LANDING_INPUT naming what it takes. An issue page opened at one of three tabs names it with ?tab=, and its page then carries that tab's own reads too: plan or verification, the plan's or the Verification document's artifact, text, blocks and read mark (tab_document), and conversation, the issue's asks with their threads (ask_threads) and its handoffs (handoffs), each null for every other tab; ?tab= on any other page, or with any other value, is 400 LANDING_INPUT naming the three. A document's text in page is in the form its text route serves the same request: under Dispatch-Asks: 1 markdown with none of an ask block's server-owned attributes, and without it the form kept for one release. Every part but the viewer is null when it could not be read or does not exist - an issue key that is no issue, a slug that is no document, a listener or GitHub that did not answer within a second - and the client then reads that part from the route it stands in for. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1Landing",
         "parameters": [
           {
@@ -9270,6 +9270,18 @@
             "name": "slug",
             "in": "query",
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "plan",
+                "verification",
+                "conversation"
+              ],
               "type": "string"
             }
           },
@@ -27589,6 +27601,15 @@
               "null"
             ]
           },
+          "ask_threads": {
+            "items": {
+              "$ref": "#/components/schemas/IssueAskRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "asks": {
             "items": {
               "$ref": "#/components/schemas/IssueAskRow"
@@ -27656,6 +27677,15 @@
               "null"
             ]
           },
+          "handoffs": {
+            "items": {
+              "$ref": "#/components/schemas/HandoffSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "issue": {
             "anyOf": [
               {
@@ -27703,6 +27733,16 @@
               "null"
             ]
           },
+          "tab_document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LandingIssueDocument"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "threads": {
             "anyOf": [
               {
@@ -27739,7 +27779,10 @@
           "coverage",
           "architecture_sources",
           "document",
-          "document_blocks"
+          "tab_document",
+          "document_blocks",
+          "ask_threads",
+          "handoffs"
         ],
         "type": "object"
       },

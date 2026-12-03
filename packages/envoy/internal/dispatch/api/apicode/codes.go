@@ -794,8 +794,9 @@ var (
 	// merge on main added after /api/v2's freeze, which awaits its /api/v2 route
 	// (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until that route lands.
 	//
-	// LandingInput refuses a landing with no page, a page the dashboard has no landing of, or a
-	// page without the parameters it needs.
+	// LandingInput refuses a landing with no page, a page the dashboard has no landing of, a
+	// page without the parameters it needs, and a tab the landing carries no reads of or named on
+	// a page other than the issue's.
 	LandingInput = v1Only("LANDING_INPUT", http.StatusBadRequest)
 	// EventHeadUnavailable and EventHeadReadFailed are the two refusals GET /auth/whoami answers
 	// for an event head it cannot give (the router writes them there, under these names and

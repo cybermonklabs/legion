@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
@@ -18,7 +18,9 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import type { Agent, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
+import { api } from "../../api/client";
+import { liveTextQueryOptions } from "../../api/queries";
+import type { Agent, ArtifactText, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { shortForm } from "../refs/routes";
 import { DocumentRuntime } from "./runtime";
@@ -276,6 +278,74 @@ test("the live editor is told to draw the title for a link whose text is its own
 
     await waitFor(() =>
       expect(drawnTitles(editors[0]?.references)).toEqual({ [AUTOLINK]: "design.md" })
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+/** Holds `markdown` as the document's live text in `queryClient`, with the server's reading of
+ *  it, as the landing seeds a document's text before its editor exists, and answers the editor's
+ *  own admission read of that text with the same answer. */
+function holdLiveText(queryClient: QueryClient, markdown: string): void {
+  const text: ArtifactText = {
+    markdown,
+    markdown_tree: displayTree(markdown),
+    token: "sha256:held",
+    unsettled: false,
+    version: 1,
+  };
+  queryClient.setQueryData(liveTextQueryOptions(artifact.id).queryKey, text);
+  spyOn(api, "getArtifactText").mockResolvedValue(text);
+}
+
+test("the text the page holds names what it cites before the editor exists", async () => {
+  const queryClient = seededQueryClient();
+  holdLiveText(queryClient, "See CORE-3 here.");
+  const asked: string[] = [];
+  answerRequests(
+    http.get("/api/v1/issues/:key/summary", ({ params }) => {
+      asked.push(String(params.key));
+      return Response.json({ ...referenced, key: String(params.key), title: "Held up" });
+    })
+  );
+  const { editors, view } = renderProofDocument({ queryClient });
+
+  try {
+    // No sync has run, so there is no editor yet: the name is read off the held text alone.
+    await waitFor(() => expect(asked).toContain("CORE-3"));
+    expect(editors).toHaveLength(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the held text's candidates stand until the editor offers its own, and a block's attributes cite nothing", async () => {
+  const queryClient = seededQueryClient();
+  // A task whose `serves=` names a block of another issue: an attribute, which the editor reads
+  // no reference in, though the markdown writes the address out.
+  holdLiveText(
+    queryClient,
+    `${TEXT}\n\n:::plan_task{#t1 serves="dispatch://CORE-9/spec#b-r1"}\nShip it.\n:::\n`
+  );
+  const { editors, sync, view } = renderProofDocument({ queryClient });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await waitFor(() =>
+      expect(drawnTitles(editors[0]?.references)).toEqual({
+        "#q2": "Which way round?",
+        "CORE-2": "CORE-2 Fix the thing",
+        [AUTOLINK]: "design.md",
+      })
+    );
+    // The editor's own candidates replace the held text's the moment it offers them.
+    act(() => {
+      editors[0]?.references?.onKeys(plain(["CORE-2"]));
+    });
+    await waitFor(() =>
+      expect(drawnTitles(editors[0]?.references)).toEqual({ "CORE-2": "CORE-2 Fix the thing" })
     );
   } finally {
     view.unmount();

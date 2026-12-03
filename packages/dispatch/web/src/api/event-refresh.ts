@@ -14,6 +14,7 @@ import { issueProject } from "../lib/issue-key";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
+  handoffsQuery,
   inboxQuery,
   inboxThreadsKey,
   myRepliesKey,
@@ -1721,7 +1722,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "handoff.recorded") {
     // A handoff write lands in the issue's handoff list; its log line is the `["events", key]`
     // target above, and the step it ended the steps target above.
-    targets.push({ queryKey: ["handoffs", key] });
+    targets.push({ queryKey: handoffsQuery(key).queryKey });
     return targets;
   }
   if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {

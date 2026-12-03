@@ -31,6 +31,7 @@ const LANDING: LandingResponse = {
     inbox: null,
     issue: {
       architecture_sources: [],
+      ask_threads: null,
       asks: [],
       comments: [],
       coverage: {
@@ -44,11 +45,13 @@ const LANDING: LandingResponse = {
       decisions: { decisions: [], document: null, open_questions: [] },
       document: null,
       document_blocks: [],
+      handoffs: null,
       issue,
       messages: [],
       open_asks: [],
       results: null,
       subscribers: [],
+      tab_document: null,
       threads: {
         as_of: "2026-09-09T00:00:00Z",
         limit: 0,

@@ -64,6 +64,21 @@ const (
 // landingPageList is those four as a LANDING_INPUT refusal names them, in that order.
 var landingPageList = strings.Join([]string{landingPageIssue, landingPageBoard, landingPageInbox, landingPageDocument}, ", ")
 
+// The tabs of the issue page whose own reads a landing carries, by the ?tab= value that names
+// each, beside the parts every issue landing holds: the Plan and Verification tabs each draw a
+// document of their own, and the Conversation draws nothing until its asks and its handoffs have
+// answered. Every other tab reads what it draws beyond those parts from its own routes, so no
+// other value is taken: one that is none of these is refused, as an unknown page is, rather than
+// answered without the parts the caller asked for.
+const (
+	landingTabPlan         = "plan"
+	landingTabVerification = "verification"
+	landingTabConversation = "conversation"
+)
+
+// landingTabList is those three as a LANDING_INPUT refusal names them, in that order.
+var landingTabList = strings.Join([]string{landingTabPlan, landingTabVerification, landingTabConversation}, ", ")
+
 // landingServiceBound is how long the landing waits on a service outside the database - the Envoy
 // listener behind the agents, the subscribers and the route roster, the secrets broker behind the
 // credential requests, GitHub behind the issue's check results - before it leaves that service's
@@ -181,7 +196,7 @@ type landingIssuePage struct {
 	// with its newest reply. The page seeds this part for the reader that draws the asks
 	// themselves (listIssueAsks in web/src/api/client.ts, which ProofDocument reads), and that
 	// reader asks for no thread: the list is unpaged, so only a reader that draws the threads asks
-	// for them (listIssueAskThreads), and it reads them from the route.
+	// for them (listIssueAskThreads), and AskThreads carries that read for the one tab that does.
 	Asks []issueAskRow `json:"asks"`
 	// OpenAsks is GET /api/v1/issues/{key}/asks?state=open, with no thread: the open asks the new
 	// issue page's Dashboard, its header's count and its Details read under a key of their own
@@ -227,14 +242,30 @@ type landingIssuePage struct {
 	// - with the three reads the Spec tab makes of it. It is null for an issue that has no
 	// primary document, which is no failure: the page simply draws no spec.
 	Document *landingIssueDocument `json:"document"`
+	// TabDocument is the document of the tab ?tab= names, with the reads Document carries of the
+	// primary one: the issue's plan (plan_artifact_id) for tab=plan and its Verification document
+	// (verification_artifact_id) for tab=verification, which is how the dashboard picks each
+	// (roleDocument in web/src/api/issue-cache.ts). The tab's editor names what the document's
+	// text cites from the text this part seeds, so with it in the landing those names wait on no
+	// other answer. It is null for every other tab, and for an issue that names no such document.
+	TabDocument *landingIssueDocument `json:"tab_document"`
 	// DocumentBlocks is GET /api/v1/artifacts/{id}/blocks of each of the issue's plan,
 	// Verification and decisions documents (plan_artifact_id, verification_artifact_id and
 	// decisions_artifact_id), once each and in that order, leaving out the primary document,
-	// whose blocks Document carries. The new issue page's outline holds its one batched read of
-	// the names its nodes cite until these blocks have answered (treeDocumentIds in
+	// whose blocks Document carries, and the tab's document, whose blocks TabDocument carries.
+	// The new issue page's outline holds its one batched read of the names its nodes cite until
+	// these blocks have answered (treeDocumentIds in
 	// web/src/features/issue-page/useIssueTree.ts), so with them in the landing that read waits
 	// on no other answer. It is null for an issue that could not be read.
 	DocumentBlocks []landingDocumentBlocks `json:"document_blocks"`
+	// AskThreads is GET /api/v1/issues/{key}/asks?state=all&thread=1 for tab=conversation: every
+	// ask of the issue with its newest reply and its thread, which the Conversation draws a card
+	// of each from. It is null for every other tab.
+	AskThreads []issueAskRow `json:"ask_threads"`
+	// Handoffs is GET /api/v1/issues/{key}/handoffs for tab=conversation: every handoff of the
+	// issue without its body, newest first, which the Conversation draws a card of each from. It
+	// is null for every other tab.
+	Handoffs []model.HandoffSummary `json:"handoffs"`
 }
 
 // landingDecisionChanges is the comments of the issue's decisions document, as the decisions
@@ -249,9 +280,9 @@ type landingDecisionChanges struct {
 }
 
 // landingDocumentBlocks carries a document's id beside its blocks because the list it stands in
-// (landingIssuePage.DocumentBlocks) leaves out the primary document, each role the issue names no
-// document for, and a document a role before it named, so a reader finds a document by its id,
-// never by its place in the list.
+// (landingIssuePage.DocumentBlocks) leaves out the primary document, the tab's document, each
+// role the issue names no document for, and a document a role before it named, so a reader finds
+// a document by its id, never by its place in the list.
 type landingDocumentBlocks struct {
 	ArtifactID string `json:"artifact_id"`
 	// Blocks is GET /api/v1/artifacts/{artifact_id}/blocks; null where that read failed, or for
@@ -259,7 +290,8 @@ type landingDocumentBlocks struct {
 	Blocks []model.ArtifactBlock `json:"blocks"`
 }
 
-// landingIssueDocument is the issue's primary document as the Spec tab reads it.
+// landingIssueDocument is one of the issue's documents as its tab reads it: the primary document
+// as the Spec tab does, and the plan or the Verification document as its own tab does.
 type landingIssueDocument struct {
 	// Artifact is GET /api/v1/artifacts/{id}.
 	Artifact *artifactRead `json:"artifact"`
@@ -313,20 +345,24 @@ type landingDocumentPage struct {
 	References *graphReferencesRead `json:"references"`
 }
 
-// landingRequest is one landing as its query asks for it: the page, and the parameters that page
-// needs. parseLandingRequest refuses anything else, so the reads below run only for a request
-// that names a page this server can answer.
+// landingRequest is one landing as its query asks for it: the page, the parameters that page
+// needs, and the issue page's tab where the caller named one. parseLandingRequest refuses
+// anything else, so the reads below run only for a request that names a page this server can
+// answer.
 type landingRequest struct {
 	page    string
 	key     string
 	project string
 	slug    string
+	// tab is the issue page's tab whose own reads the landing carries (landingTabList); "" for
+	// none.
+	tab string
 }
 
-// parseLandingRequest reads ?page= and the parameters that page needs, and writes the refusal
-// itself when it cannot. Every refusal is 400 LANDING_INPUT and names what the route takes: a
-// landing answered empty instead would have the dashboard draw nothing, where a refusal has it
-// read its page from the routes it already knows.
+// parseLandingRequest reads ?page=, the parameters that page needs and the issue page's ?tab=,
+// and writes the refusal itself when it cannot. Every refusal is 400 LANDING_INPUT and names what
+// the route takes: a landing answered empty instead would have the dashboard draw nothing, where
+// a refusal has it read its page from the routes it already knows.
 func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest, bool) {
 	query := r.URL.Query()
 	read := landingRequest{
@@ -334,6 +370,7 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 		key:     strings.TrimSpace(query.Get("key")),
 		project: strings.TrimSpace(query.Get("project")),
 		slug:    strings.TrimSpace(query.Get("slug")),
+		tab:     strings.TrimSpace(query.Get("tab")),
 	}
 	switch read.page {
 	case "":
@@ -361,6 +398,21 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 		writeError(w, r, apicode.LandingInput,
 			fmt.Sprintf("page %q is no landing of this dashboard: it is %s", read.page, landingPageList))
 		return landingRequest{}, false
+	}
+	// A tab named with no value is refused with any other value the route does not know: it is
+	// something the caller wrote, and answering it as no tab would leave out the parts it asked
+	// for without saying so.
+	if query.Has("tab") {
+		if read.page != landingPageIssue {
+			writeError(w, r, apicode.LandingInput,
+				fmt.Sprintf("tab names a tab of page=issue, the one page with tabs, not of page=%s", read.page))
+			return landingRequest{}, false
+		}
+		if !slices.Contains([]string{landingTabPlan, landingTabVerification, landingTabConversation}, read.tab) {
+			writeError(w, r, apicode.LandingInput,
+				fmt.Sprintf("tab %q is no tab whose reads the landing carries: it is %s", read.tab, landingTabList))
+			return landingRequest{}, false
+		}
 	}
 	return read, true
 }
@@ -428,7 +480,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	}
 	switch read.page {
 	case landingPageIssue:
-		answer.Page.Issue = s.landingIssuePage(ctx, caller, read.key, kept, trees)
+		answer.Page.Issue = s.landingIssuePage(ctx, caller, read.key, read.tab, kept, trees)
 		answer.Page.Issue.Subscribers = services.issueSubscribers.wait()
 		answer.Page.Issue.Results = services.issueResults.wait()
 	case landingPageBoard:
@@ -552,13 +604,14 @@ func (s *server) landingShell(ctx context.Context, caller model.Actor, trees boo
 
 // landingIssuePage reads what the issue page draws, each part through landingPart of its own,
 // so a read that failed leaves that part null and no other. A key that is no issue leaves the
-// issue null and with it the parts read through it - its document, its coverage, its project's
-// architecture sources, its decisions document's comments and its role documents' blocks; every
-// other part is read by the key alone and is answered as its own route answers that key
-// (landing_test.go, TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell). Its subscribers,
-// which the listener answers, and its check results, which read GitHub, are read beside it
-// (startLandingServices) and set into it by getLanding.
-func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key string, kept, trees bool) *landingIssuePage {
+// issue null and with it the parts read through it - its document, its tab's document, its
+// coverage, its project's architecture sources, its decisions document's comments and its role
+// documents' blocks; every other part is read by the key alone and is answered as its own route
+// answers that key (landing_test.go, TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell). tab
+// is the tab whose own reads the caller asked for (landingRequest.tab), "" for none. Its
+// subscribers, which the listener answers, and its check results, which read GitHub, are read
+// beside it (startLandingServices) and set into it by getLanding.
+func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key, tab string, kept, trees bool) *landingIssuePage {
 	page := &landingIssuePage{}
 
 	read, err := s.loadIssueDetail(ctx, caller, key, trees)
@@ -597,6 +650,18 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 	decisions, err := s.loadIssueDecisions(ctx, caller, key, trees)
 	page.Decisions = landingPart(ctx, "issue.decisions", &decisions, err)
 
+	// The Conversation draws none of its list until these two reads have answered, so its cards'
+	// own reads - the names their words cite, the caller's unread threads - start only once they
+	// have: read here, those wait on no other answer.
+	if tab == landingTabConversation {
+		// With the thread, as the Conversation asks for it, which draws each ask's thread.
+		askThreads, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "all", true, trees)
+		page.AskThreads = landingPart(ctx, "issue.ask_threads", askThreads, err)
+
+		handoffs, err := s.loadHandoffs(ctx, key)
+		page.Handoffs = landingPart(ctx, "issue.handoffs", handoffs, err)
+	}
+
 	if page.Issue != nil {
 		// The coverage route answers 404 for an issue nobody has, so the landing reads it only
 		// for an issue it has already read; a key that is no issue leaves this part null and the
@@ -612,8 +677,10 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 		sources, err := s.loadProjectArchitectureSources(ctx, page.Issue.Project)
 		page.ArchitectureSources = landingPart(ctx, "issue.architecture_sources", sources, err)
 
-		page.Document = s.landingIssueDocument(ctx, caller, page.Issue, kept, trees)
-		page.DocumentBlocks = s.landingIssueDocumentBlocks(ctx, page.Issue)
+		page.Document = s.landingIssueDocument(ctx, caller, page.Issue, page.Issue.PrimaryArtifactID, "issue.document", kept, trees)
+		tabDocument := landingTabDocumentID(page.Issue, tab)
+		page.TabDocument = s.landingIssueDocument(ctx, caller, page.Issue, tabDocument, "issue.tab_document", kept, trees)
+		page.DocumentBlocks = s.landingIssueDocumentBlocks(ctx, page.Issue, tabDocument)
 		if page.Decisions != nil {
 			page.DecisionChanges = s.landingDecisionChanges(ctx, key, page.Issue, page.Decisions, reader)
 		}
@@ -622,10 +689,28 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 	return page
 }
 
-// landingIssueDocument reads the issue's primary document: the artifact of the issue's own
-// `artifacts` whose id is its `primary_artifact_id`, which is the document the dashboard's own
-// primarySpec picks, so the two cannot open different documents. An issue with no primary
-// document has no document part at all.
+// landingTabDocumentID is the id of the document tab draws: the issue's plan for the Plan tab and
+// its Verification document for the Verification tab, by the role the issue names each in, which
+// is how the dashboard picks them (roleDocument in web/src/api/issue-cache.ts); "" for every other
+// tab, and for a role the issue names no document for.
+func landingTabDocumentID(issue *issueDetail, tab string) string {
+	switch tab {
+	case landingTabPlan:
+		return issue.PlanArtifactID
+	case landingTabVerification:
+		return issue.VerificationArtifactID
+	}
+	return ""
+}
+
+// landingIssueDocument reads one of the issue's documents as its tab reads it: the artifact of the
+// issue's own `artifacts` whose id is id. For the Spec tab that is its `primary_artifact_id`,
+// which is the document the dashboard's own primarySpec picks, and for the Plan and Verification
+// tabs the role document landingTabDocumentID names, which is the one roleDocument picks, so
+// neither can open a document the dashboard would not. An empty id, which names no document, and
+// an id of no artifact the issue holds have no document part at all. name is the part the
+// document stands in, `issue.document` or `issue.tab_document`, which a warning about one of its
+// reads names (landingPart).
 //
 // The artifact itself is the row the issue read already carries, and is not read a second time.
 // The two rows are the same row by construction, not by luck: readIssue selects the issue's
@@ -635,19 +720,17 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 // columns, the same scan and the same details either way. So a second read would answer what
 // this function is already holding, which is what its first sentence says it answers.
 //
-// The issue arrives by pointer because this reads two of its fields and the detail behind them
-// is the whole issue: its artifacts, its labels and its relations. Taken by value it
-// would all be copied to read an id and a list. Its artifacts are already shaped as the artifact
-// route shapes one (readIssue), so the document part carries the same trees that route would.
-// kept and trees are the form and the trees the request asked for (getLanding), which the text
-// is read with.
-func (s *server) landingIssueDocument(ctx context.Context, caller model.Actor, issue *issueDetail, kept, trees bool) *landingIssueDocument {
-	primary := issue.PrimaryArtifactID
-	if primary == "" {
+// The issue arrives by pointer because this reads its artifacts and the detail behind them is the
+// whole issue: its labels and its relations too. Taken by value it would all be copied to read a
+// list. Its artifacts are already shaped as the artifact route shapes one (readIssue), so the
+// document part carries the same trees that route would. kept and trees are the form and the
+// trees the request asked for (getLanding), which the text is read with.
+func (s *server) landingIssueDocument(ctx context.Context, caller model.Actor, issue *issueDetail, id, name string, kept, trees bool) *landingIssueDocument {
+	if id == "" {
 		return nil
 	}
 	index := slices.IndexFunc(issue.Artifacts, func(artifact artifactRead) bool {
-		return artifact.ID == primary
+		return artifact.ID == id
 	})
 	if index < 0 {
 		return nil
@@ -659,13 +742,13 @@ func (s *server) landingIssueDocument(ctx context.Context, caller model.Actor, i
 
 	// No blocks beside the text: the document's blocks are a part of their own, below.
 	text, err := s.loadArtifactText(ctx, artifact.Artifact, false, kept, trees)
-	document.Text = landingPart(ctx, "issue.document.text", &text, err)
+	document.Text = landingPart(ctx, name+".text", &text, err)
 
 	blocks, err := s.loadArtifactBlocks(ctx, artifact.Artifact)
-	document.Blocks = landingPart(ctx, "issue.document.blocks", blocks, err)
+	document.Blocks = landingPart(ctx, name+".blocks", blocks, err)
 
 	mark, err := s.loadDocumentRead(ctx, caller.ID, artifact.ID)
-	document.Read = landingPart(ctx, "issue.document.read", &mark, err)
+	document.Read = landingPart(ctx, name+".read", &mark, err)
 	return document
 }
 
@@ -673,13 +756,14 @@ func (s *server) landingIssueDocument(ctx context.Context, caller model.Actor, i
 // documents - the artifacts of its own `artifacts` whose ids it names in plan_artifact_id,
 // verification_artifact_id and decisions_artifact_id, which is how the dashboard picks them
 // (roleDocument in web/src/api/issue-cache.ts) - each once and in that order, leaving out the
-// primary document, whose blocks landingIssueDocument reads. Each is read as GET
-// /api/v1/artifacts/{id}/blocks reads it (loadArtifactBlocks), and one whose read fails carries
-// null blocks and leaves the others as they are; an artifact that is a file is that route's
-// NOT_DOCUMENT, the caller's own miss, which writes no warning.
-func (s *server) landingIssueDocumentBlocks(ctx context.Context, issue *issueDetail) []landingDocumentBlocks {
+// primary document and tabDocument, the tab's document ("" for none), whose blocks
+// landingIssueDocument reads. Each is read as GET /api/v1/artifacts/{id}/blocks reads it
+// (loadArtifactBlocks), and one whose read fails carries null blocks and leaves the others as
+// they are; an artifact that is a file is that route's NOT_DOCUMENT, the caller's own miss, which
+// writes no warning.
+func (s *server) landingIssueDocumentBlocks(ctx context.Context, issue *issueDetail, tabDocument string) []landingDocumentBlocks {
 	documents := []landingDocumentBlocks{}
-	read := []string{issue.PrimaryArtifactID}
+	read := []string{issue.PrimaryArtifactID, tabDocument}
 	for _, role := range []struct{ name, id string }{
 		{"plan", issue.PlanArtifactID},
 		{"verification", issue.VerificationArtifactID},

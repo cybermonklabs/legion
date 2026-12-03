@@ -4,7 +4,13 @@ import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { Link } from "react-router-dom";
 
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
-import { issueMessagesQuery, ownerCommentsQuery, whoAmIQuery } from "../../api/queries";
+import {
+  handoffsQuery,
+  issueAskThreadsQuery,
+  issueMessagesQuery,
+  ownerCommentsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Agent,
@@ -1061,19 +1067,14 @@ export function ConversationTab({
   // take from `ownerCommentsQuery`: the same request, shared rather than fetched and stored a
   // second time. The asks are not: this tab draws each ask's thread and asks the list for it,
   // where the margin and a document's decision blocks render the ask alone and read
-  // `ownerAsksQuery` without one. Hence a key of its own - beneath the issue's there, so every
-  // `invalidateQueries({ queryKey: ["asks", key] })` already written reaches this read too.
-  const asks = useQuery({
-    queryKey: ["asks", issueKey, "thread"],
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-  });
+  // `ownerAsksQuery` without one. Hence a key of its own (`issueAskThreadsQuery`) - beneath the
+  // issue's there, so every `invalidateQueries({ queryKey: ["asks", key] })` already written
+  // reaches this read too. A landing at this tab seeds it and the handoffs (`seedIssuePage`).
+  const asks = useQuery(issueAskThreadsQuery(issueKey));
   const comments = useQuery(ownerCommentsQuery({ issue: issueKey }));
   const messages = useQuery(issueMessagesQuery(issueKey));
   // Each version of each phase handoff, without its body; a card reads its body when expanded.
-  const handoffs = useQuery({
-    queryKey: ["handoffs", issueKey],
-    queryFn: () => api.listHandoffs(issueKey),
-  });
+  const handoffs = useQuery(handoffsQuery(issueKey));
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
   // The watermark as a moment: the first event the reader has not read. One row - the list is

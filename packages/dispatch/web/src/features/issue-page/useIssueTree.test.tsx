@@ -732,6 +732,7 @@ const specOnlyLanding: LandingResponse = {
     inbox: null,
     issue: {
       architecture_sources: [],
+      ask_threads: null,
       asks: [],
       comments: [comment],
       coverage: {
@@ -750,11 +751,13 @@ const specOnlyLanding: LandingResponse = {
         text: { markdown: "", token: "t-1", unsettled: false, version: 1 },
       },
       document_blocks: [],
+      handoffs: null,
       issue: specOnly,
       messages: [],
       open_asks: [],
       results: null,
       subscribers: [],
+      tab_document: null,
       threads: null,
       user_state: {},
     },

@@ -31,8 +31,10 @@ import {
   dashboardRepliesQuery,
   decisionChangesQuery,
   documentReadQuery,
+  handoffsQuery,
   inboxQuery,
   inboxThreadsQuery,
+  issueAskThreadsQuery,
   issueCoverageQuery,
   issueDecisionsQuery,
   issueMessagesQuery,
@@ -63,10 +65,13 @@ import type {
   ArtifactBlock,
   AuthenticatedUser,
   GraphReferences,
+  HandoffSummary,
   IssueAskRow,
+  IssueAskThreadRow,
   IssueCheckResults,
   IssueCoverage,
   IssueDetails,
+  LandingIssuePage,
   LandingResponse,
   LandingShell,
   MyRepliesResponse,
@@ -248,32 +253,37 @@ function landing(page: Partial<LandingResponse["page"]> = {}): LandingResponse {
   };
 }
 
-/** The issue landing of `issue`: its spec, its comment, and the rest of its page empty. */
+/** The issue page of `issue` as a landing carries it: its spec, its comment, and the rest of its
+ *  page empty, with no tab named. */
+const issuePage: LandingIssuePage = {
+  architecture_sources: architectureSources,
+  ask_threads: null,
+  asks: [],
+  comments: [comment],
+  coverage,
+  decision_changes: { artifact_id: "artifact-decisions", comments: [comment] },
+  decisions: { decisions: [], document: null, open_questions: [] },
+  document: {
+    artifact: specArtifact,
+    blocks: [],
+    read: { artifact_id: specArtifact.id, read_at: "2026-09-09T00:00:00Z", version: 1 },
+    text: { markdown: "# Spec\n", token: "t-1", unsettled: false, version: 1 },
+  },
+  document_blocks: [{ artifact_id: "artifact-plan", blocks: planBlocks }],
+  handoffs: null,
+  issue,
+  messages: [],
+  open_asks: openAsks,
+  results,
+  subscribers: [],
+  tab_document: null,
+  threads: unreadThreads,
+  user_state: {},
+};
+
+/** The issue landing of `issue`, with no tab named. */
 function issueLanding(): LandingResponse {
-  return landing({
-    issue: {
-      architecture_sources: architectureSources,
-      asks: [],
-      comments: [comment],
-      coverage,
-      decision_changes: { artifact_id: "artifact-decisions", comments: [comment] },
-      decisions: { decisions: [], document: null, open_questions: [] },
-      document: {
-        artifact: specArtifact,
-        blocks: [],
-        read: { artifact_id: specArtifact.id, read_at: "2026-09-09T00:00:00Z", version: 1 },
-        text: { markdown: "# Spec\n", token: "t-1", unsettled: false, version: 1 },
-      },
-      document_blocks: [{ artifact_id: "artifact-plan", blocks: planBlocks }],
-      issue,
-      messages: [],
-      open_asks: openAsks,
-      results,
-      subscribers: [],
-      threads: unreadThreads,
-      user_state: {},
-    },
-  });
+  return landing({ issue: issuePage });
 }
 
 /** The client the dashboard runs with: the 30,000 ms `staleTime` of `main.tsx` is what makes a
@@ -330,7 +340,9 @@ function readsBehindTheLanding() {
     listArtifactAsks: spyOn(api, "listArtifactAsks").mockResolvedValue([]),
     listArtifactComments: spyOn(api, "listArtifactComments").mockResolvedValue([]),
     listComments: spyOn(api, "listComments").mockResolvedValue([]),
+    listHandoffs: spyOn(api, "listHandoffs").mockResolvedValue([]),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    listIssueAskThreads: spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     listIssueMessages: spyOn(api, "listIssueMessages").mockResolvedValue([]),
     listIssues: spyOn(api, "listIssues").mockResolvedValue([]),
     listMyReplies: spyOn(api, "listMyReplies").mockResolvedValue({ ...threads, total: 9 }),
@@ -441,6 +453,139 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
     window.history.pushState({}, "", "/");
     getLanding.mockRestore();
     whoAmI.mockRestore();
+    reads.restore();
+    client.clear();
+  }
+});
+
+/** The issue's plan, which a landing at its Plan tab carries as the tab's document. */
+const planArtifact: Artifact = {
+  ...specArtifact,
+  id: "artifact-plan",
+  name: "plan.md",
+  primary: false,
+  slug: "plan-md",
+};
+
+/** A thread with nothing in it yet, as an ask read with its thread carries one. */
+const emptyThread: IssueAskThreadRow["thread"] = {
+  answers: [],
+  claimant: null,
+  edits: [],
+  followers: [],
+  replies: [],
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+
+test("a landing at the Plan tab seeds the plan as the issue landing seeds the spec", async () => {
+  const planText = {
+    markdown: "- Write the plan.\n",
+    token: "t-plan",
+    unsettled: false,
+    version: 3,
+  };
+  const planRead = { artifact_id: planArtifact.id, read_at: null, version: null };
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({
+      issue: {
+        ...issuePage,
+        tab_document: {
+          artifact: planArtifact,
+          blocks: planBlocks,
+          read: planRead,
+          text: planText,
+        },
+      },
+    })
+  );
+  const reads = readsBehindTheLanding();
+  const client = dashboardClient();
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, "/issues/CORE-1/plan"),
+    });
+
+    expect(getLanding.mock.calls[0]?.[0]).toEqual({ key: "CORE-1", page: "issue", tab: "plan" });
+    // The plan under the keys the Plan tab's document, its text, its task list and its marks
+    // read, beside the spec the page's Spec tab reads.
+    expect(await client.fetchQuery(artifactQueryOptions(planArtifact.id))).toEqual(planArtifact);
+    expect(await client.fetchQuery(liveTextQueryOptions(planArtifact.id))).toEqual(planText);
+    expect(await client.fetchQuery(artifactBlocksQuery(planArtifact.id))).toEqual(planBlocks);
+    expect(await client.fetchQuery(documentReadQuery(planArtifact.id))).toEqual(planRead);
+    expect(await client.fetchQuery(artifactQueryOptions(specArtifact.id))).toEqual(specArtifact);
+    expect(reads.whatWentOut()).toEqual([]);
+  } finally {
+    getLanding.mockRestore();
+    reads.restore();
+    client.clear();
+  }
+});
+
+test("a landing at the Conversation seeds its asks with their threads and its handoffs", async () => {
+  const askThreads: IssueAskThreadRow[] = [{ ...askRecord("ask-open"), thread: emptyThread }];
+  const handoffs: HandoffSummary[] = [
+    {
+      author: { id: "session-1", kind: "session" },
+      created_at: "2026-09-09T00:00:00Z",
+      id: "handoff-1",
+      issue_key: "CORE-1",
+      phase: "plan",
+      version: 1,
+    },
+  ];
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({ issue: { ...issuePage, ask_threads: askThreads, handoffs } })
+  );
+  const reads = readsBehindTheLanding();
+  const client = dashboardClient();
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, "/issues/CORE-1/conversation"),
+    });
+
+    expect(getLanding.mock.calls[0]?.[0]).toEqual({
+      key: "CORE-1",
+      page: "issue",
+      tab: "conversation",
+    });
+    expect(await client.fetchQuery(issueAskThreadsQuery("CORE-1"))).toEqual(askThreads);
+    expect(await client.fetchQuery(handoffsQuery("CORE-1"))).toEqual(handoffs);
+    expect(reads.whatWentOut()).toEqual([]);
+  } finally {
+    getLanding.mockRestore();
+    reads.restore();
+    client.clear();
+  }
+});
+
+test("an asks part holding a row without its thread is read from the asks route", async () => {
+  // A row of the asks read with their threads always carries its thread, so a part that holds
+  // one without it is not that read's answer, and the Conversation reads its own.
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({
+      issue: {
+        ...issuePage,
+        ask_threads: [{ ...askRecord("ask-open"), thread: emptyThread }, askRecord("ask-bare")],
+      },
+    })
+  );
+  const reads = readsBehindTheLanding();
+  const client = dashboardClient();
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, "/issues/CORE-1/conversation"),
+    });
+
+    expect(await client.fetchQuery(issueAskThreadsQuery("CORE-1"))).toEqual([]);
+    expect(reads.whatWentOut()).toEqual(["listIssueAskThreads"]);
+  } finally {
+    getLanding.mockRestore();
     reads.restore();
     client.clear();
   }
@@ -812,7 +957,19 @@ test("the landing is read for the page the address is on", async () => {
   try {
     for (const [pathname, read] of [
       ["/issues/CORE-1", { key: "CORE-1", page: "issue" }],
-      ["/issues/CORE-1/conversation", { key: "CORE-1", page: "issue" }],
+      // The three tabs whose own reads the landing carries name themselves, an ask's, a
+      // comment's, a message's and a handoff's address naming the Conversation, where today's
+      // page opens them; every other tab and a document's address name none.
+      ["/issues/CORE-1/plan", { key: "CORE-1", page: "issue", tab: "plan" }],
+      ["/issues/CORE-1/verification", { key: "CORE-1", page: "issue", tab: "verification" }],
+      ["/issues/CORE-1/conversation", { key: "CORE-1", page: "issue", tab: "conversation" }],
+      ["/issues/CORE-1/asks/ask-1", { key: "CORE-1", page: "issue", tab: "conversation" }],
+      ["/issues/CORE-1/comments/c-1", { key: "CORE-1", page: "issue", tab: "conversation" }],
+      ["/issues/CORE-1/messages/m-1", { key: "CORE-1", page: "issue", tab: "conversation" }],
+      ["/issues/CORE-1/handoffs/h-1", { key: "CORE-1", page: "issue", tab: "conversation" }],
+      ["/issues/CORE-1/spec", { key: "CORE-1", page: "issue" }],
+      ["/issues/CORE-1/steps", { key: "CORE-1", page: "issue" }],
+      ["/issues/CORE-1/decisions", { key: "CORE-1", page: "issue" }],
       ["/issues/CORE-1/artifacts/plan-md", { key: "CORE-1", page: "issue" }],
       [
         "/projects/CORE/documents/rollout-md",

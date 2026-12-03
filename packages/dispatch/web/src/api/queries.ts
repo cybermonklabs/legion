@@ -14,7 +14,7 @@ import { credentialPendingQuery } from "../features/credentials/pending";
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { agentsQuery } from "../features/refs/agent-registry";
-import { parseIssuePath, parseProjectPath } from "../features/refs/page-routes";
+import { issueTabForRoute, parseIssuePath, parseProjectPath } from "../features/refs/page-routes";
 import { buildDispatchReference, documentRoute } from "../features/refs/routes";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
@@ -40,9 +40,12 @@ import type {
   DeliveryPipelineResponse,
   DeliveryTimelineWithMeasures,
   InboxRow,
+  IssueAskRow,
+  IssueAskThreadRow,
   IssueDetails,
   LandingBoardPage,
   LandingDocumentPage,
+  LandingIssueDocument,
   LandingIssuePage,
   LandingResponse,
   LandingShell,
@@ -283,10 +286,10 @@ export const ownerCommentsQuery = (owner: ListOwner | undefined) =>
  *  (`features/issue-page/useIssueTree.ts`, with its failed-read lines in `outline-reads.ts` and
  *  its writer in `outline-writer.tsx`) and its pins (`features/issue-page/IssuePins.tsx`) draw
  *  them. The issue's list is unpaged, so only a reader that draws the threads asks for them: the
- *  Conversation does, under a key of its own beneath the issue's
- *  (`features/conversation/ConversationTab.tsx`), so a refresh of the issue's key reaches that
- *  read too. The owner takes `undefined` for the margin, whose own `enabled` holds the read until
- *  it has one. One factory for both owners, for the reason `ownerCommentsQuery` gives. */
+ *  Conversation does, under a key of its own beneath the issue's (`issueAskThreadsQuery`), so a
+ *  refresh of the issue's key reaches that read too. The owner takes `undefined` for the margin,
+ *  whose own `enabled` holds the read until it has one. One factory for both owners, for the
+ *  reason `ownerCommentsQuery` gives. */
 export const ownerAsksQuery = (owner: ListOwner | undefined) =>
   queryOptions({
     queryKey:
@@ -310,6 +313,19 @@ export const openAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key, "open"],
     queryFn: () => api.listIssueAsks(key, "open"),
+  });
+
+/** The issue's asks in every state, each with its newest reply and its thread
+ *  (`GET /api/v1/issues/{key}/asks?state=all&thread=1`), under a key beneath the issue's asks, so
+ *  an ask event's refresh of the prefix `["asks", key]` (`api/event-refresh.ts`) reaches it. The
+ *  Conversation draws each ask's card whole from it (`features/conversation/ConversationTab.tsx`),
+ *  and the new issue page's Details reads a focused question's thread from it without a read of
+ *  its own (`features/issue-page/FocusedNodeFacts.tsx`). A landing at the Conversation seeds it
+ *  (`seedIssuePage`). */
+export const issueAskThreadsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key, "thread"],
+    queryFn: () => api.listIssueAskThreads(key, "all"),
   });
 
 /** The comments of the issue's decisions document `artifact`, which hold the Changes a person
@@ -361,7 +377,8 @@ export const issueStepsQuery = (key: string) =>
 /** Each version of each phase handoff of one issue, without its body
  *  (`GET /api/v1/issues/{key}/handoffs`): the Conversation's handoff cards and Dashboard's phase
  *  track read the one key, which a handoff's event refreshes (`api/event-refresh.ts`). A card
- *  reads a handoff's body when expanded. */
+ *  reads a handoff's body when expanded. A landing at the Conversation seeds it
+ *  (`seedIssuePage`). */
 export const handoffsQuery = (key: string) =>
   queryOptions({
     queryKey: ["handoffs", key],
@@ -942,8 +959,14 @@ export const nextOffsetPage = (last: {
 // from its route.
 // ---------------------------------------------------------------------------------------------
 
-/** What the landing route is asked for: the page, and the names that page is about. */
+/** What the landing route is asked for: the page, the names that page is about, and the issue
+ *  page's tab whose own reads it carries. */
 export type LandingRead = Query<"/api/v1/landing", "get">;
+
+/** The issue page's tabs whose own reads the landing carries beside the page's parts (the route's
+ *  `tab`): the Plan and Verification tabs' documents, and the Conversation's asks with their
+ *  threads and its handoffs, without which it draws none of its list. */
+const LANDING_TABS = ["plan", "verification", "conversation"] as const;
 
 /**
  * Which page the entry asks the landing for, read from the address the browser is loading.
@@ -953,6 +976,14 @@ export type LandingRead = Query<"/api/v1/landing", "get">;
  * `/issues/<key>` and every tab, document and item under it are one issue page; a project's
  * `/documents/<slug>` is a document page; every other `/projects/<key>` address - the board and
  * its Issues, Documents and Architecture tabs - is a board.
+ *
+ * An issue address names its tab where that tab is one of `LANDING_TABS`, by the router's own
+ * reading of the tab an address opens (`issueTabForRoute`), so an ask's, a comment's, a
+ * message's and a handoff's address name the Conversation, where today's page opens them. No
+ * other tab is named: each reads what it draws beyond the issue page's parts from its own routes.
+ * The router reads a document's address as the Spec tab or the Artifacts tab by the document it
+ * names, which this address alone cannot say, and neither is a tab the landing carries, so no
+ * document is passed.
  *
  * Any other address - the Inbox at `/`, and the Agents, Settings, Delivery and machine pages
  * too - asks for the Inbox. The route needs a page, and the Inbox is the only arm that needs no
@@ -964,7 +995,11 @@ export type LandingRead = Query<"/api/v1/landing", "get">;
 export function landingReadOf(pathname: string): LandingRead {
   const issue = parseIssuePath(pathname);
   if (issue !== undefined) {
-    return { page: "issue", key: issue.key };
+    const opened = issueTabForRoute(issue, undefined);
+    const tab = LANDING_TABS.find((one) => one === opened);
+    return tab === undefined
+      ? { page: "issue", key: issue.key }
+      : { page: "issue", key: issue.key, tab };
   }
   const project = parseProjectPath(pathname);
   if (project !== undefined) {
@@ -1120,7 +1155,8 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   // The issue's asks in every state, without their threads: the server answers this part as
   // `GET /api/v1/issues/{key}/asks?state=all` with no `thread=1`, which is exactly what the
   // reader of this key asks for (`ownerAsksQuery`, through `listIssueAsks`). The Conversation,
-  // which draws each ask's thread, reads the threads under a key of its own, from the route.
+  // which draws each ask's thread, reads the threads under a key of its own, seeded below where
+  // the landing is the Conversation's.
   if (page.asks !== null) client.setQueryData(ownerAsksQuery({ issue: key }).queryKey, page.asks);
   // The issue's open asks (`openAsksQuery`), which Dashboard, the new page's header count and
   // its Details read: seeded, Dashboard's batched read of the names its items cite goes out with
@@ -1175,13 +1211,41 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
       page.architecture_sources
     );
   }
-  const document = page.document;
+  // The Conversation's two reads, which a landing at that tab carries (`landingReadOf`): it draws
+  // none of its list until both have answered, so seeded, the reads its cards make go out with
+  // the page's first reads. Every row of the asks read with their threads carries its thread
+  // (`IssueAskThreadRow`), which the part's type, the route's row, leaves optional; a part with a
+  // row without one is not what that read answers, and is left for the route to read. A Dispatch
+  // from before these parts leaves them out, which reads here as null.
+  const askThreads = page.ask_threads;
+  if (askThreads?.every(carriesThread)) {
+    client.setQueryData(issueAskThreadsQuery(key).queryKey, askThreads);
+  }
+  const handoffs = page.handoffs ?? null;
+  if (handoffs !== null) client.setQueryData(handoffsQuery(key).queryKey, handoffs);
+  seedIssueDocument(client, page.document);
+  // The document of the tab a Plan or Verification landing names, which that tab draws as the
+  // Spec tab draws the primary one, and whose editor names what its text cites from the text
+  // seeded here (`features/doc/document-references.tsx`).
+  seedIssueDocument(client, page.tab_document ?? null);
+}
+
+/** Whether an ask row carries its thread, as every row of the issue's asks read with their
+ *  threads does (`issueAskThreadsQuery`). */
+function carriesThread(row: IssueAskRow): row is IssueAskThreadRow {
+  return row.thread !== undefined;
+}
+
+/** One of the issue's documents as the landing carries it - its primary document, or the
+ *  document of the tab the landing names - under the keys its tab reads it by (`seedDocument`),
+ *  and which version of it the reader last read, which is what marks the blocks that changed
+ *  since (`documentReadQuery`). */
+function seedIssueDocument(client: QueryClient, document: LandingIssueDocument | null): void {
   if (document === null || document.artifact === null) return;
-  const id = document.artifact.id;
   seedDocument(client, document.artifact, document.text, document.blocks);
-  // Which version of this document the reader last read, which is what marks the blocks that
-  // changed since (`documentReadQuery`).
-  if (document.read !== null) client.setQueryData(documentReadQuery(id).queryKey, document.read);
+  if (document.read !== null) {
+    client.setQueryData(documentReadQuery(document.artifact.id).queryKey, document.read);
+  }
 }
 
 /** A project's board and the tabs beside it. */
