@@ -498,7 +498,11 @@ test("a change made while an earlier change to the priority is out waits for it"
   // before the reader leaves the field, however long the typing takes here: each change is one
   // write, written as the reader leaves the field.
   const user = userEvent.setup({ delay: null });
-  const { client, patch } = page();
+  const { client, editors, patch } = page();
+  // The description's editor is built after the page draws, and a build whose last step waits on
+  // a timer the fake clock below holds would land when that clock is restored, outside `act`.
+  // So the row starts once the editor is drawn.
+  await editors.named("Description");
   const first = Promise.withResolvers<Priority>();
   patch.mockImplementationOnce(() => first.promise);
   await user.click(await screen.findByRole("button", { name: "Owner BET and LINUX controllers" }));

@@ -55,8 +55,9 @@ import { configuredValue } from "./claude-session"
  * of the daemon's ran — a reminder written over the inbox — so the daemon judges that turn from
  * the report (dispatch://INFRA-4508): a refusal whose status cannot clear fails the claim at once
  * and holds the issue, and a refusal that can clear fails nothing, so the reminders keep their
- * pace. At six such turns in a row the daemon sends the `provider-errors` notice once
- * (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
+ * pace. At six such turns in a row the daemon sends the `provider-errors` notice, and again at
+ * each further six unless that turn ends in an outage (`providerErrorRunReached` in the daemon's
+ * `workflow.go` says to whom).
  */
 
 /** The tool's name: Claude Code shows it as `mcp__legion__legion_phase_hook`, and a hook entry

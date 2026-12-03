@@ -255,8 +255,8 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // OpenAI's cyber-policy refusal (`cyber_policy`, whatever the status), of a prompt's turn or
       // of a reminder's own, which it judges from the turn-outcome report since no prompt ran it,
       // and never for any other refusal, however long the run: at six in a row the daemon sends
-      // the `provider-errors` notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the
-      // daemon says to whom).
+      // the `provider-errors` notice, and again at each further six unless that turn ends in an
+      // outage (dispatch://INFRA-4508; `providerErrorRunReached` in the daemon says to whom).
       return { state };
     case "reminded":
       return { state: { state: "active", count: state.count + 1 } };
