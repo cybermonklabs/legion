@@ -65,7 +65,7 @@ When the head's checks have settled and no run of the name answers:
    The check's words are right: the implementer adds the label and pushes, and each other role sends the issue back to the implementer for it, as for any check with no pass.
 
 3. Otherwise the check's words are wrong, as a called workflow's job named without its caller is (`test` for `test / test`).
-   Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, Legion holds the task before its retro, and the architect reads the name in the `retro-held` notice.
+   Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro, unless the task takes a fix: Legion then holds the task before its retro, and the architect reads the name in the `retro-held` notice.
    No role fails the round or requests changes for it.
 
 ## What the evidence is

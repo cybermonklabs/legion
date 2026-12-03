@@ -8,15 +8,17 @@ body: |-
   (`legion-beside/<issue>/…/<role>`), and the fix takes their commits before its one push to the
   task's branch, at its end. Legion deletes those branches once no step of the task can run again;
   a stop and a failed claim of the fix delete none. A step that fails beside a running fix holds
-  its issue for `fix`, and the fix's end decides what runs next. Every task whose last step passed
-  is held before its retro while a fix of it runs (`fix`), and until each check a CI job runs
-  passes at its head (`ci`). `retry_or_escalate` and `legion claims retry` answer either hold
+  its issue for `fix`, and the fix's end decides what runs next. A task that takes a fix, once its
+  last step passed, is held before its retro while a fix of it runs (`fix`), and until each check a
+  CI job runs passes at its head (`ci`); a task whose run started before this release takes no fix
+  and is held for neither. `retry_or_escalate` and `legion claims retry` answer either hold
   `409 FIX_RUNNING` or `409 CI_PENDING` and change nothing. On a task that takes a fix and has an
   implementation step, a check that fails at the task's end starts a fix where none ran for it at
   that head. Otherwise the owner gets one `ci-failed` notice, as on a task whose only step is a
   tester's.
-  The testing step no longer reads every check: it leaves each check a CI job runs to the end of
-  its task, so it waits on no such check whose job has not ended and fails on none.
+  On a task that takes a fix, the testing step no longer reads every check: it leaves each check a
+  CI job runs to the end of its task, so it waits on no such check whose job has not ended and
+  fails on none.
   On a task that takes a fix, a CI settlement sends each reader a report of the runs that newly
   ended at the head, and a change of a check's state there sends the worker of the step that
   runs, the fix's implementer and the owner in `accepting` a prompt to read Dispatch (outbox kind

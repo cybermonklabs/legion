@@ -214,8 +214,8 @@ and the merger brings a refusal to the architect. What a red check does is reach
 that owns the issue, the worker of the issue's current phase and the implementer, as one message
 naming each check and its conclusion; and hold the merge, where GitHub applies the base branch's
 own required checks. On a task that takes a fix, a red check that a CI job proves also starts a
-fix, and every task waits before its retro until each such check passes
-([review signalling](#review-signalling)).
+fix, and the task waits before its retro until each such check passes; a task that takes none
+waits there for no such check ([review signalling](#review-signalling)).
 
 ### The plan of an issue
 
@@ -275,8 +275,8 @@ acceptance is held before its retro, and its architect is told what holds it: an
 still in the workflow, a root of another tree whose design rests on its approval and is still in
 the workflow, or an open Dispatch child of it, one never released included. Legion starts the
 retro by itself once none of them holds it.
-Every task, a parent or not, also waits there while a fix of its task runs, and until each check
-a CI job runs passes at its head.
+Every task, a parent or not, also waits there while a fix of its task runs, and only a task that
+takes a fix waits there until each check a CI job runs passes at its head.
 `dispatch steps --issue <KEY>` prints each run of each step of an issue.
 
 ## Admission and the `legion` label

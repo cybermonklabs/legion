@@ -1909,8 +1909,8 @@ These arrive as messages on the Dispatch issue:
   settlement's message is a report of the runs that newly ended, and a change of a check's state
   prompts the step that runs to read Dispatch again; on every task, a settlement that comes while
   Legion itself acts next (a fix, a hold before the retro, a testing step that waits for Dispatch's
-  states) names that act and asks nothing. Every task waits before its retro until each check a CI
-  job runs passes at its head.
+  states) names that act and asks nothing. A task that takes a fix waits before its retro until
+  each check a CI job runs passes at its head; a task that takes none does not wait for them.
 - **A review round that no review decides.** Legion's reviewer must approve the head or request
   changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
   for the decision. Only the review App or an account with write access to the repository decides a
@@ -2102,8 +2102,8 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"].pullRequest'
 ```
 
 The daemon reads the checks GitHub reports and judges none of them, so no state there holds work
-back and no state there moves it; Dispatch's state of a check a CI job runs is what holds a task
-before its retro, and starts a fix on a task that takes one (above). Read on GitHub what the base branch requires and what the head's
+back and no state there moves it; on a task that takes a fix, Dispatch's state of a check a CI job
+runs is what starts a fix and holds the task before its retro (above). Read on GitHub what the base branch requires and what the head's
 checks say: that pair is what decides whether the pull request can merge, and the merger waits on
 GitHub for it.
 

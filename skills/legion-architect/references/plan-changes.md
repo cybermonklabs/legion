@@ -38,10 +38,10 @@ This reference does not repeat them.
   `retry_or_escalate` refuses that hold, a retry and an escalation alike: while issues beneath it are in the workflow, `409 HELD_FOR_CHILDREN` names each of them; with none left, the answer says that its tree lingers or that its root waits in the admission line.
   A `todo` on the root leaves it held.
 
-- **`retro-held` for a fix or for CI:** any task that passed its last step, held before its retro.
+- **`retro-held` for a fix or for CI:** a task that takes a fix and passed its last step, held before its retro; a task that takes none is held there for neither.
   For a fix: a fix of the task runs; wait for its end, which decides what runs next.
   For CI: a `ci_check` check has not passed at the task's head, and nothing is asked of you.
-  A failure there starts a fix where the task takes one; else a `ci-failed` notice comes.
+  A failure there starts a fix where the task has an implementation step and no fix ran for that check at that head; else a `ci-failed` notice comes.
   To act before CI passes, send it back with `request_backward_move`, or stop its task with `stop_task`, which an issue whose experiment's group runs the default steps refuses (`PLAN_NOT_TAKEN`).
   `retry_or_escalate` refuses either hold (`409 FIX_RUNNING`, `409 CI_PENDING`), and a `todo` on the root leaves it held.
   The retro starts once nothing holds it.
