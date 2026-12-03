@@ -44,9 +44,12 @@ type reviewOrigin struct {
 // (workspaceActs) and the clone credential fix-up of each boot. It has two implementations, and
 // boot chooses one of them once (newPaneActs): ownActs, which makes each act in the daemon's own
 // process, and paneUserActs, which makes each in the pane user's own helper.
+//
+// The fix-up hands each clone it rewrote to wrote, and, under a pane user, each entry below the
+// shared clones it passed over without configuring it to passed, with why.
 type paneActs interface {
 	workspaceActs
-	ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string)) error
+	ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string), passed func(path, why string)) error
 }
 
 // newPaneActs is the acts of a daemon whose panes run as the Unix user pane (paneUserActs), or of
@@ -144,9 +147,11 @@ func (a ownActs) Unprovisioned(ctx context.Context, working workspace.Workspace)
 }
 
 // ConfigureCloneCredential brings every shared clone under stateDir to the credential helper every
-// clone gets now (ConfigureCloneCredentials), and hands each clone it rewrote to wrote.
-func (a ownActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string)) error {
-	return ConfigureCloneCredentials(ctx, a.runner(), stateDir, wrote)
+// clone gets now (configureCloneCredentials), and hands each clone it rewrote to wrote. It passes
+// nothing over, so passed is never called: with no pane user every entry there is the daemon's
+// own, and one it cannot configure is the boot's error, as it always was.
+func (a ownActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string), _ func(path, why string)) error {
+	return configureCloneCredentials(ctx, a.runner(), stateDir, wrote)
 }
 
 // WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
@@ -276,13 +281,13 @@ func (a paneUserActs) Unprovisioned(ctx context.Context, working workspace.Works
 }
 
 // ConfigureCloneCredential brings every shared clone under stateDir to the credential helper every
-// clone gets now (ConfigureCloneCredentials), and hands each clone it rewrote to wrote. The whole
-// of it runs in the helper: the clones are the pane user's, and a clone the daemon cannot enter
-// answers no configuration key.
-func (a paneUserActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string)) error {
+// clone gets now (ConfigurePaneUsersCloneCredentials), and hands each clone it rewrote to wrote
+// and each entry it passed over to passed. The whole of it runs in the helper: the clones are the
+// pane user's, and a clone the daemon cannot enter answers no configuration key.
+func (a paneUserActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string), passed func(path, why string)) error {
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpConfigureCredential,
 		paneuser.ConfigureCredentialRequest{StateDir: stateDir, Tools: a.tools},
-		PaneAnswers{Wrote: wrote, CloneRoot: workspace.CloneRoot(stateDir)})
+		PaneAnswers{Wrote: wrote, Passed: passed, CloneRoot: workspace.CloneRoot(stateDir)})
 	return err
 }
 
@@ -378,9 +383,11 @@ type PaneAnswers struct {
 	// daemon hands to the request's own Log and Steps.
 	Log  func(line string)
 	Step func(name string)
-	// Wrote takes each shared clone the credential fix-up rewrote, and CloneRoot is where every
-	// clone it may name stands (workspace.CloneRoot of the state directory the request named).
+	// Wrote takes each shared clone the credential fix-up rewrote, Passed each entry below the
+	// shared clones it passed over, with why, and CloneRoot is where every clone and entry it may
+	// name stands (workspace.CloneRoot of the state directory the request named).
 	Wrote     func(clone string)
+	Passed    func(path, why string)
 	CloneRoot string
 	// Located is the one workspace the act may answer with, which the daemon located from the
 	// request it sent (workspace.Location): a provision's. Every other act answers none.
@@ -544,7 +551,7 @@ func (a *paneActRun) readable(line paneuser.ActLine) error {
 		if !workspace.IsStepName(line.Text) {
 			return a.outOfOrder(line.Kind, "its text is no step name, which is lower-case words joined by hyphens")
 		}
-	case paneuser.LineClone:
+	case paneuser.LineClone, paneuser.LinePassed:
 		if !underDir(a.answers.CloneRoot, line.Text) {
 			return a.outOfOrder(line.Kind, "it names no shared clone of this daemon's")
 		}
@@ -569,12 +576,17 @@ func underDir(dir, path string) bool {
 }
 
 // tookOfTheCredentialFixUp takes one line of the configure-credential act, which asks the daemon
-// nothing: it names each clone it rewrote and then answers.
+// nothing: it names each clone it rewrote and each entry it passed over, and then answers.
 func (a *paneActRun) tookOfTheCredentialFixUp(line paneuser.ActLine) error {
 	switch line.Kind {
 	case paneuser.LineClone:
 		if a.answers.Wrote != nil {
 			a.answers.Wrote(line.Text)
+		}
+		return nil
+	case paneuser.LinePassed:
+		if a.answers.Passed != nil {
+			a.answers.Passed(line.Text, line.Error)
 		}
 		return nil
 	case paneuser.LineDone:
@@ -653,15 +665,13 @@ func lockWithin(ctx context.Context, store sync.Locker) error {
 	return context.Cause(ctx)
 }
 
-// ConfigureCloneCredentials brings every shared clone under stateDir, one per repository, to the
+// configureCloneCredentials brings every shared clone under stateDir, one per repository, to the
 // credential helper every clone gets now (workspace.ConfigureRepositoryCredential), running git
-// through run, and hands each clone it rewrote to wrote. A state directory with no clone yet is
-// nothing to do: provisioning writes the helper into a clone it makes.
-//
-// It is exported for `legion worker-shim host configure-credential`, which runs it as the pane
-// user, those clones' owner (paneUserActs.ConfigureCloneCredential); a daemon with no pane user
-// runs it in its own process (ownActs.ConfigureCloneCredential).
-func ConfigureCloneCredentials(ctx context.Context, run workspace.Runner, stateDir string, wrote func(clone string)) error {
+// through run, and hands each clone it rewrote to wrote: the fix-up of a daemon with no pane user,
+// made in its own process (ownActs.ConfigureCloneCredential). A state directory with no clone yet
+// is nothing to do: provisioning writes the helper into a clone it makes. Every entry there is
+// this daemon's own, so the first it cannot read or configure is its error, which stops the boot.
+func configureCloneCredentials(ctx context.Context, run workspace.Runner, stateDir string, wrote func(clone string)) error {
 	clones, err := sharedClones(stateDir)
 	if err != nil {
 		return err
@@ -676,4 +686,48 @@ func ConfigureCloneCredentials(ctx context.Context, run workspace.Runner, stateD
 		}
 	}
 	return nil
+}
+
+// ConfigurePaneUsersCloneCredentials is the fix-up of a deployment with a pane user, as that user,
+// who owns every clone: it brings each shared clone under stateDir to the credential helper every
+// clone gets now (workspace.ConfigureRepositoryCredential), running git through run, and hands
+// each clone it rewrote to wrote.
+//
+// The pane user writes every directory the clones stand in, so what stands there may be a pane's
+// own. The clones are read with no symlink followed and only under a repository's name
+// (paneUsersSharedClones), and each entry that is no such clone, and each clone git cannot
+// configure — an empty `.git`, a `.git/config` git cannot read — is handed to passed with its path
+// and why; the fix-up goes on to the next, so nothing a pane left there stops a boot. A clone
+// passed keeps the helper it had, and its repository's next provision writes the helper again
+// (workspace.Provision), failing that provision alone where git still cannot.
+//
+// Its error is ctx's end alone, which leaves every clone it had not yet configured as it was: the
+// error names each of them, for the daemon's line of the act's failure.
+//
+// It is exported for `legion worker-shim host configure-credential`, which runs it as the pane
+// user (paneUserActs.ConfigureCloneCredential).
+func ConfigurePaneUsersCloneCredentials(ctx context.Context, run workspace.Runner, stateDir string, wrote func(clone string), passed func(path, why string)) error {
+	clones := paneUsersSharedClones(stateDir, passed)
+	for i, clone := range clones {
+		changed, err := workspace.ConfigureRepositoryCredential(ctx, run, clone.Clone)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return notConfigured(ctx, clones[i:])
+		case err != nil:
+			passed(clone.Clone, fmt.Sprintf("set its git credential helper: %v", err))
+		case changed:
+			wrote(clone.Clone)
+		}
+	}
+	return nil
+}
+
+// notConfigured is the fix-up's error where ctx ended before it had configured left: each clone
+// it names, and why it stopped.
+func notConfigured(ctx context.Context, left []workspace.Workspace) error {
+	names := make([]string, len(left))
+	for i, clone := range left {
+		names[i] = clone.Clone
+	}
+	return fmt.Errorf("the fix-up ended before it configured %s: %w", strings.Join(names, ", "), context.Cause(ctx))
 }

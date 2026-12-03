@@ -74,7 +74,7 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 			`{"kind":"done"}`,
 		}}), rig.tools, "")
 		var wrote []string
-		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, func(clone string) { wrote = append(wrote, clone) })
+		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, func(clone string) { wrote = append(wrote, clone) }, func(string, string) {})
 		if err == nil || !strings.Contains(err.Error(), "clone") {
 			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line", err)
 		}

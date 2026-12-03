@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"golang.org/x/sys/unix"
 
@@ -60,7 +61,11 @@ type LayoutDir struct {
 // descriptor of itself (makeDirNoFollow); the boot logs one line to log naming both paths and
 // goes on. Nothing the pane left is deleted, read or written through: the rename moves the entry
 // itself, so what a symlink names keeps its mode, its group and its contents, and an operator
-// finds what the pane left under the aside name.
+// finds what the pane left under the aside name. A pane that puts an entry back at the name
+// while the boot makes its directory has that entry renamed aside in turn, with its own line, a
+// bounded number of times; a directory still not made after them is one more line, and the boot
+// goes on without it, so what needs it fails later, naming it. No row below a row the pane user
+// writes in is ever the boot's error.
 //
 // The boot still refuses a symlink at an element of `state_dir`'s own path and at the
 // directories directly in it. `<state_dir>` is 0710 (Modes.Root), which the pane user passes
@@ -68,8 +73,8 @@ type LayoutDir struct {
 // named in the refusal rather than renamed aside, since what the operator provisioned is not the
 // daemon's to move (Modes.Apply).
 //
-// Without a pane user it makes the state directory alone, 0700, as every boot before this
-// release did: the directories below it stay their own writers' to make, at their own modes.
+// Without a pane user it makes the state directory alone, 0700, as a deployment with no pane user
+// always has: the directories below it stay their own writers' to make, at their own modes.
 func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog.Logger) error {
 	if err := makeDir(stateDir, 0o700); err != nil {
 		return err
@@ -90,9 +95,7 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 			mode = modes.SharedDir()
 		}
 		if paneWrites[filepath.Dir(dir.Path)] {
-			if err := makeDirUnderPaneWritable(dir.Path, mode, modes, log); err != nil {
-				return err
-			}
+			makeDirUnderPaneWritable(dir.Path, mode, modes, log)
 		} else if err := modes.MakeDir(dir.Path, mode); err != nil {
 			return err
 		}
@@ -105,19 +108,24 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 
 // makeDirUnderPaneWritable makes one directory of the layout that stands inside a directory the
 // pane user writes, renaming aside whatever that user left at the name (makeDirNoFollow), and
-// logs the boot's one line for it: the path the daemon made and the name what stood there now
-// stands at, with the kind it was, so an operator can look at it and remove it.
-func makeDirUnderPaneWritable(path string, mode fs.FileMode, modes Modes, log *slog.Logger) error {
-	aside, stood, err := makeDirNoFollow(path, daemonUID, modes.Group(), mode)
+// logs the boot's one line for each entry it renamed: the path the daemon made and the name what
+// stood there now stands at, with the kind it was, so an operator can look at it and remove it.
+//
+// A directory it could not make — a pane's loop that put an entry back at the name at every
+// attempt — is the boot's one line too, naming the path and the last failure, and the boot goes
+// on without it rather than refuse: the pane user writes the directory above it, so whatever
+// stops the make there may be a pane's doing. What needs the directory fails when it runs,
+// naming it: a provision's credential under `panes/credentials`, a clone under
+// `repos/github.com`.
+func makeDirUnderPaneWritable(path string, mode fs.FileMode, modes Modes, log *slog.Logger) {
+	err := makeDirNoFollow(path, daemonUID, modes.Group(), mode, func(aside, stood string) {
+		log.Warn("legion daemon: a pane left an entry where the daemon makes a directory of its own; it is renamed aside to make way for the daemon's directory, and the boot goes on. Look at what is under the aside name and remove it (docs/deployment.md, \"Running panes as their own user\")",
+			"path", path, "aside", aside, "stood", stood)
+	})
 	if err != nil {
-		return err
+		log.Warn("legion daemon: the boot could not make a directory of its own inside a directory the pane user writes, and goes on without it; what needs it fails when it runs, naming it. Look at what stands at the path and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+			"path", path, "error", err)
 	}
-	if aside == "" {
-		return nil
-	}
-	log.Warn("legion daemon: a pane left an entry where the daemon makes a directory of its own; it is renamed aside and the daemon's directory made, so the boot goes on. Look at what is under the aside name and remove it (docs/deployment.md, \"Running panes as their own user\")",
-		"path", path, "aside", aside, "stood", stood)
-	return nil
 }
 
 // makeDir makes the state directory and every directory above it at mode, which the process
@@ -276,4 +284,118 @@ func madeBeforeThePaneUser(stat unix.Stat_t, account Account) bool {
 func logPassed(log *slog.Logger, path, stood string) {
 	log.Warn("legion daemon: the boot passed an entry below the state directory's clones, workspaces and review clones that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
 		"path", path, "stood", stood)
+}
+
+// SharedClones is every shared clone below root, `<state_dir>/repos/github.com`, as a deployment
+// with a pane user reads them, in path order: each directory two levels below root,
+// `<owner>/<repo>`, whose `.git` is a directory. The pane user's helper reads them as that user
+// for the boot's credential fix-up, and the daemon for the boot's backfill of the records'
+// repositories (internal/daemon).
+//
+// The pane user writes root and every directory below it, so any name there may be a pane's
+// symlink, a file, or a directory that holds no clone. The walk follows no symlink at any step,
+// as EarlierClone's does: the directories above root are opened one at a time from the
+// filesystem root (rolefile.OpenParent), each directory below it is opened under the descriptor
+// of the one above (rolefile.OpenDirectory), and the `.git` is read under the clone's own
+// descriptor. Every entry that is no clone — a symlink, or anything but a directory, at an
+// owner's name or a clone's, a directory it could not read, and one whose `.git` is missing or is
+// no directory — is handed to passed with its path and what stood there, and the walk goes on
+// past it, so no such entry stops a boot and nothing a symlink leads to is read. A root the walk
+// cannot open as a directory holds no clone: what stands there is PrepareStateDir's to rename
+// aside.
+//
+// It judges neither a name nor an owner: its caller holds each `<owner>/<repo>` to a
+// repository's name, and under a pane user every clone is that user's own.
+func SharedClones(root string, passed func(path, why string)) []string {
+	parent, name, err := rolefile.OpenParent(root, ancestorOpenFlag)
+	if err != nil {
+		return nil
+	}
+	fd, err := rolefile.OpenDirectory(parent, name, root)
+	rolefile.CloseWalked(parent)
+	if err != nil {
+		return nil
+	}
+	dir := os.NewFile(uintptr(fd), root)
+	defer dir.Close()
+	var clones []string
+	eachName(dir, root, passed, func(owner string) {
+		ownerPath := filepath.Join(root, owner)
+		ownerDir, ownerFD := directoryBelow(fd, owner, ownerPath, passed)
+		if ownerDir == nil {
+			return
+		}
+		defer ownerDir.Close()
+		eachName(ownerDir, ownerPath, passed, func(repo string) {
+			if clone := cloneBelow(ownerFD, repo, filepath.Join(ownerPath, repo), passed); clone != "" {
+				clones = append(clones, clone)
+			}
+		})
+	})
+	slices.Sort(clones)
+	return clones
+}
+
+// eachName hands each every name of dir, a directory opened as path, reading walkBatch names at a
+// time; a read that fails is handed to passed and ends the walk of dir.
+func eachName(dir *os.File, path string, passed func(path, why string), each func(name string)) {
+	for {
+		names, err := dir.Readdirnames(walkBatch)
+		for _, name := range names {
+			each(name)
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				passed(path, err.Error())
+			}
+			return
+		}
+	}
+}
+
+// directoryBelow opens name, an entry of the directory parent shown as path, where it is a
+// directory, read and opened with no symlink followed, and answers it with its descriptor.
+// Anything else, and a directory that could not be opened, is handed to passed and answered as
+// nil; a name removed since its directory was read is passed with no word.
+func directoryBelow(parent int, name, path string, passed func(path, why string)) (*os.File, int) {
+	var stat unix.Stat_t
+	if err := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if !errors.Is(err, unix.ENOENT) {
+			passed(path, (&fs.PathError{Op: "stat", Path: path, Err: err}).Error())
+		}
+		return nil, -1
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+		passed(path, kindStanding(stat))
+		return nil, -1
+	}
+	fd, err := rolefile.OpenDirectory(parent, name, path)
+	if err != nil {
+		passed(path, err.Error())
+		return nil, -1
+	}
+	return os.NewFile(uintptr(fd), path), fd
+}
+
+// cloneBelow is path, the entry name of the directory parent, where it is a directory whose
+// `.git` is a directory, each read with no symlink followed, and "" for anything else, which is
+// handed to passed.
+func cloneBelow(parent int, name, path string, passed func(path, why string)) string {
+	dir, fd := directoryBelow(parent, name, path, passed)
+	if dir == nil {
+		return ""
+	}
+	defer dir.Close()
+	var held unix.Stat_t
+	switch err := unix.Fstatat(fd, ".git", &held, unix.AT_SYMLINK_NOFOLLOW); {
+	case errors.Is(err, unix.ENOENT):
+		passed(path, "a directory that holds no .git")
+	case err != nil:
+		passed(path, (&fs.PathError{Op: "stat", Path: filepath.Join(path, ".git"), Err: err}).Error())
+	case held.Mode&unix.S_IFMT != unix.S_IFDIR:
+		passed(path, "a directory whose .git is a "+kindStanding(held))
+	default:
+		return path
+	}
+	return ""
 }

@@ -225,43 +225,74 @@ func renameNoFollow(parent int, temporary, name, shown, path string) error {
 // owner owns is the daemon's own from an earlier boot and stays where it is, taking its group and
 // its mode. Anything else — a symlink, a file, a directory of another owner — is a pane's own and
 // is renamed aside in the same directory (renameAsideNoFollow), after which the daemon's own
-// directory is made under the same descriptor; the path it was renamed to and what it was are
-// answered for the boot's one log line, and are empty where nothing was renamed. A pane cannot
-// stop a boot this way, and nothing it left is deleted, read or written through: a rename moves
-// the entry itself, so a symlink keeps pointing where it did, with the mode, the group and the
-// contents of what it names untouched.
+// directory is made under the same descriptor; renamed is told the path each entry was renamed to
+// and what it was, for the boot's one log line of each. Nothing a pane left is deleted, read or
+// written through: a rename moves the entry itself, so a symlink keeps pointing where it did,
+// with the mode, the group and the contents of what it names untouched.
 //
 // Nothing resolves the path a second time: the stat, the rename, the mkdir and the two changes
-// all act on a name under the descriptor the walk opened. A pane that swaps the name between any
-// two of them wins nothing — the rename moves whatever is there, and a mkdir that meets a name
-// again answers EEXIST, which is the boot's error, rather than take a name the daemon did not
-// make.
-func makeDirNoFollow(path string, owner, group int, mode fs.FileMode) (aside, stood string, err error) {
+// all act on a name under the descriptor the walk opened. A pane can still swap the name between
+// two of them: a loop of the pane user's that puts an entry back at the name the moment the last
+// one was renamed aside has the mkdir answer EEXIST, and one that swaps the daemon's new
+// directory for an entry of its own has the open its group and mode are given through refuse
+// what it finds. Such a loop outlives a daemon's restart and can try at every boot, so a pane
+// that wins one attempt wins only that attempt: the whole make is tried again from the look at
+// the name, which renames aside the entry put back in its turn, up to makeDirAttempts times.
+// The error, once they are spent, is the last attempt's, which the boot logs and goes on without
+// the directory (PrepareStateDir).
+func makeDirNoFollow(path string, owner, group int, mode fs.FileMode, renamed func(aside, stood string)) error {
 	parent, name, err := openParentNoFollow(path)
 	if err != nil {
-		return "", "", err
+		return err
 	}
 	defer rolefile.CloseWalked(parent)
-	var stat unix.Stat_t
-	switch statErr := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); {
-	case statErr == nil && stat.Mode&unix.S_IFMT == unix.S_IFDIR && int(stat.Uid) == owner:
-		return "", "", applyUnder(parent, name, path, group, mode)
-	case statErr == nil:
-		stood = kindStanding(stat)
-		if aside, err = renameAsideNoFollow(parent, name, path); err != nil {
-			return "", "", err
+	var last error
+	for range makeDirAttempts {
+		if last = makeDirOnce(parent, name, path, owner, group, mode, renamed); last == nil {
+			return nil
 		}
-	case !errors.Is(statErr, unix.ENOENT):
-		return "", "", &fs.PathError{Op: "stat", Path: path, Err: statErr}
+	}
+	return fmt.Errorf("each of %d attempts to make %s failed, the last with: %w", makeDirAttempts, path, last)
+}
+
+// makeDirOnce is one attempt of makeDirNoFollow's, under the open directory parent: the look at
+// name, the rename aside of a pane's entry there, the mkdir and the two changes.
+func makeDirOnce(parent int, name, path string, owner, group int, mode fs.FileMode, renamed func(aside, stood string)) error {
+	var stat unix.Stat_t
+	switch err := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); {
+	case err == nil && stat.Mode&unix.S_IFMT == unix.S_IFDIR && int(stat.Uid) == owner:
+		return applyUnder(parent, name, path, group, mode)
+	case err == nil:
+		aside, err := renameAsideNoFollow(parent, name, path)
+		if err != nil {
+			return err
+		}
+		renamed(aside, kindStanding(stat))
+	case !errors.Is(err, unix.ENOENT):
+		return &fs.PathError{Op: "stat", Path: path, Err: err}
+	}
+	if beforeMake != nil {
+		beforeMake(path)
 	}
 	if err := unix.Mkdirat(parent, name, rawMode(mode)); err != nil {
-		return "", "", &fs.PathError{Op: "mkdir", Path: path, Err: err}
+		return &fs.PathError{Op: "mkdir", Path: path, Err: err}
 	}
-	if err := applyUnder(parent, name, path, group, mode); err != nil {
-		return "", "", err
-	}
-	return aside, stood, nil
+	return applyUnder(parent, name, path, group, mode)
 }
+
+// makeDirAttempts is how many times makeDirNoFollow tries to make its directory before it gives
+// up: eight. An attempt costs a few calls under one open descriptor and, where a pane put an entry
+// back, one rename aside and one log line, so the bound is also the most lines one directory adds
+// to a boot's log, with the one that says the boot went on without it. A pane's loop leaves the
+// directory unmade only by winning the window of every one of the eight in a row, and the boot
+// then goes on regardless: what needs the directory fails when it runs, naming it.
+const makeDirAttempts = 8
+
+// beforeMake is nil but in a test, which puts an entry back at the name in the window a pane's
+// loop wins: after the look at the name and the rename aside of what stood there, and before the
+// mkdir. It is the race such a loop runs at every boot, made at one fixed point rather than by
+// racing a loop of the test's own.
+var beforeMake func(path string)
 
 // madeDirNoFollow is Modes.MakeDir's and Modes.MadeDir's one act under a pane user: path made
 // under a descriptor of the directory above it, opened following no symlink at any step of the

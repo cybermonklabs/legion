@@ -40,8 +40,11 @@ import (
 // What it wrote, each write says at its commit: its log line, and whatever records hooks (the
 // refresher's backfillRecords). Each read of GitHub is bounded by reads.attempt (backfillRead), and a
 // record left is logged with the refresher's first wait, reads.retry.Initial.
-func backfillRepositories(ctx context.Context, pool *store.Pool, records record.Store, client dispatch.Client, project, stateDir string, named *defaultBranches, renames ghrepo.Renames, reads repositoryReadBounds, log *slog.Logger) (left bool, err error) {
-	left, err = fillRepositories(ctx, pool, records, client, project, stateDir, named, renames, reads, log)
+//
+// It reads the shared clones under stateDir (backfillClones), which under a pane user (paneUser)
+// that user writes at every level: there nothing a pane left among them stops the boot.
+func backfillRepositories(ctx context.Context, pool *store.Pool, records record.Store, client dispatch.Client, project, stateDir string, paneUser bool, named *defaultBranches, renames ghrepo.Renames, reads repositoryReadBounds, log *slog.Logger) (left bool, err error) {
+	left, err = fillRepositories(ctx, pool, records, client, project, stateDir, paneUser, named, renames, reads, log)
 	if err != nil {
 		return left, err
 	}
@@ -96,7 +99,7 @@ func leaveUnnamed(log *slog.Logger, retryIn time.Duration, key, repo, why string
 // until this release's one-time rename pass writes the pair's `to` over it (renamePass), and
 // heardRepositories hears the pair's other name too, so the events GitHub now publishes under the
 // name it moved to reach it before that pass as after it.
-func fillRepositories(ctx context.Context, pool *store.Pool, records record.Store, client dispatch.Client, project, stateDir string, named *defaultBranches, renames ghrepo.Renames, reads repositoryReadBounds, log *slog.Logger) (left bool, err error) {
+func fillRepositories(ctx context.Context, pool *store.Pool, records record.Store, client dispatch.Client, project, stateDir string, paneUser bool, named *defaultBranches, renames ghrepo.Renames, reads repositoryReadBounds, log *slog.Logger) (left bool, err error) {
 	var unfilled []record.Issue
 	var pulls map[string]record.PullRequest
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -125,7 +128,7 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 	for _, summary := range listed {
 		resolved[summary.Key] = summary.ResolvedRepo
 	}
-	clones, err := sharedClones(stateDir)
+	clones, err := backfillClones(stateDir, paneUser, log)
 	if err != nil {
 		return true, err
 	}
@@ -175,6 +178,24 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 		return true, err
 	}
 	return left, nil
+}
+
+// backfillClones is every shared clone under stateDir as the backfill reads their names. With no
+// pane user every entry there is the daemon's own, read as it always was (sharedClones), and the
+// first it cannot read is the backfill's error, which stops the boot. Under a pane user (paneUser)
+// that user writes `repos/github.com` and every directory below it, so the clones are read as the
+// boot's credential fix-up reads them (paneUsersSharedClones): with no symlink followed and only
+// under a repository's name, each other entry passed over with one line naming it and why, and no
+// error at all. The backfill reads nothing inside a clone, so a clone git could not configure is
+// one to it.
+func backfillClones(stateDir string, paneUser bool, log *slog.Logger) ([]workspace.Workspace, error) {
+	if !paneUser {
+		return sharedClones(stateDir)
+	}
+	return paneUsersSharedClones(stateDir, func(path, why string) {
+		log.Warn("workflow backfill: an entry below the shared clones is no clone the backfill reads a repository's spelling from, so it passes over it and fills each record from the clones beside it. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+			"path", path, "why", why)
+	}), nil
 }
 
 // filling is what fillRepositories writes into one record: its repository, as the shared clone or
@@ -245,7 +266,7 @@ func fillOf(ctx context.Context, issue record.Issue, repo ghrepo.Repository, pul
 // failure of the store or of Dispatch's listing is logged and tried again on the job's backoff; a
 // record written before the failure is heard all the same.
 func (w *workflowRuntime) backfillLater(ctx context.Context) {
-	left, err := backfillRepositories(ctx, w.pool, backfillRecords{Store: w.records, w: w}, w.dispatch, w.dispatchProject, w.stateDir, w.defaultBranches, w.repositories.renames, w.reads(), w.log)
+	left, err := backfillRepositories(ctx, w.pool, backfillRecords{Store: w.records, w: w}, w.dispatch, w.dispatchProject, w.stateDir, w.paneUser, w.defaultBranches, w.repositories.renames, w.reads(), w.log)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("workflow backfill: the records without their repository columns were not read, listed or written, so the backfill tries them again",

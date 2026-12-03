@@ -42,7 +42,8 @@ const (
 	OpWorkspace = "workspace"
 	// OpConfigureCredential brings every shared clone under the state directory to the git
 	// credential helper every clone gets now, as the pane user, which owns them
-	// (ConfigureCredentialRequest). It asks the daemon nothing and answers the clone it rewrote.
+	// (ConfigureCredentialRequest). It asks the daemon nothing and answers each clone it rewrote
+	// and each entry there it passed over without configuring it.
 	OpConfigureCredential = "configure-credential"
 	// OpGate runs the daemon's whole boot gate on the plugins every pane loads as the pane user
 	// (GateRequest): the manifest reads, the link resolution and the Oh My Pi runs, which are a
@@ -460,8 +461,12 @@ const (
 	// which the daemon begins on the request's own Steps.
 	LineLog  = "log"
 	LineStep = "step"
-	// LineClone is one shared clone the configure-credential act rewrote.
-	LineClone = "clone"
+	// LineClone is one shared clone the configure-credential act rewrote, and LinePassed one
+	// entry below the shared clones that act passed over without configuring it, with why
+	// (ActLine.Error): a symlink, a file, a directory that is no clone, a name that is no
+	// repository's, or a clone git could not configure.
+	LineClone  = "clone"
+	LinePassed = "passed"
 	// LineDone is the act's own answer, and the last line of every act that ran at all: the
 	// workspace a provision made, why a workspace needs provisioning, the gate's refusal, the
 	// path a carry wrote, or the act's error. A helper that ends without one ended mid-act,
@@ -474,8 +479,8 @@ const (
 // constants).
 type ActLine struct {
 	Kind string `json:"kind"`
-	// Text is what a log, step or clone line carries: the line the act logged, the name of the
-	// step it began, or the clone it rewrote.
+	// Text is what a log, step, clone or passed line carries: the line the act logged, the name
+	// of the step it began, the clone it rewrote, or the entry it passed over.
 	Text string `json:"text,omitempty"`
 	// Workspace is the workspace a finished provision made, Reason why a workspace needs
 	// provisioning ("" where it needs none), and Path the file a carry-session act wrote: the
@@ -483,8 +488,9 @@ type ActLine struct {
 	Workspace WorkspaceAt `json:"workspace,omitempty"`
 	Reason    string      `json:"reason,omitempty"`
 	Path      string      `json:"path,omitempty"`
-	// Error is why the act failed, on its done line, and "" where it did not. It is the act's own
-	// words, which the daemon gives back to its caller.
+	// Error is why the act failed, on its done line, and "" where it did not, and why the entry
+	// of a passed line was passed over. It is the act's own words, which the daemon gives back to
+	// its caller or logs.
 	Error string `json:"error,omitempty"`
 }
 

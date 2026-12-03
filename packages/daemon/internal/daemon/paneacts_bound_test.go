@@ -46,9 +46,8 @@ func boundRowState(t *testing.T) string {
 // The launch's session search and carry are the tmux runtime's rows
 // (TestTheSessionSearchAndCarryEndAtTheirBound), and the capability reads' run the capabilities
 // package's (TestARunAsThePaneUserEndsAtItsBound).
-//
-// Not parallel: each row gives its op a bound of its own (paneusertest.Bound).
 func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
+	// Not parallel: each row gives its op a bound of its own (paneusertest.Bound).
 	ctx := context.Background()
 	acts := []struct {
 		name string
@@ -104,7 +103,7 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			return newPaneActs(pane, nil, "").WarmCodegraphIndex(ctx, state, filepath.Join(workspace.WorkspaceRoot(state), "acme", "widgets", "demo-1"))
 		}},
 		{"boot brings each shared clone to the credential helper", paneuser.OpConfigureCredential, func(t *testing.T, pane *paneuser.Deployment) error {
-			return newPaneActs(pane, nil, "").ConfigureCloneCredential(ctx, boundRowState(t), func(string) {})
+			return newPaneActs(pane, nil, "").ConfigureCloneCredential(ctx, boundRowState(t), func(string) {}, func(string, string) {})
 		}},
 		{"the boot gate verifies the plugins", paneuser.OpGate, func(t *testing.T, pane *paneuser.Deployment) error {
 			gate := pluginGate{
@@ -188,10 +187,9 @@ printf '%s\n' '{"kind":"done"}'
 // lock, its act and a second provision of the same repository only to its op's bound: the stopped
 // act then fails naming the op and the bound, its helper is gone, the lock is free again, and the
 // second provision, which waited for the lock, takes it and finishes.
-//
-// Not parallel: the stopped act's op has a bound of its own (paneusertest.Bound), and the second
-// act, started once the first holds the lock, has the product's.
 func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
+	// Not parallel: the stopped act's op has a bound of its own (paneusertest.Bound), and the
+	// second act, started once the first holds the lock, has the product's.
 	product := *paneuser.Bounds[paneuser.OpWorkspace]
 	paneusertest.Bound(t, paneuser.OpWorkspace, paneusertest.RowBound)
 	account := boundRowAccount(t)

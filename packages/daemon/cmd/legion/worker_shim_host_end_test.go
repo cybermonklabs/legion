@@ -28,9 +28,8 @@ import (
 // through the operator's sudo rule, where the end op is the one signal the daemon's user has on
 // that user's processes. The helpers run on the product's bounds of their own, so their
 // environment carries no deadline of this test binary's (testDeadlineEnviron).
-//
-// Not parallel: each row gives the run op a bound of its own (paneusertest.Bound).
 func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
+	// Not parallel: each row gives the run op a bound of its own (paneusertest.Bound).
 	account, sudo, legion := paneUserForTheSwitch(t)
 	under := t.TempDir()
 	for at := under; strings.HasPrefix(at, os.TempDir()) && at != os.TempDir(); at = filepath.Dir(at) {

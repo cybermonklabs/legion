@@ -369,8 +369,9 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 
 // configureCredential brings every shared clone under the request's state directory to the git
 // credential helper every clone gets now, as this user, which owns them
-// (daemon.ConfigureCloneCredentials). It asks the daemon nothing: it names each clone it rewrote,
-// which the daemon logs, and then answers.
+// (daemon.ConfigurePaneUsersCloneCredentials). It asks the daemon nothing: it names each clone it
+// rewrote and each entry it passed over without configuring it, which the daemon logs, and then
+// answers.
 func (s *hostSession) configureCredential(ctx context.Context, asked paneuser.Request) error {
 	var wanted paneuser.ConfigureCredentialRequest
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
@@ -385,7 +386,7 @@ func (s *hostSession) configureCredential(ctx context.Context, asked paneuser.Re
 	daemons := &theDaemonsOwn{session: s, op: paneuser.OpConfigureCredential, ctx: ctx}
 	run := workspace.NewRunner(workspace.CommandTimeout, wanted.Tools)
 	done := paneuser.ActLine{Kind: paneuser.LineDone}
-	err := daemon.ConfigureCloneCredentials(ctx, run, wanted.StateDir, daemons.wrote)
+	err := daemon.ConfigurePaneUsersCloneCredentials(ctx, run, wanted.StateDir, daemons.wrote, daemons.passed)
 	return s.finish(done, daemons.broke(), err)
 }
 
@@ -749,13 +750,24 @@ func (d *theDaemonsOwn) nextPart() (part []byte, last bool, err error) {
 	return reply.Bytes, reply.Last, nil
 }
 
-// log, step and wrote are the lines an act sends the daemon as it runs: what it logged, the name
-// of each step it began, and each shared clone it rewrote. None is a question, so none waits.
-func (d *theDaemonsOwn) log(line string) { d.sayOrBreak(paneuser.LineLog, line) }
+// log, step, wrote and passed are the lines an act sends the daemon as it runs: what it logged,
+// the name of each step it began, each shared clone it rewrote, and each entry below the shared
+// clones it passed over, with why. None is a question, so none waits.
+func (d *theDaemonsOwn) log(line string) {
+	d.sayOrBreak(paneuser.ActLine{Kind: paneuser.LineLog, Text: line})
+}
 
-func (d *theDaemonsOwn) step(name string) { d.sayOrBreak(paneuser.LineStep, name) }
+func (d *theDaemonsOwn) step(name string) {
+	d.sayOrBreak(paneuser.ActLine{Kind: paneuser.LineStep, Text: name})
+}
 
-func (d *theDaemonsOwn) wrote(clone string) { d.sayOrBreak(paneuser.LineClone, clone) }
+func (d *theDaemonsOwn) wrote(clone string) {
+	d.sayOrBreak(paneuser.ActLine{Kind: paneuser.LineClone, Text: clone})
+}
+
+func (d *theDaemonsOwn) passed(path, why string) {
+	d.sayOrBreak(paneuser.ActLine{Kind: paneuser.LinePassed, Text: path, Error: why})
+}
 
 // ask writes one question and waits for the daemon's answer to it.
 func (d *theDaemonsOwn) ask(ctx context.Context, kind string) (paneuser.ActReply, error) {
@@ -794,8 +806,8 @@ func (d *theDaemonsOwn) takeOrBreak(kind string) {
 
 // sayOrBreak writes one line that asks nothing, and breaks the act where the daemon is no longer
 // reading: an act whose lines no longer arrive is one whose daemon has gone.
-func (d *theDaemonsOwn) sayOrBreak(kind, text string) {
-	if err := d.session.say(paneuser.ActLine{Kind: kind, Text: text}); err != nil {
+func (d *theDaemonsOwn) sayOrBreak(line paneuser.ActLine) {
+	if err := d.session.say(line); err != nil {
 		d.breakAct(err)
 	}
 }

@@ -2200,14 +2200,37 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 //
 // Under a pane user the whole of it runs in that user's own helper (acts): the clones belong to
 // it, and git answers nothing of a clone the daemon cannot enter. The daemon logs each clone the
-// helper names, as it logs each one it rewrote itself.
+// helper names, as it logs each one it rewrote itself, and each entry the helper passed over with
+// why (ConfigurePaneUsersCloneCredentials). That user writes every directory the clones stand
+// in, and owns the helper, so nothing of the fix-up stops such a boot: an act that fails whole —
+// its helper refused, ended at its bound, or a line of its refused as untrusted — is one line
+// with the reason, which names the clones the helper said it had not configured where it said so,
+// and the boot goes on. A clone left unconfigured keeps the helper it had until its repository's
+// next provision writes it again (workspace.Provision), which fails that provision alone where git
+// still cannot. With no pane user every clone is the daemon's own, and the fix-up's error stops
+// the boot, as it always has.
 func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, acts paneActs, log *slog.Logger) error {
 	if tools == nil {
 		return nil
 	}
-	return acts.ConfigureCloneCredential(ctx, cfg.StateDir, func(clone string) {
+	err := acts.ConfigureCloneCredential(ctx, cfg.StateDir, func(clone string) {
 		log.Info("legion daemon set the shared clone's git credential helper", "clone", clone, "helper", workspace.GitHubCredentialHelper)
+	}, func(path, why string) {
+		log.Warn("legion daemon: the boot's credential fix-up passed over an entry below the shared clones that it could not configure, and the boot goes on; a clone passed keeps the helper it had until its repository's next provision writes it again. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+			"path", path, "why", why)
 	})
+	if err == nil || !paneUserNamed(cfg) {
+		return err
+	}
+	log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again (docs/deployment.md, \"Running panes as their own user\")",
+		"error", err)
+	return nil
+}
+
+// paneUserNamed is whether cfg names a pane user (runtime.tmux.pane_user), which is that setting's
+// alone to say, as readTmux reads it.
+func paneUserNamed(cfg config.Config) bool {
+	return cfg.Runtime.Tmux != nil && cfg.Runtime.Tmux.PaneUser != ""
 }
 
 // sharedClones is every shared clone a daemon provisioned under stateDir, one per repository,
@@ -2233,6 +2256,25 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 		clones = append(clones, workspace.Workspace{Clone: path, Repo: repo})
 	}
 	return clones, nil
+}
+
+// paneUsersSharedClones is every shared clone under stateDir as a deployment with a pane user
+// reads them, in path order: each that paneuser.SharedClones finds, reached through no symlink
+// and holding a `.git` directory, whose `<owner>/<repo>` names a repository (ghrepo.Parse), with
+// the repository as its path spells it. The pane user writes every directory the clones stand in,
+// so anything else there may be a pane's own: each such entry is handed to passed with its path
+// and why, and the read goes on past it, so nothing a pane left there stops a boot.
+func paneUsersSharedClones(stateDir string, passed func(path, why string)) []workspace.Workspace {
+	var clones []workspace.Workspace
+	for _, path := range paneuser.SharedClones(workspace.CloneRoot(stateDir), passed) {
+		repo, err := ghrepo.Parse("the shared clone "+path, filepath.Base(filepath.Dir(path))+"/"+filepath.Base(path))
+		if err != nil {
+			passed(path, err.Error())
+			continue
+		}
+		clones = append(clones, workspace.Workspace{Clone: path, Repo: repo})
+	}
+	return clones
 }
 
 // refuseWhatThePaneUserDoesNotOwn refuses a deployment whose state directory holds a shared

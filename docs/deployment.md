@@ -1541,6 +1541,27 @@ A directory of the pane user's is its helper's own, and one of the daemon's with
 the layout the daemon makes under a pane user or one a pane moved; both are passed with no word,
 and nothing below them is read.
 
+Nothing a pane leaves in a directory the pane user writes stops a boot.
+These are the steps of the boot that read such a directory, and each takes what it finds there one entry at a time:
+
+- The making of the state directory's own directories (`paneuser.PrepareStateDir`) renames aside what a pane left at `panes/credentials` or `repos/github.com`, one line each, as the next paragraph says.
+  A pane that puts an entry back at the name while the boot makes its directory has that entry renamed aside in turn, with a line of its own, for up to eight attempts.
+  A directory still not made after them is one more line naming it, and the boot goes on without it, so what needs it, a provision's credential or a clone, fails when it runs, naming it.
+
+- The read for a clone an earlier daemon made, in `repos/github.com`, `workspaces` and `reviews` (`refuseWhatThePaneUserDoesNotOwn`), refuses only what no pane can make, as the paragraph above says, and passes everything else.
+
+- The fix-up of every shared clone's git credential helper, which runs as the pane user (`configure-credential`), follows no symlink and takes for a clone only a directory `<owner>/<repo>` below `repos/github.com` whose `.git` is a directory and whose `<owner>/<repo>` names a repository.
+  It passes over every other entry there, and every clone git cannot configure, such as an empty `.git` or a broken `.git/config`, with one line naming it and why, and configures the rest.
+  A fix-up that fails whole, its helper refused or ended at its bound, is one line with the reason, which names the clones the helper said it had not reached, and the boot goes on.
+  A clone left unconfigured keeps the helper it had until its repository's next provision writes it again, and one that git still cannot configure fails that provision alone.
+
+- The backfill of a record written before records carried their repository reads the clones' names below `repos/github.com` as the fix-up does, passes over the same entries with one line each, and fills the record from the clones beside them.
+  It reads nothing inside a clone, so an empty `.git` or a broken `.git/config` is a clone to it.
+
+`legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other three, so it passes every state directory the boot goes on over.
+A step added to the boot that reads a directory the pane user writes joins this list and takes what it finds there the same way.
+With no pane user none of this changes: every entry there is the daemon's own, and the fix-up and the backfill stop the boot over one they cannot read, as they always have.
+
 What each path becomes under a pane user.
 The state directory is `0710` and the group's: the pane user passes through it to the paths it is
 told and cannot list it.
