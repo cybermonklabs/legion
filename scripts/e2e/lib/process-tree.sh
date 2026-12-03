@@ -124,8 +124,15 @@ proc_unreadable() {
 # children and stop_tree would leave them running. A Linux /proc that cannot be read
 # (proc_unreadable), and pgrep's own failure, any status above 1, make it print why and fail with 2,
 # so no caller reads either as no children.
+#
+# A children file can name a child's threads beside the child itself: gVisor's does (measured in a
+# Legion issue pod, where the children file of a pane's `legion worker-shim` named its Oh My Pi's
+# pid and then each of that Oh My Pi's threads), where Linux's names child
+# processes alone. A caller that counts the children running one program (child_running, child_of)
+# would then count one process once per thread and refuse it, so only an id that is its own
+# thread group's leader (proc_thread_group_leader) is printed.
 proc_children() {
-  local list status=0
+  local list status=0 child
   local -a more
   ! proc_unreadable proc_children "the children of $1 were not read" || return 2
   if [ ! -d /proc/self ] || { [ -d "/proc/$1" ] && [ ! -e "/proc/$1/task/$1/children" ]; }; then
@@ -139,8 +146,26 @@ proc_children() {
   for list in /proc/"$1"/task/*/children; do
     more=()
     { read -r -a more <"$list"; } 2>/dev/null || :
-    [ "${#more[@]}" = 0 ] || printf '%s\n' "${more[@]}"
+    for child in ${more[@]+"${more[@]}"}; do
+      ! proc_thread_group_leader "$child" || printf '%s\n' "$child"
+    done
   done
+}
+
+# proc_thread_group_leader ID is whether ID is a process rather than another thread of one: the
+# Tgid of /proc/ID/status is ID. An ID whose status cannot be read has ended, and is neither.
+proc_thread_group_leader() {
+  local line tgid=
+  while IFS= read -r line; do
+    case $line in
+      Tgid:*)
+        tgid=${line#Tgid:}
+        tgid=${tgid//[[:space:]]/}
+        break
+        ;;
+    esac
+  done 2>/dev/null <"/proc/$1/status" || :
+  [ -n "$tgid" ] && [ "$tgid" = "$1" ]
 }
 
 # signalable PID is whether PID can name one process the run started: a number without a leading
