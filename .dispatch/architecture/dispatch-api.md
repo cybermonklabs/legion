@@ -216,6 +216,7 @@ A row of `rawFieldSchemas` is keyed by the struct that declares the field, and s
 
 For a person's direct Send or Aside, Dispatch reads the target session's own referenced file versions if the session advertises `dispatch-inline-attachments`.
 Dispatch reads the files after it commits the delivery claim, and packs up to 192 KiB of raw content in reference order, subject to the encoded envelope limit.
+When a file fits, its encoded data replaces the reserved omission reason in the wire budget.
 It still sends the original text and references when it cannot carry the files.
 It records omission details when the listener confirms the send, and does not claim that a duplicate carried any new content.
 If the omission list cannot fit either, the delivery carries the entries that fit in reference order and the number of files it could not list.

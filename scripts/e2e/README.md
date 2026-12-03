@@ -779,7 +779,7 @@ Each item below names a script, then what it proves.
   To check attachment delivery to a session with no Dispatch client, start the fixture from the checkout root:
 
   ```sh
-  SESSION_DELIVERY_EVIDENCE_DIR=$(mktemp -d "$TMPDIR/a.XXXXXX") &&
+  SESSION_DELIVERY_EVIDENCE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/a.XXXXXX") &&
     SESSION_DELIVERY_EVIDENCE_DIR="$SESSION_DELIVERY_EVIDENCE_DIR" \
       bash scripts/e2e/envoy-session-delivery.sh --serve --no-dispatch-client
   ```
@@ -790,11 +790,32 @@ Each item below names a script, then what it proves.
   This tests what the plugins can deliver without a configured Dispatch client, not isolation from other processes on the local host.
   Open the printed Agents page with the same browser header and send each session a pasted image and a dropped text file.
   Check the image and file text in each model's input at the printed transcript paths.
-  For each receipt, match its event ID to `dispatch_attachments_subject` in the listener log and check that it names the addressed session's delivery subject.
+  In each `POST /api/v1/agents/<session>/messages` response, match `deliveries[].envelope_id` to `event_id` in the listener log.
+  Check that the matching log entry's `dispatch_attachments_subject` names the addressed session's delivery subject.
   Then send files totaling more than 192 KiB and check the omission in the transcript and the live view.
   The banner also prints the two config paths and the Dispatch listener's log path.
-  To check the browser behavior before attachment content was added, use Dispatch and both plugins from that earlier revision;
-  `--build-from` selects the listener, bridge and plugins, but leaves Dispatch and its web app on the current checkout.
+  For the pre-change control, archive the base revision into a scratch checkout from the repository root:
+
+  ```sh
+  base_tree=$(mktemp -d "${TMPDIR:-/tmp}/attachment-base.XXXXXX") &&
+    (set -o pipefail; git archive 369a0d34f25ad703a270108906dac4eb84ff5f1e | tar -x -C "$base_tree")
+  ```
+
+  In the scratch checkout's `scripts/e2e/envoy-session-delivery.sh`, keep `local dispatch_section='{enabled: false}'` in `prepare_session`.
+  Remove the next line, `[[ -z "$serve" ]] || dispatch_section='{enabled: true, serverUrl: $server, token: $token}'`, so `--serve` leaves both sessions without a Dispatch client.
+  Start the fixture from that checkout:
+
+  ```sh
+  SESSION_DELIVERY_EVIDENCE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/a.XXXXXX") &&
+    (cd "$base_tree" && bun install --frozen-lockfile &&
+      SESSION_DELIVERY_EVIDENCE_DIR="$SESSION_DELIVERY_EVIDENCE_DIR" \
+      bash scripts/e2e/envoy-session-delivery.sh --serve)
+  ```
+
+  This builds Dispatch, its web app and both plugins from the base.
+  Do not use `--build-from` to run this control: that flag leaves Dispatch and its web app on the current checkout.
+  Repeat the paste and drop in Chromium.
+  Each transcript should keep the message text and file references without the image or file contents.
 
   `--log-model-requests`, which only `--serve` takes, puts a logging proxy in front of the model gateway `ANTHROPIC_BASE_URL` names and gives both sessions that proxy, so what a turn asks the model is evidence:
   one JSON line per request in `logs/model-requests.jsonl` under the evidence directory, holding the request's header names, its model and its thinking configuration, and never a header value or a message.

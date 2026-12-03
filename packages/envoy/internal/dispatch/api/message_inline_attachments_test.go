@@ -40,15 +40,7 @@ func uploadInlineAttachment(t *testing.T, handler http.Handler, route, name, med
 		Artifact model.Artifact `json:"artifact"`
 		Version  model.Version  `json:"version"`
 	}](t, response)
-	artifact := result.Artifact
-	owner := artifact.Project
-	switch {
-	case artifact.SessionID != nil:
-		owner = "agent/" + *artifact.SessionID
-	case artifact.IssueKey != nil:
-		owner = *artifact.IssueKey
-	}
-	return fmt.Sprintf("dispatch://%s/artifact/%s@v%d", owner, artifact.Slug, result.Version.Number)
+	return fmt.Sprintf("%s@v%d", artifactReference(result.Artifact), result.Version.Number)
 }
 
 func inlineAttachmentListener(t *testing.T) (*httptest.Server, <-chan listenerwire.SendRequest) {
@@ -491,5 +483,61 @@ func TestInlineAttachmentEscapedBudget(t *testing.T) {
 	wrapped, err := json.Marshal(contracts.Envelope{Payload: string(base), DispatchAttachments: prepared.wire})
 	if err != nil || len(wrapped) >= 1<<20 {
 		t.Fatalf("encoded envelope length = %d (err %v), want less than 1 MiB", len(wrapped), err)
+	}
+}
+
+func TestInlineAttachmentFitsWhenDataReplacesOmissionReason(t *testing.T) {
+	content := []byte{0xff}
+	want := model.AttachmentOmission{Name: `"<tiny>.bin`, MediaType: inlineAttachmentDefaultType, Size: 1}
+	bucket := filestest.NewMemory()
+	sha := files.SHA256(content)
+	if err := bucket.Put(t.Context(), sha, want.MediaType, content); err != nil {
+		t.Fatal(err)
+	}
+	file := inlineAttachmentFile{
+		inlineAttachment: inlineAttachment{AttachmentOmission: want},
+		versionID:        "stored-version",
+		sha:              sha,
+	}
+
+	envelope := contracts.AgentSendEnvelope("s1", "wire-bound", contracts.Message{Text: "One byte"})
+	envelopeBytes := func(payload, attachments string) int {
+		t.Helper()
+		envelope.Payload, envelope.DispatchAttachments = payload, attachments
+		wrapped, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(wrapped)
+	}
+	omission := want
+	omission.Reason = inlineAttachmentTooLarge
+	metadata, err := json.Marshal(omission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Leave exactly enough room for omission metadata, the reserved count of up to
+	// 20 digits, and the comma the packer reserves for each entry (even the first).
+	const prefix, suffix = `{"body":"`, `"}`
+	reserved := "[" + string(metadata) + `,{"omitted_count":10000000000000000000}]`
+	limit := envelopeBytes("", "") + inlineAttachmentEscapedLimit
+	padding := limit - envelopeBytes(prefix+suffix, reserved) - len(",")
+	base := prefix + strings.Repeat("x", padding) + suffix
+
+	s := &server{deps: Deps{Files: bucket}}
+	prepared := s.packInlineAttachments(t.Context(), []byte(base), []inlineAttachmentFile{file})
+	var attachments []inlineAttachment
+	if err := json.Unmarshal([]byte(prepared.wire), &attachments); err != nil {
+		t.Fatal(err)
+	}
+	if len(attachments) != 1 || attachments[0].Data == nil || attachments[0].AttachmentOmission != want {
+		t.Fatalf("wire items = %+v; want the file with data and no omission reason", attachments)
+	}
+	data, err := base64.StdEncoding.DecodeString(*attachments[0].Data)
+	if err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("decoded file = %x (err %v), want %x", data, err, content)
+	}
+	if size := envelopeBytes(base, prepared.wire); size > limit || size >= 1<<20 {
+		t.Fatalf("encoded envelope length = %d, want at most %d and below 1 MiB", size, limit)
 	}
 }

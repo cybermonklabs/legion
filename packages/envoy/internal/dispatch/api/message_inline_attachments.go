@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -132,10 +133,7 @@ func (s *server) inlineAttachmentFiles(ctx context.Context, session string, when
 		var file inlineAttachmentFile
 		var mediaType *string
 		err := row.Scan(&file.Name, &mediaType, &file.Size, &file.versionID, &file.sha, &file.inRow)
-		file.MediaType = inlineAttachmentDefaultType
-		if mediaType != nil && *mediaType != "" {
-			file.MediaType = *mediaType
-		}
+		file.MediaType = cmp.Or(deref(mediaType), inlineAttachmentDefaultType)
 		return file, err
 	})
 }
@@ -266,6 +264,7 @@ func (s *server) packInlineAttachments(ctx context.Context, base []byte, candida
 	}
 	// Give the names in the omission list room first, so file contents cannot
 	// crowd them out. A name past the bound is still recorded on the attempt.
+	const reasonFieldBytes = len(`,\"reason\":\"\"`)
 	seen := make(map[string]struct{})
 	for i := range candidates {
 		file := &candidates[i]
@@ -288,7 +287,7 @@ func (s *server) packInlineAttachments(ctx context.Context, base []byte, candida
 		}
 		file.Size = max(0, file.Size)
 		var digits [20]byte
-		cost := len(`,{\"name\":\"\",\"media_type\":\"\",\"size\":,\"reason\":\"\"}`) +
+		cost := len(`,{\"name\":\"\",\"media_type\":\"\",\"size\":}`) + reasonFieldBytes +
 			len(strconv.AppendInt(digits[:0], file.Size, 10)) +
 			inlineAttachmentStringBytes(file.Name) + inlineAttachmentStringBytes(file.MediaType) +
 			inlineAttachmentStringBytes(file.Reason)
@@ -307,14 +306,15 @@ func (s *server) packInlineAttachments(ctx context.Context, base []byte, candida
 			continue
 		}
 		if file.inFrame && file.Reason == inlineAttachmentTooLarge && file.Size <= rawRemaining {
-			// Standard base64 needs no escaping, but account for each file's own padding
-			// and the data field's syntax. The raw budget counts only content that ships.
-			cost := 16 + base64.StdEncoding.EncodedLen(int(file.Size))
-			if cost <= remaining {
+			// Base64 needs no escaping. The data field replaces the reserved reason
+			// field, so a small file can give back space.
+			extra := len(`,\"data\":\"\"`) + base64.StdEncoding.EncodedLen(int(file.Size)) -
+				reasonFieldBytes - inlineAttachmentStringBytes(file.Reason)
+			if extra <= remaining {
 				if data, ok := s.readInlineAttachment(ctx, file); ok {
 					file.Data, file.Reason = &data, ""
 					rawRemaining -= file.Size
-					remaining -= cost
+					remaining -= extra
 				} else {
 					file.Reason = inlineAttachmentUnreadable
 				}

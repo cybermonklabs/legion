@@ -632,7 +632,11 @@ test("the sender sees the latest delivery's omitted files on the stored or strea
     message: message(id, body, {
       deliveries: [
         attempt(id, 1, { attachment_omissions: [{ ...omission, name: "earlier.txt" }] }),
-        attempt(id, 2, { attachment_omissions: [omission] }),
+        attempt(id, 2, {
+          attachment_omissions: [omission],
+          error: "The session could not apply the delivery.",
+          state: "failed",
+        }),
         attempt(id, 3, { duplicate: true, envelope_id: null }),
         attempt(id, 4, { envelope_id: null, state: "failed" }),
       ],

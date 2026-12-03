@@ -355,6 +355,7 @@ func commentDeliveriesShadow(cut string) string {
 //     writes accepted_at as its transaction's now(), the time its message.accepted takes
 //     (acceptDelivery, api/message_delivery.go).
 //   - urgency and connected_only: the row's, which the attempt's insert writes.
+//   - attachment_omissions: null; receipts do not record omissions.
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
 //     duplicate false.
@@ -378,7 +379,8 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.accepted_at <= ` + cut + ` then d.accepted_at end as accepted_at,
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
 		d.urgency as urgency,
-		d.connected_only as connected_only
+		d.connected_only as connected_only,
+		null::jsonb as attachment_omissions
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

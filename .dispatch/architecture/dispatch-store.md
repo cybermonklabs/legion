@@ -118,3 +118,4 @@ Payloads written before the field existed, and payloads the previous release wri
 
 The nullable `message_deliveries.attachment_omissions` column records metadata about files a confirmed send did not carry.
 It stores no file bytes and the migration does not change older attempts.
+Delivery receipts never carry omissions, so `messageDeliveriesShadow` projects null for that column in historical reads.

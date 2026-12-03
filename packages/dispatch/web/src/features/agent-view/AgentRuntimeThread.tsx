@@ -37,7 +37,8 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
     : { actor: message.author, issue: message.issue_key ?? undefined };
 }
 
-/** A failed or duplicate retry does not replace the record of a delivery that went out. */
+/** A failed send or duplicate retry does not replace a delivery that reached the session.
+ *  Stored omissions confirm the send even if the session later reports an error. */
 function attachmentOmissions(
   message: Message,
   sessionId: string,
@@ -52,7 +53,8 @@ function attachmentOmissions(
       (attempt.delivery === "steer" || attempt.delivery === "aside") &&
       (attempt.state === "sent" ||
         attempt.state === "queued" ||
-        attempt.accepted_as === "user_turn") &&
+        attempt.accepted_as === "user_turn" ||
+        (attempt.attachment_omissions?.length ?? 0) > 0) &&
       (latest === undefined || attempt.attempt > latest.attempt)
     ) {
       latest = attempt;
