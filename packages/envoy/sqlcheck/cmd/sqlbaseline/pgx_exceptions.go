@@ -90,6 +90,18 @@ func anchoredPGXPath(glob string) (string, bool) {
 	return path.Join("packages/envoy", rel), true
 }
 
+func pgxGlob(name string) (string, bool) {
+	rel, ok := strings.CutPrefix(name, envoyPath)
+	if !ok {
+		return "", false
+	}
+	glob := pgxPathPrefix + rel
+	if _, exact := anchoredPGXPath(glob); !exact {
+		return "", false
+	}
+	return glob, true
+}
+
 func (g pgxGroups) checkShared(repo fs.FS) error {
 	if len(g[pgxShared]) == 0 {
 		return nil
@@ -162,8 +174,8 @@ func addPGXExceptions(root string, paths []string, out io.Writer) error {
 			strings.HasPrefix(name, envoyPath+"internal/dispatch/platform/") {
 			continue
 		}
-		glob := pgxPathPrefix + strings.TrimPrefix(name, envoyPath)
-		if _, exact := anchoredPGXPath(glob); !exact || groups[pgxBaseline][glob] > 0 || groups[pgxShared][glob] > 0 {
+		glob, exact := pgxGlob(name)
+		if !exact || groups[pgxBaseline][glob] > 0 || groups[pgxShared][glob] > 0 {
 			continue
 		}
 		platform := false

@@ -128,27 +128,82 @@ func TestEveryTriggerAndNotifyIsRecorded(t *testing.T) {
 	}
 }
 
+// Generate builtins.txt from a freshly migrated pod database on PostgreSQL 18.7, not CI's
+// PostgreSQL 18.6. The file must include every catalog name. Extra names can remain: migrations
+// cannot add a function to pg_catalog, and a missing name makes the analyzer refuse the call.
 func TestTheBuiltinFunctionsMatchTheMigratedSchema(t *testing.T) {
-	functions := readMigratedSchema(t).Builtins
-	if len(functions) == 0 {
-		t.Fatal("the migrated catalog returned no built-in functions")
-	}
 	const file = "sqltree/builtins.txt"
-	got, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
+	abs := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "abs"}
+	sum := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "sum"}
+	one := []catalogstore.BuiltinFunction{abs}
+	both := []catalogstore.BuiltinFunction{abs, sum}
+	header := catalogstore.FormatBuiltinFunctions(nil)
+	for _, tt := range []struct {
+		name string
+		text string
+		live []catalogstore.BuiltinFunction
+		want string
+	}{
+		{"missing catalog name", catalogstore.FormatBuiltinFunctions(one), both, "missing catalog functions: pg_catalog.sum"},
+		{"extra file name", catalogstore.FormatBuiltinFunctions(both), one, ""},
+		{"unsorted", catalogstore.FormatBuiltinFunctions([]catalogstore.BuiltinFunction{sum, abs}), both, "not in schema and name order"},
+		{"wrong header", "# inventory\npg_catalog\tabs\n", one, "line 1"},
+		{"wrong delimiter", header + "pg_catalog abs\n", one, "line 2"},
+		{"no final newline", header + "pg_catalog\tabs", one, "line 2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wantError(t, checkBuiltinFunctions(tt.text, tt.live), tt.want)
+		})
 	}
-	want := catalogstore.FormatBuiltinFunctions(functions)
-	if string(got) != want {
-		have, live := strings.Split(string(got), "\n"), strings.Split(want, "\n")
-		for i := range min(len(have), len(live)) {
-			if have[i] != live[i] {
-				t.Errorf("%s:%d: file has %q, catalog expects %q", file, i+1, have[i], live[i])
-				break
-			}
+
+	t.Run("migrated catalog", func(t *testing.T) {
+		functions := readMigratedSchema(t).Builtins
+		if len(functions) == 0 {
+			t.Fatal("the migrated catalog returned no built-in functions")
 		}
-		t.Fatalf("%s does not match the %d catalog functions; regenerate it with the command on line 1", file, len(functions))
+		got, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkBuiltinFunctions(string(got), functions); err != nil {
+			t.Fatalf("%s: %v; regenerate it with the command on line 1", file, err)
+		}
+	})
+}
+
+func checkBuiltinFunctions(text string, live []catalogstore.BuiltinFunction) error {
+	body, ok := strings.CutPrefix(text, catalogstore.FormatBuiltinFunctions(nil))
+	if !ok {
+		return errors.New("line 1: expected the generated header")
 	}
+	have := make(map[catalogstore.BuiltinFunction]bool)
+	var prev catalogstore.BuiltinFunction
+	n := 1
+	for line := range strings.Lines(body) {
+		n++
+		row, newline := strings.CutSuffix(line, "\n")
+		schema, name, tab := strings.Cut(row, "\t")
+		if !newline || !tab || schema == "" || name == "" ||
+			strings.ContainsRune(name, '\t') || strings.ContainsRune(row, '\r') {
+			return fmt.Errorf("line %d: expected a tab-separated schema and name followed by a newline", n)
+		}
+		fn := catalogstore.BuiltinFunction{Schema: schema, Name: name}
+		if fn.Schema < prev.Schema || (fn.Schema == prev.Schema && fn.Name <= prev.Name) {
+			return fmt.Errorf("line %d: %s.%s is not in schema and name order or is duplicated", n, schema, name)
+		}
+		have[fn] = true
+		prev = fn
+	}
+	var missing []string
+	for _, fn := range live {
+		if !have[fn] {
+			missing = append(missing, fn.Schema+"."+fn.Name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing catalog functions: %s", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func sameTrigger(a, b tables.Trigger) bool {

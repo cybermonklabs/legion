@@ -1,0 +1,8 @@
+table: pull_request_closes
+owner: deploys
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

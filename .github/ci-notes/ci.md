@@ -2726,6 +2726,7 @@ the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
 ## Dispatch reaches Envoy through public packages
 
 The blocking step runs `custom-gcl`, separate from the root `.golangci.yml` used by the quality report.
+The blocking step also checks generated Go files (`linters.exclusions.generated: disable`).
 The `dispatch-reaches-envoy-through-public-packages` rule and forbidigo reject internal Envoy imports and raw bus handles in Dispatch's server.
 The `dispatch-pgx-in-stores` rule checks pgx imports across `lint-packages.txt`; `sqlowner` checks SQL placement and ownership in the files claimed by Dispatch module notes.
 The local `custom-gcl` action checks `.custom-gcl.yml` against `GolangciVersion` even on a cache hit and builds the module plugin on a miss.
@@ -2733,6 +2734,10 @@ The cache stores the compiler output for the exact inputs, not a lint result; th
 
 The next step, "Check the Dispatch SQL and pgx baselines only shrink", fetches the comparison commit with `.github/scripts/edited-migrations-base.sh`.
 It normally refuses new SQL baseline entries for existing rules, increased counts and additions to the pgx `platform` and `baseline` lists.
+In claimed non-test Go files, it refuses new `//nolint` directives that name `sqlowner`, `depguard`, or `all`, or name no linter.
+When you move a Dispatch package, rename its SQL baseline file to the new package path and update each exact pgx glob for its moved files in the same change.
+The step compares the base and head commits with Git's rename detection and logs each moved glob.
+Git requires at least 50% similarity by default, so a file rewritten below that threshold counts as a new exemption.
 For a pull request opened before `main` first held `packages/envoy/sqlcheck/rules.go`, it admits new `place`, `dynamic` and `owner` lines for holders in files its own diff adds or changes.
 It also admits exact globs in the pgx `baseline` list for those files when they import pgx.
 The step logs each allowance with the pull request number.

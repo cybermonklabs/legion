@@ -2811,10 +2811,8 @@ def go_cpu_reads(job, workflow=""):
     )
 
 
-# The check that no migration a database may have run is edited without its replaces line: a
-# script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
-# stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
-# base and starts no go command.
+# The migration check builds and runs the command, so its script is pinned whole and the Run
+# stands for the command it compiles. EDITED_MIGRATIONS_BASE picks the base without running Go.
 EDITED_MIGRATIONS_STEP = "Check the migrations a change edits and adds: replaces, owner and contract lines"
 SQUAWK_STEP = "Run Squawk on added Dispatch migrations"
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"

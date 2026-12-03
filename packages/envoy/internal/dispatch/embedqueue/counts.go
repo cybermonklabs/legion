@@ -37,15 +37,9 @@ const (
 	coverageFoldInterval   = 10 * time.Second
 	coverageFoldJitter     = time.Second
 	coverageFoldTimeout    = coverageFoldInterval
+	coverageFirstBackoff   = 10 * time.Second
 	coverageBackoffCeiling = 10 * time.Minute
 )
-
-// CoverageFirstBackoff is the default first retry bound after a failed recount, and the
-// maximum cmd/dispatch accepts for the test hook that shortens it.
-const CoverageFirstBackoff = 10 * time.Second
-
-// coverageFirstBackoff is set only by cmd/dispatch under test hooks, before RunCounts starts.
-var coverageFirstBackoff = CoverageFirstBackoff
 
 // The recount's bound is the larger of two times. The first is four times the recount's
 // longest time in the coverage-scale Job, rounded up to the next 10 s. The second is four

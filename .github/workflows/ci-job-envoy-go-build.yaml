@@ -284,7 +284,7 @@ jobs:
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the
       # editor's read-only engine. A nonzero GATE count fails the step.
-      # It runs in this job because Bun is installed here and the step above fetches the base
+      # It runs in this job because Bun is installed here and edited-migrations fetches the base
       # and passes it as an output.
       # Both builds compile pmdoc and its dependencies cold: GOWORK=off uses the module's own
       # versions, which differ from the workspace's. The differential took 48 s on two CPUs;
