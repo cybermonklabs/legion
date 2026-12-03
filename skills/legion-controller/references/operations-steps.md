@@ -25,7 +25,7 @@ Read this when `skill://legion-controller/references/operations.md` sends you he
 
 ## A role waiting for its pod
 
-A `pod-wait-held` wake: `role` waits for a pod made before the deployment defined it, and no update round or release of the pod comes. `dispatch ask` the operator to resume or stop a claim the operator suspended, and resume or stop yours. If the idle release is off and no role runs in the pod, ask the operator, quoting `reason`. Never propose deleting the pod.
+A `pod-wait-held` wake: `role` waits for a pod made before the deployment defined it, and no update round or release of the pod comes. `dispatch ask` the operator to resume or stop a claim the operator suspended, and resume or stop yours. If the idle release is off and no role runs in the pod, ask the operator, quoting `reason`. If `reason` says that a read of the pod's workspace found work or failed, have a role of the issue push that work, or resume one of the issue's roles in the pod (`resume_agent`): the wait ends when a role of the issue starts or runs a turn. Never propose deleting the pod.
 
 ## An action another agent asks for
 

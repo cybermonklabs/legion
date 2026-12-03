@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -118,4 +119,73 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 			t.Errorf("a pass over a pod no start waits for queued %d pod-wait-held notices, want none", len(notices))
 		}
 	})
+}
+
+// refusePodHolds has pool's database refuse every new hold streak (pod_holds), as a store that
+// fails the write does, until the func it answers lifts the refusal. pool must be a database of the
+// test's own (isolatedOutboxPool), since the trigger stays on it.
+func refusePodHolds(t *testing.T, pool *store.Pool) (lift func()) {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []string{
+		`create function refuse_pod_holds() returns trigger language plpgsql as $$
+		begin raise exception 'the store refuses the hold record'; end $$`,
+		`create trigger refuse_pod_holds before insert on pod_holds for each row execute function refuse_pod_holds()`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the store refuse the hold record: %v", err)
+		}
+	}
+	return func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `drop trigger refuse_pod_holds on pod_holds`); err != nil {
+			t.Fatalf("lift the store's refusal of the hold record: %v", err)
+		}
+	}
+}
+
+// The notice of a held suspension that keeps a waiting pod and the streak it is told once for are
+// one write: the pass queues the notice in the transaction that records its hold
+// (store.RecordPodHoldTx), so a store that refuses either write keeps neither. A refused notice
+// leaves no streak, and a refused hold record leaves no notice; once the store takes both, the next
+// pass opens the streak and tells it, and the pass after it tells nothing. The control is the
+// notice queued in a transaction of its own before the hold is recorded, which recorded the streak
+// of a refused notice, so no later pass told it, and kept the notice of a refused record, so the
+// next pass told the streak again.
+func TestASuspensionsNoticeAndItsStreakAreWrittenTogether(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		refuse func(*testing.T, *store.Pool) func()
+	}{
+		{name: "the store refuses the notice", refuse: refusePodWaitHeld},
+		{name: "the store refuses the hold record", refuse: refusePodHolds},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIdleRig(t)
+			rig.w.records = rig.issues
+			rig.suspendedByOperator(t)
+			rig.startWaitsForPod(t, "checker")
+			lift := tc.refuse(t, rig.pool)
+
+			rig.w.releaseUnownedPods(ctx)
+			if notices := podWaitHeldNotices(t, rig); len(notices) != 0 {
+				t.Errorf("the pass whose write the store refused queued %d pod-wait-held notices, want none: the pass recorded no streak", len(notices))
+			}
+			if holds := rig.records(t).Holds; len(holds) != 0 {
+				t.Errorf("the pass whose write the store refused recorded the holds %+v, want none: the pass queued no notice", holds)
+			}
+
+			lift()
+			rig.w.releaseUnownedPods(ctx)
+			rig.w.releaseUnownedPods(ctx)
+			if notices := podWaitHeldNotices(t, rig); len(notices) != 1 {
+				t.Errorf("after the store took both writes, two passes queued %d pod-wait-held notices in all, want one", len(notices))
+			}
+			if holds := rig.records(t).Holds; len(holds) != 1 {
+				t.Errorf("after the store took both writes, two passes recorded the holds %+v, want one streak", holds)
+			}
+		})
+	}
 }

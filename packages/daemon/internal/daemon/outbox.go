@@ -5771,15 +5771,19 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // Where the walk does not own the pod, no update round can open over it (podlessWaitNotice).
 // Under a deployment with no idle release (idleReleases false) the idle release of a pod no claim
 // holds (releaseUnownedPod) never ends the wait either: nothing ends it until an operator acts.
-// With the release on, a decline of the pod on record that stands holds the pod against that
-// release too. Each such wait is told to the controller once, as one pod-wait-held notice in a
-// transaction of its own, and the wait's text then begins with startWaitToldPrefix. That text is
-// the record that the notice was written, and it is read only while the row's own wait stands
-// (record.OutboxRow.AwaitsPodSince): a try that ends another way clears the wait, and so does a
-// start written over the row (record.Store.EnqueueStart), which carries the row's last error but
-// not its wait, whichever role it starts, so the next wait is told again. Where the release is on
-// and no decline stands, the idle release of a pod no claim holds ends the wait, and its pass
-// tells a suspension that holds the pod (releaseUnownedPod).
+// With the release on, the decline on record can hold the pod against that release too, by that
+// release's own rule (workflow.NoRoleDiskHold). Each such wait is told to the controller once, as
+// one pod-wait-held notice in a transaction of its own, and the wait's text then begins with
+// startWaitToldPrefix. That text is the record that the notice was written, and it is read only
+// while the row's own wait stands (record.OutboxRow.AwaitsPodSince): a try that ends another way
+// clears the wait, and so does a start written over the row (record.Store.EnqueueStart), which
+// carries the row's last error but not its wait, whichever role it starts, so the next wait is
+// told again. A read the telling makes, or the write of its notice, that fails is logged and
+// leaves the wait untold: the try still answers the wait, in the untold form, so the row stays a
+// start that waits for its pod, its wait keeps the date of its first try (awaits_pod_since), and
+// its next try asks again. Where the release is on and no decline holds the pod, the idle release
+// of a pod no claim holds ends the wait, and its pass tells a suspension that holds the pod
+// (releaseUnownedPod).
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
@@ -5792,14 +5796,13 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
 	if !told {
 		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod)
-		if err != nil {
-			return err
+		if err == nil && notice != nil {
+			err = r.enqueueNotice(ctx, issue.Key, *notice)
+			told = err == nil
 		}
-		if notice != nil {
-			if err := r.enqueueNotice(ctx, issue.Key, *notice); err != nil {
-				return err
-			}
-			told = true
+		if err != nil {
+			r.log.Warn("outbox start waits: could not tell the controller of a start that waits for its pod; its next try asks again",
+				"row", row.ID, "issue", issue.Key, "role", role, "pod", pod, "error", err)
 		}
 	}
 	prefix := pods.StartWaitsForPodPrefix
@@ -5819,12 +5822,12 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // the walk owns the pod (walkOwnsPod answers other than walkOwnsNoPod) nothing
 // is told, since the walk decides the wait. Where the walk does not own the pod, no round can
 // open: under no idle release the wait is told as one nothing ends until an operator acts
-// (podWaitWithNoReleaseWords); with the release on, a decline of the pod that stands
-// (pods.IdleDecline.Stands, read over the same claims, declineView) holds the pod against that
-// release too (workflow's noRoleDiskHold, LeftPodClose), and the wait is told with what the
-// decline found and what ends it (podWaitDeclinedWords); otherwise the idle release of a pod no
-// claim holds (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and
-// nothing is told.
+// (podWaitWithNoReleaseWords); with the release on, the decline on record is read by the rule the
+// idle release of a pod no claim holds reads it by, over the facts that release reads
+// (podlessDeclineHold), and where it holds the pod against that release the wait is told with what
+// the decline found and what ends it (podWaitDeclinedWords); otherwise that release
+// (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and nothing is
+// told.
 func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod string) (*record.ControllerNotice, error) {
 	claims, err := r.supervisor.Claims(ctx)
 	if err != nil {
@@ -5850,10 +5853,41 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	if err != nil {
 		return nil, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
-	if !declined.Stands(declineView(issue, pod, group), r.now().UTC()) {
+	held := r.podlessDeclineHold(issue, pod, claims, declined)
+	if held == workflow.IdleHoldNone {
 		return nil, nil
 	}
-	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, []claim.Role{role}, declined, false)}, nil
+	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, []claim.Role{role}, held, false)}, nil
+}
+
+// podlessDeclineHold is the hold that declined, the decline on record of issue's pod, puts on pod
+// against the idle release of a pod no claim holds, decided by that release's own rule
+// (workflow.NoRoleDiskHold) over the facts that release reads: the pod; every claim of the issue in
+// claims, the retired among them, as the release's view holds them (store's readIdleView), where
+// podUpdateGroups leaves the retired out; and, only where the hold turns on it
+// (workflow.IdleDecision.TurnsOnKeptVolume), whether the issue's Sandbox keeps a volume the
+// issue's next pod mounts (runtime.IssueVolumeReader), which the release keeps, so a read that
+// failed holds nothing there. So the fence names a hold only where the release holds the pod: a read
+// that found work holds it until a claim of the issue starts or runs a turn after the read, a
+// stopped claim's turn included, whatever read failed after it; a read that failed holds it for
+// pods.DeclineUnreadRetry, and only over a disk the release would delete.
+func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim, declined pods.IdleDecline) workflow.IdleHold {
+	var ofIssue []supervise.Claim
+	for _, c := range claims {
+		if c.Issue == issue {
+			ofIssue = append(ofIssue, c)
+		}
+	}
+	now := r.now().UTC()
+	view := declineView(issue, pod, ofIssue)
+	view.Declined = declined
+	hold := workflow.NoRoleDiskHold(view, now)
+	if (workflow.IdleDecision{Hold: hold}).TurnsOnKeptVolume() {
+		volumes, ok := r.supervisor.deps.Runtime.(runtime.IssueVolumeReader)
+		view.KeptVolume = ok && volumes.IssueKeepsVolume(issue, now)
+		hold = workflow.NoRoleDiskHold(view, now)
+	}
+	return hold
 }
 
 // startWaitToldPrefix begins the last error of a start that waits for its pod once the controller
@@ -5872,18 +5906,19 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role) string {
 }
 
 // podWaitDeclinedWords is what the controller is told of roles of issue that wait on pod, the issue's
-// pod built before the deployment defined them, while the decline on record holds the pod
-// (pods.IdleDecline.Stands): what the last read of the workspace found or that it failed, and what
-// ends the wait. round is whether a claim of the issue records a process in the pod or waits on
-// it, so the walk opens the update round once the decline ends, and the project's controller can
-// ask for that round now (requestPodUpdate); without one no round can open, the request is
-// refused, and the idle release, which reads the same decline, holds the pod. The controller agent
-// reads it in its session and people read it in its history, so it follows ASD-STE100.
-func podWaitDeclinedWords(issue, pod string, roles []claim.Role, declined pods.IdleDecline, round bool) string {
+// pod built before the deployment defined them, while the decline on record holds the pod (hold,
+// workflow.NoRoleDiskHold's answer): what the read of the workspace found, or that the last read
+// failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. round is whether a claim
+// of the issue records a process in the pod or waits on it, so the walk opens the update round once
+// the decline ends, and the project's controller can ask for that round now (requestPodUpdate);
+// without one no round can open, the request is refused, and the idle release, which reads the same
+// decline by the same rule, holds the pod. The controller agent reads it in its session and people
+// read it in its history, so it follows ASD-STE100.
+func podWaitDeclinedWords(issue, pod string, roles []claim.Role, hold workflow.IdleHold, round bool) string {
 	who := runtime.JoinRoles(roles)
-	found := "The last read of its workspace found work that no branch or tag on origin holds."
+	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
-	if declined.Reason == pods.DeclineWorkspaceUnread {
+	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
 	}

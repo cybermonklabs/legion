@@ -457,14 +457,19 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		// A suspension the operator or the controller holds keeps a pod a role's start waits for,
 		// a wait nothing ends until the one who suspended the claim acts: the controller is told
 		// once for each streak of the hold, at the pass that opens it (HeldFor names no streak of
-		// it yet), before it is recorded.
+		// it yet), in the transaction that records that pass's hold (recordHoldAndTell), so the
+		// notice and the streak it is told once for are written together or not at all. The hold
+		// is one a deployment reads and the pod is quiet, so that record is the one recordKeptPod
+		// would write.
 		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 &&
 			heldFor != workflow.IdleHoldUnownedSuspensionHolds.String() {
 			notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiting[0],
 				Reason: podWaitHeldWords(issue, waiting, byOperator, byController, w.idlePeriod)}
-			if _, err := w.enqueueOutbox(ctx, issue, notice); err != nil {
-				w.log.Warn("unowned release: could not tell the controller of a pod a held suspension keeps", "issue", issue, "error", err)
+			if err := w.recordHoldAndTell(ctx, issue, decision.Hold, notice, now); err != nil {
+				w.log.Warn("unowned release: could not record a pod a held suspension keeps and tell the controller of it; the next pass tries both again",
+					"issue", issue, "hold", decision.Hold.String(), "error", err)
 			}
+			return decision.Hold, false
 		}
 		// This rule names one reason per pass and no kinds beside it, so its holds carry no
 		// detail, as the teardown's do not.
@@ -472,6 +477,30 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		return decision.Hold, false
 	}
 	return workflow.IdleHoldNone, true
+}
+
+// recordHoldAndTell records hold, the hold a pass of the release of a pod no claim owns read on
+// issue's pod past the idle period, as recordIdleHold records it with no detail
+// (store.RecordPodHoldTx), and queues notice, which tells the controller of the streak that record
+// opens, in one transaction on the idle store's pool: both are written or neither. A notice queued
+// apart from its streak is told again at the next pass where the record failed, and never where
+// the notice failed and the record did not, since that pass reads the streak as told
+// (pods.IdleView.HeldFor). A notice of another project's issue is queued by no daemon of this one
+// (claim.KeyOfProject, as enqueueOutbox has it), and its hold is still recorded. Each row's lane is
+// woken once the transaction commits (projectRecords, store.OnCommit).
+func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, hold workflow.IdleHold, notice record.ControllerNotice, now time.Time) error {
+	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
+	}
+	return store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if claim.KeyOfProject(w.dispatchProject, issue) {
+			if err := w.records.Enqueue(ctx, tx, row); err != nil {
+				return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
+			}
+		}
+		return store.RecordPodHoldTx(ctx, tx, store.PodHold{Project: w.projectID, Issue: issue, Reason: hold.String(), At: now})
+	})
 }
 
 // heldSuspensions is each claim of view whose suspension holds (pods.IdleClaim.SuspensionHolds), as
