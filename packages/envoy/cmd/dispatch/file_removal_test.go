@@ -118,16 +118,7 @@ func TestFileRemovalLoopRunsOnlyWithAFileStore(t *testing.T) {
 func TestADeletedFilesObjectLeavesTheBucketOfARunningProcess(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	database := storetest.Open(t)
-	const bucket = "example-files-bucket"
-	fake := filestest.ServeS3(t, bucket)
-	// What ServeS3 pointed this process's AWS SDK at the bucket with, for the process started.
-	env := map[string]string{"DISPATCH_FILE_STORE_BUCKET": bucket}
-	for _, name := range []string{
-		"AWS_ENDPOINT_URL_S3", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
-		"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED",
-	} {
-		env[name] = os.Getenv(name)
-	}
+	fake, env := servedFileStore(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
 	process.waitHealthy(t)
 	issue, _ := process.createIssue(t)
@@ -184,4 +175,23 @@ func TestADeletedFilesObjectLeavesTheBucketOfARunningProcess(t *testing.T) {
 		t.Fatalf("the removal was made %s after it was owed, want it made by the pass the delete's commit woke, not by the loop's timer %s after its last pass",
 			owed, files.RemovalPeriod)
 	}
+}
+
+// servedFileStore serves a fake S3 bucket for the test (filestest.ServeS3, which sets the AWS SDK's
+// environment variables for the whole test process, so its caller is not parallel) and answers it
+// with the environment a Dispatch process is started with to store its uploads there: the bucket's
+// name and what ServeS3 pointed this process's AWS SDK at the bucket with. Every process started
+// with that environment, of this tree or of an earlier build, shares the one bucket.
+func servedFileStore(t *testing.T) (*filestest.S3, map[string]string) {
+	t.Helper()
+	const bucket = "example-files-bucket"
+	fake := filestest.ServeS3(t, bucket)
+	env := map[string]string{"DISPATCH_FILE_STORE_BUCKET": bucket}
+	for _, name := range []string{
+		"AWS_ENDPOINT_URL_S3", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+		"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED",
+	} {
+		env[name] = os.Getenv(name)
+	}
+	return fake, env
 }
