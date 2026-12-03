@@ -1,0 +1,254 @@
+// The raise operation (decision P10 of INFRA-7348's plan): `envoy-listener raise-holder-epochs`
+// gives each standing claim of the role bucket a raise in one conditional write, as the rehearsed
+// restore runs it before a listener serves the restored store, prints one line of what it raised
+// and what it left, and exits 0 only when it left nothing.
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// raiseHelpPhrase is what the command's help says of when it runs (P10), compared without case.
+const raiseHelpPhrase = "while no listener serves the bucket"
+
+// raiseWaitReads is how many readings of its clock the registry makes, once a raise has started,
+// before a row ends the raise's context: a raise waiting on a claim ahead of the clock reads the
+// clock again at least every 10 ms (P3), and a raise of a claim behind the clock reads it once or
+// twice, so at this count the raise is waiting on the claim ahead.
+const raiseWaitReads = 50
+
+// raiseLine is the one line the raise operation prints.
+func raiseLine(raised, changed, unreadable, failed int) string {
+	return fmt.Sprintf("raised %d; left %d that a write changed first; left %d unreadable; failed %d", raised, changed, unreadable, failed)
+}
+
+// runRaiseCommand runs binary's raise-holder-epochs with args in the environment env alone, and
+// answers what it wrote to its standard output, to its standard error, and its exit status.
+func runRaiseCommand(t *testing.T, binary string, env []string, args ...string) (stdout, stderr string, exit int) {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"raise-holder-epochs"}, args...)...)
+	cmd.Env = env
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	var exited *exec.ExitError
+	if err := cmd.Run(); err != nil && !errors.As(err, &exited) {
+		t.Fatalf("run %s raise-holder-epochs %v: %v", binary, args, err)
+	}
+	t.Logf("raise-holder-epochs %v exited %d; standard output:\n%s\nstandard error:\n%s", args, cmd.ProcessState.ExitCode(), out.String(), errOut.String())
+	return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
+}
+
+// grantRaiseRoles grants each of roles to a session of its own through registry and answers each
+// role's claim as the role bucket stream's leader then holds it.
+func grantRaiseRoles(t *testing.T, registry *store.Registry, roles ...string) map[string]store.RoleClaim {
+	t.Helper()
+	claims := make(map[string]store.RoleClaim, len(roles))
+	for _, role := range roles {
+		claims[role] = mustGrantEpochRole(t, registry, "ses_"+strings.ReplaceAll(role, "-", "_"), holdingProcess, role)
+	}
+	return claims
+}
+
+// requireRaised fails the row unless each claim of before was raised: the leader holds a claim of
+// the same holder and process at an epoch above the one it had.
+func requireRaised(t *testing.T, registry *store.Registry, before map[string]store.RoleClaim) {
+	t.Helper()
+	for role, claim := range before {
+		after := epochLeaderClaim(t, registry, role)
+		if after.HolderSessionID != claim.HolderSessionID || after.ClientInstanceID != claim.ClientInstanceID || after.HolderEpoch() <= claim.HolderEpoch() {
+			t.Fatalf("after the raise the leader holds %+v for %s, want %s's claim at an epoch above %d", after, role, claim.HolderSessionID, claim.HolderEpoch())
+		}
+	}
+}
+
+// requireRaiseAnswer fails the row unless the in-process raise printed want, its one line, and
+// answered code.
+func requireRaiseAnswer(t *testing.T, out *bytes.Buffer, code int, want string, wantCode int) {
+	t.Helper()
+	if out.String() != want+"\n" || code != wantCode {
+		t.Fatalf("the raise printed %q and answered %d, want the one line %q and %d", out.String(), code, want, wantCode)
+	}
+}
+
+// The raise operation, P10. The command runs through the real built binary, against the test's
+// NATS with the settings the listener reads for it (NATS_URLS, ENVOY_MACHINE_ID), and raises
+// every standing claim; the rows of what it leaves run its body in process (raiseHolderEpochs)
+// over a registry whose bucket or clock the row holds.
+func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing.T) {
+	t.Parallel()
+
+	t.Run("every claim raised: exit 0", func(t *testing.T) {
+		t.Parallel()
+		url := testnats.URL(t)
+		registry := openEpochListenerStore(t, setupPublishTestClient(t))
+		before := grantRaiseRoles(t, registry, "raise-every-a", "raise-every-b", "raise-every-c")
+
+		stdout, _, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{
+			"NATS_URLS=" + url,
+			"ENVOY_MACHINE_ID=raise-holder-epochs",
+		})
+
+		if want := raiseLine(len(before), 0, 0, 0) + "\n"; stdout != want || exit != 0 {
+			t.Fatalf("the raise printed %q and exited %d, want the one line %q and 0", stdout, exit, want)
+		}
+		requireRaised(t, registry, before)
+	})
+
+	t.Run("a write changed a claim first: counted, exit 1", func(t *testing.T) {
+		t.Parallel()
+		const changed, raised = "raise-changed-a", "raise-changed-b"
+		registry := openEpochListenerStore(t, setupPublishTestClient(t))
+		before := grantRaiseRoles(t, registry, changed, raised)
+		// The holder's renewal lands on changed's claim just before the raise's conditional write
+		// of it, so that write is made over a revision the bucket no longer holds.
+		var renewal atomic.Uint64
+		racing := &racingRoleClaimUpdate{KeyValue: registryRoleKV(t, registry)}
+		racing.beforeFirstUpdate = func(kv natsgo.KeyValue) {
+			entry, err := kv.Get(changed)
+			if err != nil {
+				t.Errorf("read %s's claim to renew it under the raise: %v", changed, err)
+				return
+			}
+			claim, err := store.DecodeRoleClaim(entry.Value())
+			if err != nil {
+				t.Errorf("decode %s's claim: %v", changed, err)
+				return
+			}
+			claim.RenewedAt++
+			record, err := json.Marshal(claim)
+			if err != nil {
+				t.Errorf("encode %s's renewed claim: %v", changed, err)
+				return
+			}
+			revision, err := kv.Update(changed, record, entry.Revision())
+			if err != nil {
+				t.Errorf("renew %s's claim under the raise: %v", changed, err)
+				return
+			}
+			renewal.Store(revision)
+		}
+		setRegistryRoleKV(t, registry, racing)
+		var out bytes.Buffer
+
+		code := raiseHolderEpochs(testwait.Context(t), registry, &out)
+
+		requireRaiseAnswer(t, &out, code, raiseLine(1, 1, 0, 0), 1)
+		if racing.updates != 2 {
+			t.Fatalf("the raise made %d conditional updates, want one for each claim: a claim a write changed first is left, not written again", racing.updates)
+		}
+		after := epochLeaderClaim(t, registry, changed)
+		if renewal.Load() == 0 || after.Revision != renewal.Load() || after.HolderEpoch() != before[changed].HolderEpoch() {
+			t.Fatalf("after the raise the leader holds %+v for %s, want the renewal that landed first at revision %d, at the epoch %d it had", after, changed, renewal.Load(), before[changed].HolderEpoch())
+		}
+		requireRaised(t, registry, map[string]store.RoleClaim{raised: before[raised]})
+	})
+
+	t.Run("an unreadable record: counted, left, exit 1", func(t *testing.T) {
+		t.Parallel()
+		const unreadable = "raise-unreadable-c"
+		client := setupPublishTestClient(t)
+		registry := openEpochListenerStore(t, client)
+		before := grantRaiseRoles(t, registry, "raise-unreadable-a", "raise-unreadable-b")
+		record := []byte(`{"holder_session_id":7}`)
+		if _, err := store.DecodeRoleClaim(record); !errors.Is(err, store.ErrMalformedRoleClaim) {
+			t.Fatalf("UNKNOWN: the record %s decodes (%v), so the row tests nothing", record, err)
+		}
+		roles, err := client.JS().KeyValue(bus.RoleClaimBucket)
+		if err != nil {
+			t.Fatalf("open the role bucket: %v", err)
+		}
+		stored, err := roles.Put(unreadable, record)
+		if err != nil {
+			t.Fatalf("store the unreadable record under %s: %v", unreadable, err)
+		}
+		var out bytes.Buffer
+
+		code := raiseHolderEpochs(testwait.Context(t), registry, &out)
+
+		requireRaiseAnswer(t, &out, code, raiseLine(2, 0, 1, 0), 1)
+		entry, err := roles.Get(unreadable)
+		if err != nil || entry.Revision() != stored || !bytes.Equal(entry.Value(), record) {
+			t.Fatalf("after the raise %s holds %v (%v), want the unreadable record %s left at revision %d", unreadable, entry, err, record, stored)
+		}
+		requireRaised(t, registry, before)
+	})
+
+	t.Run("a raise that cannot wait: counted as failed, exit 1", func(t *testing.T) {
+		t.Parallel()
+		const ahead = "raise-wait-z"
+		client := setupPublishTestClient(t)
+		// The raising registry's clock stands a second behind the moment it is moved to, so the
+		// claims it grants are behind that moment and raised at once; a claim another listener
+		// granted an hour ahead of it is the one the raise waits on. Its readings are counted
+		// once the raise starts, and the raise's context ends at raiseWaitReads of them.
+		held := &listenerClock{now: time.Now().Add(-time.Second)}
+		var armed atomic.Bool
+		var reads atomic.Int64
+		waiting := make(chan struct{})
+		registry := openEpochListenerStore(t, client, store.WithClock(func() time.Time {
+			if armed.Load() && reads.Add(1) == raiseWaitReads {
+				close(waiting)
+			}
+			return held.Now()
+		}))
+		before := grantRaiseRoles(t, registry, "raise-wait-a", "raise-wait-b")
+		held.Advance(time.Second)
+		other := openEpochListenerStore(t, client, store.WithClock(func() time.Time { return held.Now().Add(time.Hour) }))
+		standing := mustGrantEpochRole(t, other, "ses_raise_wait_ahead", holdingProcess, ahead)
+		if standing.HolderEpoch() <= uint64(held.Now().UnixMicro()) {
+			t.Fatalf("UNKNOWN: the claim of %s carries epoch %d, not one ahead of the raising registry's clock, so the row tests nothing", ahead, standing.HolderEpoch())
+		}
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		go func() {
+			select {
+			case <-waiting:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		var out bytes.Buffer
+		armed.Store(true)
+
+		code := raiseHolderEpochs(ctx, registry, &out)
+
+		armed.Store(false)
+		if reads.Load() < raiseWaitReads {
+			t.Fatalf("the raise read its registry's clock %d times, want at least %d: it never waited on %s's claim ahead of the clock", reads.Load(), raiseWaitReads, ahead)
+		}
+		requireRaiseAnswer(t, &out, code, raiseLine(2, 0, 0, 1), 1)
+		if after := epochLeaderClaim(t, registry, ahead); after != standing {
+			t.Fatalf("after the raise the leader holds %+v for %s, want the claim ahead of the clock %+v left as it was", after, ahead, standing)
+		}
+		requireRaised(t, registry, before)
+	})
+
+	t.Run("its help says it runs while no listener serves the bucket", func(t *testing.T) {
+		t.Parallel()
+		// No setting at all: the command is read off its arguments before config.Load, which
+		// refuses an environment without NATS_URLS.
+		stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{}, "--help")
+
+		if help := strings.ToLower(stdout + stderr); exit != 0 || !strings.Contains(help, raiseHelpPhrase) {
+			t.Fatalf("raise-holder-epochs --help exited %d with %q, want 0 and help saying it runs %s", exit, stdout+stderr, raiseHelpPhrase)
+		}
+	})
+}
