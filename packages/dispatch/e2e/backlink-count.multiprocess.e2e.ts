@@ -512,6 +512,13 @@ for (const issue of LAG_ISSUES) {
       const logs = readAndAssertProcessLogs();
       const host = corpusHostOf(issue);
       const coldScript = process.env.DISPATCH_E2E_COLD_SCRIPT;
+      // A cold run is one before which Postgres restarted and the issue's pages were pushed out
+      // of memory (plan section 8, Verification's "Cold"); with no script that does that, each
+      // run is a warm run, and the check has no cold sample.
+      expect(
+        coldScript,
+        "DISPATCH_E2E_COLD_SCRIPT names no script that restarts Postgres and drops the issue's pages, so no run is cold"
+      ).toBeTruthy();
       const { control } = await openIssuePinnedToB(page, issue, pageKind);
       await waitForProcessBRelayListening(logs.processB);
 
