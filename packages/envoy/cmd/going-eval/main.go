@@ -37,17 +37,30 @@
 // neither a pass nor a fail, and is put to the judge again once at the run's end. The tries of
 // one task run before the next task starts, --parallel of them at once.
 //
-// The chat model is the one the server's own settings name, read from run's environment:
-// DISPATCH_AZURE_CHAT_ENDPOINT, DISPATCH_AZURE_CHAT_DEPLOYMENT, DISPATCH_AZURE_CHAT_API_VERSION,
-// DISPATCH_AZURE_CHAT_SCOPE and the keyless Azure sign-in (DISPATCH_AZURE_TENANT_ID,
-// DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE); no API key is read. The server
-// and its agent call it through an https proxy of the eval's on loopback, whose limiter holds
-// every chat call of the run, the judge's too, under 500,000 tokens a minute and counts what each
-// spent. Each server paces its own calls to its share of that limit, the limit over --parallel.
+// The chat model the servers run on is the one the server's own settings name, read from run's
+// environment in either of the server's two forms, which DISPATCH_ANSWERER picks as it picks the
+// server's. With DISPATCH_ANSWERER=endpoint the servers run on the endpoint form, whose
+// DISPATCH_CHAT_ENDPOINT (an https URL, or an http URL on a cluster-local host: localhost, a
+// loopback address, or a name ending .svc or .cluster.local), DISPATCH_CHAT_MODEL and
+// DISPATCH_CHAT_TOKEN_FILE, the file of the bearer token each call presents, are each required.
+// With DISPATCH_ANSWERER unset or azure they run on the Azure deployment:
+// DISPATCH_AZURE_CHAT_ENDPOINT (https), DISPATCH_AZURE_CHAT_DEPLOYMENT,
+// DISPATCH_AZURE_CHAT_API_VERSION, DISPATCH_AZURE_CHAT_SCOPE and the keyless Azure sign-in
+// (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE), and a
+// DISPATCH_CHAT_* setting set beside them is refused, naming it. No API key is read. Each server
+// is given the settings of the form it runs on and none of the other's. The server and its agent
+// call the chat model through an https proxy of the eval's on loopback, which sends each call on
+// as it came, the server's own credential included, and whose limiter holds every chat call of
+// the run, the judge's too, under 500,000 tokens a minute and counts what each spent. Each server
+// paces its own calls to its share of that limit, the limit over --parallel, given as
+// DISPATCH_CHAT_TOKENS_PER_MINUTE or DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE.
 // The proxy writes chat-calls.log into the work dir, a line for each call, and keeps the request
 // body of each call the deployment's content filter refused as refused/<n>.json beside it, which
 // that call's line names (refused_body=): the server logs no request body.
-// The judge is --judge-deployment, on the same sign-in (by default the chat deployment).
+// The judge stays on the Azure deployment in either form: --judge-deployment (by default
+// DISPATCH_AZURE_CHAT_DEPLOYMENT) at DISPATCH_AZURE_CHAT_ENDPOINT, with the api-version and the
+// scope where set, on the keyless Azure sign-in. With the endpoint form run still requires those
+// settings, for the judge alone, each missing one refused by name, and gives none to the servers.
 // The decision model is the one DISPATCH_DECISION_MODEL, DISPATCH_DECISION_MODEL_ENDPOINT and
 // DISPATCH_DECISION_MODEL_TOKEN_FILE name in run's environment, which each server is given as they
 // are (decisionSettings): its agent asks it what each turn's words ask, and the no-plan guard
@@ -58,14 +71,15 @@
 // no model: it prints each calibration answer as the judge reads it, one JSON object a line,
 // {task, words, facts, rendered}.
 //
-// replay sends one kept body to the chat deployment, on the same settings and sign-in, --tries
+// replay sends one kept body to the Azure chat deployment, on its settings and sign-in, --tries
 // times for each variant of it, the body with one named part taken out - the system message or
 // half its lines, the tool list, the page and its read, one message's text - and prints how many
 // calls of each the content filter refused, with its label, and how many were answered;
 // --bisect narrows the refusal to the lines, sentences and words of one part, and --system and
 // --replace change the body's words before any variant, to measure a rewording (replayCommand).
-// It lives here, not in a command of its own, since it reads the settings run reads, signs in as
-// the judge does, and replays the bodies run's proxy keeps.
+// It lives here, not in a command of its own, since it reads the Azure settings run reads, signs
+// in as the judge does, and replays the bodies run's proxy keeps. calibrate and replay read the
+// Azure deployment's settings alone, whatever DISPATCH_ANSWERER says.
 //
 // The report goes to stdout: each task's tries and why each failed one failed, pass^1 and pass^3
 // of each kind and of all tasks with the floors of going/eval and whether each is met, the tries

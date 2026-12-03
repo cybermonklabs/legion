@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/going/eval"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // evalPerson is the person every try acts as, who is none of the seed's people.
@@ -83,9 +85,22 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	return 0
 }
 
-// chatFromEnvironment is the chat model's settings, read from the eval's environment under the
-// server's own names.
+// chatFromEnvironment is the Azure chat deployment's settings, read from the eval's environment
+// under the server's own names, each one its calls need set: calibrate's and replay's, and run's
+// in the Azure form (runChatFromEnvironment).
 func chatFromEnvironment() (chatSettings, error) {
+	chat, missing := azureChatFromEnvironment("")
+	if len(missing) > 0 {
+		return chat, fmt.Errorf("the chat model's settings are missing: %s (the eval signs in to Azure keylessly, as the server does)", strings.Join(missing, ", "))
+	}
+	return chat, nil
+}
+
+// azureChatFromEnvironment is the Azure chat deployment's settings as the eval's environment holds
+// them under the server's own names, and the sorted name of each one its calls need that is unset:
+// the endpoint, the keyless sign-in, and DISPATCH_AZURE_CHAT_DEPLOYMENT unless deployment, the
+// --judge-deployment of the endpoint form's run, names one.
+func azureChatFromEnvironment(deployment string) (chatSettings, []string) {
 	chat := chatSettings{
 		Endpoint:   strings.TrimSpace(os.Getenv("DISPATCH_AZURE_CHAT_ENDPOINT")),
 		Deployment: strings.TrimSpace(os.Getenv("DISPATCH_AZURE_CHAT_DEPLOYMENT")),
@@ -97,7 +112,7 @@ func chatFromEnvironment() (chatSettings, error) {
 	}
 	var missing []string
 	for name, value := range map[string]string{
-		"DISPATCH_AZURE_CHAT_ENDPOINT": chat.Endpoint, "DISPATCH_AZURE_CHAT_DEPLOYMENT": chat.Deployment,
+		"DISPATCH_AZURE_CHAT_ENDPOINT": chat.Endpoint, "DISPATCH_AZURE_CHAT_DEPLOYMENT": cmp.Or(deployment, chat.Deployment),
 		"DISPATCH_AZURE_TENANT_ID": chat.TenantID, "DISPATCH_AZURE_CLIENT_ID": chat.ClientID,
 		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": chat.TokenFile,
 	} {
@@ -105,11 +120,74 @@ func chatFromEnvironment() (chatSettings, error) {
 			missing = append(missing, name)
 		}
 	}
-	if len(missing) > 0 {
-		slices.Sort(missing)
-		return chat, fmt.Errorf("the chat model's settings are missing: %s (the eval signs in to Azure keylessly, as the server does)", strings.Join(missing, ", "))
+	slices.Sort(missing)
+	return chat, missing
+}
+
+// runChatFromEnvironment is run's chat settings (runChat), read from the eval's environment under
+// the server's own names, and the endpoint the chat proxy sends the servers' calls on to.
+// DISPATCH_ANSWERER picks the form the servers run on, as it picks the server's. Where it is
+// endpoint, they run on the endpoint form, whose DISPATCH_CHAT_ENDPOINT, the proxy's upstream,
+// DISPATCH_CHAT_MODEL and DISPATCH_CHAT_TOKEN_FILE are each required, and the judge's Azure
+// deployment's endpoint and keyless sign-in are required beside them, with its deployment where
+// judgeDeployment, the --judge-deployment flag, names none. Where it is unset or azure, they run on
+// the Azure deployment (chatFromEnvironment), whose endpoint is the proxy's upstream, and a
+// DISPATCH_CHAT_* setting set beside it is refused, naming each one. Each missing setting is
+// refused by name, and so are DISPATCH_AZURE_CHAT_ENDPOINT that is no https URL and
+// DISPATCH_CHAT_ENDPOINT that is neither an https URL nor an http URL on a cluster-local host
+// (embed.ClusterLocalHost), as the server takes it.
+func runChatFromEnvironment(judgeDeployment string) (runChat, *url.URL, error) {
+	var chat runChat
+	switch answerer := strings.TrimSpace(os.Getenv("DISPATCH_ANSWERER")); answerer {
+	case "", "azure":
+		var set []string
+		for _, entry := range os.Environ() {
+			if name, value, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "DISPATCH_CHAT_") && strings.TrimSpace(value) != "" {
+				set = append(set, name)
+			}
+		}
+		if len(set) > 0 {
+			slices.Sort(set)
+			return runChat{}, nil, fmt.Errorf("%s set, but DISPATCH_ANSWERER is %s: the servers run on the endpoint form, DISPATCH_CHAT_*, only with DISPATCH_ANSWERER=endpoint", strings.Join(set, ", "), cmp.Or(answerer, "unset"))
+		}
+		azure, err := chatFromEnvironment()
+		if err != nil {
+			return runChat{}, nil, err
+		}
+		chat.Azure = azure
+	case "endpoint":
+		endpoint := &endpointSettings{
+			URL:       strings.TrimSpace(os.Getenv("DISPATCH_CHAT_ENDPOINT")),
+			Model:     strings.TrimSpace(os.Getenv("DISPATCH_CHAT_MODEL")),
+			TokenFile: strings.TrimSpace(os.Getenv("DISPATCH_CHAT_TOKEN_FILE")),
+		}
+		azure, missing := azureChatFromEnvironment(judgeDeployment)
+		for name, value := range map[string]string{
+			"DISPATCH_CHAT_ENDPOINT": endpoint.URL, "DISPATCH_CHAT_MODEL": endpoint.Model, "DISPATCH_CHAT_TOKEN_FILE": endpoint.TokenFile,
+		} {
+			if value == "" {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			slices.Sort(missing)
+			return runChat{}, nil, fmt.Errorf("the chat model's settings are missing: %s (with DISPATCH_ANSWERER=endpoint the servers call DISPATCH_CHAT_ENDPOINT with the bearer token DISPATCH_CHAT_TOKEN_FILE holds, and the judge calls the Azure deployment, --judge-deployment or DISPATCH_AZURE_CHAT_DEPLOYMENT, signing in to Azure keylessly)", strings.Join(missing, ", "))
+		}
+		chat = runChat{Azure: azure, Endpoint: endpoint}
+	default:
+		return runChat{}, nil, fmt.Errorf("DISPATCH_ANSWERER=%q (expected azure or endpoint)", answerer)
 	}
-	return chat, nil
+	upstream, err := url.Parse(chat.Azure.Endpoint)
+	if err != nil || upstream.Scheme != "https" || upstream.Host == "" {
+		return runChat{}, nil, fmt.Errorf("DISPATCH_AZURE_CHAT_ENDPOINT=%q is no https URL", redact.URL(chat.Azure.Endpoint))
+	}
+	if chat.Endpoint != nil {
+		upstream, err = url.Parse(chat.Endpoint.URL)
+		if err != nil || upstream.Host == "" || (upstream.Scheme != "https" && (upstream.Scheme != "http" || !embed.ClusterLocalHost(upstream.Hostname()))) {
+			return runChat{}, nil, fmt.Errorf("DISPATCH_CHAT_ENDPOINT=%q is neither an https URL nor an http URL on a cluster-local host (localhost, a loopback address, or a name ending .svc or .cluster.local)", redact.URL(chat.Endpoint.URL))
+		}
+	}
+	return chat, upstream, nil
 }
 
 // selectTasks is the tasks the flag names, by id or by kind, in the committed order; every task
@@ -264,7 +342,7 @@ func (r tryResult) failure() string {
 type evalRun struct {
 	options   runOptions
 	seed      *eval.Seed
-	chat      chatSettings
+	chat      runChat
 	binary    string
 	work      string
 	proxy     *chatProxy
@@ -293,17 +371,13 @@ func runEval(ctx context.Context, options runOptions, stdout, stderr io.Writer) 
 	if err != nil {
 		return false, err
 	}
-	chat, err := chatFromEnvironment()
+	chat, upstream, err := runChatFromEnvironment(options.judgeDeployment)
 	if err != nil {
 		return false, err
 	}
-	options.judgeDeployment = cmp.Or(options.judgeDeployment, chat.Deployment)
+	options.judgeDeployment = cmp.Or(options.judgeDeployment, chat.Azure.Deployment)
 	if err := refuseSessionsDatabase(options.databaseURL); err != nil {
 		return false, err
-	}
-	upstream, err := url.Parse(chat.Endpoint)
-	if err != nil || upstream.Scheme != "https" || upstream.Host == "" {
-		return false, fmt.Errorf("DISPATCH_AZURE_CHAT_ENDPOINT=%q is no https URL", chat.Endpoint)
 	}
 	e := &evalRun{options: options, seed: seed, chat: chat, limits: newLimiter(tokenLimit), stderr: stderr}
 	e.work = options.workDir
@@ -325,7 +399,7 @@ func runEval(ctx context.Context, options runOptions, stdout, stderr io.Writer) 
 		return false, err
 	}
 	defer e.proxy.close()
-	if e.judge, err = newJudge(chat, options.judgeDeployment, e.limits, seed.Now); err != nil {
+	if e.judge, err = newJudge(chat.Azure, options.judgeDeployment, e.limits, seed.Now); err != nil {
 		return false, err
 	}
 	if options.answersOut != "" {
@@ -830,7 +904,7 @@ func calibrate(ctx context.Context, j *judge, tasks []eval.Task, seed *eval.Seed
 type reportInput struct {
 	started, ended time.Time
 	options        runOptions
-	chat           chatSettings
+	chat           runChat
 	all, tasks     []eval.Task
 	results        []tryResult
 	calibration    calibrationResult
@@ -862,8 +936,12 @@ func writeReport(w io.Writer, in reportInput) bool {
 	if in.options.source != "" {
 		fmt.Fprintf(w, "Source: %s.\n", in.options.source)
 	}
-	fmt.Fprintf(w, "Chat model: the deployment %s, through a limiter of %d tokens a minute; each of the %d servers that run at once paces its own calls to %d of them. Judge: the deployment %s, on the same Azure sign-in.\n",
-		in.chat.Deployment, tokenLimit, in.options.parallel, serverTokenLimit(in.options.parallel), in.options.judgeDeployment)
+	servers, signIn := "the deployment "+in.chat.Azure.Deployment, "the same Azure sign-in"
+	if in.chat.Endpoint != nil {
+		servers, signIn = "the model "+in.chat.Endpoint.Model+" of the endpoint form (DISPATCH_ANSWERER=endpoint)", "the Azure sign-in"
+	}
+	fmt.Fprintf(w, "Chat model: %s, through a limiter of %d tokens a minute; each of the %d servers that run at once paces its own calls to %d of them. Judge: the deployment %s, on %s.\n",
+		servers, tokenLimit, in.options.parallel, serverTokenLimit(in.options.parallel), in.options.judgeDeployment, signIn)
 	fmt.Fprintf(w, "Tasks: %d of the %d committed, %d tries each, one task at a time (%d tries of it at once). The person is %s.\n\n",
 		len(in.tasks), len(in.all), in.options.tries, in.options.parallel, evalPerson)
 	if len(in.all) < eval.LeastTasks {

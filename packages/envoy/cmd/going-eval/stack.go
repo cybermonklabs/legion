@@ -178,12 +178,60 @@ func (d *databases) close(ctx context.Context, keep bool) {
 	_ = d.admin.Close(ctx)
 }
 
-// chatSettings are the chat model's settings the eval reads from its own environment and gives
-// its server, under the server's own names (cmd/dispatch's DISPATCH_AZURE_CHAT_* and the keyless
-// Azure sign-in), with the endpoint put through the eval's chat proxy.
+// chatSettings are the Azure chat deployment's settings the eval reads from its own environment,
+// under the server's own names (cmd/dispatch's DISPATCH_AZURE_CHAT_* and the keyless Azure
+// sign-in): the judge's, calibrate's and replay's, and those of run's servers in the Azure form,
+// which are given them with the endpoint put through the eval's chat proxy.
 type chatSettings struct {
 	Endpoint, Deployment, APIVersion, Scope string
 	TenantID, ClientID, TokenFile           string
+}
+
+// endpointSettings are the endpoint form's settings the eval reads from its own environment and
+// gives its servers under the same names (cmd/dispatch's DISPATCH_ANSWERER=endpoint):
+// DISPATCH_CHAT_ENDPOINT, put through the eval's chat proxy, DISPATCH_CHAT_MODEL, and
+// DISPATCH_CHAT_TOKEN_FILE, the file of the bearer token each call presents.
+type endpointSettings struct {
+	URL, Model, TokenFile string
+}
+
+// runChat is run's chat settings (runChatFromEnvironment): Endpoint, the endpoint form, where the
+// servers run on it, else nil, and Azure, the Azure deployment and sign-in the judge reads with,
+// which the servers run on where Endpoint is nil.
+type runChat struct {
+	Azure    chatSettings
+	Endpoint *endpointSettings
+}
+
+// serverEnvironment is the chat settings a try's server is given, as NAME=value: the form it runs
+// on and no setting of the other, with endpoint, the chat proxy's, in place of the chat model's own,
+// and tokensPerMinute as the quota it paces its calls to.
+func (c runChat) serverEnvironment(endpoint string, tokensPerMinute int) []string {
+	if c.Endpoint != nil {
+		return []string{
+			"DISPATCH_ANSWERER=endpoint",
+			"DISPATCH_CHAT_ENDPOINT=" + endpoint,
+			"DISPATCH_CHAT_MODEL=" + c.Endpoint.Model,
+			"DISPATCH_CHAT_TOKEN_FILE=" + c.Endpoint.TokenFile,
+			"DISPATCH_CHAT_TOKENS_PER_MINUTE=" + strconv.Itoa(tokensPerMinute),
+		}
+	}
+	env := []string{
+		"DISPATCH_ANSWERER=azure",
+		"DISPATCH_AZURE_CHAT_ENDPOINT=" + endpoint,
+		"DISPATCH_AZURE_CHAT_DEPLOYMENT=" + c.Azure.Deployment,
+		"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=" + strconv.Itoa(tokensPerMinute),
+		"DISPATCH_AZURE_TENANT_ID=" + c.Azure.TenantID,
+		"DISPATCH_AZURE_CLIENT_ID=" + c.Azure.ClientID,
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE=" + c.Azure.TokenFile,
+	}
+	if c.Azure.APIVersion != "" {
+		env = append(env, "DISPATCH_AZURE_CHAT_API_VERSION="+c.Azure.APIVersion)
+	}
+	if c.Azure.Scope != "" {
+		env = append(env, "DISPATCH_AZURE_CHAT_SCOPE="+c.Azure.Scope)
+	}
+	return env
 }
 
 // decisionSettingNames are the decision model's settings the eval reads from its own environment
@@ -216,10 +264,10 @@ type server struct {
 }
 
 // startServer starts the Dispatch server binary on the database databaseURL names, with its agent
-// process on the seed's clock, now (seedClock), the chat model behind the proxy, the decision
-// model the eval's environment names (decisionSettings), the fake Envoy, a person named by
-// personHeader and a log in dir, and waits until it serves.
-func startServer(ctx context.Context, binary, dir, databaseURL, agentToken string, chat chatSettings, proxy *chatProxy,
+// process on the seed's clock, now (seedClock), the chat model of chat behind the proxy
+// (serverEnvironment), the decision model the eval's environment names (decisionSettings), the
+// fake Envoy, a person named by personHeader and a log in dir, and waits until it serves.
+func startServer(ctx context.Context, binary, dir, databaseURL, agentToken string, chat runChat, proxy *chatProxy,
 	envoyURL string, tokensPerMinute int, now time.Time) (*server, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -263,23 +311,11 @@ func startServer(ctx context.Context, binary, dir, databaseURL, agentToken strin
 		"DISPATCH_WEB_DIST=" + filepath.Join(dir, "web"),
 		"ENVOY_URL=" + envoyURL,
 		"ENVOY_ACCOUNT_TOKEN_FILE=" + envoyIdentity,
-		"DISPATCH_ANSWERER=azure",
-		"DISPATCH_AZURE_CHAT_ENDPOINT=" + proxy.endpoint(),
-		"DISPATCH_AZURE_CHAT_DEPLOYMENT=" + chat.Deployment,
-		"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=" + strconv.Itoa(tokensPerMinute),
-		"DISPATCH_AZURE_TENANT_ID=" + chat.TenantID,
-		"DISPATCH_AZURE_CLIENT_ID=" + chat.ClientID,
-		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE=" + chat.TokenFile,
 		"SSL_CERT_FILE=" + proxy.bundle,
 	}
+	command.Env = append(command.Env, chat.serverEnvironment(proxy.endpoint(), tokensPerMinute)...)
 	command.Env = append(command.Env, seedClock(now)...)
 	command.Env = append(command.Env, decisionSettings()...)
-	if chat.APIVersion != "" {
-		command.Env = append(command.Env, "DISPATCH_AZURE_CHAT_API_VERSION="+chat.APIVersion)
-	}
-	if chat.Scope != "" {
-		command.Env = append(command.Env, "DISPATCH_AZURE_CHAT_SCOPE="+chat.Scope)
-	}
 	command.ExtraFiles = []*os.File{socket}
 	command.Stdout, command.Stderr = log, log
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

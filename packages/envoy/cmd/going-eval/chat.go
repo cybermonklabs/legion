@@ -114,10 +114,10 @@ func (l *limiter) highestMinute() (int, int) {
 }
 
 // chatProxy is the chat endpoint the eval's server and its agent call: an https listener on
-// loopback that sends each call on to the deployment's endpoint as it came, the server's own
-// Azure sign-in included, through the limiter, and counts what each call spent from the usage
-// its answer streams. Its certificate is its own, which the server trusts beside the system's
-// authorities (bundle).
+// loopback that sends each call on to the chat model's endpoint as it came, the server's own
+// credential included (its Azure sign-in, or the endpoint form's bearer token), through the
+// limiter, and counts what each call spent from the usage its answer streams. Its certificate is
+// its own, which the server trusts beside the system's authorities (bundle).
 type chatProxy struct {
 	server   *http.Server
 	listener net.Listener
@@ -125,7 +125,8 @@ type chatProxy struct {
 	bundle   string
 }
 
-// startChatProxy serves a proxy of upstream, the deployment's chat endpoint, on loopback, and
+// startChatProxy serves a proxy of upstream, the chat model's endpoint (the Azure deployment's, or
+// the endpoint form's, which may be an http URL on a cluster-local host), on loopback, and
 // writes into dir the bundle of certificate authorities the server is given as SSL_CERT_FILE, and
 // chat-calls.log, a line for each call: its status, time, tokens and size, and the start of the
 // answer of a call that failed. A call the deployment's content filter refused - an answer that
@@ -230,8 +231,8 @@ func startChatProxy(upstream *url.URL, limits *limiter, dir string) (*chatProxy,
 	return p, nil
 }
 
-// endpoint is the base URL the server is given in place of the deployment's: the proxy's origin
-// with the deployment's own path.
+// endpoint is the base URL the server is given in place of the chat model's own: the proxy's
+// https origin with the upstream's path.
 func (p *chatProxy) endpoint() string {
 	return "https://" + p.listener.Addr().String() + p.upstream.Path
 }
