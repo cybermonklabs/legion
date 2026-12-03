@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -33,17 +32,6 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 	if got := tasks[task].HoldReason; got != "" {
 		t.Fatalf("task %s runs holding the reason %q, want none", task, got)
 	}
-}
-
-// retriedBy says whether starts holds a retry of a held step (record.SuperviseRequest.ResendEntry)
-// that stands for agent's claim on key (startClaim: a start of a role's own claim names none),
-// whose task names the pull request number.
-func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent claim.Agent, number string) bool {
-	t.Helper()
-	token := agentClaim(t, key, agent)
-	return slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
-		return startClaim(t, key, start) == token && start.ResendEntry && strings.Contains(start.Task, " Pull request: #"+number+".")
-	})
 }
 
 // An issue held at the upgrade goes on from its hold: an issue of one task, `implementer tester
@@ -160,7 +148,7 @@ func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64)
 // waits (heldReview). The ready of the reviewer's claim, up between turns with nothing pending, is
 // given no task, since no open step is the reviewer's (readyStep); and a CI settlement of the
 // issue's pull request wakes a's released implementer and not b's released reviewer
-// (settlementWaker).
+// (settlementWakeRoles).
 //
 // The fault it catches is a held step read as one that takes work (its control: OpenStepsOf keeping
 // held steps, under which the ready queues the reviewer's start and the settlement wakes the
