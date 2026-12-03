@@ -123,6 +123,15 @@ func (r callResult) landed() bool {
 	return r.replayed && r.status/100 == 2 && errorCode(r.body) == contracts.IdempotencyAnswerNotKept
 }
 
+// createStands says the object a keyed create makes is there: the create succeeded (ok), it
+// landed under its key (landed), or Dispatch answered existsCode, the code the create's route
+// refuses an object already there with (PROJECT_EXISTS for a project); "" names no such code. A
+// bare 409 is not enough: under a key it can also be KEY_IN_FLIGHT, a write that has not
+// finished, which callRetryKeyed still answers once its tries run out.
+func (r callResult) createStands(existsCode string) bool {
+	return r.ok() || r.landed() || (existsCode != "" && r.errorCode() == existsCode)
+}
+
 // transient is a failure worth retrying: a transport error or an outage status
 // (httpoutage.Is: a 408, a 429 or a 5xx).
 func (r callResult) transient() bool {

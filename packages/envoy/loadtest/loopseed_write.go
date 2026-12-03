@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -465,8 +464,9 @@ type loopSend struct {
 	// the seed's session under the stack's shared bearer, which is what every write but the
 	// project create does.
 	person string
-	// accept lists the statuses other than 2xx this write takes as the object existing.
-	accept  []int
+	// exists is the code the route refuses an object that is already there with, which this write
+	// takes as the object existing (callResult.createStands); "" for none.
+	exists  string
 	localID func(body []byte) string
 	// match finds what the write made when it landed with no answer to give
 	// (callResult.landed): readBack's element whose field match holds what the write's body holds
@@ -497,8 +497,7 @@ func (w *loopWriter) send(ctx context.Context, s loopSend) (string, bool, error)
 		return "", false, ctx.Err()
 	}
 	landed := res.landed()
-	accepted := res.err == nil && slices.Contains(s.accept, res.status)
-	if !res.ok() && !accepted && !landed {
+	if !res.createStands(s.exists) {
 		w.refuse(s, res.status, loopAnswerCode(res))
 		return "", false, nil
 	}
@@ -662,9 +661,10 @@ func (w *loopWriter) progress() {
 	}
 }
 
-// createProject creates the project every issue is created in. A project that is already there
-// answers 409, which the existing seed takes the same way (seed.go:125-131): the project exists,
-// which is all this write wanted.
+// createProject creates the project every issue is created in. The create is taken when it
+// succeeded, landed under its key, or answered PROJECT_EXISTS, as the seed takes its own project
+// create (seed.go seed): the project exists, which is all this write wanted. Any other answer, a
+// 409 KEY_IN_FLIGHT that outlived every retry among them, is a refusal like any other write's.
 //
 // It is the one write made as a person, seedPerson, so that the project names them as its
 // default assignee: the create takes the person creating it where the call names no login, and
@@ -674,7 +674,7 @@ func (w *loopWriter) createProject(ctx context.Context) error {
 		kind: loopKindProject, path: loopKindProject, route: "POST /api/v1/projects",
 		method: "POST", url: "/api/v1/projects", person: seedPerson,
 		body:    map[string]any{"key": w.project, "name": "Verified Linux spec loop " + w.project},
-		accept:  []int{http.StatusConflict},
+		exists:  "PROJECT_EXISTS",
 		localID: func([]byte) string { return w.project },
 	})
 	return err
