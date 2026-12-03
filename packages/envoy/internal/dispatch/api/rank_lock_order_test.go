@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -32,12 +33,14 @@ const rankTestProject = "ACME"
 // rankRequest describes the actual request; the table also names the mounted route
 // independently, so a fixture using one API version cannot cover the other's declaration.
 type rankRequest struct {
-	path    string
-	body    map[string]any
-	project string
-	owners  []string
-	locks   []string
-	rowLock bool
+	path           string
+	body           map[string]any
+	project        string
+	owners         []string
+	locks          []string
+	rowLock        bool
+	parentChecks   bool
+	controllerRead bool
 }
 
 type rankOrderRow struct {
@@ -225,6 +228,108 @@ func TestEachRankWriteTakesTheRankLockInTheOneOrder(t *testing.T) {
 			assertRankStatementOrder(t, trace, row.name, request, newIssue)
 		})
 	}
+	t.Run("issue_create_parent_checks", testCreateParentCheckOrder)
+}
+
+func testCreateParentCheckOrder(t *testing.T) {
+	trace := &storetest.StatementTrace{}
+	rig := newControllerAPIRig(t, testServerOptions{tracer: trace, settle: time.Hour})
+	const token = "controller"
+	rig.saySession(token, brokerTestProject, brokerTestSession)
+	rig.publishRevision(t, brokerTestProject, new(brokerTestSession), 1)
+	p0 := rig.issue(t, brokerTestProject, "P0 ancestor", map[string]any{"priority": 0})
+	p0Parent := rig.issue(t, brokerTestProject, "Parent that inherits P0", map[string]any{"parent": p0.Key})
+	p1Parent := rig.issue(t, brokerTestProject, "P1 parent", map[string]any{"priority": 1})
+	for _, row := range []struct {
+		name, parent   string
+		priority       *int
+		controllerRead bool
+	}{
+		{name: "non_p0", parent: p1Parent.Key},
+		{name: "inherited_p0", parent: p0Parent.Key, controllerRead: true},
+		{name: "explicit_p0", parent: p1Parent.Key, priority: new(0), controllerRead: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := controllerIssueBody(brokerTestProject, "Child "+row.name, map[string]any{"parent": row.parent})
+			if row.priority != nil {
+				body["priority"] = *row.priority
+			}
+			request := rankRequest{
+				path: "/api/v1/issues", body: body, project: brokerTestProject,
+				locks: dependencyKeys(brokerTestProject), parentChecks: true, controllerRead: row.controllerRead,
+			}
+			ctx := storetest.MarkStatements(testwait.Context(t), t.Name())
+			r := rig.caller.presenting(t, http.MethodPost, request.path, token, body).WithContext(ctx)
+			made := createdIssue(t, "create under a parent", rig.serve(r))
+			assertRankStatementOrder(t, trace, t.Name(), request, made.Key)
+		})
+	}
+}
+
+func TestCreateRechecksProvenSessionsUnderTheProjectOwnerLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		priority int
+		labels   []string
+		code     apicode.Code
+	}{
+		{name: "inherited_p0", priority: 0, code: apicode.OAuthScopeRequired},
+		{name: "spec_writer", priority: 1, labels: []string{"legion"}, code: apicode.DocumentWriterNotArchitect},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pause := storetest.NewStatementPause(func(s storetest.TracedStatement) bool {
+				return s.SQL == specWriterOfRowSQL
+			})
+			defer pause.Release()
+			h, database, _ := newTestServer(t, testServerOptions{tracer: pause, settle: time.Hour})
+			createTestProject(t, h, rankTestProject)
+			parent := createdIssue(t, "create parent", dispatchRequest(t, h, http.MethodPost, "/api/v1/issues",
+				controllerIssueBody(rankTestProject, "Parent", map[string]any{"priority": row.priority, "labels": row.labels}), "alice"))
+			actor := sessionActor()
+			holdRole(t, h, parent.Key, "architect", actor["id"].(string))
+			body := controllerIssueBody(rankTestProject, "Control create", map[string]any{"parent": parent.Key, "actor": actor})
+			requireTaken(t, "create with proven sessions left off",
+				sessionRequest(t, h, http.MethodPost, "/api/v1/issues", body), http.StatusCreated)
+
+			const title = "Create during the setting change"
+			body["title"] = title
+			ctx := testwait.Context(t)
+			r := brokerRequest(t, http.MethodPost, "/api/v1/issues", body, "Bearer agent-token", "")
+			r = r.WithContext(storetest.MarkStatements(ctx, t.Name()))
+			answer := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				h.ServeHTTP(response, r)
+				answer <- response
+			}()
+			testwait.Receive(t, "create's final parent check", pause.Arrived())
+			// If the check moved after the lock, do not wait for a PUT that cannot finish.
+			owners, err := store.TryLockOwners(ctx, database.Pool, store.ProjectOwner(rankTestProject))
+			if err != nil || len(owners) != 1 {
+				t.Fatalf("project owner lock before enabling proven sessions: got owners %v, error %v", owners, err)
+			}
+			setting := newDispatchRequest(t, http.MethodPut, "/api/v1/projects/"+rankTestProject+"/proven-sessions", nil, "alice")
+			enabled := httptest.NewRecorder()
+			h.ServeHTTP(enabled, setting.WithContext(ctx))
+			requireTaken(t, "enable proven sessions before the create takes the owner lock", enabled, http.StatusOK)
+			pause.Release()
+			refused := testwait.Receive(t, "create after enabling proven sessions", answer)
+			requireRefused(t, refused, http.StatusForbidden, row.code.V1Name())
+
+			alreadyOn := sessionRequest(t, h, http.MethodPost, "/api/v1/issues", body)
+			_, gotText := refusalOf(t, refused)
+			_, wantText := refusalOf(t, alreadyOn)
+			if alreadyOn.Code != refused.Code || gotText != wantText ||
+				refused.Header().Get("WWW-Authenticate") != alreadyOn.Header().Get("WWW-Authenticate") {
+				t.Errorf("racing create returned %d %s; with proven sessions already on: %d %s",
+					refused.Code, refused.Body, alreadyOn.Code, alreadyOn.Body)
+			}
+			if wrote := countRows(t, database, `select count(*) from issues where project_key = $1 and title = $2`, rankTestProject, title); wrote != 0 {
+				t.Errorf("refused create wrote %d issues, want none", wrote)
+			}
+		})
+	}
 }
 
 func assertRankStatementOrder(t *testing.T, trace *storetest.StatementTrace, name string, request rankRequest, newIssue string) {
@@ -310,6 +415,13 @@ func assertRankStatementOrder(t *testing.T, trace *storetest.StatementTrace, nam
 		if !ok || projectNumber <= owner || projectNumber >= rankIndex {
 			t.Errorf("(b) want project owner lock, number update, rank lock in order; got owner=%d (seen=%t) number=%d rank=%d", owner, ok, projectNumber, rankIndex)
 		}
+		if request.parentChecks {
+			lastDependency := -1
+			for _, key := range request.locks {
+				lastDependency = max(lastDependency, acquired[key])
+			}
+			assertCreateParentChecks(t, rankTx, request, lastDependency, owner, rankIndex)
+		}
 	}
 	for _, key := range request.owners {
 		owner := store.IssueOwner(key).LockKey()
@@ -327,6 +439,48 @@ func assertRankStatementOrder(t *testing.T, trace *storetest.StatementTrace, nam
 	}
 	if t.Failed() {
 		t.Logf("statement order:%s", listing.String())
+	}
+}
+
+// Match the reads in the create's transaction, not the preflight on the pool.
+func assertCreateParentChecks(t *testing.T, tx []storetest.TracedStatement, request rankRequest, dependency, owner, rank int) {
+	t.Helper()
+	index := func(prefix string) int {
+		return slices.IndexFunc(tx, func(s storetest.TracedStatement) bool {
+			return strings.HasPrefix(s.String(), prefix)
+		})
+	}
+	readAfter := dependency
+	parentCheck := func(name, prefix string) {
+		at := index(prefix)
+		if at <= readAfter || at >= owner {
+			t.Errorf("%s at %d, want after statement %d and before project owner lock %d", name, at, readAfter, owner)
+		}
+		readAfter = max(readAfter, at)
+	}
+	parentCheck("read parent", "select i.project_key, i.assignee, p.visibility")
+	if _, explicit := request.body["priority"]; !explicit {
+		parentCheck("read parent priority chain", "with recursive subjects as (select $1::text as key),")
+		if request.controllerRead {
+			parentCheck("read parent's architect role", "select role from issue_role_holders where issue_key = $1 and session = $2")
+		}
+	}
+	parentCheck("read parent depth", "with recursive up as (")
+	parentCheck("read spec writer standing", strings.Join(strings.Fields(strings.ToLower(specWriterOfRowSQL)), " "))
+
+	number := index("select next_number, gen_random_uuid()::text")
+	var reads []int
+	for i, s := range tx {
+		if strings.Contains(s.String(), "project_controllers") {
+			reads = append(reads, i)
+		}
+	}
+	if request.controllerRead {
+		if number <= owner || len(reads) != 1 || reads[0] <= number || reads[0] >= rank {
+			t.Errorf("controller reads at %v, want one after project owner lock %d and number read %d, before rank lock %d", reads, owner, number, rank)
+		}
+	} else if len(reads) != 0 {
+		t.Errorf("controller reads at %v, want none for a non-P0 create", reads)
 	}
 }
 

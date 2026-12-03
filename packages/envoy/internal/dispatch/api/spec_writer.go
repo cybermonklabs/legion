@@ -20,10 +20,11 @@ import (
 // issue's parent chain (dispatch://INFRA-4764/spec, R1 and R2). The chain climbs only to a parent
 // of the issue's own project, as "Legion runs" does (issueChainSQL), so an issue whose parent is of
 // another project is the root of its own project's tree here. Every route that writes such a
-// version calls refuseSpecWriter inside its transaction, after the owner's lock and before its
-// first document call and its first write, so a write it refuses with 403
+// version calls refuseSpecWriter inside its transaction before its first document call and its
+// first write. A create checks under the dependency locks, before the project's owner lock;
+// other writes check after the owner's lock. A write refused with 403
 // DOCUMENT_WRITER_NOT_ARCHITECT stores nothing and appends no event; the source guard
-// (spec_writer_route_guard_test.go) holds every route of the table to that. The check sits in the
+// (spec_writer_route_guard_test.go) holds every route of the table to the check. The check sits in the
 // routes, where the writer is known, and not in the document service: many versions are written
 // later, by a settlement, which has no request writer.
 //
@@ -276,17 +277,21 @@ type specWriterRefusal struct {
 const specWriterRefusalLine = "dispatch: refused a document write by a session that is not an architect of the issue"
 
 // refuseSpecWriter is the check of who writes a Legion-run issue's spec or Verification document,
-// which every route that writes one calls (the file's comment above). It answers nil for a write it
-// passes, and for a write it refuses it logs one line and answers 403
-// DOCUMENT_WRITER_NOT_ARCHITECT (specWriterRefusal.refuse). q is the caller's transaction, after
-// the owner's lock, or the pool for a file upload's answer before its object is written
-// (refuseUploadBeforeItsObject), which the transaction's check still decides.
-func refuseSpecWriter(ctx context.Context, q queryer, writer specWriter, write specWrite) error {
-	refusal, _, err := judgeSpecWriter(ctx, q, writer, write)
-	if err != nil || refusal == nil {
-		return err
+// which every route that writes one calls (the file's comment above). It logs and returns an
+// outright refusal. For a create that passes only while proven_sessions is off, it returns the
+// refusal to use if the setting is on when the create reads it under the project owner lock.
+// Other writes check after the owner's lock (or on the pool before a file upload's object write).
+func refuseSpecWriter(ctx context.Context, q queryer, writer specWriter, write specWrite) (*specWriterRefusal, error) {
+	decision, err := judgeSpecWriter(ctx, q, writer, write)
+	if decision.refusal != nil {
+		return nil, decision.refusal.refuse()
 	}
-	return refusal.refuse()
+	return decision.ifProvenRequired, err
+}
+
+func requireSpecWriter(ctx context.Context, q queryer, writer specWriter, write specWrite) error {
+	_, err := refuseSpecWriter(ctx, q, writer, write)
+	return err
 }
 
 // refuse logs the refusal's one line and answers 403 DOCUMENT_WRITER_NOT_ARCHITECT. The line of a
@@ -306,17 +311,20 @@ func (refusal *specWriterRefusal) refuse() error {
 	return errorf(apicode.DocumentWriterNotArchitect, "%s", refusal.message())
 }
 
-// judgeSpecWriter is the check's decision on write, with no log line: nil when it passes, and else
-// the refusal. The bool is that the check held write: Legion runs the chain, the project is marked,
-// and the chain names a subject. Every refusal is held. It reads one statement through q, and none
-// for a person, whom it passes unheld. A create or a move that names no project is an error, never
-// a pass.
-func judgeSpecWriter(ctx context.Context, q queryer, writer specWriter, write specWrite) (*specWriterRefusal, bool, error) {
+type specWriterDecision struct {
+	refusal, ifProvenRequired *specWriterRefusal
+	held                      bool
+}
+
+// judgeSpecWriter reads the chain once and logs nothing. The check holds a write when the chain
+// names a subject, Legion runs it and the project is marked. A person passes unheld without a
+// read. A create or move that names no project is an error, never a pass.
+func judgeSpecWriter(ctx context.Context, q queryer, writer specWriter, write specWrite) (specWriterDecision, error) {
 	if writer.person {
-		return nil, false, nil
+		return specWriterDecision{}, nil
 	}
 	if write.under != "" && write.project == "" {
-		return nil, false, fmt.Errorf("read who may write the documents of a row under %s: the write names no project", write.under)
+		return specWriterDecision{}, fmt.Errorf("read who may write the documents of a row under %s: the write names no project", write.under)
 	}
 	session := sessionOf(writer.actor)
 	statement, args := specWriterOfIssueSQL, []any{session, write.issue}
@@ -327,24 +335,30 @@ func judgeSpecWriter(ctx context.Context, q queryer, writer specWriter, write sp
 	if err := q.QueryRow(ctx, statement, args...).Scan(
 		&read.legion, &read.subject, &read.marked, &read.provenSessions, &read.project, &read.role, &read.architects, &read.architectIssues,
 	); err != nil {
-		return nil, false, fmt.Errorf("read who may write the documents of %s: %w", write.chainIssue(), err)
+		return specWriterDecision{}, fmt.Errorf("read who may write the documents of %s: %w", write.chainIssue(), err)
 	}
 	if write.under != "" && !read.subject {
 		// A create or a move under a parent of another project: the row's chain ends at the row
 		// (issueChainSQL), so it names no subject. The row is a root of its own project's tree,
 		// and the check judges it as a create under no parent, which it does not check: the row's
 		// Legion tree has no parent in its own project.
-		return nil, false, nil
+		return specWriterDecision{}, nil
 	}
 	if !read.legion || !read.marked {
-		return nil, false, nil
+		return specWriterDecision{}, nil
 	}
 	passes := session != "" && (slices.Contains(read.architects, session) ||
 		(write.act.daemonPasses() && session == legionDaemonSessionOf(write.issue)))
-	if passes && (!read.provenSessions || writer.actor.Proven) {
-		return nil, true, nil
+	decision := specWriterDecision{held: true}
+	switch {
+	case !passes || (read.provenSessions && !writer.actor.Proven):
+		decision.refusal = &specWriterRefusal{write: write, session: writer.actor.ID, read: read, unproven: passes}
+	case write.act == specWriteCreate && !writer.actor.Proven:
+		// The create's chain is in its own project. Keep the refusal without running
+		// the chain again if that project turns proven_sessions on before the owner lock.
+		decision.ifProvenRequired = &specWriterRefusal{write: write, session: writer.actor.ID, read: read, unproven: true}
 	}
-	return &specWriterRefusal{write: write, session: writer.actor.ID, read: read, unproven: passes}, true, nil
+	return decision, nil
 }
 
 // reason is why the check refused, as its log line gives it.
@@ -447,7 +461,7 @@ func refuseSpecWriterOfDocument(ctx context.Context, q queryer, writer specWrite
 	if !held {
 		return nil
 	}
-	return refuseSpecWriter(ctx, q, writer, specWrite{issue: *artifact.IssueKey, document: document})
+	return requireSpecWriter(ctx, q, writer, specWrite{issue: *artifact.IssueKey, document: document})
 }
 
 // refuseSpecWriterOfDocuments is the check of a write of the stored documents ids, read through q
@@ -464,7 +478,7 @@ func refuseSpecWriterOfDocuments(ctx context.Context, q queryer, writer specWrit
 			return err
 		}
 		if document, held := specWriterDocumentName(artifact); held {
-			return refuseSpecWriter(ctx, q, writer, specWrite{issue: *artifact.IssueKey, document: document})
+			return requireSpecWriter(ctx, q, writer, specWrite{issue: *artifact.IssueKey, document: document})
 		}
 	}
 	return nil
@@ -533,19 +547,19 @@ func refuseSpecWriterOfIssueWrite(ctx context.Context, tx pgx.Tx, writer specWri
 	}
 	moves := step.changesParent() && step.parentAfter != nil
 	if moves {
-		refusal, held, err := judgeSpecWriter(ctx, tx, writer, specWrite{
+		decision, err := judgeSpecWriter(ctx, tx, writer, specWrite{
 			act: specWriteMove, issue: step.key, under: *step.parentAfter, labels: labels, project: step.project,
 		})
 		if err != nil {
 			return err
 		}
-		if refusal != nil {
-			return refusal.refuse()
+		if decision.refusal != nil {
+			return decision.refusal.refuse()
 		}
 		// Every move under a parent is checked on the chain of each issue of the moved subtree that
 		// Legion runs before the move too, wherever the new parent is. Its refusal names the new
 		// parent's check only when that check held the move (held).
-		if err := refuseSpecWriterOfMovedSubtree(ctx, tx, writer, step.key, step.project, *step.parentAfter, held); err != nil {
+		if err := refuseSpecWriterOfMovedSubtree(ctx, tx, writer, step.key, step.project, *step.parentAfter, decision.held); err != nil {
 			return err
 		}
 	}
@@ -572,7 +586,7 @@ func refuseSpecWriterOfIssueWrite(ctx context.Context, tx pgx.Tx, writer specWri
 	default:
 		return nil
 	}
-	return refuseSpecWriter(ctx, tx, writer, specWrite{act: act, issue: step.key})
+	return requireSpecWriter(ctx, tx, writer, specWrite{act: act, issue: step.key})
 }
 
 // labelledIssuesSQL keeps, of the issues $1, those whose own labels carry the label legion
@@ -604,7 +618,7 @@ func refuseSpecWriterOfMovedSubtree(ctx context.Context, tx pgx.Tx, writer specW
 		return err
 	}
 	if runs {
-		return refuseSpecWriter(ctx, tx, writer, specWrite{act: specWriteMoveAway, issue: key, to: to, toChecked: toChecked})
+		return requireSpecWriter(ctx, tx, writer, specWrite{act: specWriteMoveAway, issue: key, to: to, toChecked: toChecked})
 	}
 	rows, err := refs.IssueDescendantRows(ctx, tx, key)
 	if err != nil {
@@ -631,7 +645,7 @@ func refuseSpecWriterOfMovedSubtree(ctx context.Context, tx pgx.Tx, writer specW
 		return fmt.Errorf("read the labelled issues under %s: %w", key, err)
 	}
 	for _, issue := range labelled {
-		if err := refuseSpecWriter(ctx, tx, writer, specWrite{
+		if err := requireSpecWriter(ctx, tx, writer, specWrite{
 			act: specWriteMoveAway, issue: issue, to: to, toChecked: toChecked, moved: key,
 		}); err != nil {
 			return err
@@ -650,6 +664,6 @@ func (s *server) spareSettlementOfARefusedClose(ctx context.Context, writer issu
 	if err != nil {
 		return false
 	}
-	refusal, _, err := judgeSpecWriter(ctx, pool, writer.specWriter(), specWrite{act: specWriteClose, issue: key})
-	return err == nil && refusal != nil
+	decision, err := judgeSpecWriter(ctx, pool, writer.specWriter(), specWrite{act: specWriteClose, issue: key})
+	return err == nil && decision.refusal != nil
 }

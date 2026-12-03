@@ -58,8 +58,12 @@ A write route's transaction runs in two phases. Its read phase takes the owner's
 
 Before it opens the transaction, `createIssueFrom` prepares the spec (`docs.Service.PrepareIssueSeed`) and encodes the actor.
 Spec preparation parses, checks and renders the text, encodes the first update, and prepares the task count, render stamp, block pointers and reference scan.
-When the create names a parent or blockers, it takes the dependency locks first and runs the parent's checks before taking the project's owner lock.
-Under the owner lock it reads `next_number` and picks the spec's UUID, reads the database time, and records the pending issue key and spec address on the ledger.
+When the create names a parent or blockers, it takes the dependency locks first.
+If it names a parent, it reads the parent under those locks and checks inherited P0, the architect exception, the depth cap and the spec writer before taking the project's owner lock.
+Under the owner lock it reads `next_number` and `proven_sessions` and picks the spec's UUID in the same statement.
+Only a create that needs controller authority to make P0 reads the controller binding after the number.
+A same-project P0 or spec-writer exception that passed only while `proven_sessions` was off is refused with its usual response if the setting is now on.
+It reads the database time and records the pending issue key and spec address on the ledger.
 Still under that lock, `SeedText` checks the targets and CI results that need the address and queues the prepared update.
 The create queues the version and prepared task count, resolves and plans the reference index, and reads its advice.
 Its first write then increments `next_number` and returns the project's default assignee.
@@ -166,11 +170,12 @@ A new issue with no priority of its own under a parent that reads P0 needs it to
 While the parent's project's proven-sessions setting is on, that session counts only on a credential that proves it (`model.Actor.Proven`).
 A move that sets no parent and the `unlink_children` of a status change need no `p0`, since a detach makes no issue P0.
 A write that keeps the issue's own priority at 0, a write that lowers it, a priority from 1 to 3, and a move that leaves each resolved priority as it was need no `p0`.
-`p0_scope.go` holds the rules: `refuseP0WithoutScope` and `refuseNewChildP0WithoutScope` for create, and `decidePatchP0` for patch.
+`p0_scope.go` holds the rules: `refuseP0WithoutScope` and `refuseNewChildP0WithoutScope` for the create's checks on the pool, and `decidePatchP0` for patch.
 The rule of a move or a clear decides on the written issue alone and reads no issue under it: each issue under it that takes its priority from it resolves to what the issue passes down, so it goes to P0 exactly when the issue does.
 The rule of a move or a clear reads the chain above the written issue whole, and the rule of a new issue reads the chain from its parent up whole, with no filter of what the writer can see. Where a credential that names one project does not cover the parent (`access.CredentialCovers`), the rule of a new issue refuses nothing. The create's reads of the parent refuse the write with the answer of a parent that does not exist: first on the pool, before the rule and the near-copy gate (`foreignDependencyTargets`), then in its transaction at the lock step (`lockIssueDependencyWrite`), and last under the locks (`readCreateParent`).
 The create asks `refuseP0WithoutScope` after it parses the priority and before the near-copy gate.
-It asks `refuseNewChildP0WithoutScope` on the pool before the near-copy gate, and again in its transaction after the dependency lock, where the rule decides.
+It also asks `refuseNewChildP0WithoutScope` on the pool before the near-copy gate.
+In the transaction, `makesP0WithoutScope` checks the new issue's own priority, and `decideNewChildP0` checks inherited P0 under the dependency locks.
 `writeIssue` calls `decidePatchP0` after it reads the issue under the owner's lock, before the other refusals that read the loaded issue.
 A close that names priority 0, clears the own priority or names a parent first checks the same rules on the pool (`refuseP0BeforeSettlement`).
 A refusal there leaves the issue's documents and asks unchanged.
@@ -179,7 +184,7 @@ If no exception applies, Dispatch refuses a credential without `p0` with `403 OA
 The refused write's transaction changes no issue field or event.
 The controller of the written issue's project can make work P0 without the `p0` scope.
 Dispatch checks that the broker credential proves the registered controller session, independent of `proven_sessions`.
-An issue create reads the binding under the project owner lock, which also orders publications.
+An issue create that needs controller authority reads the binding after the number, under the project owner lock, which also orders publications and clears.
 An issue patch reads it without a row lock and locks it again at the start of the write phase if it used the controller exception.
 If the binding no longer matches, the write returns the same `403 OAUTH_SCOPE_REQUIRED` as a caller without the exception.
 The primary issue event (`issue.created`, `issue.updated`, or `issue.closed`) includes `p0_role: "controller"` only when the write used that authority.

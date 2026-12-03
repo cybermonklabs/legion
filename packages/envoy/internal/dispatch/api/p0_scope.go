@@ -57,11 +57,9 @@ func p0NewChildRefusal(parent string) string {
 		parent, parent, p0GrantClause)
 }
 
-// refuseP0WithoutScope checks a write that sets an issue's own priority to 0. It returns
-// the controller role when the writer needs and holds that authority. Without either that
-// role or the p0 scope, it returns 403 OAUTH_SCOPE_REQUIRED with a challenge naming p0.
-// Create checks once on the pool and again under the project owner lock, which PUT also
-// takes before changing the controller. PATCH applies this rule in decidePatchP0.
+// refuseP0WithoutScope checks a create's own priority on the pool, before the near-copy gate.
+// The transaction uses makesP0WithoutScope to decide whether to check the controller binding
+// under the project owner lock. PATCH applies the same priority rule in decidePatchP0.
 //
 // named is the priority the write names: nil for a write that names none and for one that clears
 // the priority, since neither makes it 0. stored is the issue's own stored priority, the column
@@ -74,9 +72,18 @@ func refuseP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, pr
 	if !makesP0WithoutScope(writer.credential, named, stored) {
 		return "", nil
 	}
+	return requireCreateP0Controller(ctx, q, writer, project, "")
+}
+
+// requireCreateP0Controller checks the binding when a create needs controller authority.
+// inheritedFrom names the parent for an inherited P0, and is empty for an own priority of 0.
+func requireCreateP0Controller(ctx context.Context, q queryer, writer issueWriter, project, inheritedFrom string) (string, error) {
 	role, err := controllerP0Role(ctx, q, writer, project)
 	if err != nil || role != "" {
 		return role, err
+	}
+	if inheritedFrom != "" {
+		return "", missingScopeError(model.ScopeP0, p0NewChildRefusal(inheritedFrom))
 	}
 	return "", missingScopeError(model.ScopeP0, p0ScopeRefusal)
 }
@@ -92,7 +99,8 @@ func canUseControllerRole(writer issueWriter, project string) bool {
 const controllerP0Select = `select 1 from project_controllers where project_key = $1 and session = $2`
 
 // controllerP0Role returns "controller" for a proven, in-scope writer whose session matches
-// the written project's binding. This read takes no row lock.
+// the written project's binding. This read takes no row lock. A create's final check holds
+// the project owner lock, which a publication or clear also takes.
 func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
 	if !canUseControllerRole(writer, project) {
 		return "", nil
@@ -395,13 +403,19 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 	return err
 }
 
-// refuseNewChildP0WithoutScope is the one rule of a new issue with no priority of its own under
-// parent (J2 of dispatch://INFRA-5793): such an issue resolves to what parent resolves to, so where
-// parent reads P0 the create makes a new P0 issue, and from a credential that does not hold p0 it
-// is 403 OAUTH_SCOPE_REQUIRED naming p0 unless the writer is the written project's controller
-// or the writer's session is parent's architect. For the architect exception, the session is
-// the one in parent's own issue_role_holders row with the role architect, which the Legion
-// daemon of parent's project publishes, in whatever project parent is: the architect of an issue
+type childP0Decision uint8
+
+const (
+	childP0NoController childP0Decision = iota
+	childP0NeedsController
+	childP0UnprovenArchitect
+)
+
+// decideNewChildP0 checks a create that inherits its parent's priority (J2 of dispatch://INFRA-5793).
+// If it inherits P0, the writer needs the p0 scope, the written project's controller authority,
+// or the parent's architect exception. The architect is the session in the parent's own
+// issue_role_holders row with the role architect, which the daemon of the parent's project
+// publishes, in whatever project the parent is: the architect of an issue
 // further above does not count, and neither does a session that holds another role of parent or
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on
 // a credential that proves it (model.Actor.Proven), as judgeSpecWriter counts an architect; while
@@ -409,39 +423,46 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 // acts as. A create that names a priority of its own is not asked: refuseP0WithoutScope judges it
 // alone.
 //
-// createIssue asks it twice. First on the pool, before the near-copy gate writes its
-// near_copy_checks row, so a refused create writes nothing: there it answers nothing for a parent
-// that no issue holds or that a credential naming one project does not cover
-// (access.CredentialCovers), whose refusal the create's own read of its parent answers
-// (readCreateParent), so a 403 naming p0 never tells such a caller that a private parent exists.
-// The coverage test is of parent alone, never of the issue its priority comes from: the walk reads
-// the chain whole. The create's second check runs in its transaction, after the dependency
-// lock and the read of the parent. The project owner lock holds the controller binding until
-// commit. This check decides the write.
-func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, project, parent string) (string, error) {
+// The pool check leaves a missing or inaccessible parent to the create's parent reads
+// (readCreateParent), so a p0 refusal never tells the caller that a private parent exists.
+// The coverage test is of parent alone: the priority walk reads the whole chain. The
+// transaction repeats these reads under the dependency locks, before the project owner lock.
+// It then rechecks proven_sessions for a same-project architect who passed without proof.
+func decideNewChildP0(ctx context.Context, q queryer, writer issueWriter, parent string) (childP0Decision, error) {
 	if writer.credential.Holds(model.ScopeP0) {
-		return "", nil
+		return childP0NoController, nil
 	}
 	standing, found, err := readIssuePriorityStanding(ctx, q, parent)
 	if err != nil || !found {
-		return "", err
+		return childP0NoController, err
 	}
 	if writer.callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{writer.callerProject}}, standing.project, standing.private) {
-		return "", nil
+		return childP0NoController, nil
 	}
 	if !isPriorityZero(standing.resolved) {
-		return "", nil
+		return childP0NoController, nil
 	}
 	role, err := heldRole(ctx, q, parent, sessionOf(writer.actor))
 	if err != nil {
+		return childP0NoController, err
+	}
+	switch {
+	case role != specWriterArchitectRole || (standing.provenSessions && !writer.actor.Proven):
+		return childP0NeedsController, nil
+	case !writer.actor.Proven:
+		return childP0UnprovenArchitect, nil
+	default:
+		return childP0NoController, nil
+	}
+}
+
+// refuseNewChildP0WithoutScope checks inherited P0 on the pool, before the near-copy gate
+// can write its near_copy_checks row. The transaction repeats the parent check before
+// the project owner lock and checks the binding under that lock when needed.
+func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, project, parent string) (string, error) {
+	decision, err := decideNewChildP0(ctx, q, writer, parent)
+	if err != nil || decision != childP0NeedsController {
 		return "", err
 	}
-	if role == specWriterArchitectRole && (!standing.provenSessions || writer.actor.Proven) {
-		return "", nil
-	}
-	role, err = controllerP0Role(ctx, q, writer, project)
-	if err != nil || role != "" {
-		return role, err
-	}
-	return "", missingScopeError(model.ScopeP0, p0NewChildRefusal(parent))
+	return requireCreateP0Controller(ctx, q, writer, project, parent)
 }

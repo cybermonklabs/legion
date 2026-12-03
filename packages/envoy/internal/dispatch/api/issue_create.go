@@ -380,37 +380,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	var parentProject string
 	var parentAssignee *string
 	boardParent := ""
+	var childP0 childP0Decision
+	var specWriterIfProvenRequired *specWriterRefusal
 	if parentKey != "" {
 		parentProject, parentAssignee, err = readCreateParent(r.Context(), tx, callerProject, parentKey)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	// Take the project owner lock before authorizing against its controller row. A
-	// publication or clear takes these locks in the same order.
-	var number int
-	var artifactID string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	p0Role, err := refuseP0WithoutScope(r.Context(), tx, caller, input.Project, priority, nil)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if parentKey != "" {
-		// The p0 check of a new issue with no priority under a P0 parent again, under the
-		// dependency lock that every write of a priority or a parent takes, so the chain above
-		// the parent is the one this create commits under: this is the check that decides. Like
-		// the first check, on the pool, it comes before the check of who writes an issue Legion
-		// runs (refuseSpecWriter), so a session that is no architect of the parent meets the p0
-		// refusal.
+		// Read the priority chain and the parent's architect under the dependency locks.
+		// A create that still needs controller authority checks the binding after the
+		// project owner lock below.
 		if priority == nil {
-			p0Role, err = refuseNewChildP0WithoutScope(r.Context(), tx, caller, input.Project, parentKey)
+			childP0, err = decideNewChildP0(r.Context(), tx, caller, parentKey)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -433,19 +415,54 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		// leaves it: its labels, and its parent's chain, whose architects pass. A parent of another
 		// project ends that chain at the new row, so the check judges the new issue as a root of
 		// its own project, which it does not judge. This runs before the first write.
-		if err := refuseSpecWriter(r.Context(), tx, writer, specWrite{
+		specWriterIfProvenRequired, err = refuseSpecWriter(r.Context(), tx, writer, specWrite{
 			act: specWriteCreate, under: parentKey, labels: labels, project: input.Project,
-		}); err != nil {
+		})
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
+	var inheritedP0From string
+	if childP0 == childP0NeedsController {
+		inheritedP0From = parentKey
+	}
+	needsController := makesP0WithoutScope(caller.credential, priority, nil) || inheritedP0From != ""
+	var number int
+	var artifactID string
+	var provenSessions bool
+	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
+		select next_number, gen_random_uuid()::text, proven_sessions from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID, &provenSessions); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// If a same-project architect needed proven_sessions to be off, honor a change
+	// made before the lock was granted without reading the parent's chain again.
+	if provenSessions && childP0 == childP0UnprovenArchitect && parentProject == input.Project {
+		s.writeHandlerError(w, r, missingScopeError(model.ScopeP0, p0NewChildRefusal(parentKey)))
+		return
+	}
+	var p0Role string
+	if needsController {
+		p0Role, err = requireCreateP0Controller(r.Context(), tx, caller, input.Project, inheritedP0From)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if provenSessions && specWriterIfProvenRequired != nil {
+		s.writeHandlerError(w, r, specWriterIfProvenRequired.refuse())
+		return
+	}
 	// The create's read phase (INFRA-636) holds no transaction id. The spec's text checks,
 	// rendering, encoding, task count and reference scan finish before BEGIN (PrepareIssueSeed).
-	// The dependency locks and the first parent read precede the project owner lock. The
-	// number and spec id read under that lock supply the pending address, seed, version,
-	// task count, reference index and advice below. Only then does the create update
-	// next_number, its first write, using the number protected by the project owner lock.
+	// The dependency locks and parent checks precede the project owner lock. The number
+	// read also checks whether the project now requires proven sessions. Only a create
+	// that needs controller authority for P0 reads the binding under that lock, which orders
+	// the read against a publication or clear. The number and spec id read under the lock
+	// supply the pending address, seed, version, task count, reference index and advice below.
+	// Only then does the create update next_number, its first write, using the protected number.
 	// The queued document writes run after the artifact's insert. An issue created
 	// without a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
