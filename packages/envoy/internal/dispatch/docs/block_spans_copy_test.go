@@ -304,10 +304,16 @@ func TestAKeyTheSpansLackFailsThePreDropCheck(t *testing.T) {
 	}
 	requireRefusedBy(t, refstest.ApplyContractFile(t, database.Pool, contractDrained), "document_block_spans_owed_drained")
 
+	// A tick copies the owed documents in artifact_id order past the loop's cursor, and the cursor
+	// toTheEnd left can stand at or past the first, where a tick would copy the second before it:
+	// so each tick here starts at the start. A batch of the first that misses its bound under load
+	// leaves the first owed, and the tick goes on to the second: so the tick also stops at the
+	// second's first step, before its owed delete, which a stopped tick does not run.
 	service.blockTextsCopy.stopCopy = func(event copyEvent) bool {
-		return event.Step == copyStepOwedDelete && event.Artifact == first.ID && event.Rows == 1
+		return event.Artifact == second.ID || event.Step == copyStepOwedDelete && event.Artifact == first.ID && event.Rows == 1
 	}
 	for range copyTicksBound {
+		loop.cursors.BlockTexts = ""
 		if loop.tick(t); !owedOf(t, database, first.ID) {
 			break
 		}
