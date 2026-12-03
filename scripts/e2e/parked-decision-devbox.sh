@@ -505,11 +505,11 @@ has_mark() {
 }
 gate_artifact_of() { daemon_state | jq -er --arg k "$1" '.issues[$k].designGate.artifactId'; }
 approve() { dispatch_human POST "artifacts/$1/reviews" '{"state":"approved"}' >/dev/null; }
-# open_question ISSUE opens a question on ISSUE as the stand-in session, the shape of a question
-# the tree's architect asks, and prints its id.
+# open_question ISSUE QUESTION opens QUESTION on ISSUE as the stand-in session, the shape of a
+# question the tree's architect asks, with the options Keep and Drop, and prints its id.
 open_question() {
   dispatch_agent POST "issues/$1/asks" \
-    '{"question":"Parked decision proof question: should the smoke file stay?","kind":"question","options":[{"label":"Keep"},{"label":"Drop"}]}' |
+    "$(jq -cn --arg q "$2" '{question: $q, kind: "question", options: [{label: "Keep"}, {label: "Drop"}]}')" |
     jq -er '.id // .ask.id'
 }
 # answer_question ASK answers ASK as the proof human, selecting its first option.
@@ -880,7 +880,7 @@ waits_on_gate "$tree5" || fail "$tree5 no longer waits on its gate after the ses
 # queued by the daemon itself (#2619, approval-queues).
 declare -A question_of
 for tree in $tree1 $tree2 $tree4; do
-  question_of[$tree]=$(open_question "$tree")
+  question_of[$tree]=$(open_question "$tree" "Parked decision proof question: should the smoke file stay?")
 done
 note "$tree1 (the daemon's session, with the hold mark) and $tree2 (the daemon's session, no mark) and $tree4 (by $proof_human_user) are phase done with no slot, each architect suspended, each with an open question; the daemon set $tree5 back to $status5 after session $dispatch_agent_session wrote backlog, and it still waits on its gate ($(since "$waited"))"
 pass
@@ -1029,7 +1029,10 @@ until_true 1800 "$tree3 to wait on its design gate" waits_on_gate "$tree3"
 park "$tree3"
 controller_mark "$tree3" "the proof's hold of tree 3"
 until_true 300 "$tree3 to be parked" parked "$tree3"
-question3=$(open_question "$tree3")
+# Tree 3 is asked after the person answered the smoke question on trees 1, 2 and 4, so its own is
+# worded apart: Dispatch refuses a session's question that an answered ask of the project holds
+# (409 POSSIBLE_REPEAT).
+question3=$(open_question "$tree3" "Should the third tree's branch survive the controller's restart?")
 answer_question "$question3"
 until_true 300 "the workflow to relay the person's answer on $tree3 while no controller runs" relayed_logged "$tree3" ask-answered
 # ctl1 is the one controller the run started before ctl2.

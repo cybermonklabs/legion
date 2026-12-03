@@ -499,12 +499,15 @@ test("the one-line preview shows each reference the shared table links as its ta
   await expectWorldHolds(world, cases);
   const titles = madeTitles(world, world.questions, "spec");
   // One ask per row, asked by the agent session and answered by alice: that is what puts a row
-  // on her Answers page, and the row's preview is the question the session wrote.
+  // on her Answers page, and the row's preview is the question the session wrote. Each ask is
+  // forced: the table holds rows of the same words in another shape, and the row's own text must
+  // be the question, while Dispatch refuses a session's question that an answered ask of the
+  // project holds (409 POSSIBLE_REPEAT) unless it is forced.
   const asks = new Map<Case, string>();
   for (const item of cases) {
     const ask = await createAsk(
       world.host.key,
-      { options: [{ label: "Yes" }, { label: "No" }], question: item.body },
+      { force: true, options: [{ label: "Yes" }, { label: "No" }], question: item.body },
       referenceAgent
     );
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });

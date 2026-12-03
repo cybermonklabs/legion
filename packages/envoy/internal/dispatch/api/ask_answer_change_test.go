@@ -23,8 +23,17 @@ type answerEventRead struct {
 
 func createChangeableAsk(t *testing.T, handler http.Handler, issueKey string) model.Ask {
 	t.Helper()
+	return createChangeableAskWith(t, handler, issueKey, "Should we ship?")
+}
+
+// createChangeableAskWith opens question, with the options Ship and Hold, on issueKey as a
+// session. A test that answers one such ask and opens another in the same project words the second
+// apart: Dispatch refuses a session's question that an answered ask of the project holds (409
+// POSSIBLE_REPEAT).
+func createChangeableAskWith(t *testing.T, handler http.Handler, issueKey, question string) model.Ask {
+	t.Helper()
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
-		"question": "Should we ship?",
+		"question": question,
 		"options":  []map[string]string{{"label": "Ship"}, {"label": "Hold"}},
 		"actor":    sessionActor(),
 	})

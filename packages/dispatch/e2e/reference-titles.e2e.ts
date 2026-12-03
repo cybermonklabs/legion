@@ -163,10 +163,13 @@ async function seedTitles(): Promise<Seeded> {
       referenceAgent
     );
     // The ask is the session's, the answer the reader's: that is what puts a row on their
-    // Answers page, and the row's preview is the question the session wrote.
+    // Answers page, and the row's preview is the question the session wrote. Each ask is forced:
+    // a bare address and its self-addressed link are the same words, and the text itself must be
+    // the question, while Dispatch refuses a session's question that an answered ask of the
+    // project holds (409 POSSIBLE_REPEAT) unless it is forced.
     const ask = await createAsk(
       world.host.key,
-      { options: [{ label: "Yes" }, { label: "No" }], question: text },
+      { force: true, options: [{ label: "Yes" }, { label: "No" }], question: text },
       referenceAgent
     );
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });

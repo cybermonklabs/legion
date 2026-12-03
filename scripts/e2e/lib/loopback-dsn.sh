@@ -183,13 +183,16 @@ psql_env() {
 #
 #   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 #
-# Every table, view, routine and type of the public schema goes, and the extensions it holds stay.
-# `vector` is installed by the cluster's master role (0072_embeddings_core.up.sql says so, and
-# takes it as given with `create extension if not exists`), which the role a run connects as need
-# not be, so dropping the schema would leave a database no build can migrate. A Legion pod's test
-# server is one such case: every database made from its template1 holds `vector`, and its login
-# may not create it again. Three callers run it: lib/two-builds.sh's two_builds_reset_database,
-# verification-results.sh and dispatch-claimant-delivery.sh.
+# Every table, view, sequence, routine and type of the public schema goes, and the extensions it
+# holds stay. `vector` is installed by the cluster's master role (0072_embeddings_core.up.sql says
+# so, and takes it as given with `create extension if not exists`), which the role a run connects
+# as need not be, so dropping the schema would leave a database no build can migrate. A Legion
+# pod's test server is one such case: every database made from its template1 holds `vector`, and
+# its login may not create it again. A sequence no column owns, such as migration 20261129073743's
+# merge_window_queue_requests, goes with no table, so it is dropped on its own: left in place, the
+# next run's migration fails to create it again. Four callers run it: lib/two-builds.sh's
+# two_builds_reset_database, verification-results.sh, dispatch-claimant-delivery.sh and
+# dispatch-ask-repeat.sh.
 empty_public_schema() {
   local -
   set +x
@@ -202,6 +205,13 @@ begin
     else
       execute format('drop table if exists public.%I cascade', object.table_name);
     end if;
+  end loop;
+  for object in
+    select c.oid::regclass as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'S'
+      and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')
+  loop
+    execute format('drop sequence if exists %s cascade', object.name);
   end loop;
   for object in
     select p.oid::regprocedure as signature from pg_proc p join pg_namespace n on n.oid = p.pronamespace

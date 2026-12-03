@@ -620,7 +620,9 @@ const writes = () =>
 
 describe("spec-writing", () => {
   // Catches: a seeding that posts the source out of time order, posts a person's words as the
-  // agent, opens a seeded ask as the run's session, or seeds the open and the approval asks.
+  // agent, opens a seeded ask as the run's session, seeds the open and the approval asks, or opens
+  // a recorded ask unforced, which Dispatch refuses where the source asked it again after its
+  // answer.
   test("posts the source's input in time order, the messages and answers as alice", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
@@ -650,6 +652,7 @@ describe("spec-writing", () => {
       question: "Cache the widget or shorten its wait?",
       options: [{ label: "Cache", description: "Keep the last result." }, { label: "Shorten" }],
       multiple: false,
+      force: true,
       actor: { kind: "session", id: seed.SEED_ASKER.id },
     });
     expect(seed.SEED_ASKER.id).not.toBe(runSession.id);

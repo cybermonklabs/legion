@@ -312,9 +312,12 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
     steps.push({
       at: time(ask.created_at, asksFile),
       write: async () => {
+        // Forced: each is an ask the source recorded, which went in, and a source can hold a
+        // question asked again after its first answer, which Dispatch refuses from a session (409
+        // POSSIBLE_REPEAT) unless it is forced.
         opened = await createAsk(
           issue.key,
-          { question: ask.question, options: ask.options, multiple: ask.multiple },
+          { question: ask.question, options: ask.options, multiple: ask.multiple, force: true },
           { as: "agent", actor: SEED_ASKER }
         );
         seeded.push(opened.id);
