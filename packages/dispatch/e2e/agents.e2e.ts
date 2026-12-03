@@ -883,9 +883,9 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await alice.close();
   }
 });
-// The select-all header keeps its height as Clear selection appears with the first ticked row.
-// Below 1280 px every button keeps its 44 px touch floor (`styles.css`), so from 768 px up a header
-// lower than that grew under the button and moved every row of the list (R4).
+
+// Below 1280 px every button keeps its 44 px touch floor (`styles.css`), so a header lower than
+// that would grow under Clear selection as it appears and move every row of the list (R4).
 test("at 1024 px ticking a row moves no row: the select-all header keeps its height as Clear selection appears", async ({
   browser,
 }) => {
@@ -904,7 +904,7 @@ test("at 1024 px ticking a row moves no row: the select-all header keeps its hei
     await page.setViewportSize({ height: 768, width: 1024 });
     await page.goto("/agents");
     const agents = page.getByRole("region", { name: "Agents" });
-    const first = agents.locator("[data-agent-row]").first();
+    const first = shownAgentRows(page).first();
     await expect(first).toBeVisible();
     const top = async () => Math.round((await first.boundingBox())?.y ?? Number.NaN);
     const before = await top();
