@@ -4073,8 +4073,9 @@ func designReview(decision DecisionKind) bool {
 // its reason naming the fix and the branches where the work beside it stands. The task's owner
 // reads which task, and which step, fix or architect, in its reason.
 //
-// `retro-held` is a task held before its retro, each such notice written by the workflow; it
-// carries one of two meanings. A parent whose task's last step is not the
+// `retro-held` is a task held before its retro, each such notice written by the workflow through
+// one writer (workflow's retroHeldFor), which names the retro and the implementer whose work the
+// hold keeps; it carries one of two meanings. A parent whose task's last step is not the
 // owner's acceptance, held before its retro because it passed its last step, or moved back out of
 // merging, while a hold on its acceptance holds it: issues beneath it still in the workflow, roots
 // that rest on its approval still in the workflow, or its open Dispatch children (workflow's
