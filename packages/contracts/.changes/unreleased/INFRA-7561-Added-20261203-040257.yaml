@@ -3,8 +3,7 @@ body: |-
   The `dispatch_answer` spec: `ask` (a whole ask id or a reference that holds one), `options`
   (at most 8 labels), `text` (at most `DISPATCH_EVENT_BODY_MAX` units) and the required
   `edited_at` (a time, or the literal `null`). An answer gives at least one option or a text
-  that is not blank. `dispatch_review`'s description names the two person actions the command
-  takes.
+  that is not blank.
 time: 2026-12-03T04:02:57Z
 custom:
   Issue: INFRA-7561

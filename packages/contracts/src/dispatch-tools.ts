@@ -1806,8 +1806,9 @@ export const dispatchToolSpecs = [
       "with 409 ASK_EDITED and records nothing: read the ask again before you answer. options " +
       "lists the chosen option labels, at most one on a single-select ask. text is the answer's " +
       `own words, at most ${DISPATCH_EVENT_BODY_MAX} characters. An answer gives at least one of ` +
-      "the two. An approval request is refused before anything is sent: its answer is a review " +
-      "of a document version, which dispatch review records. Dispatch takes an answer only from " +
+      "the two. An approval request is refused after the ask is read and before any write: its " +
+      "answer is a review of a document version, which the person records on the document's " +
+      "page in Dispatch. Dispatch takes an answer only from " +
       "a token that holds the person scope, and refuses any other with 403 " +
       "OAUTH_SCOPE_REQUIRED. An option the ask does not list, or a second one on a single-select " +
       "ask, is 400 INVALID_ANSWER; an ask already answered is 409 ASK_CLOSED, one already " +
@@ -2495,8 +2496,7 @@ export const dispatchToolSpecs = [
       "answers it when that build was stamped with one. With a request open the review answers " +
       "it, and records the same verdict on every document the " +
       "request names, each at the version the request names. A later version makes an approval " +
-      "stale. A review and dispatch answer are the two browser actions this command takes for " +
-      "a person. " +
+      "stale. A review is the one browser action this command takes for a person. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),

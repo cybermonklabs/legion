@@ -1,13 +1,14 @@
 import type { AskWithTrees } from "@legion/contracts";
+import { actorActText } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import { actorText } from "../actor-text";
+import { commandLine } from "../dispatch-command";
+import type { DispatchClient } from "../dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { refuseAskOffRef } from "./asks";
 import {
   type CommandContext,
   type DispatchToolResult,
-  defined,
   optionalString,
   optionalStringArray,
   stringArg,
@@ -16,45 +17,37 @@ import { dispatchAnswered, refusalWithCode } from "./failures";
 import { askId, normalizeUUID } from "./refs";
 import { askOwnerDetails } from "./results";
 
-/** The reference `dispatch read --ref` reads `ask` again by: the one the call gave, else the
- *  ask's own on its issue or on the document it is anchored to; none for a document ask Dispatch
- *  names no project for. */
-function askReference(ask: AskWithTrees, given: string): string | undefined {
-  if (given.startsWith("dispatch://")) return given;
+/** The details a result names `ask`'s owner by, and the owner's `dispatch://` reference: an
+ *  issue's key, or a project document's slug. A document ask's document is read once, for both. */
+async function askOwner(
+  client: DispatchClient,
+  ask: AskWithTrees
+): Promise<{ readonly details: Record<string, unknown>; readonly ref: string }> {
   if (ask.issue_key !== null) {
-    return dispatchChildRef(dispatchIssueRef(ask.issue_key), "ask", ask.id);
+    return { details: await askOwnerDetails(client, ask), ref: dispatchIssueRef(ask.issue_key) };
   }
-  const document = ask.anchor_artifact ?? ask.approval_artifact;
-  return document === undefined
-    ? undefined
-    : dispatchChildRef(dispatchDocumentRef(document.project, document.slug), "ask", ask.id);
+  if (ask.artifact_id === undefined || ask.artifact_id === null) {
+    throw new Error("document ask is missing its artifact ID");
+  }
+  const document = await client.getArtifact(ask.artifact_id);
+  return {
+    details: await askOwnerDetails(client, ask, document),
+    ref: dispatchDocumentRef(document.project, document.slug),
+  };
 }
 
-/** Why `dispatch answer` records no answer of an approval request, and the review that does:
- *  `dispatch review` of the request's document at the version the request names. That command
- *  reviews an issue's document alone, so a project document's request names its page instead. */
+/** Why `dispatch answer` records no answer of an approval request. The person reviews the
+ *  document on its page in Dispatch, which answers the request; the refusal names no command, so
+ *  it hands an agent no write that AskGate does not review. */
 function approvalRefusal(ask: AskWithTrees): string {
-  const approval = ask.approval;
-  const head = `ask ${ask.id} is an approval request: its answer is a review of`;
-  const notAnAnswer = ", which dispatch answer does not record.";
-  if (approval === undefined) {
-    return `${head} a document${notAnAnswer} Review the document with dispatch review.`;
-  }
-  if (ask.issue_key === null) {
-    return (
-      `${head} ${approval.name} at version ${approval.version}${notAnAnswer} ` +
-      "dispatch review reviews an issue's document alone, so review this project document on its page in Dispatch."
-    );
-  }
-  const owner =
-    ask.approval_artifact?.primary === true
-      ? `--issue ${ask.issue_key}`
-      : `--issue ${ask.issue_key} --artifact ${approval.artifact_id}`;
+  const what =
+    ask.approval === undefined
+      ? "a document"
+      : `${ask.approval.name} at version ${ask.approval.version}`;
   return (
-    `${head} ${approval.name} at version ${approval.version}${notAnAnswer} ` +
-    "Review the document instead, which answers the request: " +
-    `dispatch review ${owner} --version ${approval.version} ` +
-    "--verdict <approved|changes_requested> (changes_requested with --reason)."
+    `ask ${ask.id} is an approval request: its answer is a review of ${what}, which dispatch ` +
+    "answer does not record. The person reviews that version on the document's page in " +
+    "Dispatch, which answers the request."
   );
 }
 
@@ -81,7 +74,7 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
   if (ask.kind === "approval") {
     throw new ToolInputError(input.tool, [approvalRefusal(ask)], { aboutAFlag: false });
   }
-  const ownerDetails = await askOwnerDetails(client, ask);
+  const owner = await askOwner(client, ask);
   const text = optionalString(args, "text");
   const editedAt = stringArg(args, "edited_at");
   const read = editedAt === "null" ? null : editedAt;
@@ -95,13 +88,11 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
     });
   } catch (error) {
     if (dispatchAnswered(error, 409) && error.code === "ASK_EDITED") {
-      const reference = askReference(ask, given);
+      const ref = given.startsWith("dispatch://") ? given : dispatchChildRef(owner.ref, "ask", id);
       throw refusalWithCode(
         error,
         `ask ${id} changed after you read it at edited_at ${read ?? "null (never edited)"}, so nothing was recorded`,
-        reference === undefined
-          ? "read it again and answer what it asks now"
-          : `read it again with dispatch read --ref ${reference} and answer what it asks now`
+        `read it again with ${commandLine("dispatch_read", { ref })} and answer what it asks now`
       );
     }
     // The description names OAUTH_SCOPE_REQUIRED, INVALID_ANSWER, ASK_CLOSED, ASK_RESOLVED and
@@ -114,10 +105,10 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
   const where = answered.issue_key === null ? "" : ` on ${answered.issue_key}`;
   return {
     text: [
-      `Answered ask ${answered.id}${where} as ${actorText({ kind: "user", id: answer.user, ...defined("act", answer.act) })}.`,
+      `Answered ask ${answered.id}${where} as ${actorActText(`user ${answer.user}`, answer.act)}.`,
       ...(selected.length === 0 ? [] : [`Selected: ${selected.join(", ")}`]),
       ...(answer.text === null ? [] : [`Text: ${JSON.stringify(answer.text)}`]),
     ].join("\n"),
-    details: { ...ownerDetails, state: answered.state },
+    details: { ...owner.details, state: answered.state },
   };
 }

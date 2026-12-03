@@ -2391,7 +2391,8 @@ for. The command refuses a call with neither an option nor a text, with no `--ed
 an `--ask` that is not a whole ask id or a `dispatch://` reference holding one, before any request
 (exit 2). It reads the ask first (`GET /api/v1/asks/{id}`), and refuses an ask off the reference
 that names it, and an approval request, before any write (exit 2): an approval's answer is a
-review of a document version, and the refusal names the `dispatch review` that records it. Then it
+review of a document version, and the refusal says the person reviews it on the document's page
+in Dispatch. It names no command, since AskGate does not review `dispatch review`. Then it
 posts `{selected, text, expected_edited_at, actor}` to `POST /api/v1/asks/{id}/answer`
 (`DispatchClient.answerAsk`): the options chosen, or an empty list; the text, or null; the
 `edited_at` that `--edited-at` names, null for `null`; and the session as the actor. The command's

@@ -92,6 +92,16 @@ const server = Bun.serve({
         },
       });
     }
+    if (pathname === "/api/v1/artifacts/artifact-notes" && request.method === "GET") {
+      return Response.json({
+        id: "artifact-notes",
+        issue_key: null,
+        project: "DSP",
+        slug: "notes-md",
+        name: "notes.md",
+        kind: "doc",
+      });
+    }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
 });
@@ -236,6 +246,25 @@ describe("dispatch answer", () => {
     expect(posted()).toHaveLength(1);
   });
 
+  // An ask on a project document with no anchor: the read the refusal names is built from the
+  // document the command reads, never left out.
+  test("a 409 ASK_EDITED on a project document's ask names the read of it on that document", async () => {
+    ask = question({ issue_key: null, artifact_id: "artifact-notes" });
+    refusal = { status: 409, code: "ASK_EDITED", error: "the question changed" };
+
+    const { code, stdout } = await run(ANSWER);
+
+    expect(code).toBe(1);
+    expect(stdout).toContain(
+      `read it again with dispatch read --ref dispatch://DSP/artifact/notes-md/ask/${ASK_ID} and answer what it asks now`
+    );
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET /api/v1/asks/${ASK_ID}`,
+      "GET /api/v1/artifacts/artifact-notes",
+      `POST /api/v1/asks/${ASK_ID}/answer`,
+    ]);
+  });
+
   test.each([
     [
       403,
@@ -259,7 +288,7 @@ describe("dispatch answer", () => {
     }
   );
 
-  test("an approval request is refused after the read and before any write, naming the review that records it", async () => {
+  test("an approval request is refused after the read and before any write, naming the document's page and no command", async () => {
     ask = question({
       kind: "approval",
       options: [{ label: "Approve" }, { label: "Request changes" }],
@@ -287,8 +316,10 @@ describe("dispatch answer", () => {
       `ask ${ASK_ID} is an approval request: its answer is a review of spec.md at version 4, which dispatch answer does not record.`
     );
     expect(stdout).toContain(
-      "dispatch review --issue DSP-1 --version 4 --verdict <approved|changes_requested>"
+      "The person reviews that version on the document's page in Dispatch, which answers the request."
     );
+    // AskGate does not review dispatch review, so the refusal hands the agent no such command.
+    expect(stdout).not.toContain("dispatch review");
     expect(posted()).toEqual([]);
   });
 

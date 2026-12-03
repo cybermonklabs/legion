@@ -1973,7 +1973,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_answer's description, which --help prints, names the scope, each refusal Dispatch answers it with, and dispatch review for an approval", () => {
+  test("dispatch_answer's description, which --help prints, names the scope, each refusal Dispatch answers it with, and the document page for an approval", () => {
     const { description } = specFor("dispatch_answer");
 
     for (const words of [
@@ -1984,11 +1984,14 @@ describe("dispatchToolSpecs", () => {
       "409 ASK_CLOSED",
       "409 ASK_RESOLVED",
       "409 ISSUE_CLOSED",
-      "dispatch review",
+      "before any write",
+      "the document's page in Dispatch",
       "AskGate",
     ]) {
       expect(description, words).toContain(words);
     }
+    // An approval names no command: dispatch review is not a write AskGate reviews.
+    expect(description).not.toContain("dispatch review");
   });
 
   // reviews.go trims the reason with Go's strings.TrimSpace, which reads U+0085 as space and

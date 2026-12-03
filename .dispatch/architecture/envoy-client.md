@@ -45,7 +45,7 @@ A personal token whose owner gave it `approve` also goes straight to Dispatch.
 
 `dispatch answer` records a person's answer to an open ask (`POST /api/v1/asks/{id}/answer`), with the ask's `edited_at` the caller read as `expected_edited_at`.
 The answer needs a credential that names a person and holds `person`; it goes straight to Dispatch, never through Cipher's proxy.
-It refuses an approval request before any write, since `dispatch review` records that review.
+It refuses an approval request before any write: the person reviews the document on its page in Dispatch, and the refusal names no command.
 AskGate reviews it as it reviews a comment (`gatedWrite`).
 
 A process that copies a sign-in's file holds that sign-in's `approve` where the person granted it.
