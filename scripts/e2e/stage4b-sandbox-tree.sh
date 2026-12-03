@@ -5432,11 +5432,8 @@ begin github-credential-refresh
 # Secret, and the kubelet rewrites the projected hosts.yml in the architect's container in place,
 # so the file read at issue-independence and the file now differ, in the same pod, with nothing sent
 # to the agent between the reads; the old token stops working at its own expiry while the new one
-# answers. Every assertion on the daemon's timing is a property of the log's own pairs: each
-# `refreshed` line is judged against the lease before it in the architect's lease chain (`written`,
-# then `refreshed` or a kept pod's launch write…), never against a remembered first expiry — by the
-# time this checkpoint runs, any number of cycles may have elapsed, and the first live run compared
-# the second refresh against the first lease and failed on a daemon that had obeyed the rule twice.
+# answers. In the architect's lease chain, each line after the first is judged against the
+# preceding lease, never against a remembered first expiry.
 gh_pod=$(claim_sandbox "$tree1" architect) || fail "tree 1's architect has no Sandbox locator"
 [ "$(op get pod "$gh_pod" -o jsonpath='{.metadata.uid}')" = "$gh_before_uid" ] || fail "the architect's pod $gh_pod ($(op get pod "$gh_pod" -o jsonpath='{.metadata.uid}')) is not the one whose hosts.yml was read at issue-independence ($gh_before_uid), so its file is a new pod's first, not a refresh"
 gh_launch_write="sandbox runtime: a launch wrote its slot's github credential"
