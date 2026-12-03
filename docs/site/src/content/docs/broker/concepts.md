@@ -30,7 +30,7 @@ pod for itself. An enrollment has one of two kinds:
 | Kind | What it is | Who holds its key | Who enrolls it |
 | --- | --- | --- | --- |
 | `session` | An agent session on a machine a person logged in: running directly on the machine, or in a container on it (a **box**). | For a session on the machine, the machine's helper, in memory; for a box, the container, in `key.pem` under `AGENT_SECRETS_KEY_DIR`. | The machine's helper: when the session registers with `agent-secrets register`, or, for a box, when whoever starts the container runs `agent-secrets enroll --helper` ([run an agent in a container](/legion/broker/guides/run-an-agent-in-a-container/)). |
-| `pod` | A Kubernetes pod: a Legion worker pod, or one an operator launches by hand. | The pod, in its key directory. | The Legion daemon, which proves the pod with a projected service-account token that the broker verifies against the issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, one issuer for each cluster; or the pod itself, with `agent-secrets enroll --pod`, when its ServiceAccount is one `BROKER_SERVICE_LOGINS` names. An enrollment's runtime id must be the pod UID of the token presented with it, which the broker verifies against that issuer and refuses otherwise, so a pod enrolling itself enrols the pod whose token it holds. While the broker cannot read the token's issuer, it answers `503 OIDC_ISSUER_UNAVAILABLE`, which decides nothing about the pod, and the daemon tries the enrollment again. |
+| `pod` | A Kubernetes pod: a Legion worker pod, or one an operator launches by hand. | The pod, in its key directory. | The Legion daemon, which proves the pod with a projected service-account token that the broker verifies against the issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, one issuer for each cluster; or the pod itself, with `agent-secrets enroll --pod`, when its ServiceAccount is one `BROKER_SERVICE_LOGINS` names. An enrollment's runtime id must be the pod UID of the token presented with it, which the broker verifies against that issuer and refuses otherwise, so a pod enrolling itself enrols the pod whose token it holds. While the broker cannot read the token's issuer, it answers `503 ISSUER_UNAVAILABLE` with `Retry-After`, which decides nothing about the pod, and the daemon tries the enrollment again once that wait has passed. |
 
 A machine holding a Google identity token enrols a `session` too: it trades that token at the
 broker's token exchange, which answers a Dispatch access token and the machine login that trade
@@ -138,7 +138,8 @@ while the machine needs it ([A sign-in's renewal](#a-sign-ins-renewal)). A pod's
 the pod's current projected token, and the broker refuses it
 (`POD_IDENTITY_MISMATCH`) unless the token names the pod UID and service account the enrollment was
 made for. While the broker cannot read the token's issuer, it answers the renewal
-`503 OIDC_ISSUER_UNAVAILABLE`, and the renewer tries again. The token is not yet required. The broker ratchets each pod UID instead: once any
+`503 ISSUER_UNAVAILABLE` with `Retry-After`, and the renewer tries again once that wait has passed.
+The token is not yet required. The broker ratchets each pod UID instead: once any
 enrollment naming a pod UID, live or ended, has renewed with that pod's token, the broker refuses a
 renewal without one (`POD_TOKEN_REQUIRED`) from every enrollment naming that pod, whichever machine
 login made it.
@@ -592,8 +593,10 @@ all is answered so from what the broker kept, for at most an hour (`projectacces
 The broker's rate
 limiter caps how often anyone can start a machine login, per source address and per named person,
 and how often anyone can try a token login: per source address before the token is verified, and
-per account once it is. A token login the broker could not complete (a 5xx, such as while its
-database is away, or while the token's issuer cannot be read) gives back what it spent.
+per account once it is. A token login whose token verified and that the broker then could not
+complete (a 5xx, such as while its database is away) spends neither, and one answered
+`503 ISSUER_UNAVAILABLE`, a token it could not check because the discovery document or the key set
+of the token's issuer could not be read, spends no address request, the one bucket it reached.
 
 ## Owner and tier: who may have which secret
 

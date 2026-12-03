@@ -245,17 +245,6 @@ func supportedSigningAlgs() []string {
 	return algs
 }
 
-// newVerifier is the sign-in flow's verifier, built on a discovered provider
-// and so on go-oidc's own RemoteKeySet: a CodeFlow verifies the ID tokens of
-// the person signing in, which no other part of this package reads keys for,
-// so there is no second reader to share a *Keys with (codeflow.go).
-func newVerifier(provider *gooidc.Provider, issuer, audience string) *Verifier {
-	return &Verifier{
-		byAudience: []audienceVerifier{{audience: audience, verifier: provider.Verifier(&gooidc.Config{ClientID: audience})}},
-		issuer:     issuer,
-	}
-}
-
 // UnverifiedIssuer is raw's iss claim, read without verifying anything, from raw with every space
 // removed (stripSpaces) as Verify reads it. A raw that is not three dot-separated segments whose
 // middle one is a base64url claim set answers an empty iss and the reason. A caller that trusts
@@ -306,9 +295,7 @@ func (v *Verifier) VerifyClaims(ctx context.Context, raw string, into ...any) (C
 // joined by dots, and anything else is refused as malformed before go-oidc sees it: go-jose also
 // verifies the JWS JSON serialization, whose text can carry a second, unsigned claim set between
 // dots, so the one serialization taken is the one whose middle segment is the signed payload.
-// This refusal is the only compact check the sign-in's verifier has, since its keys come from
-// go-oidc's own RemoteKeySet (newVerifier). A refusal's class is read from raw as given, as it
-// was before.
+// A refusal's class is read from raw as given, as it was before.
 func (v *Verifier) verify(ctx context.Context, raw string) (*gooidc.IDToken, Claims, error) {
 	compact := stripSpaces(raw)
 	if !compactSerialization(compact) {
