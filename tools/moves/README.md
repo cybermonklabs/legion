@@ -87,7 +87,8 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 
 - `source_package` and `dest_package` are the two import paths, and must be the ones the tree's `go.mod` gives the two directories.
 
-- `types`, `funcs` and `consts` name the top-level declarations that move, each copied byte for byte with its doc comment.
+- `types`, `funcs` and `consts` name the top-level declarations that move.
+  The destination includes their doc comments and uses the standard Go formatter.
   A method a production file declares on a moved type moves with it, a branch's new one included; a `var` never moves, since an alias cannot keep its identity.
 
 - With `aliases: true` the source package keeps a `//go:fix inline` alias, constant or forwarding function for each exported name that moved, so its callers build unchanged.
@@ -190,7 +191,24 @@ Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then 
 A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.
 Checkout discovery and Git-store command errors quote paths, arguments and command output with ASCII escapes, for example `caf\u00e9`.
 The commands in `Next:` keep the original path characters so that you can paste them into your shell.
-A `go_decl_extract` refuses before writing, listing every offending line in one refusal: a moved declaration that uses one the map leaves (`unmoved-dependency`), an unexported method or field of a moved type that the old package still uses (`private-method`), a test file of the old package that declares a method on a moved type (`test-method`), a moved name in a grouped `type (...)` or `const (...)` block beside one that stays (`grouped-declaration`), a moved declaration in a file with a build constraint (`build-constrained`) or in a cgo file, and a destination file or package that already holds other content or one of the moved names (`occupied-destination`).
+A `go_decl_extract` refuses before writing. Each check lists the lines it found before it stops.
+Common refusals include:
+
+- A moved declaration uses one the map leaves (`unmoved-dependency`).
+
+- The old package uses a private member of a moved type (`private-method`).
+  An unresolved selector whose name matches such a member also stops the carry (`unresolved-member`).
+
+- The old package constructs a moved struct with positional values (`unkeyed-literal`).
+
+- A test adds a method to a moved type but remains in the old package (`test-method`).
+  A test calls a test-only declaration that ends up in a different package (`moved-test-dependency`).
+
+- A declaration shares a `type` or `const` block with a name the map leaves (`grouped-declaration`).
+
+- A moved declaration is in a file with a build constraint (`build-constrained`) or uses cgo (`cgo`).
+
+- The destination already holds other content or a moved name (`occupied-destination`).
 
 Under jj the carry makes its commits with `git commit-tree` and shows them to jj through refs under `refs/heads/legion-carry/`, which it removes again (as jj bookmarks, then `jj git export`) on every way out.
 It never deletes such a ref with git and then imports: jj would abandon every commit only that ref reached.

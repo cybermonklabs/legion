@@ -3,6 +3,7 @@ package transform_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -228,6 +229,26 @@ func TestGoExtractTransform(t *testing.T) {
 		}
 	})
 
+	t.Run("moves an entire const block without changing iota values", func(t *testing.T) {
+		files := modelFiles()
+		files[modelDir+"/model.go"] = strings.Replace(modelGo, "KindQuote Kind = iota\n\tKindMark", "_ Kind = iota\n\tKindQuote\n\tKindMark", 1)
+		files["api/kinds.go"] = `package api
+
+import "example.com/m/internal/model"
+
+var _ [model.KindQuote - 1]struct{}
+var _ [1 - model.KindQuote]struct{}
+var _ [model.KindMark - 2]struct{}
+var _ [2 - model.KindMark]struct{}
+`
+		r, dir, tree := repo(t, files)
+		got, err := transform.Apply(ctx, r, tree, anchorsMap(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
+	})
+
 	t.Run("without aliases every reference moves to the destination", func(t *testing.T) {
 		r, dir, tree := repo(t, modelFiles())
 		got, err := transform.Apply(ctx, r, tree, anchorsMap(false))
@@ -255,6 +276,54 @@ func TestGoExtractTransform(t *testing.T) {
 		again, err := transform.Apply(ctx, r, got, anchorsMap(false))
 		if err != nil || again != got {
 			t.Fatalf("a second application changed the tree: %s, %v; want %s", again, err, got)
+		}
+	})
+
+	t.Run("a moved external test calls a test method through an imported function", func(t *testing.T) {
+		const external = "external_test.go"
+		for _, row := range []struct {
+			name, file, receiver string
+			aliases, carries     bool
+		}{
+			{"method moves with alias", "anchor_test.go", "Anchor", true, true},
+			{"method moves with rewritten import", "anchor_test.go", "Anchor", false, true},
+			{"method stays", "export_test.go", "Unmoved", true, false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				files := modelFiles()
+				method := "\nfunc (a " + row.receiver + ") TestLabel() string { return \"anchor\" }\n"
+				file := modelDir + "/" + row.file
+				if files[file] == "" {
+					files[file] = "package model\n"
+				}
+				files[file] += method
+				files[modelDir+"/"+external] = fmt.Sprintf(`package model_test
+
+import (
+	"slices"
+	"testing"
+	"example.com/m/internal/model"
+)
+
+func TestExternal(t *testing.T) { _ = slices.Clone([]model.%s{{}})[0].TestLabel() }
+`, row.receiver)
+				m := anchorsMap(row.aliases)
+				m.Sources = append(m.Sources, modelDir+"/"+external)
+				m.Destinations = append(m.Destinations, anchorsDir+"/"+external)
+				r, dir, tree := repo(t, files)
+				got, err := transform.Apply(ctx, r, tree, m)
+				if !row.carries {
+					refusedAs(t, err, "moved-test-dependency", modelDir+"/"+external+":9")
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				work := testrepo.CheckoutTree(t, dir, got)
+				if out, err := testrepo.Try(work, "go", "test", "./..."); err != nil {
+					t.Fatalf("go test failed after the carry: %v\n%s", err, out)
+				}
+			})
 		}
 	})
 

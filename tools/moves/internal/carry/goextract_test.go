@@ -234,6 +234,89 @@ func TestCarryRefusesPrivateOrTestMethod(t *testing.T) {
 			fmt.Sprintf("%s/private.go:%d: UsesPrivateCarryMethod calls privateCarryMethod, an unexported method of moved type Anchor", modelDir, lineOf(t, private, "return a.privateCarryMethod()")),
 			fmt.Sprintf("%s/caller.go:%d: AlsoUses calls privateCarryMethod, an unexported method of moved type Anchor", modelDir, lineOf(t, caller, "return a.privateCarryMethod()")))
 	})
+	t.Run("a private method and field through imported calls", func(t *testing.T) {
+		anchor := strings.Replace(anchorStruct, "\tVersion", "\tprivateNote string\n\tVersion", 1)
+		caller := `package model
+
+import (
+	"maps"
+	"slices"
+)
+
+func (a Anchor) privateCarryMethod() string { return a.Quote }
+
+func UsesPrivateCarryMethod(values map[string]Anchor) {
+	for a := range maps.Values(values) {
+		_ = a.privateCarryMethod()
+	}
+}
+
+func UsesPrivateCarryField(values []Anchor) string {
+	return slices.Clone(values)[0].privateNote
+}
+`
+		h := newExtract(t, nil, map[string]string{
+			modelDir + "/model.go":  modelSource(anchor, decodeAnchor, unmoved, anchorInput),
+			modelDir + "/caller.go": caller,
+		})
+		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+		refused(t, o, "private-method", h.dir, h.head, "")
+		testrepo.Contains(t, "the refusal", o.printed,
+			fmt.Sprintf("%s/caller.go:%d: UsesPrivateCarryMethod calls privateCarryMethod, an unexported method of moved type Anchor", modelDir, lineOf(t, caller, "_ = a.privateCarryMethod()")),
+			fmt.Sprintf("%s/caller.go:%d: UsesPrivateCarryField uses privateNote, an unexported field of moved type Anchor", modelDir, lineOf(t, caller, "return slices.Clone")))
+	})
+	t.Run("an imported call on an unmoved type with the same method name", func(t *testing.T) {
+		caller := `package model
+
+import "slices"
+
+func (a Anchor) privateCarryMethod() string { return a.Quote }
+func (u Unmoved) privateCarryMethod() string { return u.ID }
+
+func UsesUnmoved(values []Unmoved) string {
+	return slices.Clone(values)[0].privateCarryMethod()
+}
+`
+		h := newExtract(t, nil, map[string]string{modelDir + "/caller.go": caller})
+		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+		if o.err != nil || o.code != 0 {
+			t.Fatalf("want clean carry for the unmoved receiver:\n%s", o)
+		}
+	})
+	t.Run("a local import returns a moved receiver", func(t *testing.T) {
+		caller := `package model
+
+import "example.com/m/value"
+
+func (a Anchor) label() string { return a.Quote }
+func Label(a Anchor) string { return value.Keep(a).label() }
+`
+		h := newExtract(t, nil, map[string]string{
+			"value/value.go":        "package value\n\nfunc Keep[T any](v T) T { return v }\n",
+			modelDir + "/caller.go": caller,
+		})
+		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+		refused(t, o, "private-method", h.dir, h.head, "")
+		testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/caller.go:%d:", modelDir, lineOf(t, caller, "value.Keep(a).label()")), "label")
+	})
+	t.Run("a local import returns an unmoved receiver with the same method name", func(t *testing.T) {
+		caller := `package model
+
+import "example.com/m/value"
+
+func (a Anchor) label() string { return a.Quote }
+func (u Unmoved) label() string { return u.ID }
+func Label(u Unmoved) string { return value.Keep(u).label() }
+`
+		h := newExtract(t, nil, map[string]string{
+			"value/value.go":        "package value\n\nfunc Keep[T any](v T) T { return v }\n",
+			modelDir + "/caller.go": caller,
+		})
+		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+		if o.err != nil || o.code != 0 {
+			t.Fatalf("want clean carry for the unmoved receiver:\n%s", o)
+		}
+	})
 	t.Run("a test-only receiver method on an alias", func(t *testing.T) {
 		test := "package model\n\nimport \"testing\"\n\nfunc (a Anchor) CarryTestOnlyMethod() string { return a.Quote }\n\nfunc (a *AnchorInput) reset() { a.Artifact = \"\" }\n\nfunc TestCarry(t *testing.T) {\n\t_ = Anchor{}.CarryTestOnlyMethod()\n\t(&AnchorInput{}).reset()\n}\n"
 		h := newExtract(t, nil, map[string]string{modelDir + "/carry_test.go": test})
@@ -242,6 +325,67 @@ func TestCarryRefusesPrivateOrTestMethod(t *testing.T) {
 		testrepo.Contains(t, "the refusal", o.printed,
 			fmt.Sprintf("%s/carry_test.go:%d: method CarryTestOnlyMethod on moved type Anchor", modelDir, lineOf(t, test, "func (a Anchor) CarryTestOnlyMethod")),
 			fmt.Sprintf("%s/carry_test.go:%d: method reset on moved type AnchorInput", modelDir, lineOf(t, test, "func (a *AnchorInput) reset")))
+	})
+	for _, pkg := range []string{"model", "model_test"} {
+		t.Run("a staying "+pkg+" test calls a moved test method through slices", func(t *testing.T) {
+			moved := extractBase()[modelDir+"/anchor_test.go"] +
+				"\nfunc (a Anchor) TestLabel() string { return a.Quote }\n"
+			imports, anchor := "\"slices\"; \"testing\"", "Anchor"
+			if pkg == "model_test" {
+				imports += "; \"" + modelImport + "\""
+				anchor = "model.Anchor"
+			}
+			stays := fmt.Sprintf("package %s\n\nimport (%s)\n\nfunc TestStays(t *testing.T) { _ = slices.Clone([]%s{{}})[0].TestLabel() }\n", pkg, imports, anchor)
+			h := newExtract(t, nil, map[string]string{
+				modelDir + "/anchor_test.go": moved,
+				modelDir + "/stays_test.go":  stays,
+			})
+			o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+			refused(t, o, "moved-test-dependency", h.dir, h.head, "")
+			testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/stays_test.go:%d:", modelDir, lineOf(t, stays, "func TestStays")), "TestLabel")
+		})
+	}
+	t.Run("a staying external test calls a moved test hook", func(t *testing.T) {
+		moved := extractBase()[modelDir+"/anchor_test.go"] + "\nfunc AnchorTestLabel() string { return \"anchor\" }\n"
+		stays := "package model_test\n\nimport (\n\t\"testing\"\n\t\"" + modelImport + "\"\n)\n\n" +
+			"func TestStays(t *testing.T) { _ = model.AnchorTestLabel() }\n"
+		h := newExtract(t, nil, map[string]string{
+			modelDir + "/anchor_test.go": moved,
+			modelDir + "/stays_test.go":  stays,
+		})
+		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+		refused(t, o, "moved-test-dependency", h.dir, h.head, "")
+		testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/stays_test.go:%d:", modelDir, lineOf(t, stays, "func TestStays")), "AnchorTestLabel")
+	})
+	t.Run("a moved external test calls a hook that stays", func(t *testing.T) {
+		moved := "package model_test\n\nimport (\n\t\"testing\"\n\t\"" + modelImport + "\"\n)\n\n" +
+			"func TestMoved(t *testing.T) { _ = model.AnchorTestLabel() }\n"
+		stays := "package model\n\nfunc AnchorTestLabel() string { return \"anchor\" }\n"
+		h := newExtract(t, nil, map[string]string{
+			modelDir + "/anchor_test.go": moved,
+			modelDir + "/export_test.go": stays,
+		})
+		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+		refused(t, o, "moved-test-dependency", h.dir, h.head, "")
+		testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/anchor_test.go:%d:", modelDir, lineOf(t, moved, "func TestMoved")), "AnchorTestLabel")
+	})
+	t.Run("a staying external test calls a helper from a moved external test", func(t *testing.T) {
+		moved := "package model_test\n\nfunc labelForTest() string { return \"anchor\" }\n"
+		stays := "package model_test\n\nimport \"testing\"\n\nfunc TestStays(t *testing.T) { _ = labelForTest() }\n"
+		h := newExtract(t, nil, map[string]string{
+			modelDir + "/anchor_test.go": moved,
+			modelDir + "/stays_test.go":  stays,
+		})
+		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+		refused(t, o, "moved-test-dependency", h.dir, h.head, "")
+		testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/stays_test.go:%d:", modelDir, lineOf(t, stays, "func TestStays")), "labelForTest")
+	})
+	t.Run("an unkeyed moved struct literal stays in the old package", func(t *testing.T) {
+		caller := "package model\n\nfunc newAnchor() Anchor { return Anchor{\"x\", 3, \"y\"} }\n"
+		h := newExtract(t, nil, map[string]string{modelDir + "/caller.go": caller})
+		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+		refused(t, o, "unkeyed-literal", h.dir, h.head, "")
+		testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/caller.go:%d:", modelDir, lineOf(t, caller, "func newAnchor")), "Anchor")
 	})
 }
 

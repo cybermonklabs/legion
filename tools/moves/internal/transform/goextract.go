@@ -4,15 +4,22 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
 	"go/format"
+	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
+	"io/fs"
 	"maps"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -131,7 +138,7 @@ type finding struct {
 var findingKinds = []string{
 	"unparsable", "declaration-kind", "grouped-declaration", "build-constrained", "cgo", "dot-import",
 	"occupied-destination", "import-cycle", "unmoved-dependency", "destination-import", "unknown-import",
-	"import-conflict", "private-method", "moved-test-dependency", "test-method",
+	"import-conflict", "private-method", "unresolved-member", "unkeyed-literal", "moved-test-dependency", "test-method",
 }
 
 // next is the author's next step for a kind of finding.
@@ -142,7 +149,7 @@ func (x *declMap) next(kind string) string {
 	case "declaration-kind":
 		return fmt.Sprintf("declare each name above as the kind map %s moves it as, or rename it, in your branch; or merge the target by hand (`git merge`) and move it yourself", x.ID)
 	case "grouped-declaration":
-		return fmt.Sprintf("declare each name above in a declaration of its own in your branch, outside the grouped block, then commit and run legion-carry again: map %s moves the names it lists and nothing declared beside them", x.ID)
+		return "merge the target by hand (`git merge`) and move the listed declarations without changing the declarations that stay"
 	case "build-constrained":
 		return fmt.Sprintf("move each declaration above into a file with no build constraint in your branch, then commit and run legion-carry again: map %s moves it into %s, which has none", x.ID, x.destFile)
 	case "cgo":
@@ -165,8 +172,12 @@ func (x *declMap) next(kind string) string {
 	case "private-method":
 		return fmt.Sprintf("export each method, field or declaration above in your branch, or drop its use from %s, then commit and run legion-carry again: after the move it is unexported in %s, out of %s's reach",
 			x.SourcePackage, x.DestPackage, x.SourcePackage)
+	case "unresolved-member":
+		return "give each receiver above an explicit Go type, then commit and run legion-carry again, or merge the target by hand (`git merge`)"
+	case "unkeyed-literal":
+		return "name each field in the struct literals above, then commit and run legion-carry again"
 	case "moved-test-dependency":
-		return fmt.Sprintf("declare each declaration above in a test file of %s that map %s does not move, in your branch, then commit and run legion-carry again", x.srcDir, x.ID)
+		return fmt.Sprintf("remove each dependency above from the tests that stay in %s, or merge the target by hand (`git merge`)", x.srcDir)
 	case "test-method":
 		return fmt.Sprintf("convert each method above to a helper function (`func <Method>(a <Type>)`) in your branch, then commit and run legion-carry again: after the move the type is an alias of %s's, and Go defines no method on it in %s",
 			x.DestPackage, x.SourcePackage)
@@ -243,11 +254,14 @@ type extraction struct {
 
 	name       string             // the source package's name
 	pkgFiles   []*goFile          // its production and internal test files
+	external   []*goFile          // its external test files
 	pkgByPath  map[string]*goFile // pkgFiles by path
 	others     []*goFile          // the destination directory's Go files the move does not write
 	existing   map[string][]byte  // what the tree holds where the move writes a destination file
 	destName   string             // the destination package's name
 	newPackage bool               // whether the move makes the destination package
+
+	localImports map[string][]*gitx.Entry
 
 	moving []*movedDecl
 	tests  []*goFile       // the test files that move whole
@@ -422,6 +436,8 @@ func (e *extraction) load(ctx context.Context) (bool, error) {
 		if g.f.Name.Name == e.name {
 			e.pkgFiles = append(e.pkgFiles, g)
 			e.pkgByPath[g.path] = g
+		} else if g.test() && g.f.Name.Name == e.name+"_test" {
+			e.external = append(e.external, g)
 		}
 		if _, ok := e.x.tests[g.path]; ok {
 			e.tests = append(e.tests, g)
@@ -514,7 +530,11 @@ func (e *extraction) findGeneral(g *goFile, d *ast.GenDecl, local string) {
 			all = append(all, s.Name)
 			forwarders = forwarders && isForwardType(s, local)
 		case *ast.ValueSpec:
-			all = append(all, s.Names...)
+			for _, id := range s.Names {
+				if d.Tok != token.CONST || id.Name != "_" {
+					all = append(all, id)
+				}
+			}
 			forwarders = forwarders && d.Tok == token.CONST && isForwardConst(s, local)
 		}
 	}
@@ -768,11 +788,6 @@ func guessName(p string) (string, bool) {
 	return last, false
 }
 
-// analyze type-checks the source package, with the packages it imports as empty packages of the
-// names they declare, and records each use the move would break: a moved declaration's use of a
-// package-level declaration that stays, a moved declaration's use of the destination package,
-// the old package's use of what becomes unreachable once moved, and a test file's method on a
-// moved type. It refuses every one at once.
 func (e *extraction) analyze(ctx context.Context) error {
 	for _, md := range e.moving {
 		e.spans = append(e.spans, [2]token.Pos{md.start, md.end})
@@ -793,30 +808,31 @@ func (e *extraction) analyze(ctx context.Context) error {
 	if err := e.readPackageNames(ctx); err != nil {
 		return err
 	}
-	imported := map[string]*types.Package{}
-	conf := types.Config{
-		Importer: importerFunc(func(p string) (*types.Package, error) {
-			if pkg, ok := imported[p]; ok {
-				return pkg, nil
-			}
-			name := e.names[p].name
-			if name == "" {
-				name = path.Base(p)
-			}
-			pkg := types.NewPackage(p, name)
-			pkg.MarkComplete()
-			imported[p] = pkg
-			return pkg, nil
-		}),
-		Error:       func(error) {},
-		FakeImportC: true,
-	}
-	e.info = &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
 	syntax := make([]*ast.File, len(e.pkgFiles))
 	for i, g := range e.pkgFiles {
 		syntax[i] = g.f
 	}
-	e.pkg, _ = conf.Check(e.x.SourcePackage, e.fset, syntax, e.info)
+	var external *types.Package
+	var externalUses map[*ast.Ident]types.Object
+	pass := func(standard types.Importer) {
+		conf := e.typeConfig(ctx, standard)
+		e.info = &types.Info{
+			Defs:  map[*ast.Ident]types.Object{},
+			Uses:  map[*ast.Ident]types.Object{},
+			Types: map[ast.Expr]types.TypeAndValue{},
+		}
+		e.pkg, _ = conf.Check(e.x.SourcePackage, e.fset, syntax, e.info)
+		external, externalUses = e.externalTypeUses(conf)
+	}
+	pass(nil)
+	if len(e.unresolvedMovedMembers(externalUses)) != 0 {
+		pass(e.standardTypes(ctx))
+		for _, sel := range e.unresolvedMovedMembers(externalUses) {
+			g := e.files[e.fset.File(sel.Pos())]
+			e.findings = append(e.findings, g.finding("unresolved-member", sel.Sel.Pos(),
+				fmt.Sprintf("cannot resolve %s in %s, and the move removes access to a member with that name", sel.Sel.Name, declName(g, sel.Pos()))))
+		}
+	}
 
 	e.fwd, e.fwdIDs = map[types.Object]bool{}, map[string]bool{}
 	for _, md := range e.moving {
@@ -844,11 +860,262 @@ func (e *extraction) analyze(ctx context.Context) error {
 			}
 		}
 	}
+	e.checkUnkeyedLiterals()
 	e.checkMethods()
+	e.checkExternalTestUses(external, externalUses)
 	if len(e.findings) > 0 {
 		return e.x.refuse(e.findings)
 	}
 	return nil
+}
+
+func (e *extraction) standardTypes(ctx context.Context) types.Importer {
+	exports := e.standardExports(ctx)
+	return importer.ForCompiler(token.NewFileSet(), "gc", func(p string) (io.ReadCloser, error) {
+		if file := exports[p]; file != "" {
+			return os.Open(file)
+		}
+		return nil, fmt.Errorf("no standard-library export for %s", p)
+	})
+}
+
+// Use the installed Go tool, not the build path of this executable. A binary
+// built with -trimpath or copied from another machine may have no usable GOROOT.
+func (e *extraction) standardExports(ctx context.Context) map[string]string {
+	env := append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+		"GOENV=off", "GOFLAGS=", "GO111MODULE=off", "CGO_ENABLED=0")
+	rootCmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
+	rootCmd.Env = env
+	rawRoot, _ := rootCmd.Output()
+	root := strings.TrimSpace(string(rawRoot))
+	if !filepath.IsAbs(root) {
+		return nil
+	}
+	var pkgs []string
+	for p := range e.names {
+		if p == "." || !fs.ValidPath(p) {
+			continue
+		}
+		if dir, err := os.Stat(filepath.Join(root, "src", filepath.FromSlash(p))); err == nil && dir.IsDir() {
+			pkgs = append(pkgs, p)
+		}
+	}
+	if len(pkgs) == 0 {
+		return nil
+	}
+	slices.Sort(pkgs)
+	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-e", "-export", "-json", "--"}, pkgs...)...)
+	cmd.Dir, cmd.Env = root, env
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	exports := map[string]string{}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg struct {
+			ImportPath, Export string
+			Standard           bool
+		}
+		if err := dec.Decode(&pkg); err != nil {
+			break
+		}
+		if pkg.Standard && filepath.IsAbs(pkg.Export) {
+			exports[pkg.ImportPath] = pkg.Export
+		}
+	}
+	return exports
+}
+
+func (e *extraction) typeConfig(ctx context.Context, standard types.Importer) types.Config {
+	imported := map[string]*types.Package{}
+	conf := types.Config{Error: func(error) {}, FakeImportC: true}
+	conf.Importer = importerFunc(func(p string) (*types.Package, error) {
+		if pkg, ok := imported[p]; ok {
+			return pkg, nil
+		}
+		if standard != nil {
+			if pkg, err := standard.Import(p); err == nil {
+				imported[p] = pkg
+				return pkg, nil
+			}
+		}
+		name := e.names[p].name
+		if name == "" {
+			name = path.Base(p)
+		}
+		pkg := types.NewPackage(p, name)
+		pkg.MarkComplete()
+		imported[p] = pkg
+		if standard != nil {
+			if files := e.localImports[p]; len(files) != 0 {
+				if typed := e.checkLocalImport(ctx, p, files, conf); typed != nil {
+					imported[p] = typed
+					return typed, nil
+				}
+			}
+		}
+		return pkg, nil
+	})
+	return conf
+}
+
+func (e *extraction) checkLocalImport(ctx context.Context, pkg string, entries []*gitx.Entry, conf types.Config) *types.Package {
+	oids := make([]string, len(entries))
+	for i, en := range entries {
+		oids[i] = en.OID
+	}
+	blobs, err := e.r.Blobs(ctx, oids)
+	if err != nil {
+		return nil
+	}
+	fset := token.NewFileSet()
+	files := make([]*ast.File, 0, len(entries))
+	for _, en := range entries {
+		f, err := parser.ParseFile(fset, en.Path, blobs[en.OID], parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return nil
+		}
+		if f.Name.Name == e.names[pkg].name && !constrained(&goFile{path: en.Path, f: f}) {
+			files = append(files, f)
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	conf.IgnoreFuncBodies = true
+	typed, err := conf.Check(pkg, fset, files, nil)
+	if err != nil {
+		return nil
+	}
+	return typed
+}
+
+func (e *extraction) unresolvedMovedMembers(externalUses map[*ast.Ident]types.Object) []*ast.SelectorExpr {
+	names, externalHooks := map[string]bool{}, map[string]bool{}
+	movesExternal := slices.ContainsFunc(e.external, func(g *goFile) bool { return e.moved(g.f.Package) })
+	for _, obj := range e.info.Defs {
+		if obj == nil || obj.Parent() == e.pkg.Scope() {
+			continue
+		}
+		switch member := obj.(type) {
+		case *types.Func:
+			file := e.files[e.fset.File(obj.Pos())]
+			testOnly := file != nil && file.test()
+			if movesExternal && testOnly && obj.Exported() {
+				externalHooks[obj.Name()] = true
+			}
+			if !e.moved(obj.Pos()) || obj.Exported() && !testOnly {
+				continue
+			}
+		case *types.Var:
+			if !member.IsField() || obj.Exported() || !e.moved(obj.Pos()) {
+				continue
+			}
+		default:
+			continue
+		}
+		names[obj.Name()] = true
+	}
+	if len(names) == 0 && len(externalHooks) == 0 {
+		return nil
+	}
+	var unresolved []*ast.SelectorExpr
+	scan := func(files []*goFile, uses map[*ast.Ident]types.Object, movedUses map[string]bool) {
+		for _, g := range files {
+			ast.Inspect(g.f, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok || uses[sel.Sel] != nil {
+					return true
+				}
+				candidates := names
+				if e.moved(sel.Pos()) {
+					candidates = movedUses
+				}
+				if candidates[sel.Sel.Name] {
+					unresolved = append(unresolved, sel)
+				}
+				return true
+			})
+		}
+	}
+	scan(e.pkgFiles, e.info.Uses, nil)
+	scan(e.external, externalUses, externalHooks)
+	return unresolved
+}
+
+func (e *extraction) externalTypeUses(conf types.Config) (*types.Package, map[*ast.Ident]types.Object) {
+	if len(e.external) == 0 {
+		return nil, nil
+	}
+	syntax := make([]*ast.File, len(e.external))
+	for i, g := range e.external {
+		syntax[i] = g.f
+	}
+	imports := conf.Importer
+	conf.Importer = importerFunc(func(p string) (*types.Package, error) {
+		if p == e.x.SourcePackage {
+			return e.pkg, nil
+		}
+		return imports.Import(p)
+	})
+	info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
+	external, _ := conf.Check(e.x.SourcePackage+"_test", e.fset, syntax, info)
+	return external, info.Uses
+}
+
+// A source-package test helper is unavailable across the move unless it is a
+// method that moves with its receiver and the external test also moves.
+func (e *extraction) checkExternalTestUses(external *types.Package, uses map[*ast.Ident]types.Object) {
+	for id, obj := range uses {
+		useMoves, declMoves := e.moved(id.Pos()), e.moved(obj.Pos())
+		switch obj.Pkg() {
+		case e.pkg:
+			if !useMoves && !declMoves {
+				continue
+			}
+			if useMoves && declMoves && e.receiverMovesWithTest(obj) {
+				continue
+			}
+		case external:
+			if useMoves == declMoves {
+				continue
+			}
+		default:
+			continue
+		}
+		hook := e.files[e.fset.File(obj.Pos())]
+		if hook == nil || !hook.test() {
+			continue
+		}
+		g := e.files[e.fset.File(id.Pos())]
+		e.findings = append(e.findings, g.finding("moved-test-dependency", id.Pos(),
+			fmt.Sprintf("%s uses %s from %s, which will not resolve in that test after the move",
+				declName(g, id.Pos()), id.Name, hook.path)))
+	}
+}
+
+func (e *extraction) receiverMovesWithTest(obj types.Object) bool {
+	f, ok := obj.(*types.Func)
+	if !ok {
+		return false
+	}
+	recv := f.Signature().Recv()
+	if recv == nil {
+		return false
+	}
+	named := namedOf(recv.Type())
+	return named != nil && e.fwd[named.Origin().Obj()]
+}
+
+// namedOf is the named type t or the pointer t points to, through aliases, else nil.
+func namedOf(t types.Type) *types.Named {
+	t = types.Unalias(t)
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	named, _ := t.(*types.Named)
+	return named
 }
 
 // declareInner records name as declared in g below package scope, where the name g refers to the
@@ -976,7 +1243,7 @@ func (e *extraction) checkUse(id *ast.Ident, obj types.Object) {
 	case inside && top && !declaredMoved:
 		e.findings = append(e.findings, g.finding("unmoved-dependency", id.Pos(), fmt.Sprintf("%s uses %s, which map %s leaves in %s", declName(g, id.Pos()), obj.Name(), e.x.ID, e.x.SourcePackage)))
 	case inside || !declaredMoved || e.fwd[obj]:
-	case top && e.movedTest(obj.Pos()) != nil:
+	case e.movedTest(obj.Pos()) != nil:
 		e.findings = append(e.findings, g.finding("moved-test-dependency", id.Pos(), fmt.Sprintf("%s uses %s, which moves with %s to %s", declName(g, id.Pos()), obj.Name(), e.movedTest(obj.Pos()).path, e.x.DestPackage)))
 	case top:
 		e.findings = append(e.findings, g.finding("private-method", id.Pos(), fmt.Sprintf("%s uses %s, which moves to %s unexported", declName(g, id.Pos()), obj.Name(), e.x.DestPackage)))
@@ -1008,6 +1275,30 @@ func receiverName(f *types.Func) string {
 		return n.Obj().Name()
 	}
 	return t.String()
+}
+
+// An unkeyed literal can no longer set private fields of a moved type.
+// Even when every field is exported, go vet rejects the cross-package literal.
+func (e *extraction) checkUnkeyedLiterals() {
+	for expr, tv := range e.info.Types {
+		lit, ok := expr.(*ast.CompositeLit)
+		if !ok || len(lit.Elts) == 0 || e.moved(lit.Pos()) {
+			continue
+		}
+		if _, keyed := lit.Elts[0].(*ast.KeyValueExpr); keyed {
+			continue
+		}
+		named := namedOf(tv.Type)
+		if named == nil || named.Obj().Pkg() != e.pkg || !e.moved(named.Obj().Pos()) {
+			continue
+		}
+		if _, ok := named.Underlying().(*types.Struct); !ok {
+			continue
+		}
+		g := e.files[e.fset.File(lit.Pos())]
+		e.findings = append(e.findings, g.finding("unkeyed-literal", lit.Pos(),
+			fmt.Sprintf("%s constructs moved struct %s without field names", declName(g, lit.Pos()), named.Obj().Name())))
+	}
 }
 
 // checkMethods records a method a test file that stays declares on a moved type, and an interface
@@ -1056,15 +1347,17 @@ func (e *extraction) checkMethods() {
 func (e *extraction) readPackageNames(ctx context.Context) error {
 	e.names = map[string]pkgName{}
 	var paths []string
-	for _, g := range e.pkgFiles {
-		for _, spec := range g.f.Imports {
-			p, err := strconv.Unquote(spec.Path.Value)
-			if _, seen := e.names[p]; err != nil || seen {
-				continue
+	for _, files := range [][]*goFile{e.pkgFiles, e.external} {
+		for _, g := range files {
+			for _, spec := range g.f.Imports {
+				p, err := strconv.Unquote(spec.Path.Value)
+				if _, seen := e.names[p]; err != nil || seen {
+					continue
+				}
+				name, sure := guessName(p)
+				e.names[p] = pkgName{name, sure}
+				paths = append(paths, p)
 			}
-			name, sure := guessName(p)
-			e.names[p] = pkgName{name, sure}
-			paths = append(paths, p)
 		}
 	}
 	var mods []string
@@ -1078,18 +1371,19 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 		return err
 	}
 	modules := map[string]string{}
-	goFiles := map[string][]string{} // a directory -> its regular non-test Go files' objects, in tree order
-	for _, en := range e.entries {
+	goFiles := map[string][]*gitx.Entry{}
+	for i := range e.entries {
+		en := &e.entries[i]
 		switch {
 		case path.Base(en.Path) == "go.mod":
 			if mod := modulePath(blobs[en.OID]); mod != "" {
 				modules[mod] = path.Dir(en.Path)
 			}
 		case en.Type == "blob" && en.Mode != "120000" && strings.HasSuffix(en.Path, ".go") && !strings.HasSuffix(en.Path, "_test.go"):
-			goFiles[path.Dir(en.Path)] = append(goFiles[path.Dir(en.Path)], en.OID)
+			goFiles[path.Dir(en.Path)] = append(goFiles[path.Dir(en.Path)], en)
 		}
 	}
-	pending := map[string][]string{} // an import path -> the files of its directory not yet read
+	pending := map[string][]*gitx.Entry{}
 	for _, p := range paths {
 		best := ""
 		for mod := range modules {
@@ -1103,11 +1397,14 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 			}
 		}
 	}
+	e.localImports = maps.Clone(pending)
 	const batch = 8 // files read at once per directory: almost always the first holds no constraint
 	for len(pending) > 0 {
 		var oids []string
 		for _, files := range pending {
-			oids = append(oids, files[:min(batch, len(files))]...)
+			for _, en := range files[:min(batch, len(files))] {
+				oids = append(oids, en.OID)
+			}
 		}
 		clauses, err := e.r.Blobs(ctx, oids)
 		if err != nil {
@@ -1116,8 +1413,8 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 		for p, files := range pending {
 			read := files[:min(batch, len(files))]
 			pending[p] = files[len(read):]
-			for _, oid := range read {
-				if f, err := parser.ParseFile(token.NewFileSet(), "", clauses[oid], parser.PackageClauseOnly|parser.ParseComments); err == nil && !buildConstrained(f) {
+			for _, en := range read {
+				if f, err := parser.ParseFile(token.NewFileSet(), "", clauses[en.OID], parser.PackageClauseOnly|parser.ParseComments); err == nil && !buildConstrained(f) {
 					e.names[p] = pkgName{f.Name.Name, true}
 					delete(pending, p)
 					break
