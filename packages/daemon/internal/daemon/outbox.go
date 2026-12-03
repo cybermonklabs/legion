@@ -3972,11 +3972,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A linger, a park, a hand-over, a close and a stopped task all stop a claim through this
 		// one body, and each takes a released claim over: the machine re-stamps the suspension's
-		// source and this drops that claim's backstop, so it cannot wake the claim later
-		// (decision 17 of dispatch://INFRA-3759). A pause's stop of another claim or a park of
-		// the architect never cancels a phase worker's backstop. The worker may be waiting on
-		// a deploy with nothing else to bring it back.
-		// The decline of an idle release stays because the issue comes back.
+		// source and this drops that claim's backstop alone (store.CancelPodBackstops), so it
+		// cannot wake the claim later. The decline of an idle release stays because the issue
+		// comes back.
 		r.takeOverRelease(ctx, row.Issue, token)
 		return nil
 	case "release":

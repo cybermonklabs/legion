@@ -734,18 +734,23 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 	// supervise.Claim.ServingAt), so the claim is read whole in the transaction that reads its
 	// role's record.
 	var facts pods.IdleClaim
-	var gets bool
+	var verdict backstopVerdict
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		whole, err := store.ClaimTx(ctx, tx, c.Token)
 		if err != nil {
 			return err
 		}
-		facts, gets, err = getsBackstop(ctx, r.records, tx, issue.Phase, issue.Generation, whole)
+		facts, verdict, err = getsBackstop(ctx, r.records, tx, issue.Phase, issue.Generation, whole)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
 	}
-	if !gets {
+	switch verdict {
+	case backstopNotStepsWorker:
+		r.log.Info("wake: the release of an issue's pod arms no backstop: the claim does not work the step",
+			"issue", issue.Key, "role", c.Role, "claim", c.Token)
+		return nil
+	case backstopNotOwed:
 		r.log.Info("wake: the release of an issue's pod arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
 			"issue", issue.Key, "role", c.Role, "claim", c.Token, "serving", facts.ServingGeneration, "generation", issue.Generation,
 			"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
@@ -798,11 +803,25 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, token cl
 	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Claim: token, Role: role, ArmedAt: armed, DueAt: due})
 }
 
-// getsBackstop is whether c, the claim that works its issue's open phase (at, at the issue's
+// backstopVerdict is getsBackstop's answer: whether a released or pause-stopped claim of an open
+// phase's role gets a backstop, or which of the two rules refused it.
+type backstopVerdict uint8
+
+const (
+	// backstopArmed: the claim works the step and owes its phase or holds an unconfirmed task.
+	backstopArmed backstopVerdict = iota
+	// backstopNotStepsWorker: another claim works the role's step, so no step facts were read.
+	backstopNotStepsWorker
+	// backstopNotOwed: the claim works the step, owes it nothing and holds no unconfirmed task.
+	backstopNotOwed
+)
+
+// getsBackstop is whether c, a claim of its issue's open phase's role (at, at the issue's
 // generation), gets a backstop when its pod is released or a pause stops it. A claim of the same
-// role that does not work the step gets none (record.ReadWorkerClaim). The worker gets one if it
-// owes that phase its completion, by the rule the owed answer and the idle release's reminder
-// hold read (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and
+// role that does not work the step gets backstopNotStepsWorker (record.WorkerClaim). The worker
+// gets backstopArmed if it owes that phase its completion, by the rule the owed answer and the
+// idle release's reminder hold read (record.PhaseOwed), or it is of one of the two kinds of claim
+// that owe nothing and
 // still get one: a claim that holds a task of the issue's run and phase that no turn has
 // confirmed, of its row's entry, of an earlier one or of no entry, while it is behind its entry
 // or still serves an earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds
@@ -832,24 +851,27 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, token cl
 // (store.ClaimTx), and the stop hands it the claim it writes, with that delivery, in the same
 // transaction.
 func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, at phase.Phase, generation uint64,
-	c supervise.Claim) (pods.IdleClaim, bool, error) {
+	c supervise.Claim) (pods.IdleClaim, backstopVerdict, error) {
 	rows, err := records.Phases(ctx, tx, c.Issue)
 	if err != nil {
-		return pods.IdleClaim{}, false, fmt.Errorf("read the phases rows of %s: %w", c.Issue, err)
+		return pods.IdleClaim{}, backstopNotStepsWorker, fmt.Errorf("read the phases rows of %s: %w", c.Issue, err)
 	}
 	worker, err := record.WorkerClaim(c.Project, c.Issue, c.Role, rows)
 	if err != nil || worker != c.Token {
-		return pods.IdleClaim{}, false, err
+		return pods.IdleClaim{}, backstopNotStepsWorker, err
 	}
 	facts := []pods.IdleClaim{{Role: c.Role}}
 	facts[0].ReadServing(c, generation, at)
 	if err := record.FillIdleClaimsFrom(ctx, records, tx, c.Issue, at, rows, facts); err != nil {
-		return pods.IdleClaim{}, false, err
+		return pods.IdleClaim{}, backstopNotOwed, err
 	}
 	f := facts[0]
 	owes := record.PhaseOwed(f.ServingGeneration, generation, f.ServingEntry, f.RowEntry, f.RowCompleted,
 		f.MergeForwardHeld, f.MergedInMerging)
-	return f, owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation), nil
+	if owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation) {
+		return f, backstopArmed, nil
+	}
+	return f, backstopNotOwed, nil
 }
 
 // holdsUndeliveredEntryTask is whether c is of the first of the two kinds of claim that owe their
@@ -941,17 +963,15 @@ func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint
 // by pausedCancel for outbox.cancelRelease and outbox.declineRelease), through the outbox's
 // records.
 func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error) {
-	_, gets, err := getsBackstop(ctx, r.records, tx, at, generation, c)
-	return gets, err
+	_, verdict, err := getsBackstop(ctx, r.records, tx, at, generation, c)
+	return verdict == backstopArmed, err
 }
 
 // takeOverRelease is what every path that suspends, stops or closes a claim does to a pod that
-// was released: it drops the open backstops the path has taken over, so no later backstop acts on
-// a claim this path owns. A suspend drops only the stopped claim's backstop (decision 17 of
-// dispatch://INFRA-3759). A pause's stop of another claim or a park of the architect never
-// cancels a worker's backstop. That worker may be waiting on a deploy with nothing else to wake
-// it. An issue close and a tree close name no claim (forgetIdleRelease) and drop every backstop
-// of the issue, since its work is over.
+// was released: it drops the open backstops the path has taken over (store.CancelPodBackstops),
+// so no later backstop acts on a claim this path owns. A suspend drops only the stopped claim's
+// backstop; an issue close and a tree close name no claim (forgetIdleRelease) and drop every
+// backstop of the issue, since its work is over.
 // The claim's suspension source is re-stamped by the machine (supervise's suspendedAgain), which
 // is what takes it out of every released-claim read; this drops what is left behind in the
 // record.

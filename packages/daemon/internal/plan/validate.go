@@ -108,6 +108,7 @@ const (
 	acceptanceNoKey
 	stepKey
 	roleTwice
+	keyTwoRoles
 	noImplementer
 	readsBeforeImplementer
 	implementationAfter
@@ -136,6 +137,7 @@ var causeWords = [causes]string{
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
+	keyTwoRoles:            "keys a task runs on two roles",
 	noImplementer:          "tasks with no step implementer",
 	readsBeforeImplementer: "steps that read a pull request with no implementer step before them",
 	implementationAfter:    "steps of the type implementation after the step implementer",
@@ -352,6 +354,15 @@ func wordList(words []string) string {
 	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
+// listedWords is words joined as wordList joins them up to MostReasons, and past MostReasons the
+// first MostReasons joined by ", " with a count of the rest (listed).
+func listedWords(words []string) string {
+	if len(words) <= MostReasons {
+		return wordList(words)
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(words[:MostReasons], ", "), len(words)-MostReasons)
+}
+
 // chainOf is a cycle's chain as its reason names it, each task needing the next and the last the
 // first: every need of a cycle of at most MostReasons tasks, and of a longer one its first
 // MostReasons - 1 needs, a count of the needs between, and the need that closes it. So a chain
@@ -534,10 +545,11 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // task that no task needs (Sinks), more than one task that merges (Merging), a role block, and,
 // for each task, `needs`, `owner`, a task that is a part of another (Places), the key owner on a
 // role but acceptance, acceptance with a key but owner or with none, a role named at two steps,
-// no implementer, each step of a role that reads the implementer's pull request with no
-// implementer step before it, and each step after the implementer's whose role d gives the type
-// implementation, since Legion's retro is done by the implementer. Any other key is taken: it
-// names the agent of its steps (AgentOf). Its steps stand in any other order: the planner at any
+// a key other than owner whose steps name two or more roles, no implementer, each step of a role
+// that reads the implementer's pull request with no implementer step before it, and each step
+// after the implementer's whose role d gives the type implementation, since Legion's retro is done
+// by the implementer. Any other key on steps of one role is taken: it names the agent of its steps
+// (AgentOf). Its steps stand in any other order: the planner at any
 // place, the tester, the reviewer and the acceptance in any order after the implementer, a role
 // of the deployment of the type implementation before the implementer, and a role of the
 // deployment of another type at any place. A task that names no steps runs the project's default
@@ -604,15 +616,23 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 
 // stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
 // names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer; each step of a role
-// that reads a pull request with no implementer step before it, in step order, named by its word
-// as the plan writes it; and each step after the implementer's whose role d gives the type
+// step order; each role named at two steps, at its first two; each key other than owner whose
+// steps name two or more roles, in the order of its first step; no implementer; each step of a
+// role that reads a pull request with no implementer step before it, in step order, named by its
+// word as the plan writes it; and each step after the implementer's whose role d gives the type
 // implementation, in step order. The owner does the accepting step in this release, so a key on
 // it but owner would name an agent Legion does not run it in.
 func stepReasons(t Task, d Deployment, found *reasons) {
+	type keyRoles struct {
+		seen  map[string]bool
+		roles []string
+		steps []string
+	}
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
 	secondAt := map[string]int{}
+	byKey := map[string]*keyRoles{}
+	var keys []string  // each key other than owner once, in the order of its first step
 	implementerAt := 0 // the place of the first step of the implementer, 0 before it
 	for i, step := range t.Steps {
 		at := i + 1
@@ -624,6 +644,19 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 		// The key owner and the role acceptance go together: either one without the other is refused.
 		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
 			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
+		}
+		if step.Key != "" && step.Key != "owner" {
+			kr := byKey[step.Key]
+			if kr == nil {
+				kr = &keyRoles{seen: map[string]bool{}}
+				byKey[step.Key] = kr
+				keys = append(keys, step.Key)
+			}
+			if !kr.seen[step.Role] {
+				kr.seen[step.Role] = true
+				kr.roles = append(kr.roles, step.Role)
+				kr.steps = append(kr.steps, strconv.Itoa(at))
+			}
 		}
 		if _, seen := firstAt[step.Role]; !seen {
 			firstAt[step.Role] = at
@@ -641,6 +674,24 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 				return fmt.Sprintf("task %s names the role %s at steps %d and %d.", t.ID, quoted(role), firstAt[role], second)
 			})
 		}
+	}
+	for _, key := range keys {
+		kr := byKey[key]
+		if len(kr.roles) < 2 {
+			continue
+		}
+		found.yet(keyTwoRoles, t.ID, func() string {
+			quotedRoles := make([]string, min(len(kr.roles), MostReasons))
+			for i := range quotedRoles {
+				quotedRoles[i] = quoted(kr.roles[i])
+			}
+			rolesText := wordList(quotedRoles)
+			if left := len(kr.roles) - MostReasons; left > 0 {
+				rolesText = fmt.Sprintf("%s and %d more", strings.Join(quotedRoles, ", "), left)
+			}
+			return fmt.Sprintf("task %s runs the key %s on the roles %s, at steps %s.",
+				t.ID, quoted(key), rolesText, listedWords(kr.steps))
+		})
 	}
 	if implementerAt == 0 {
 		found.yet(noImplementer, t.ID, func() string { return fmt.Sprintf("task %s has no step implementer.", t.ID) })

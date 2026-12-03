@@ -251,16 +251,18 @@ func (s PlanStep) AgentName() claim.Agent {
 	return s.Agent
 }
 
-// RunsInAgentClaim reports whether the step uses its named agent's claim
-// rather than the role's own claim (StepToken).
+// RunsInAgentClaim reports whether the step's agent is named for its step's role. An agent named
+// for its step's role has that role's own claim token (claim.AgentToken of the role's name is
+// claim.NewToken of the role), so every step except the owner's runs in its role's own claim
+// (StepToken).
 func (s PlanStep) RunsInAgentClaim() bool {
 	name := s.AgentName()
 	return name != "" && name == claim.Agent(s.Role)
 }
 
-// StepToken is the claim of the agent that runs step. The owner's step names the issue's own
-// architect. For any other step, use the agent's claim only if its name matches the step's role
-// (RunsInAgentClaim). Otherwise the step runs in the role's own claim.
+// StepToken is the claim of the agent that runs step. The owner's step runs in the issue's own
+// architect claim. An agent named for its step's role has that role's own token
+// (RunsInAgentClaim), so every other step runs in its role's own claim.
 func StepToken(project, issue string, step PlanStep) (claim.Token, error) {
 	if step.PlanAgent().Owner() {
 		return claim.NewToken(project, issue, claim.RoleArchitect)

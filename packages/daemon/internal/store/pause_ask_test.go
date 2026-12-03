@@ -273,9 +273,7 @@ func TestAPauseStopRecordRefusesTheBackstopOfAnotherRole(t *testing.T) {
 						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
 				return err
 			})
-			if err == nil || !strings.Contains(err.Error(), "not of its own claim") {
-				t.Fatalf("record the stop with %s's backstop = %v, want refusal for another claim", tc.name, err)
-			}
+			wantRefusedRow(t, err, supervise.RulePauseStop)
 		})
 	}
 	if got := pauseCount(t, st, `select count(*) from project_pause_stops where claim = $1 and ended_at is not null`,

@@ -172,10 +172,12 @@ func CloseOpenResumes(ctx context.Context, tx pgx.Tx, project, issue string) err
 }
 
 // CancelPodBackstops drops the open backstop of token. A wake resumes one claim, so only that
-// claim's backstop has nothing left to do. Another claim in the same pod may be waiting on a
-// deploy run with nothing but its backstop to bring it back. The pod may be held again before
-// it reaches that claim's work. A path that takes over the whole released pod names no claim
-// and drops every open backstop of the issue (CancelPodBackstopsOf).
+// claim's backstop has nothing left to do. A suspend drops only the stopped claim's backstop: a
+// pause's stop of another claim or a park of the architect never cancels a phase worker's
+// backstop, because that worker may be waiting on a deploy with nothing else to bring it back,
+// and the pod may be held again before it reaches that claim's work. A path that takes over the
+// whole released pod — an issue close, a tree close, or a release replacing an earlier release's
+// backstops — names no claim and drops every open backstop of the issue (CancelPodBackstopsOf).
 func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) error {
 	_, err := tx.Exec(ctx, `delete from pod_wake_backstops
 		where project = $1 and issue = $2 and not fired and ($3 = '' or claim = $3)`,
@@ -186,12 +188,10 @@ func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, t
 	return nil
 }
 
-// CancelPodBackstopsOf cancels open backstops in its own transaction (CancelPodBackstops).
-// An outbox suspend drops only the backstop of the claim it stops (decision 17 of
-// dispatch://INFRA-3759). A pause's stop of another claim or a park of the architect does
-// not cancel the worker's backstop. An issue close, a tree close, and the release that replaces
-// an earlier release's backstops name no claim. Taking over a release clears its backstops here,
-// not the wake's own resume record (TakePodWake).
+// CancelPodBackstopsOf cancels open backstops in its own transaction (CancelPodBackstops). An
+// outbox suspend drops only the stopped claim's backstop; an issue close, a tree close, and the
+// release that replaces an earlier release's backstops name no claim. Taking over a release
+// clears its backstops here, not the wake's own resume record (TakePodWake).
 func (s *Store) CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return CancelPodBackstops(ctx, tx, project, issue, token)

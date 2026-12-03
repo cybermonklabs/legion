@@ -294,11 +294,11 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, pauseStopRefused(err)
 		}
 		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			_, gets, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.Generation, c)
+			_, verdict, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.Generation, c)
 			if err != nil {
 				return made, err
 			}
-			if gets {
+			if verdict == backstopArmed {
 				rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Claim: c.Token, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
 			}
 		}

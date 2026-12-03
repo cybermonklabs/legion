@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A plan whose steps share a key is taken through register_plan, and a later version that this
-// release cannot name an agent of is a plan the route answers as a refused plan, 409 PLAN_REFUSED
-// with its reason, through the engine itself: the workflow refuses it before it writes anything,
-// so the route never answers the write's error, 500 FACT_APPLY_FAILED. Version 1 names key a
+// A plan with a keyed step is taken through register_plan, and a later version that this release
+// cannot name an agent of is a plan the route answers as a refused plan, 409 PLAN_REFUSED with
+// its reason, through the engine itself: the workflow refuses it before it writes anything, so
+// the route never answers the write's error, 500 FACT_APPLY_FAILED. Version 1 names key a
 // implementer; version 2 gives the role implementer to a fresh step 1 beside key a, whose name
 // that would take, so the reason names key a and the name.
 func TestARegisteredVersionThatWouldRenameAKeyIsAnswered409(t *testing.T) {
@@ -38,7 +38,7 @@ func TestARegisteredVersionThatWouldRenameAKeyIsAnswered409(t *testing.T) {
 	}).Handler
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a tester:a reviewer"))
+	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a tester reviewer"))
 	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer tester:a reviewer"))
 
 	if recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); recorder.Code != http.StatusOK {

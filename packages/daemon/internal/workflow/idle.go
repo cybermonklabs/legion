@@ -511,7 +511,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 //     (IdleHoldUnownedWorkspaceUnread, noRoleDiskHold).
 //
 // A close deletes a disk, so it reads that disk first, as the idle release does. With a live claim
-// the decision names the live roles, and the daemon queues the workspace check alone
+// the decision carries the live claims (Claims), and the daemon queues the workspace check alone
 // (record.IssueWorkspaceCheck, CloseRoles), which reads through one of them and queues the stops
 // and the suspension only where it finds nothing that origin does not hold
 // (LeftPodCloseAfterCheck). With no live claim no role runs to read through, so the decision is
@@ -597,7 +597,7 @@ func LeftPodCloseAfterCheck(view pods.IdleView, turnStart time.Time) IdleDecisio
 }
 
 // leftPodStops is LeftPodClose's conjuncts on what works in the pod, in its order, and the live
-// roles of a close none of them holds.
+// claims of a close none of them holds.
 func leftPodStops(view pods.IdleView) IdleDecision {
 	if !view.Found {
 		return IdleDecision{Hold: IdleHoldNoPod}

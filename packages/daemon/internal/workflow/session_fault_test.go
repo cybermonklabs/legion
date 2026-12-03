@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -20,6 +21,17 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+}
+
+// seedSessionPlan assigns agent names by the same rule as the daemon's plan writer.
+func seedSessionPlan(t *testing.T, pool *pgxpool.Pool, issue string, words ...string) {
+	t.Helper()
+	steps := make([]plan.Step, 0, len(words))
+	for _, word := range words {
+		role, key, _ := strings.Cut(word, ":")
+		steps = append(steps, plan.Step{Role: role, Key: key})
+	}
+	seedPlanOfTheReleaseBefore(t, pool, issue, 1, record.PlanSourceOwner, "a", "Build the widget.", false, steps)
 }
 
 // A forgotten session is posted on the issue and told to its architect, and the controller is told
@@ -46,8 +58,22 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			name: "gone",
 			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "gone", Session: "ses-abc",
 				Detail: "the session ses-abc this claim recorded is in no session store the runtime could resume it from"},
+			kind:   "session-lost",
+			says:   []string{"ses-abc", "The tester of LEGION-209 lost the session it recorded", "fresh agent"},
+			denies: []string{"The agent ", "Each later step"},
+		},
+		{
+			name:  "gone of a keyed tester",
+			steps: []string{"implementer", "reviewer", "tester:a"},
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "gone", Session: "ses-abc",
+				Detail: "the session ses-abc this claim recorded is in no session store the runtime could resume it from"},
 			kind: "session-lost",
-			says: []string{"ses-abc", "lost the session it recorded", "fresh agent"},
+			says: []string{
+				"ses-abc",
+				"The agent tester of LEGION-209, on its tester step, lost the session it recorded",
+				"It is running a fresh agent",
+			},
+			denies: []string{"The tester of", "Each later step"},
 		},
 		{
 			name: "not-resumed-by-id",
@@ -76,9 +102,8 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				"The agent tester of LEGION-209, on its tester step, forgot the session it recorded",
 				"The daemon deleted nothing of that session",
 				"The agent tester is running a fresh agent",
-				laterStepsRunFresh,
 			},
-			denies: []string{"lost", "The tester of"},
+			denies: []string{"lost", "The tester of", "Each later step"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -104,7 +129,7 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			}
 			for _, banned := range row.denies {
 				if strings.Contains(posted[0], banned) {
-					t.Errorf("the issue was told %q, which says %q: the session was not lost and a store may still hold it", posted[0], banned)
+					t.Errorf("the issue was told %q, which says %q, which this notice must not say", posted[0], banned)
 				}
 			}
 			notices := noticeKindReasons(t, pool, "LEGION-209")

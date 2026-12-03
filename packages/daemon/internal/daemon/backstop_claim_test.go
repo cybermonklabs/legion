@@ -1,7 +1,10 @@
 package daemon
 
 import (
+	"bytes"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,7 +45,8 @@ func TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop(t *testing.
 	for _, act := range []string{"wake", "stop"} {
 		t.Run(act, func(t *testing.T) {
 			ctx := t.Context()
-			runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &outboxPublisher{}, quietLogger())
+			var logs bytes.Buffer
+			runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &outboxPublisher{}, slog.New(slog.NewTextHandler(&logs, nil)))
 			runner.backstop = time.Hour
 			st := runner.trees.(*store.Store)
 			other := recordedReleasedClaim(t, runner, role).Claim()
@@ -66,6 +70,9 @@ func TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop(t *testing.
 			want := []string{string(worker.Token)}
 			if got := openBackstopTokens(t, pool, key); !slices.Equal(got, want) {
 				t.Fatalf("armed backstops = %q, want only the worker %q", got, want)
+			}
+			if got := logs.String(); !strings.Contains(got, "the claim does not work the step") || strings.Contains(got, "owes that step nothing") {
+				t.Fatalf("armBackstops logs = %q, want the non-worker line and not the owes-nothing line", got)
 			}
 			if act == "wake" {
 				if taken, err := st.TakePodWake(ctx, "legion", key, other.Token, pods.WakeAgentMessage, time.Now(), 0); err != nil || !taken {

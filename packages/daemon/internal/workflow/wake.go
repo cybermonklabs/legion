@@ -85,7 +85,7 @@ type Pods interface {
 	// resume of role refuses a second wake. A successful take cancels only token's backstop.
 	// at is the time of the take, which the resume records as the wake's time (wakeReleased).
 	// pause is the project pause that holds the wake, 0 for none. A held wake records its
-	// pause and pairs with no release (decision 15 of dispatch://INFRA-3759).
+	// pause and pairs with no release.
 	TakePodWake(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, kind string, at time.Time, pause int64) (bool, error)
 	// PauseOfWake is which pause holds a wake of the claim token, issue's role, by the store's one
 	// rule of it (store's PodRecords.PauseOfWake), and which pause stopped the claim. mark is the

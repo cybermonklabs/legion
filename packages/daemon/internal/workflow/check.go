@@ -349,7 +349,15 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.retireLook(ctx, tx, *check, true, fact.Claim); err != nil {
+	project, err := claim.ProjectToken(check.Project)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	named, err := record.SuperviseClaimNamed(project, check.Issue, check.Role, fact.Claim)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.retireLook(ctx, tx, *check, true, named); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: production check look reported", "issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks,
@@ -376,7 +384,7 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 		return err
 	}
 	if !check.Last {
-		if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
+		if err := e.retireUnreportedLook(ctx, tx, *check); err != nil {
 			return err
 		}
 	}
@@ -646,7 +654,7 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
-	if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
+	if err := e.retireUnreportedLook(ctx, tx, *check); err != nil {
 		return err
 	}
 	args := []any{"issue", check.Issue, "mergeCommit", check.MergeSHA, "outcome", outcome, "looks", check.Looks}
@@ -670,27 +678,36 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 // one and its look's task must still end. A check that started no look holds no task to end, and
 // queues nothing.
 //
-// A report names the claim that ran the look. Otherwise read its role's worker before the
-// re-entry clears the phase row. A later outbox read would reach the role's own claim instead.
-func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool, held claim.Token) error {
+// A report names the claim that ran the look (checkReported). The three paths with no report
+// (endLook, markCheckClosed, RetireOpenLook) read the role's worker through workerNamed before a
+// re-entry clears the phase row (retireUnreportedLook). A later outbox read would reach the role's
+// own claim instead.
+func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool, named claim.Token) error {
 	if check.Looks <= 0 {
 		return nil
 	}
-	project, err := claim.ProjectToken(check.Project)
+	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: named,
+		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
+}
+
+// retireUnreportedLook ends check's look task without a report, reading the role's worker through
+// workerNamed before a re-entry clears the phase row. An issue whose key names no claim
+// (recordsSteps) writes a row naming no claim.
+func (e *Engine) retireUnreportedLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck) error {
+	if check.Looks <= 0 {
+		return nil
+	}
+	issue, err := e.store.Issue(ctx, tx, check.Issue)
 	if err != nil {
 		return err
 	}
-	if held == "" {
-		if held, err = record.ReadWorkerClaim(ctx, e.store, tx, project, check.Issue, check.Role); err != nil {
+	var named claim.Token
+	if issue != nil {
+		if named, err = e.workerNamed(ctx, tx, *issue, check.Role, nil); err != nil {
 			return err
 		}
 	}
-	named, err := record.SuperviseClaimNamed(project, check.Issue, check.Role, held)
-	if err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: named,
-		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
+	return e.retireLook(ctx, tx, check, false, named)
 }
 
 // RetireOpenLook ends the task of the current look of key's open production check (retireLook,
@@ -704,7 +721,7 @@ func (e *Engine) RetireOpenLook(ctx context.Context, tx pgx.Tx, key string) erro
 	if err != nil || check == nil || !check.Open() {
 		return err
 	}
-	return e.retireLook(ctx, tx, *check, false, "")
+	return e.retireUnreportedLook(ctx, tx, *check)
 }
 
 // checkIssue is the check's issue and its tree root as recorded.

@@ -29,7 +29,9 @@ import (
 // nil while none was ever opened, the record of its newest run that holds a retro Legion opened
 // after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close opened
 // one, and stepClaim, the claim the role's row names while that row runs a step of the plan
-// (record.PhaseRow.Claim, set with StepTask), "" for a row that runs no step. The owed route holds
+// (record.PhaseRow.Claim while StepTask is set — enter writes Claim on every entry, so a run with
+// no plan rows holds Claim with no StepTask and gives stepClaim ""), "" for a row that runs no
+// step. The owed route holds
 // the asking claim to stepClaim as the completion route holds a completion to it (workflow's
 // HANDOFF_NOT_THE_STEPS_WORKER), from the row it reads in the same snapshot.
 type completionPosition struct {
