@@ -90,7 +90,15 @@ jobs:
               fi
               sleep "$attempt"
             done
-            skopeo inspect --retry-times 2 --raw "docker://$IMAGE@$digest" > "$RUNNER_TEMP/pushed-manifest.json"
+            for attempt in 1 2 3; do
+              if skopeo inspect --raw "docker://$IMAGE@$digest" > "$RUNNER_TEMP/pushed-manifest.json"; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                exit 1
+              fi
+              sleep "$attempt"
+            done
             pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
             if [ "sha256:${pushed%% *}" != "$digest" ]; then
               echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@$digest"
