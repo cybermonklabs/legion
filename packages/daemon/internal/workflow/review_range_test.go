@@ -595,8 +595,11 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		row, issue := reviewerRow(t, pool), issueRecord(t, pool, "LEGION-208")
 		outboxRan(t, pool)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{issue: *issue, root: *issue, role: claim.RoleReviewer,
-				run: record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}}, row)
+			owner, err := engine.ownerOn(ctx, tx, *issue, claim.RoleReviewer, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}})
+			if err != nil {
+				return err
+			}
+			_, err = engine.startSuspendedOwner(ctx, tx, owner, row)
 			return err
 		})
 		if task, want := onlyReviewerStart(t, pool).Task, resumeWant+reviewEntryPartOf(row.Entry); task != want {
@@ -608,7 +611,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		row, issue := reviewerRow(t, pool), issueRecord(t, pool, "LEGION-208")
 		outboxRan(t, pool)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.repairSilence(ctx, tx, *issue, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}, row,
+			return engine.repairSilenceOn(ctx, tx, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}, row,
 				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
 				reviewTestedAt.Add(2*time.Hour))
 		})
@@ -627,8 +630,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		carried.Generation++
 		seedIssue(t, pool, *carried)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := engine.StartPromotedWorker(ctx, tx, *carried, claim.RoleReviewer, false)
-			return err
+			return engine.startPromotedOn(ctx, tx, *carried, claim.RoleReviewer)
 		})
 		after := reviewerRow(t, pool)
 		if want := resumeWant + reviewEntryPartOf(before.Entry+1); after.Entry != before.Entry+1 || after.EntryTask != want {
@@ -695,8 +697,7 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 		})
 		member := issueRecord(t, pool, "LEGION-208")
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := engine.StartPromotedWorker(ctx, tx, *member, claim.RoleReviewer, false)
-			return err
+			return engine.startPromotedOn(ctx, tx, *member, claim.RoleReviewer)
 		})
 		after := reviewerRow(t, pool)
 		want := "Working copy: branch legion/LEGION-208.\nContinue child. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work." + reviewedPartOf("none") + reviewEntryPartOf(before.Entry+1)

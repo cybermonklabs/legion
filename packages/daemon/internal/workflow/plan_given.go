@@ -225,12 +225,12 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	held := heldPlan(given.stored)
 	var running []plan.Refusal
 	for _, id := range plan.ChangedTasks(held, fact.Plan) {
-		at := slices.IndexFunc(given.stored.Tasks, func(task record.PlanTask) bool { return task.Task == id })
-		if at < 0 {
+		task, ok := given.stored.TaskOf(id)
+		if !ok {
 			given.changed = append(given.changed, id)
 			continue
 		}
-		state := given.stored.Tasks[at].State
+		state := task.State
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
 		}
@@ -310,7 +310,7 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // afterVersion is what a version written on a recorded issue starts. Where it changes the stopped
 // task of an issue held for that task, the stop ends: where the work of the stopped task ran, which
 // the place it stood at says (record.TaskPlace.Started), the task the plan now holds starts again
-// at its first step (restartTask), and its worker is told which version did it; a task stopped
+// at its first step (startAtFirstStep), and its worker is told which version did it; a task stopped
 // before its first step went out waits for that step again, as a task never stopped does
 // (waitForFirstStep). A version taken after the work started writes the run's plan node again,
 // whole (planNode): the start wrote it at the version then in force, and the node names the plan
@@ -325,12 +325,12 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if !written.started && !ends {
 		return nil
 	}
-	w, err := e.walk(ctx, tx, issue)
+	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	if written.started && recordsSteps(issue) {
-		if err := e.enqueue(ctx, tx, issue.Key, planNode(issue, w)); err != nil {
+		if err := e.enqueue(ctx, tx, issue.Key, planNode(issue, s.walk)); err != nil {
 			return err
 		}
 	}
@@ -339,9 +339,9 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	}
 	reason := fmt.Sprintf("the owner gave version %d of the plan while task %s was stopped", fact.Plan.Version, strings.Join(written.stopped, ", "))
 	if !written.started {
-		return e.waitForFirstStep(ctx, tx, issue, w, reason)
+		return e.waitForFirstStep(ctx, tx, s, reason)
 	}
-	return e.restartTask(ctx, tx, issue, w, reason)
+	return e.startAtFirstStep(ctx, tx, s, reason)
 }
 
 // waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded after

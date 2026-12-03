@@ -93,8 +93,8 @@ func takesNoPlan(group record.Assignment) bool {
 }
 
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
-// starts it (gateOpened) and before the transition reads it (walk), so each run that starts its
-// work in this release has plan rows. A plan an earlier owner gave is passed over first
+// starts it (gateOpened) and before the start reads it, so each run that starts its work in this
+// release has plan rows. A plan an earlier owner gave is passed over first
 // (passOverEarlierOwners), so nothing below carries one. A run whose generation then holds plan
 // rows, the owner's own or a hand-over's carried plan, keeps them. One whose generation holds none
 // takes the newest plan its owner gave, of any generation, generation 0 among them, which holds a
@@ -357,11 +357,11 @@ func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 	if !recordsSteps(issue) {
 		return nil
 	}
-	w, err := e.walk(ctx, tx, issue)
+	s, err := e.mergingScope(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	return e.writePlanOn(ctx, tx, issue, w)
+	return e.writePlanOn(ctx, tx, issue, s.walk)
 }
 
 // writePlanOn is WritePlan on w, the walk of issue's run as its caller read it.
@@ -372,21 +372,18 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return e.enqueue(ctx, tx, issue.Key, planNode(issue, w))
 }
 
-// rateRetro writes the rating the retro of issue's run gave the plan onto that retro's record, in
+// rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in
 // the transaction of the completion that ended the retro: a step record row whose id is the id of
 // the retro's latest run (StepID, from the count of its starts, which the retro's end left as it
-// was), at the retro's place of the run's walk (stepAt: its task's retro for a run with plan rows,
+// was), at the retro's place of the task's walk (stepAt: its task's retro for a run with plan rows,
 // the task default's for one with none), carrying every identity field the run's start and end
 // carry, the agent its start named among them, so the write makes the record where neither has
 // landed yet, and the rating and its reason. It carries no moment and no result, which are the
 // end's. Dispatch sets each field once, so the end and the rating merge in either order. The
 // retro's step comes from stepAt, which every writer of a step's record takes, so a record key that
 // is no issue key writes nothing.
-func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, rating record.PlanRating) error {
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
+func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating record.PlanRating) error {
+	issue, w := s.issue, s.walk
 	step, recorded := stepAt(w, issue, phase.Retro)
 	if !recorded {
 		return nil
@@ -408,8 +405,9 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, r
 // task (record.HoldTaskStopped), or, as a parent whose last step is not the owner's acceptance, it
 // waits in place of its retro while a hold on its acceptance holds it (record.HoldForChildren). No
 // path that resumes the work of a held issue resumes such a hold: a later version of the plan or a
-// person's todo on a root ends a task's stop (restartTask, or waitForFirstStep for a task stopped
-// before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro).
+// person's todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task
+// stopped before its first step), and the parent's retro starts once nothing holds it
+// (StartHeldRetro).
 // stored says whether the issue's run has plan rows: no plan holds a run that has none, so a hold
 // of either reason on such a run, which the roll-forward of a way back that left its reason finds,
 // is a plain hold that a retry releases.
@@ -417,19 +415,16 @@ func planHold(issue record.Issue, stored bool) bool {
 	return stored && (record.HeldFor(issue, record.HoldTaskStopped) || record.HeldForChildren(issue))
 }
 
-// planHoldRefusal is the answer to a release of issue's hold — the architect's retry or
+// planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
 // escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it
 // (planHold), and nil for any other hold. A retry would start the role of the phase the hold is
 // from and an escalation would overwrite the reason, so each is refused with what starts the work
 // again: for a stopped task a later version of its plan (RetryOfStoppedTask), for a parent held
 // for its children why it still waits (heldParentWait's refusal).
-func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue) (*intake.Refusal, error) {
-	if issue.Phase != phase.Held || issue.Hold == nil {
+func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
+	issue, w := s.issue, s.walk
+	if !planHold(issue, w.Stored) {
 		return nil, nil
-	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil || !planHold(issue, w.Stored) {
-		return nil, err
 	}
 	if record.HeldForChildren(issue) {
 		wait, err := e.heldParentWaitOf(ctx, tx, issue)
@@ -467,7 +462,8 @@ const (
 // that run.
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
 // merely a claim that may have been created to look at a production check.
-func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
+func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
+	issue := s.issue
 	left, err := e.leftItsPhase(ctx, tx, issue, fact.Role, fact.Claim)
 	switch {
 	case err != nil:
@@ -475,9 +471,8 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue
 	case left:
 		return leftPhaseReported, nil
 	case record.HeldFor(issue, record.HoldTaskStopped) && issue.Hold.From == reported:
-		w, err := e.walk(ctx, tx, issue)
-		if err != nil || !planHold(issue, w.Stored) {
-			return noRunReported, err
+		if !planHold(issue, s.walk.Stored) {
+			return noRunReported, nil
 		}
 		return stoppedStepReported, nil
 	}
@@ -495,13 +490,10 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
 // writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
 // handoff record (spendLateHandoff).
-func (e *Engine) lateReport(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase, past pastReport) (*intake.Refusal, error) {
-	if past != stoppedStepReported {
+func (e *Engine) lateReport(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete, reported phase.Phase, past pastReport) (*intake.Refusal, error) {
+	issue, w := s.issue, s.walk
+	if past != stoppedStepReported || !w.Stored {
 		return nil, nil
-	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil || !w.Stored {
-		return nil, err
 	}
 	at, _ := w.PlaceOf(reported)
 	if at.Kind != record.PlaceStep {

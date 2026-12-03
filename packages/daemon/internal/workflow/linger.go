@@ -310,23 +310,30 @@ func leaveState(w Walk, status string) record.TaskState {
 	return record.TaskLeft
 }
 
-// endTaskWithLeave writes issue out of the workflow at status: its task ends with its run where it
-// stands, in the state its leave gives it (moveTask, leaveState), which writes the phase done, and
-// its hold, its wait on a person and the start it held while it waited on its children
-// (record.Issue.ChildrenWait) are cleared, in the caller's transaction (writeIssueOn). Every
-// leave ends a task here: a child's (leave), a root's that begins its linger (beginLinger) and a
-// waiting root's while the operator runs a tree under its key (leaveUnderOperator). issue is the
-// caller's record, which it writes with any field it set, and which stands as written after.
+// endTaskWithLeave writes issue out of the workflow at status: each task of its run ends where it
+// stands, in the state its leave gives it (moveTask on each task's scope, leaveState), which writes
+// the phase done, and its hold, its wait on a person and the start it held while it waited on its
+// children (record.Issue.ChildrenWait) are cleared, in the caller's transaction (WriteIssue, where
+// the issue stands where its tasks put it), whatever the plan's count of tasks. Every leave ends its
+// tasks here: a child's (leave), a root's that begins its linger (beginLinger) and a waiting root's
+// while the operator runs a tree under its key (leaveUnderOperator). issue is the caller's record,
+// which it writes with any field it set, and which stands as written after: the issue itself, read
+// for none of its tasks.
 func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, status string) error {
-	w, err := e.walk(ctx, tx, *issue)
+	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
 		return err
 	}
-	if err := e.moveTask(ctx, tx, issue, &w, phase.Done, leaveState(w, status)); err != nil {
-		return err
+	for i := range scopes {
+		s := &scopes[i]
+		if err := e.moveTask(ctx, tx, s, phase.Done, leaveState(s.walk, status)); err != nil {
+			return err
+		}
+		// The issue stands where the last move left its running steps, read fresh after it.
+		issue.Running = s.issue.Running
 	}
-	issue.Hold, issue.Awaiting, issue.ChildrenWait = nil, nil, nil
-	return e.writeIssueOn(ctx, tx, *issue, w)
+	issue.Phase, issue.Hold, issue.Awaiting, issue.ChildrenWait = phase.Done, nil, nil, nil
+	return e.WriteIssue(ctx, tx, *issue)
 }
 
 // releaseParkedClaim queues the row that clears the issue's Dispatch claim when the issue is
@@ -487,7 +494,11 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged || mergedIntoNonDefaultBase(merged, pr) {
 		return err
 	}
-	waiting, err := e.closeMerged(ctx, tx, merged, pr)
+	s, err := e.pullRequestScope(ctx, tx, merged, *pr)
+	if err != nil {
+		return err
+	}
+	waiting, err := e.closeMerged(ctx, tx, s, pr)
 	if err != nil || len(waiting) > 0 {
 		return err
 	}

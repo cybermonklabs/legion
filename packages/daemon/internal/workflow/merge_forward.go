@@ -118,12 +118,13 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// mergeForwardOnEntry applies the merge policy of the phase the transition just entered.
-// Implementing owns changes to the branch and clears the old ask. Testing and reviewing
+// mergeForwardOnEntry applies the merge policy of the phase the transition of s's task just
+// entered. Implementing owns changes to the branch and clears the old ask. Testing and reviewing
 // withdraw an earlier implementer ask before it can hold the new round. Other phases keep an
 // ask their role still owes. Without an owed ask, merging asks the merger about a recorded
 // conflict. An outstanding ask carried to another phase is reconsidered with no fresh rules.
-func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
+func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	issue, w := s.issue, s.walk
 	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
 		return err
@@ -146,7 +147,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 	asked, open := record.OpenMergeForward(*pr)
 	if open && record.MergeForwardOwedAt(asked, record.StandsAt(issue)) {
 		if asked.Asked() == claim.RoleMerger {
-			if err := e.askMergerAtEntry(ctx, tx, issue); err != nil {
+			if err := e.askMergerAtEntry(ctx, tx, s); err != nil {
 				return err
 			}
 		}
@@ -294,8 +295,9 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // relaunch in flight and the listener names no holder, the delivery credits the launch it read,
 // and the row's end sends the later launch another row. The first ask's row carries no launch
 // (record.MergeForwardMessage.SentLaunch), but its delivery also credits the launch read
-// before the publish.
-func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+// before the publish. s is the scope of the move (mergeForwardOnEntry).
+func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	issue := s.issue
 	workers, err := e.workersOf(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -746,7 +748,8 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // already said the merge was asked for, and the role asked pushed it; in merging that role is the
 // merger, which the landed reaches as the worker of merging. A tree that lingers
 // (record.TreeLingers, where every role is suspended) records and tells nothing.
-func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	issue := s.issue
 	asked := pr.MergeForward
 	if asked == nil || asked.Landed != "" || asked.Head == pr.HeadSHA {
 		return nil
