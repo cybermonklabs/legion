@@ -52,6 +52,11 @@ type Store struct {
 //go:embed all:migrations
 var migrationFiles embed.FS
 
+// EmbeddedVersions reads this build's forward migrations in version order.
+func EmbeddedVersions() ([]pgmigrate.Migration, error) {
+	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+}
+
 // poolSizeParam is the connection-string parameter Open refuses. Open fixes MaxConns at
 // sharedPoolSize, so a connection string that asks for a pool size is asking for something
 // that will not happen, and ignoring it silently would leave the operator tuning a number

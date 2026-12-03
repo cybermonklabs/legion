@@ -34,62 +34,71 @@ const (
 	parentStatusFixLogEvery = 15 * time.Second
 )
 
-// parentStatusRuleOn is the rule turned on. Only RunParentStatusFixAtBoot makes it, and only once
-// the fix's record exists.
+// parentStatusRuleOn is the rule the fix itself writes under and the server uses once the
+// fix's record exists.
 func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 
-// RunParentStatusFixAtBoot runs R25's fix once per database, before the server takes any write,
-// and answers the rule that the server is built with. deps needs Store, Docs and Events, as
-// RunIssueAskRepair's do, and leases is the lease pool's connection that the boot reserved for the
-// fix.
+// RunParentStatusFixAtBoot runs the fix, then reads its record for the server's rule.
+func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases, on bool) (ParentStatusRule, error) {
+	if err := RunParentStatusFix(ctx, deps, leases, on); err != nil {
+		return ParentStatusRule{}, err
+	}
+	if !on {
+		return ReadParentStatusFix(ctx, nil, false)
+	}
+	return ReadParentStatusFix(ctx, deps.Store.Pool, true)
+}
+
+// RunParentStatusFix runs R25's fix once per database, before the server takes any write.
+// deps needs Store, Docs and Events, as RunIssueAskRepair's do, and leases is the lease pool's
+// connection that the boot reserved for the fix.
 //
-// With on false it answers the rule off at once, and reads and writes nothing. With on true it
-// answers the rule on only once the fix's record exists. It reads the record. While another
-// process holds the lease, it waits a second and reads the record again, and says in its log
-// every 15 seconds which lease it waits on: a try of a lease that another process holds would log
-// a skip at each try (duty.Exclusive). Else it takes the lease, reads the record again under it,
-// and when the record is still absent, runs the fix and then writes the record.
+// With on false it reads and writes nothing. With on true it returns once the fix's record
+// exists. While another process holds the lease, it waits a second and reads the record again,
+// and says in its log every 15 seconds which lease it waits on: a try of a lease that another
+// process holds would log a skip at each try (duty.Exclusive). Else it takes the lease, reads
+// the record again under it, and when the record is still absent runs the fix and writes the
+// record.
 //
 // A step that fails answers its error, and no record is written. The next boot plans again from
 // what stands, and since each step and its comment commit together, nothing is changed or
 // commented twice. A boot that stopped after its last step and before the record plans no step
 // the next time and writes only the record. A context that ends answers its error.
-func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases, on bool) (ParentStatusRule, error) {
+func RunParentStatusFix(ctx context.Context, deps Deps, leases duty.Leases, on bool) error {
 	if !on {
-		return ParentStatusRule{}, nil
+		return nil
 	}
 	// The fix writes with the rule on, so a step that would break the rule is refused.
 	deps.ParentStatusRule = parentStatusRuleOn()
 	s := &server{deps: deps}
 	pool, err := s.readyPool()
 	if err != nil {
-		return ParentStatusRule{}, err
+		return err
 	}
 	pass := &parentStatusFixPass{server: s}
 	var logged time.Time
 	for {
 		recorded, err := parentStatusFixRecorded(ctx, pool)
 		if err != nil {
-			return ParentStatusRule{}, err
+			return err
 		}
 		if recorded {
-			return deps.ParentStatusRule, nil
+			return nil
 		}
 		held, err := duty.LeaseHeld(ctx, pool, parentStatusFixLease)
 		if err != nil {
-			return ParentStatusRule{}, err
+			return err
 		}
 		if !held {
 			ran := duty.Exclusive(ctx, nil, leases, parentStatusFixLease, time.Time{}, 0, pass.run)
 			if pass.err != nil {
 				if ctx.Err() != nil {
-					return ParentStatusRule{}, ctx.Err()
+					return ctx.Err()
 				}
-				return ParentStatusRule{}, pass.err
+				return pass.err
 			}
 			if ran {
-				// The pass wrote the record or found it written, so the next read finds it.
-				continue
+				return nil // The pass wrote the record or found it written.
 			}
 			// Another process took the lease between the read and the try, or the try failed and
 			// logged why: wait as for a lease that another process holds.
@@ -99,9 +108,25 @@ func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases
 			logged = now
 		}
 		if !waitFor(ctx, parentStatusFixWait) {
-			return ParentStatusRule{}, ctx.Err()
+			return ctx.Err()
 		}
 	}
+}
+
+// ReadParentStatusFix returns the rule without running the fix. When the setting is off it
+// does not read the database; when on, it requires the fix's committed record.
+func ReadParentStatusFix(ctx context.Context, q queryer, on bool) (ParentStatusRule, error) {
+	if !on {
+		return ParentStatusRule{}, nil
+	}
+	recorded, err := parentStatusFixRecorded(ctx, q)
+	if err != nil {
+		return ParentStatusRule{}, err
+	}
+	if !recorded {
+		return ParentStatusRule{}, fmt.Errorf("the parent status fix has not recorded completion")
+	}
+	return parentStatusRuleOn(), nil
 }
 
 // parentStatusFixRecorded reports whether the fix's record exists: whether a process ran the fix
@@ -122,7 +147,7 @@ type parentStatusFixPass struct {
 	err    error
 }
 
-// run is the pass: fixParentStatuses, whose error it keeps for RunParentStatusFixAtBoot.
+// run is the pass: fixParentStatuses, whose error it keeps for RunParentStatusFix.
 func (pass *parentStatusFixPass) run(ctx context.Context) {
 	pass.err = pass.server.fixParentStatuses(ctx)
 }

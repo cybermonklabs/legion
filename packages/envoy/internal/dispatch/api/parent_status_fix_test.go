@@ -494,6 +494,38 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 	})
 }
 
+func TestTheParentStatusRuleIsReadFromItsRecordWithoutAWrite(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	// A nil queryer witnesses that the off setting does not even read.
+	if rule, err := ReadParentStatusFix(ctx, nil, false); err != nil || rule.On() {
+		t.Fatalf("off: rule on=%t, err=%v; want off and no error", rule.On(), err)
+	}
+
+	database := storetest.Open(t)
+	read := func(wantOn bool) {
+		t.Helper()
+		tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		rule, err := ReadParentStatusFix(ctx, tx, true)
+		if rule.On() != wantOn || (err != nil) == wantOn {
+			t.Errorf("with the record present=%t: rule on=%t, err=%v; want the rule on iff the record exists", wantOn, rule.On(), err)
+		}
+		// A failed SQL write would have aborted the transaction, even if the reader hid its error.
+		if _, err := tx.Exec(ctx, `select 1`); err != nil {
+			t.Fatalf("the read-only transaction could not read after ReadParentStatusFix: %v", err)
+		}
+	}
+	read(false)
+	if _, err := database.Pool.Exec(ctx, `insert into parent_status_fix (unlinked, moved) values (0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	read(true)
+}
+
 // TestASecondStartOfTheFixChangesNothing: a boot that finds the fix's record runs nothing: it
 // sends no statement through its lease pool, so it takes no lease, and it writes no row, event,
 // comment or record. A boot that stopped after the fix's last step and before its record plans no

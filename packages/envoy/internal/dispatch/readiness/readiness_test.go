@@ -1,0 +1,168 @@
+package readiness_test
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.Main(m))
+}
+
+const (
+	middleVersion = 136
+	middleMissing = "migration 0136_dashboard_assets"
+	newerVersion  = 99991231235959
+	noParentRow   = "delete from parent_status_fix"
+	noDecisions   = "delete from release_pass_receipts"
+)
+
+func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, change, missing string
+		configure             func(*readiness.Build)
+	}{
+		{name: "every prerequisite met"},
+		{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 136`, missing: middleMissing},
+		{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
+		{name: "document search row absent", change: `delete from document_search_backfill`, missing: "pass document-search-fill"},
+		{name: "document search incomplete", change: `update document_search_backfill set done = false`, missing: "pass document-search-fill"},
+		{name: "session titles row present", change: `insert into session_titles_backfill default values`, missing: "pass session-titles-fill"},
+		{name: "session titles table absent", change: `drop table session_titles_backfill`, missing: "pass session-titles-fill"},
+		{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
+		{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release'`, missing: "pass decisions-phase-1"},
+		{name: "old writer added an ask after the receipt", change: unmarkedAsk},
+		{name: "decisions step held", change: noDecisions, configure: func(build *readiness.Build) { build.HoldDecisionsStep = true }},
+		{name: "parent status fix required", change: noParentRow, missing: "pass parent-status-fix"},
+		{name: "parent status fix not required", change: noParentRow, configure: func(build *readiness.Build) { build.ParentStatusRule = false }},
+		{name: "ownerless project", change: `
+			alter table projects disable trigger projects_owner_from_default;
+			insert into projects (key, name, default_assignee) values ('OTHER', 'Other Project', 'unregistered')`, missing: "pass project-owners"},
+		{name: "projects table predates the owner column", change: `alter table projects drop column owner cascade`, missing: "pass project-owners"},
+		{name: "no projects", change: `delete from projects`},
+		{name: "dashboard build row absent", change: `delete from dashboard_builds`, missing: "assets"},
+		{name: "dashboard asset link absent", change: `delete from dashboard_build_assets where path = 'assets/main.js'`, missing: "assets"},
+		{name: "dashboard links another path", change: `update dashboard_build_assets set path = 'assets/other.js' where path = 'assets/main.js'`, missing: "assets"},
+		{name: "dashboard build has no assets", change: `delete from dashboard_build_assets`, configure: func(build *readiness.Build) { build.DashboardAssets = nil }},
+		{name: "no dashboard index", change: `drop table dashboard_build_assets, dashboard_builds`, configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database, build := readyBuild(t)
+			if tc.change != "" {
+				exec(t, database, tc.change)
+			}
+			if tc.configure != nil {
+				tc.configure(&build)
+			}
+			if tc.missing == "" {
+				requireMissing(t, database, build)
+			} else {
+				requireMissing(t, database, build, tc.missing)
+			}
+		})
+	}
+}
+
+func TestReadinessNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.OpenFrom(t, "readiness: no migrations", func(string) error { return nil })
+	versions, err := store.EmbeddedVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]string, 0, len(versions)+6)
+	for _, migration := range versions {
+		want = append(want, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
+	}
+	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass decisions-phase-1", "pass parent-status-fix", "pass project-owners", "assets")
+	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRule: true}, want...)
+}
+
+func TestReadinessAcceptsMigrationsANewerBuildAdded(t *testing.T) {
+	t.Parallel()
+	database, build := readyBuild(t)
+	exec(t, database, `insert into schema_migrations (version) values ($1)`, newerVersion)
+	requireMissing(t, database, build)
+}
+
+func TestReadinessReadsAMiddleMigrationNotTheHighest(t *testing.T) {
+	t.Parallel()
+	database, build := readyBuild(t)
+	exec(t, database, `delete from schema_migrations where version = $1`, middleVersion)
+	requireMissing(t, database, build, middleMissing)
+}
+
+func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
+	t.Parallel()
+	database, build := readyBuild(t)
+	exec(t, database, unmarkedAsk)
+	owed, err := graphcensus.AsksOwed(t.Context(), database)
+	if err != nil || !owed {
+		t.Fatalf("the older writer must leave graph backfill work: owed=%t, err=%v", owed, err)
+	}
+	requireMissing(t, database, build)
+
+	exec(t, database, noDecisions)
+	requireMissing(t, database, build, "pass decisions-phase-1")
+}
+
+// readyBuild starts with all the records and links the checker needs.
+func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
+	t.Helper()
+	database := storetest.Open(t)
+	build := readiness.Build{
+		ReleaseBuild:     "release",
+		DashboardBuild:   "dashboard",
+		DashboardAssets:  []string{"assets/main.js", "assets/style.css"},
+		ParentStatusRule: true,
+	}
+	exec(t, database, `
+		update document_search_backfill set done = true;
+		delete from session_titles_backfill;
+		insert into parent_status_fix (unlinked, moved) values (0, 0);
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'owner');
+		insert into dashboard_builds (build, entry) values ('dashboard', 'assets/main.js');
+		insert into dashboard_assets (path, content, size, sha256)
+			select path, ''::bytea, 0, sha256(''::bytea)
+			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
+		insert into dashboard_build_assets (build, path)
+			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
+	if err := readiness.RecordPassReceipt(t.Context(), database.Pool, readiness.PassDecisionsPhase1, build.ReleaseBuild); err != nil {
+		t.Fatal(err)
+	}
+	return database, build
+}
+
+const unmarkedAsk = `
+	insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-1', 'CORE', 1, 'An issue', '{"kind":"session","id":"older"}', 'U');
+	insert into asks (issue_key, author, question)
+		values ('CORE-1', '{"kind":"session","id":"older"}', 'An ask from an older build?')`
+
+func requireMissing(t *testing.T, database *store.Store, build readiness.Build, want ...string) {
+	t.Helper()
+	report, err := readiness.Check(t.Context(), database.Pool, build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(report.Missing, want) || report.Ready() != (len(want) == 0) {
+		t.Errorf("readiness = %t, missing %q; want %t, missing %q", report.Ready(), report.Missing, len(want) == 0, want)
+	}
+}
+
+func exec(t *testing.T, database *store.Store, statement string, args ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
+		t.Fatalf("set up readiness fixture: %v", err)
+	}
+}

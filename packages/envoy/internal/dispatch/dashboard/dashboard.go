@@ -160,6 +160,19 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 	return published, nil
 }
 
+// ListAssets returns the sorted asset keys a publish of distDir would link to its build.
+func ListAssets(distDir string) ([]string, error) {
+	files, err := listAssets(distDir)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(files))
+	for i, file := range files {
+		keys[i] = file.key
+	}
+	return keys, nil
+}
+
 // listAssets lists every file below distDir's assets directory in key order, and refuses one over
 // routes.MaxRetainedAssetSize by its size on disk, before anything is read or stored. A dist with
 // no assets directory has none.
