@@ -123,8 +123,8 @@ func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
 	if err := tx.QueryRow(ctx, `
 		select max((attributes->>'version')::int)
 		from graph_nodes
-		where kind = 'supertag' and state = 'live' and coalesce((attributes->>'block_type')::boolean, false)
-	`).Scan(&highest); err != nil {
+		where kind = $1 and state = $2 and coalesce((attributes->>'block_type')::boolean, false)
+	`, KindSupertag, graphstore.StateLive).Scan(&highest); err != nil {
 		return pmdoc.BlockSchema{}, fmt.Errorf("read the block schema version: %w", err)
 	}
 	var version int

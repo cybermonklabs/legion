@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,6 +20,15 @@ type CheckRow struct {
 	Values map[string]any
 	Go     bool
 	Clause *bool
+}
+
+// StringCheckRows makes one row of column for each value, its Go answer what accepts says.
+func StringCheckRows(column string, accepts func(string) bool, values ...string) []CheckRow {
+	rows := make([]CheckRow, 0, len(values))
+	for _, value := range values {
+		rows = append(rows, CheckRow{Name: strconv.Quote(value), Values: map[string]any{column: value}, Go: accepts(value)})
+	}
+	return rows
 }
 
 // HoldCheckRows exercises the named CHECK from db without requiring the real table's other

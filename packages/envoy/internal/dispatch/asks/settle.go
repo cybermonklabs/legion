@@ -564,12 +564,10 @@ type NodeAnswer struct {
 func (n *NodeAnswer) Read(kind, value string) error {
 	switch kind {
 	case graphstore.TupleAnswerState:
-		switch value {
-		case StateOpen, StateAnswered, StateResolved:
-			n.State = value
-		default:
+		if !slices.Contains(States, value) {
 			return fmt.Errorf("answer_state holds %q, which is none of open, answered and resolved", value)
 		}
+		n.State = value
 	case graphstore.TupleAnswer:
 		n.Answer = &value
 	case graphstore.TupleSelected:

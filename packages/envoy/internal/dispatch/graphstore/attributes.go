@@ -19,10 +19,10 @@ type NoAttributes struct{}
 
 func (NoAttributes) HasSupertag(name string) bool {
 	switch name {
-	case "issue", "document", "document version", "block", "callout", "ask",
+	case SupertagIssue, SupertagDocument, "document version", "block", "callout", SupertagAsk,
 		"requirement", "plan_task", "check", "result", "decision", "reading",
-		"criterion", "constraint", "lens", "risk", "comment", "message", "person",
-		"session", "role", "page", "interaction", "delivery_attempt", "component", "plan_role":
+		"criterion", "constraint", "lens", "risk", KindComment, SupertagMessage, KindPerson,
+		KindSession, KindRole, KindPage, "interaction", "delivery_attempt", "component", "plan_role":
 		return true
 	default:
 		return false
@@ -47,7 +47,8 @@ func decodeAttributes[A Attributes](raw []byte, into *A, allowUnknown bool) erro
 	if shape.Kind() != reflect.Struct {
 		return fmt.Errorf("attributes require a struct, not %v", shape)
 	}
-	if string(raw) != "{}" {
+	// A null member is the literal null, so an object without that text holds none to refuse.
+	if string(raw) != "{}" && (len(raw) == 0 || raw[0] != '{' || bytes.Contains(raw, []byte("null"))) {
 		if err := refuseNullAttributes(raw, shape); err != nil {
 			return err
 		}

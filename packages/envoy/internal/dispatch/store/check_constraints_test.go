@@ -340,7 +340,7 @@ func words(goCode string, values func() []string, allowsNull bool) checkClass {
 }
 
 func issueRoleRows() []storetest.CheckRow {
-	return stringCheckRows("role", legionclaim.IsRole, "architect", "planner", "implementer", "tester", "reviewer", "merger",
+	return storetest.StringCheckRows("role", legionclaim.IsRole, "architect", "planner", "implementer", "tester", "reviewer", "merger",
 		"translator", "qa2", "qa-2", "controller", "Architect", "-x", "a", strings.Repeat("a", 32), strings.Repeat("a", 33), "1a", "qa_2", "a\n")
 }
 
@@ -352,16 +352,16 @@ func resultRoleRows() []storetest.CheckRow {
 }
 
 func groupNameRows() []storetest.CheckRow {
-	return stringCheckRows("name", access.ValidGroupName, "a", "0", "a.b_c-d9", strings.Repeat("a", 63), strings.Repeat("a", 64), ".a", "-a", "A", "a/b")
+	return storetest.StringCheckRows("name", access.ValidGroupName, "a", "0", "a.b_c-d9", strings.Repeat("a", 63), strings.Repeat("a", 64), ".a", "-a", "A", "a/b")
 }
 
 func projectKeyRows() []storetest.CheckRow {
-	return stringCheckRows("key", regexp.MustCompile(contracts.ProjectKeyPattern).MatchString,
+	return storetest.StringCheckRows("key", regexp.MustCompile(contracts.ProjectKeyPattern).MatchString,
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
 }
 
 func handoffPhaseRows() []storetest.CheckRow {
-	return stringCheckRows("phase", regexp.MustCompile(contracts.HandoffPhasePattern).MatchString,
+	return storetest.StringCheckRows("phase", regexp.MustCompile(contracts.HandoffPhasePattern).MatchString,
 		"", "a", "a2-b", strings.Repeat("a", 32), strings.Repeat("a", 33), "-a", "1a", "A", "a_b", "a\n")
 }
 
@@ -373,14 +373,6 @@ func causeLengthRows() []storetest.CheckRow {
 			Name:   fmt.Sprintf("%d bytes, %d runes", len(value), len([]rune(value))),
 			Values: map[string]any{"cause": value}, Go: githubreads.Cause(value) == value,
 		})
-	}
-	return rows
-}
-
-func stringCheckRows(column string, accepts func(string) bool, values ...string) []storetest.CheckRow {
-	rows := make([]storetest.CheckRow, 0, len(values))
-	for _, value := range values {
-		rows = append(rows, storetest.CheckRow{Name: fmt.Sprintf("%q", value), Values: map[string]any{column: value}, Go: accepts(value)})
 	}
 	return rows
 }
@@ -410,6 +402,7 @@ func readChecks(t *testing.T, db *store.Store) map[string]string {
 }
 
 func TestEveryCheckConstraintHasAKind(t *testing.T) {
+	t.Parallel()
 	checks := readChecks(t, store.OpenMigratedTestStoreForTest(t))
 	counts := make(map[checkKind]int)
 	for _, id := range slices.Sorted(maps.Keys(checks)) {
@@ -457,6 +450,7 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 }
 
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
+	t.Parallel()
 	db := store.OpenMigratedTestStoreForTest(t)
 	checks := readChecks(t, db)
 	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
@@ -553,6 +547,7 @@ func parseCheckWords(definition string, hasClause bool) (column string, values [
 }
 
 func TestEveryPredicateCheckAgreesWithItsGoCode(t *testing.T) {
+	t.Parallel()
 	db := store.OpenMigratedTestStoreForTest(t)
 	checks := readChecks(t, db)
 	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {

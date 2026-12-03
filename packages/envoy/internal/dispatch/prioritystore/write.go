@@ -37,7 +37,7 @@ func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 // again, because a second create is a caller's mistake and the first write's own history would
 // otherwise read as this one's.
 func Create(ctx context.Context, tx pgx.Tx, id string, values Attributes, actor model.Actor, at time.Time) error {
-	attributes, err := encodeAttributes(values)
+	attributes, err := json.Marshal(values)
 	if err != nil {
 		return fmt.Errorf("encode the attributes of priority %s: %w", id, err)
 	}
@@ -255,7 +255,7 @@ func nodeParams(nodes []Node) ([]any, error) {
 		supertags[index] = node.Supertag
 		visibilities[index] = node.Visibility
 		states[index] = node.State
-		encoded, err := encodeAttributes(node.Attributes)
+		encoded, err := json.Marshal(node.Attributes)
 		if err != nil {
 			return nil, fmt.Errorf("encode the attributes of priority %s: %w", node.ID, err)
 		}
@@ -298,8 +298,4 @@ func tupleParams(tuples []Tuple) ([]any, error) {
 		asserted[index] = tuple.Asserted
 	}
 	return []any{fromKinds, fromIDs, kinds, toKinds, toIDs, at, who, events, asserted}, nil
-}
-
-func encodeAttributes(attributes Attributes) ([]byte, error) {
-	return json.Marshal(attributes)
 }

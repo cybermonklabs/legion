@@ -311,7 +311,7 @@ func OwnerNotAllowed(login string) error {
 // (projectMadePrivateFunctionBody), so a switch made by an SQL statement alone records them too;
 // it does not withdraw what sessions read while the project was public.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
+	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {

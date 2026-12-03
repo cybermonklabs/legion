@@ -104,9 +104,5 @@ func TestTheCheckRowsAgreeWithValidSpecCheckResultInput(t *testing.T) {
 
 func holdStringCheckRows(t *testing.T, db *store.Store, check, column string, accepts func(string) bool, values ...string) {
 	t.Helper()
-	rows := make([]storetest.CheckRow, 0, len(values))
-	for _, value := range values {
-		rows = append(rows, storetest.CheckRow{Name: strconv.Quote(value), Values: map[string]any{column: value}, Go: accepts(value)})
-	}
-	storetest.HoldCheckRows(t, db, check, rows)
+	storetest.HoldCheckRows(t, db, check, storetest.StringCheckRows(column, accepts, values...))
 }
