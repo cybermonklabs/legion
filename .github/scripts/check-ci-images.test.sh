@@ -145,17 +145,19 @@ jobs:
       - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
 YAML
-  # The second shape IMAGE_FROM covers in the real tree, so this fixture holds its entries to a
-  # command each, as the check demands. It is outside ci.yaml: it lives in a called file of a
-  # job, where ci.yaml's job of that id holds the gate and the file the steps.
-  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<YAML
+  # Use both IMAGE_FROM entries for the smoke job: the pull input and the local image it runs.
+  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<'YAML'
 name: CI job envoy-smoke
 on: [workflow_call]
 jobs:
   envoy-smoke:
     runs-on: ubuntu-24.04
     steps:
-      - run: docker run --rm "\$ENVOY_SMOKE_IMAGE" ls
+      - run: docker run --rm "$ENVOY_SMOKE_IMAGE" ls
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: |
+            ${{ steps.base-images.outputs.images }}
 YAML
   cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
 name: Pull the images tests start
@@ -825,8 +827,19 @@ root=$(fixture image-from-stale)
 rm -r "$root/.github/actions/pull-test-images"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the variable" "$(contains "$out" 'IMAGE_FROM names \$image here')"
+check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
+
+echo "case: an IMAGE_FROM expression is only part of the pull input"
+root=$(fixture image-from-step-input-stale)
+# Keep the expression but append a pinned image to the same input.
+printf '            %s\n' "$REGISTRY@$NATS" >> "$root/.github/workflows/ci-job-envoy-smoke.yaml"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "rejects the expression line as an unreadable image" \
+  "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
+check "names the unused step input, its source, and what to delete" \
+  "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
 
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)

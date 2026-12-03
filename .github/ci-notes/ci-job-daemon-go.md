@@ -12,9 +12,8 @@ was waiting for the Azure Ubuntu mirror, before any Go test ran.
 A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
 reported that tmux was already installed, spent 5 s in the old installer, and passed.
 
-The daemon steps call `.github/actions/install-tmux`. The action skips apt when `tmux -V` succeeds.
-Otherwise it updates the package lists, installs tmux, and runs `tmux -V` again. Each step has
-a five-minute limit so a stalled mirror does not hold the job until its own timeout.
+The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
+Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
 Race leg 4 still runs its separately bounded PostgreSQL setup.
 
 To measure this setup on a non-draft pull request whose changed paths select the daemon lane,
