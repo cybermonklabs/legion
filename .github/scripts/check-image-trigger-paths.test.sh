@@ -3029,28 +3029,21 @@ check "a .dockerignore brace drops nothing, as Docker reads it" "$(is "$status" 
 check "  so the sources stay owed" "$(contains "$out" "does not cover packages/app (docker/Dockerfile${colon}3): packages/app/[a-z/.]* and 2 more are built")"
 
 echo "case: the changes job's Bazel answer holds a build to its image target's data"
-# bazel_router <root> <selector step>: the router's shape, whose changes job answers with Bazel:
-# its one output reads the step <selector step> writes (a run of bazel/bazel-select.sh, or the
-# paths-filter step over the filters the job computes, whose file the check must not read). A
-# stand-in bazel answers the check's queries from files under $STANDIN: `targets`, the image
-# targets (one label a line, or the word fail), and `data`, the source files of their data; it
-# keeps each query it was asked in `queries`.
+# bazel_router <root>: the router's shape, whose changes job answers with Bazel: its one output
+# reads the step that runs bazel/bazel-select.sh. A stand-in bazel answers the check's queries
+# from files under $STANDIN: `targets`, the image targets (one label a line, or the word fail),
+# and `data`, the source files of their data; it keeps each query it was asked in `queries`.
 bazel_router() {
-  local root=$1 selector=$2
+  local root=$1
   ci_router "$root" "$router_inputs"
-  python3 - "$root/.github/workflows/ci.yaml" "$selector" <<'PY'
+  python3 - "$root/.github/workflows/ci.yaml" <<'PY'
 import sys
-path, selector = sys.argv[1], sys.argv[2]
+path = sys.argv[1]
 text = open(path).read()
 start = text.index("      - uses: dorny/paths-filter@v4")
 end = text.index("  worker-image:")
-if selector == "select":
-    step = "      - id: select\n        run: bazel/bazel-select.sh\n"
-    text = text.replace("steps.filter.outputs.worker_image", "steps.select.outputs.worker_image")
-else:
-    step = ("      - uses: dorny/paths-filter@v4\n        id: filter\n        with:\n"
-            "          predicate-quantifier: some-with-excludes\n"
-            "          filters: ${{ runner.temp }}/ci-filters.yaml\n")
+step = "      - id: select\n        run: bazel/bazel-select.sh\n"
+text = text.replace("steps.filter.outputs.worker_image", "steps.select.outputs.worker_image")
 open(path, "w").write(text[:start] + step + text[end:])
 PY
   rm "$root/.github/ci-filters.yaml"
@@ -3084,21 +3077,15 @@ run_bazel_check() {
 }
 
 root=$(fixture bazel-select)
-bazel_router "$root" select
+bazel_router "$root"
 run_bazel_check "$root"
 check "a build whose image target declares every input passes" "$(is "$status" 0)"
 check "  held to the target's data" "$(contains "$out" 'against .github/workflows/ci.yaml on.pull_request + jobs.worker-image.if (jobs.changes filter worker_image), whose Bazel answer is the data of //:image')"
 check "  found by the build's Dockerfile, each word of the target's args quoted or not" "$(contains "$(cat "$root/.standin/queries")" "attr(args, \"'?--file'?, '?docker/Dockerfile'?\[\],\]\", tests(//...))")"
 check "  and the target's data" "$(contains "$(cat "$root/.standin/queries")" 'kind("source file", deps(labels(data, //:image))) except kind("source file", deps(//:bazel_pins))')"
 
-root=$(fixture bazel-computed-filters)
-bazel_router "$root" filter
-CI_FILTERS_FILE="$root/no-such-file" run_bazel_check "$root"
-check "the paths-filter step over the computed filters is the Bazel answer too" "$(is "$status" 0)"
-check "  and its file is not read" "$(is "$(contains "$out" 'ci-filters.yaml')" false)"
-
 root=$(fixture bazel-undeclared)
-bazel_router "$root" select
+bazel_router "$root"
 grep -v '//:.dockerignore' "$root/.standin/data" > "$root/.standin/data.new"
 mv "$root/.standin/data.new" "$root/.standin/data"
 run_bazel_check "$root"
@@ -3106,21 +3093,21 @@ check "an input the image target does not declare fails" "$(is "$status" 1)"
 check "  and names it, the target and the remedy" "$(contains "$out" 'does not cover .dockerignore: .dockerignore is built into the image and no source file of the data of //:image, the build.s image target, .*add it to that target.s data')"
 
 root=$(fixture bazel-no-target)
-bazel_router "$root" select
+bazel_router "$root"
 : > "$root/.standin/targets"
 run_bazel_check "$root"
 check "a build with no image target fails" "$(is "$status" 1)"
 check "  and says what to add" "$(contains "$out" 'builds docker/Dockerfile under the changes job.s Bazel answer, and no test target.s args name `--file docker/Dockerfile`')"
 
 root=$(fixture bazel-query-fails)
-bazel_router "$root" select
+bazel_router "$root"
 echo fail > "$root/.standin/targets"
 run_bazel_check "$root"
 check "a query that fails fails the check" "$(is "$status" 1)"
 check "  naming the query's error" "$(contains "$out" '`bazel query` of the targets that build docker/Dockerfile fails: ERROR: the stand-in.s query of the targets fails')"
 
 root=$(fixture bazel-over-broad)
-bazel_router "$root" select
+bazel_router "$root"
 printf '%s\n' //:packages/app/dist/out.js //:packages/app/BUILD.bazel >> "$root/.standin/data"
 run_bazel_check "$root"
 check "a file a copied directory holds that the .dockerignore drops, and a BUILD file, pass" "$(is "$status" 0)"

@@ -2,7 +2,9 @@ name: CI job dispatch-two-builds
 
 # The steps of `.github/workflows/ci.yaml#dispatch-two-builds` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# `if:` that decides whether this file runs at all. Inside it, the same-build job below and each
+# step that runs a unit read that unit's presence in the `changes` job's `bazel_units`, except the
+# Go step, which reads the input below; the same-build job also reads the caller's event.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
 # request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
@@ -400,10 +402,12 @@ jobs:
   # (`pull_request_review`, .github/workflows/large-pr-lanes.yaml), which runs what the queue
   # would, and the daily scheduled run, which audits the queue's selection. A pull-request or
   # dispatched run does not run it, even if it selects every job. The `if:` reads the caller's
-  # event: a called workflow's `github` context is its caller's.
+  # event (a called workflow's `github` context is its caller's) and this job's own unit, `same`,
+  # whose one target is the Go suite's: the job runs only where that unit has a leg file to run,
+  # not where the tool reached only the Go step's own step files.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && inputs.dispatch_two_builds_go == 'true'
+    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:

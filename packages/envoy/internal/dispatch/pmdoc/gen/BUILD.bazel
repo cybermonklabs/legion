@@ -42,6 +42,14 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
+# envoy-go-build's fixed differential step runs differential.sh
+# (//.github/ci/jobs:envoy-go-build_steps).
+# keep
+exports_files(
+    ["differential.sh"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

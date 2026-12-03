@@ -82,8 +82,7 @@
 #     the file.
 #     ci.yaml's changes job selects its jobs with Bazel (dispatch://INFRA-6699's plan, D3 and
 #     D4), so its answer for a job is read as that, never as a filter: the step that runs
-#     bazel/bazel-select.sh, and until the cut-over the paths-filter step over the filters the
-#     job computes (`${{ runner.temp }}/ci-filters.yaml`), whose file this check does not read.
+#     bazel/bazel-select.sh.
 #     That answer reaches the job exactly when a change reaches one of the job's Bazel targets,
 #     so a build under such a gate is covered by its IMAGE TARGET: the test target whose `args`
 #     name the build's Dockerfile after `--file` (bazel/sh/defs.bzl's step_test of a `docker
@@ -247,12 +246,8 @@ from workflow_paths import (
 )
 
 WORKFLOWS = Path(".github/workflows")
-# The file ci.yaml's changes job computes its paths filters into before the cut-over: its
-# paths-filter step over this file is the job's answer, which this check reads as the Bazel
-# selection and never as filters (selector_step).
-GENERATED_INPUT = "${{ runner.temp }}/ci-filters.yaml"
 # The script the changes job selects its jobs with (the plan's D4): a step that runs it is the
-# job's answer for the jobs it gates.
+# job's answer for the jobs it gates (selector_step).
 SELECTOR_SCRIPT = "bazel/bazel-select.sh"
 BAZEL = os.environ.get("BAZEL", "bazel")
 # What a test target's data hold that is no input of an image build: every test target holds the
@@ -1348,14 +1343,8 @@ def widening(disjunct: str) -> bool:
 
 def selector_step(step) -> bool:
     """True for a step of ci.yaml's changes job that is its Bazel answer for the jobs it gates: one
-    that runs SELECTOR_SCRIPT, and until the cut-over the paths-filter step over the filters the job
-    computes into GENERATED_INPUT, whose outputs answer for the same jobs."""
-    if not isinstance(step, dict):
-        return False
-    if SELECTOR_SCRIPT in str(step.get("run", "")):
-        return True
-    given = str((step.get("with") or {}).get("filters", "")).strip()
-    return "dorny/paths-filter" in str(step.get("uses", "")) and given == GENERATED_INPUT
+    that runs SELECTOR_SCRIPT."""
+    return isinstance(step, dict) and SELECTOR_SCRIPT in str(step.get("run", ""))
 
 
 def paths_filter_steps(job: dict) -> list[dict]:

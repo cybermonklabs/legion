@@ -1041,9 +1041,9 @@ request and reopen it. Take it off once the run it was added for passes.
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
 its own output, and every other output stays as an unlabelled pull request has it, but for
-dispatch_browser_pr: `lane:dispatch_browser` turns it off when the full lane's
-paths match, since the full lane covers that subset. The paths term still holds under a label. A
-label naming no such output, `full-ci` among them, turns on nothing.
+dispatch_browser_pr: `lane:dispatch_browser` turns it off when Bazel selects the full lane,
+since the full lane covers that subset. Bazel's selection still holds under a label. A label
+naming no such output, `full-ci` among them, turns on nothing.
 
 ## A large pull request runs its slow suites once, at the approved head
 

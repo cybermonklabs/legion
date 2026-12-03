@@ -17,12 +17,14 @@
 #                              target, for a unit no step runs with bazel test), but the job's
 #                              own //.github/ci/jobs:<job>_steps, which holds its step files.
 #   every-step-file-declared   I1. For each such job, and each other job that has a _steps target,
-#                              each local action its steps use, each file under .github/scripts/
-#                              its steps run, each tracked file a step's with: names, and each
-#                              tracked path the code lines of those actions and scripts name (a
-#                              path built from $GITHUB_ACTION_PATH or $script_dir joined to the
-#                              file's own directory; comment lines left out; a Python script's
-#                              imports of the modules beside it) is a source file of
+#                              each local action its steps use, each tracked file its run: steps
+#                              run or read (resolving relative paths against the step's
+#                              working-directory:), each tracked file a step's with: names, and
+#                              each tracked path the code lines of those actions and
+#                              .github/scripts/ scripts name (a path built from
+#                              $GITHUB_ACTION_PATH or $script_dir joined to the file's own
+#                              directory; comment lines left out; a Python script's imports of the
+#                              modules beside it) is a source file of
 #                              //.github/ci/jobs:<job>_steps (plan D21). A test file (*.test.sh,
 #                              *.test.ts, *_test.go) is its test target's input (I2), not a step's.
 #   every-test-file-in-a-target I2: bazel/test-inventory.sh passes.
@@ -261,22 +263,35 @@ OWN_DIRECTORY = re.compile(
 )
 
 
-def named_paths(text, directory=None):
+def named_paths(text, directory=None, working_dir=None):
     """Each tracked file a text names. A path built from the text's own directory (directory, for
     an action's or a script's own lines) is joined to it, so $GITHUB_ACTION_PATH/../../scripts/x.sh
-    in .github/actions/a/action.yml names .github/scripts/x.sh. Any other path-like word names
-    the longest end of it, cut at a slash, that git tracks (so ../../.github/scripts/x.py names
-    .github/scripts/x.py), and a tracked dot-file at the root named alone names itself."""
+    in .github/actions/a/action.yml names .github/scripts/x.sh. Where working_dir is given (a step's
+    working-directory:), a relative path is also resolved against it (so `gen/differential.sh` in
+    packages/envoy/internal/dispatch/pmdoc names packages/envoy/internal/dispatch/pmdoc/gen/differential.sh).
+    Any other path-like word names the longest end of it, cut at a slash, that git tracks (so
+    ../../.github/scripts/x.py names .github/scripts/x.py), and a tracked dot-file at the root
+    named alone names itself."""
     if directory is not None:
         text = OWN_DIRECTORY.sub(lambda _: directory, text)
     found = set()
     for match in TOKEN.finditer(text):
         word = match.group(0).rstrip(".")
         if "/" not in word:
-            if word.startswith(".") and word in TRACKED:
-                found.add(word)
+            if word.startswith("."):
+                if working_dir:
+                    candidate = os.path.normpath(os.path.join(working_dir, word)).removeprefix("./")
+                    if candidate in TRACKED:
+                        found.add(candidate)
+                        continue
+                if word in TRACKED:
+                    found.add(word)
             continue
-        candidates = [os.path.normpath(word)] + [word[at + 1 :] for at, char in enumerate(word) if char == "/"]
+        candidates = []
+        if working_dir:
+            candidates.append(os.path.normpath(os.path.join(working_dir, word)))
+        candidates.append(os.path.normpath(word))
+        candidates += [word[at + 1 :] for at, char in enumerate(word) if char == "/"]
         for candidate in candidates:
             candidate = candidate.removeprefix("./")
             if candidate in TRACKED:
@@ -411,9 +426,9 @@ def step_files(name):
             add_action(uses[2:].rstrip("/"), f"its steps use {uses}")
         run = step.get("run")
         if isinstance(run, str):
-            for path in named_paths(without_comments(run)):
-                if path.startswith(".github/scripts/") or path in SHELL_PINS:
-                    add(path, "a step runs or reads it")
+            wd = step.get("working-directory")
+            for path in named_paths(without_comments(run), working_dir=wd if isinstance(wd, str) else None):
+                add(path, "a step runs or reads it")
         # A with: value that names a file hands it to the action (pull-test-images' consts) or keys
         # a cache on it (hashFiles of a toolchain pin): the step reads it.
         for value in (step.get("with") or {}).values() if isinstance(step.get("with"), dict) else ():

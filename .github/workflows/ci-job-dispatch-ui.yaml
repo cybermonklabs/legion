@@ -2,7 +2,8 @@ name: CI job dispatch-ui
 
 # The steps of `.github/workflows/ci.yaml#dispatch-ui` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# `if:` that decides whether this file runs at all. Inside it, each of the two jobs below reads
+# its own unit's presence in the `changes` job's `bazel_units`.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
 # request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
