@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 // Setting is the deployment's shared public leak check as its operator names it: the daemon's
@@ -63,7 +65,7 @@ const CheckerVar = "LEGION_LEAK_CHECKER_MANIFEST_SHA256"
 // cpython-313) and the digest of the pair (bytecodePair). The launcher tells it only beside
 // CheckerVar, and only where the install built a pair: a check whose --help names no
 // --build-bytecode, and an interpreter that builds none, leave it untold, and the check then runs
-// from its module's source as it did before. In a role's environment it names the one pair the
+// from its module's source. In a role's environment it names the one pair the
 // role may run: a role's shim starts no agent unless the install holds that pair, built from the
 // install's own module (Installed), and the guard refuses a write whose check holds any other, and
 // copies the pair it read beside the four files it runs (Guard.sharedCheck, privateCopy), so the
@@ -215,8 +217,6 @@ func parseBytecodeSpec(spec string) (tag, digest string, err error) {
 	return tag, digest, nil
 }
 
-// sha256sumLine is the line `sha256sum` prints of a body whose sha256 is sum under name: sum in
-// lowercase hex, two spaces, the name and a newline.
 func sha256sumLine(sum [sha256.Size]byte, name string) string {
 	return hex.EncodeToString(sum[:]) + "  " + name + "\n"
 }
@@ -236,33 +236,77 @@ func bytecodePair(tag string, program, pyc, sums []byte) (digest string, ofProgr
 	return hex.EncodeToString(sum[:]), string(sums) == sha256sumLine(sha256.Sum256(program), checkProgram)+pycLine
 }
 
+// readBytecodePair opens bytecodeDir under dir without following a symlink or waiting on a
+// non-directory (rolefile.OpenDirectory) and reads the pair for tag from that directory descriptor
+// (readBytecodePairFromDir).
+func readBytecodePair(dir, tag string) (pyc, sums []byte, err error) {
+	pycache := filepath.Join(dir, bytecodeDir)
+	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, pycache, pycache)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", bytecodeDir, err)
+	}
+	defer func() { _ = unix.Close(dirfd) }()
+	return readBytecodePairFromDir(dirfd, pycache, tag, 0)
+}
+
+// readBytecodePairFromDir reads the bytecode and hash file for tag under the open directory
+// descriptor dirfd (whose path is pycache for error messages): each file is opened via
+// rolefile.OpenRegular (no symlink followed, no fifo waited on, regular file verified via fstat),
+// optionally chmodded via its descriptor when chmod is non-zero, and read bounded by
+// manifestFileLimit.
+func readBytecodePairFromDir(dirfd int, pycache, tag string, chmod os.FileMode) (pyc, sums []byte, err error) {
+	pycName, sumsName := bytecodeNames(tag)
+	read := func(name string) ([]byte, error) {
+		path := filepath.Join(pycache, name)
+		file, err := rolefile.OpenRegular(dirfd, name, path, unix.O_RDONLY, 0)
+		if err != nil {
+			return nil, fmt.Errorf("%s/%s: %w", bytecodeDir, name, err)
+		}
+		defer file.Close()
+		if chmod != 0 {
+			if err := file.Chmod(chmod); err != nil {
+				return nil, fmt.Errorf("%s/%s: %w", bytecodeDir, name, err)
+			}
+		}
+		body, err := rolefile.ReadBounded(file, path, manifestFileLimit)
+		if err != nil {
+			return nil, fmt.Errorf("%s/%s: %w", bytecodeDir, name, err)
+		}
+		return body, nil
+	}
+	pyc, err = read(pycName)
+	if err != nil {
+		return nil, nil, err
+	}
+	sums, err = read(sumsName)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pyc, sums, nil
+}
+
 // readHeldBytecode reads the pair spec names (BytecodeCheckerVar) from the bytecodeDir of the
-// check in dir, each file as readManifestFile reads one — no symbolic link followed, no fifo waited
-// on, bounded by manifestFileLimit — and answers it only where the digest (bytecodePair) of the
-// very bytes it read is spec's, and where the hash file is exactly the two lines --build-bytecode
-// writes of the module program and of that bytecode: `<sha256 of program>  public_leak_check.py`
-// and `<sha256 of the bytecode>  __pycache__/public_leak_check.<tag>.pyc`. So a pair answered is
-// the one the install built, and of the module the caller holds, never one built of another module
-// or one another role wrote or changed since. Each error says what is wrong, naming the file.
+// check in dir (readBytecodePair) and answers it only where the digest (bytecodePair) of the very
+// bytes it read is spec's, and where the hash file is exactly the two lines --build-bytecode writes
+// of the module program and of that bytecode: `<sha256 of program>  public_leak_check.py` and
+// `<sha256 of the bytecode>  __pycache__/public_leak_check.<tag>.pyc`. So a pair answered is the
+// one the install built, and of the module the caller holds, never one built of another module or
+// one another role wrote or changed since. Each error says what is wrong, naming the file.
 func readHeldBytecode(dir, spec string, program []byte) (*heldBytecode, error) {
 	tag, want, err := parseBytecodeSpec(spec)
 	if err != nil {
 		return nil, err
 	}
-	pycName, sumsName := bytecodeNames(tag)
-	pyc, err := readManifestFile(filepath.Join(dir, bytecodeDir), pycName)
+	pyc, sums, err := readBytecodePair(dir, tag)
 	if err != nil {
-		return nil, fmt.Errorf("%s/%s: %w", bytecodeDir, pycName, err)
-	}
-	sums, err := readManifestFile(filepath.Join(dir, bytecodeDir), sumsName)
-	if err != nil {
-		return nil, fmt.Errorf("%s/%s: %w", bytecodeDir, sumsName, err)
+		return nil, err
 	}
 	digest, ofProgram := bytecodePair(tag, program, pyc, sums)
 	if digest != want {
 		return nil, fmt.Errorf("the pair at %s has the digest %s", filepath.Join(dir, bytecodeDir), digest)
 	}
 	if !ofProgram {
+		pycName, sumsName := bytecodeNames(tag)
 		return nil, fmt.Errorf("%s/%s is not the sha256 of the %s beside it and of %s", bytecodeDir, sumsName, checkProgram, pycName)
 	}
 	return &heldBytecode{cacheTag: tag, pyc: pyc, sums: sums}, nil

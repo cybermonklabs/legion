@@ -183,8 +183,8 @@ ARG GH_STACK_SHA256=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45
 # Source and InstallServed). R5 of dispatch://INFRA-1527 requires the newest
 # `leak-check-v<n>` tag at the time the pin is written, never a number a spec fixed: this is the
 # newest, read with
-# `gh api --paginate repos/example-org/deployment/git/matching-refs/tags/leak-check-v` at
-# 2026-12-03T16:21:40Z, and a bump reads that list again. The runtime stage exports it as
+# `gh api --paginate repos/example-org/deployment/git/matching-refs/tags/leak-check-v`, and a
+# bump reads that list again. The runtime stage exports it as
 # LEGION_LEAK_CHECK_TAG, which
 # is where the launcher and each role's shim read it. Go holds the same tag once more:
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/programfile"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -459,9 +460,9 @@ func mkdirShared(target string) error {
 // the line naming the shapes this package calls, `check-public-text` and `gh-guard` — and exits
 // 1; a copy whose python file did not land beside the launcher prints `LEAK CHECK ERROR: … is
 // missing, so the check could not start` and exits 2, as does one whose /usr/bin/python3 will not
-// start. Measured on 2026-11-27 (leak-check-v15, leak-check-v21, leak-check-v33) and on
-// 2026-12-03 (leak-check-v39), `--help` of each tag a deployment pins printed its usage, both
-// shapes in one line, on standard output and nothing on standard error; leak-check-v39's names
+// start. For each tag a deployment pins (leak-check-v15, leak-check-v21, leak-check-v33,
+// leak-check-v39), `--help` prints its usage, both shapes in one line, on standard output and
+// nothing on standard error; leak-check-v39's names
 // `--build-bytecode` as well. So an install that cannot name its own shapes on standard output is
 // a failed install, and a check that answers nothing at all is the same failure: this pod would
 // otherwise run with a PUBLIC_LEAK_CHECK that refuses every write it is asked about. A failure
@@ -495,7 +496,7 @@ func verifyServed(ctx context.Context, start procgroup.Starter, check, parent st
 //
 // The run must exit 0, or the install fails, naming what the check said. With no __pycache__ after
 // it, the interpreter built none, and the install lands without a pair: every role then runs the
-// module from source, as before. Otherwise __pycache__ must hold exactly one pair, regular files
+// module from source. Otherwise __pycache__ must hold exactly one pair, regular files
 // of one cache tag (validCacheTag) and nothing else, and that pair must be of the staged module
 // (bytecodePair): anything else fails the install rather than land a pair no role may run. The
 // __pycache__ is made 0755, as every directory of the install is (mkdirShared), and each file of
@@ -512,19 +513,19 @@ func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, 
 		return "", fmt.Errorf("the served check could not build its bytecode: --build-bytecode exited %d: %s", status, firstLine(said))
 	}
 	pycache := filepath.Join(staging, bytecodeDir)
-	info, err := os.Lstat(pycache)
+	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, pycache, pycache)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return "", nil
 	case err != nil:
 		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
-	case !info.IsDir():
-		return "", fmt.Errorf("the served check's bytecode is no directory at %s (%s)", bytecodeDir, info.Mode())
 	}
-	if err := os.Chmod(pycache, 0o755); err != nil {
+	dirFile := os.NewFile(uintptr(dirfd), pycache)
+	defer dirFile.Close()
+	if err := unix.Fchmod(int(dirFile.Fd()), 0o755); err != nil {
 		return "", fmt.Errorf("the served check's bytecode could not be made readable: %w", err)
 	}
-	entries, err := os.ReadDir(pycache)
+	entries, err := dirFile.ReadDir(-1)
 	if err != nil {
 		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
 	}
@@ -542,27 +543,18 @@ func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, 
 	pycName, sumsName := bytecodeNames(tag)
 	regular := 0
 	for _, entry := range entries {
-		if (entry.Name() == pycName || entry.Name() == sumsName) && entry.Type().IsRegular() {
+		if (entry.Name() == pycName || entry.Name() == sumsName) && (entry.Type() == 0 || entry.Type().IsRegular()) {
 			regular++
 		}
 	}
 	if tag == "" || len(entries) != 2 || regular != 2 {
 		return "", fmt.Errorf("the served check built no one bytecode pair: its %s holds %q", bytecodeDir, names)
 	}
-	for _, name := range []string{pycName, sumsName} {
-		if err := os.Chmod(filepath.Join(pycache, name), 0o444); err != nil {
-			return "", fmt.Errorf("the served check's bytecode could not be made readable: %w", err)
-		}
+	pyc, sums, err := readBytecodePairFromDir(int(dirFile.Fd()), pycache, tag, 0o444)
+	if err != nil {
+		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
 	}
 	program, err := readManifestFile(staging, checkProgram)
-	if err != nil {
-		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
-	}
-	pyc, err := readManifestFile(pycache, pycName)
-	if err != nil {
-		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
-	}
-	sums, err := readManifestFile(pycache, sumsName)
 	if err != nil {
 		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
 	}

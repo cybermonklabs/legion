@@ -981,8 +981,8 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // first line of standard error when the check fails to name them.
 //
 // The fixtures under testdata/served-check-help/ were captured from the shared check's repository
-// at each tag a deployment pins, on 2026-11-27 (`leak-check-v15`, `leak-check-v21`,
-// `leak-check-v33`) and on 2026-12-03 (`leak-check-v39`): `leak-check/public-leak-check.sh` and
+// at each tag a deployment pins (`leak-check-v15`, `leak-check-v21`, `leak-check-v33`, and
+// `leak-check-v39`): `leak-check/public-leak-check.sh` and
 // `leak-check/public_leak_check.py` beside it were fetched at each tag with
 // `gh api "repos/<shared-check-repo>/contents/leak-check/<file>?ref=<tag>" -H "Accept: application/vnd.github.raw"`
 // and run with `env -i PATH="$PATH" HOME=<dir> TMPDIR=<dir> bash ./public-leak-check.sh --help`
