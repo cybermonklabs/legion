@@ -1183,6 +1183,11 @@ func (s *server) readIssueListing(
 				writeEnvoyRefilling(w, r, roster.retryAfter)
 				return nil, 0, false
 			}
+			// A read whose own client left while it waited on the shared roster fetch is answered
+			// the same 503, but its line says 499: the client's leaving is no fault of the
+			// listener's (accesslog.ClosedByClient; readRouteRoster wraps the request's context
+			// error).
+			accesslog.ClosedByClient(w, roster.err)
 			writeError(w, r, apicode.EnvoyUnavailable,
 				"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
 			return nil, 0, false

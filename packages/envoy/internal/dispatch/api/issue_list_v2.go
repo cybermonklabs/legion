@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -921,6 +922,11 @@ func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request,
 			writeEnvoyRefilling(w, r, roster.retryAfter)
 			return routeRoster{}, false
 		}
+		// A read whose own client left while it waited on the shared roster fetch is answered
+		// the same 503, but its line says 499: the client's leaving is no fault of the
+		// listener's (accesslog.ClosedByClient; readRouteRoster wraps the request's context
+		// error).
+		accesslog.ClosedByClient(w, roster.err)
 		writeError(w, r, apicode.EnvoyUnavailable,
 			"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
 		return routeRoster{}, false
