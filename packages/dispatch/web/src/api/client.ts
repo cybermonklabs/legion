@@ -1027,7 +1027,9 @@ export class DispatchApiClient {
           };
     if (limit === null) {
       try {
-        return await readAnswer(await this.answered(path, init, undefined, uploaded, sendKey, timing));
+        return await readAnswer(
+          await this.answered(path, init, undefined, uploaded, sendKey, timing)
+        );
       } catch (error) {
         if (timing !== undefined) cancelNamedWriteResult(timing.press);
         throw error;

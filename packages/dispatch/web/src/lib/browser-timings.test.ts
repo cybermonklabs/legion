@@ -208,7 +208,7 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
   }
 });
 
-test("named Send waits for its saved visible turn and needs a fresh server timing ID", async () => {
+test("named Send keeps a visible saved turn across navigation and needs a fresh server timing ID", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
@@ -316,6 +316,32 @@ test("named Send waits for its saved visible turn and needs a fresh server timin
     ).rejects.toThrow();
     draw(`dispatch:${failed}`);
 
+    const drawn = Promise.withResolvers<Response>();
+    const confirming = send("drawn-before-leaving", drawn.promise);
+    const beforeLeaving = "00000000-0000-4000-8000-000000000012";
+    const confirmedTimingId = "cd548a3f-ddda-4abb-91ef-3f0e43764e5a";
+    await nextFrame();
+    draw(`dispatch:${beforeLeaving}`);
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+    expect(mark).toHaveBeenCalledTimes(1);
+    history.replaceState(null, "", "/");
+    startBrowserVisit("/", "/", undefined, undefined, null);
+    front.replaceChildren();
+    drawn.resolve(saved(beforeLeaving, { [DISPATCH_TIMING_ID]: confirmedTimingId }));
+    await confirming;
+    expect(mark).toHaveBeenCalledTimes(2);
+    expect(mark).toHaveBeenLastCalledWith(
+      "dispatch.agent-live.send",
+      expect.objectContaining({
+        press_view: "/agents/:sessionId/live",
+        request_id: confirmedTimingId,
+      })
+    );
+    const measured = mark.mock.calls.at(-1)?.[1];
+    expect(Number(measured?.duration_ms)).toBeLessThan(Number(measured?.press_to_mark_ms));
+
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined, session);
     const left = Promise.withResolvers<Response>();
     const sending = send("left", left.promise);
     history.replaceState(null, "", "/");
@@ -326,7 +352,7 @@ test("named Send waits for its saved visible turn and needs a fresh server timin
     draw(`dispatch:${afterLeaving}`);
     await nextFrame();
     await nextFrame();
-    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledTimes(2);
   } finally {
     identifyBrowserUser(undefined);
     main.remove();

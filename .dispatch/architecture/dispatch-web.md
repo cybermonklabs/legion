@@ -28,7 +28,7 @@ Leaving the view or signing out cancels any pending first-screen mark.
 Four named presses measure from the trusted click or key's native timestamp to the first visible result:
 
 - `dispatch.inbox.open`: the selected Reply or Agent row's reading pane draws the thread from its uncached primary read. A cached or already outstanding read does not qualify. A row whose text came with the Inbox needs no extra request.
-- `dispatch.issue.answer`: the visible ask card draws the exact completion record from its own Answer submission. For an unanchored issue ask answered in the margin, the result is the original **Needs you** row leaving the same visible review region after the answer response. Removal uses a two-frame bound, not Element Timing. Closing the panel, switching tabs or losing the row before the response does not count.
+- `dispatch.issue.answer`: the visible ask card draws the exact completion record from its own Answer submission. In the margin, an unanchored ask counts when its original **Needs you** row leaves the same visible review region. Removal uses a two-frame bound, not Element Timing. Closing the panel or switching tabs before that measurement does not count.
 - `dispatch.issue.comment`: the issue shows the saved comment with the ID returned by its own submission.
 - `dispatch.agent-live.send`: the front live view shows the saved user turn with the ID returned by Send. The pending turn and the agent's reply do not qualify.
 
@@ -38,19 +38,29 @@ Named presses and reply display use the two-frame estimate immediately if Elemen
 
 The API transport sends `Dispatch-Timing: 1` on the first watched request.
 The mark takes `request_id` from Dispatch's `Dispatch-Timing-Id` response header and includes the fixed `request_route` and the browser's `request_ms` through reading the response body.
-`duration_ms` includes the wait for the result to draw. Where Element Timing does not measure its paint, `render_bound_ms` gives the width of the two-frame bound.
+`duration_ms` ends at the first draw, whether the HTTP response or a live update drew the result.
+`press_to_mark_ms` ends when Dispatch emits the mark after it has both the draw and the response.
+When Element Timing does not measure the paint, `render_bound_ms` gives the width of the two-frame bound.
 The mark includes Event Timing's parts when the browser observed them for that same press. Issue marks may include the route's `issue_key`.
 A response with no valid timing ID, including one from an older server, produces no named mark.
 Failed, redirected or replayed requests, ambiguous retries and results that never appear also produce no named mark.
-Signing out or changing the view drops pending named presses.
+A route change or a hidden tab stops observation of a pending write's result.
+Only a draw already measured on the original visible surface can still match a pending response.
+An off-route mark includes `press_view`, the fixed route pattern at the press.
+Signing out or changing identity discards pending measurements, including completed draws without a match.
 The report counts these app marks, not automatic clicks. Filter, Details and Help remain ordinary RUM interactions.
 The Inbox includes the `/credentials/*` alias.
 
 The expert-path report measures a named press only when one mark matches one successful request.
-The timing ID, route, method, login and browser asset must agree. The two timestamps must fit
-the press interval within the clock allowance. Each selected issue has its own answer and
-comment rows. An ask answer uses the issue in the mark. The comment request must name that
-same issue.
+The timing ID, route, method, login and browser asset must agree. The reader checks the original
+route against the named press, not the SDK view at emission when `press_view` is present.
+The reader subtracts `press_to_mark_ms` from the action timestamp to reconstruct the press time.
+The draw and browser request must each fit before emission. The handler must fit inside the
+browser request duration. With up to five seconds of clock skew, the handler must start between
+the press and draw and finish by emission. Its exit can follow the draw.
+For older exact builds with no emission span, the reader uses the draw as the end of the press interval.
+Each selected issue has its own answer and comment rows. An ask answer uses the issue in the mark.
+The comment request must name that same issue.
 It counts missing or ambiguous evidence without assigning a time to that press.
 The browser request, server handler and Event Timing each have their own row. They can overlap.
 The historical report can time the endpoints, but it cannot attribute those requests to presses.

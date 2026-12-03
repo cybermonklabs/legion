@@ -8,7 +8,9 @@ import {
   type ListenerRow,
   logElapsed,
   type Mark,
+  namedPressLogWindow,
   NAMED_PRESS_NAMES,
+  PRESS_CLOCK_SKEW_MS,
   PRESS_LIMIT_MS,
   type RequestRow,
   ROUTES,
@@ -111,8 +113,6 @@ const HISTORICAL_PRESS_ENDPOINT = {
   "live-send":
     "The log cannot attribute the request to the live view or determine its visible result",
 } as const;
-// The RUM action uses the browser wall clock. The handler exit uses the server wall clock.
-const PRESS_CLOCK_SKEW_MS = 5_000;
 const MINIMUM = 20;
 export const HISTORICAL_MODE =
   "Historical mode. No Datadog read. Browser parts not present in these sources are marked as unmeasured.";
@@ -513,6 +513,17 @@ function historicalPressStep(
   if (row.route === ROUTES.live && row.kind === "send") return "live-send";
 }
 
+function handlerFitsPress(markAt: number, span: number, drawMs: number, row: RequestRow): boolean {
+  const pressAt = markAt - span;
+  const handlerStart = row.at - row.elapsed;
+  // The live result can beat the HTTP answer, but not the start of the write that saved it.
+  return (
+    handlerStart >= pressAt - PRESS_CLOCK_SKEW_MS &&
+    handlerStart <= pressAt + drawMs + PRESS_CLOCK_SKEW_MS &&
+    row.at <= markAt + PRESS_CLOCK_SKEW_MS
+  );
+}
+
 function collectNamedPresses(
   input: Inputs,
   marks: readonly Mark[],
@@ -521,7 +532,7 @@ function collectNamedPresses(
 ): void {
   const { build, issues, window } = input;
   if (build === undefined) return;
-  const requestWindow = { from: window.from, to: window.to + PRESS_CLOCK_SKEW_MS };
+  const requestWindow = namedPressLogWindow(window);
   const byRequest = new Map<string, RequestRow | null>();
   for (const row of input.requests) {
     if (row.requestId !== undefined && inWindow(row.at, requestWindow)) {
@@ -551,6 +562,7 @@ function collectNamedPresses(
       continue;
     }
     const { requestId, requestRoute, requestMs, elapsed, render, renderBound } = mark;
+    const span = mark.pressToMark === undefined ? elapsed : mark.pressToMark;
     const row = requestId === undefined ? undefined : byRequest.get(requestId);
     const part = requestRoute === undefined ? undefined : pressServerPart(step, requestRoute);
     const issueMatches = mark.name !== "dispatch.issue.comment" || row?.issue === mark.issue;
@@ -567,13 +579,14 @@ function collectNamedPresses(
       issueMatches &&
       elapsed !== undefined &&
       elapsed > 0 &&
-      elapsed < PRESS_LIMIT_MS &&
+      typeof span === "number" &&
+      elapsed <= span &&
+      span < PRESS_LIMIT_MS &&
       requestMs !== undefined &&
       requestMs > 0 &&
-      requestMs <= elapsed &&
+      requestMs <= span &&
       row.elapsed <= requestMs &&
-      row.at - row.elapsed >= mark.at - elapsed - PRESS_CLOCK_SKEW_MS &&
-      row.at <= mark.at + PRESS_CLOCK_SKEW_MS &&
+      handlerFitsPress(mark.at, span, elapsed, row) &&
       (render === "element" ||
         (render === "frame_bound" && (renderBound === undefined || renderBound <= elapsed)));
     const bucket = !joined ? "excluded" : render === "element" ? "observed" : "bounded";

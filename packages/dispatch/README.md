@@ -1071,14 +1071,21 @@ Issue B, and sending a message in the live view. Neither issue's rows include th
 The report requires one RUM mark and one successful request log line with the same timing ID.
 The browser opts in with `Dispatch-Timing: 1` and uses the UUID Dispatch sends back in
 `Dispatch-Timing-Id`. Older servers and keyed replays return no timing ID and produce no named mark.
-The route, method, login and exact browser asset must agree. The issue press mark names a
-selected issue. The comment's request must name that same issue. The server interval must
-fit the browser request duration. The timestamp check allows up to five seconds of clock skew.
+The route, method, login and exact browser asset must agree. When the response arrives on
+another page, the mark names the fixed route pattern at the press, not the page at emission.
+The issue press mark names a selected issue. The comment's request must name that same issue.
 The report excludes missing, duplicate and mismatched evidence and counts the exclusions.
 The ranked sample links both the RUM action and the request log line when links are available.
 
+The whole-step time ends at the first visible draw, even if a live update draws it before the
+HTTP response arrives. A later response can confirm a draw measured before leaving the page.
 Browser request time ends when the browser finishes reading the response body.
-The server row measures the handler.
+The server row measures the handler. Its elapsed time must fit the browser request duration.
+The reader uses the press-to-emission span to reconstruct the press time. Both browser intervals
+must fit within that span. With up to five seconds of clock skew, the handler must start between
+the press and draw and finish before the mark. The log read includes up to 20 seconds before
+the start of the mark window to allow for that span and skew.
+Older exact builds without this span still use the draw as the end of the press interval.
 Event Timing rows describe the browser interaction when those parts are available.
 These intervals can overlap. Do not add them.
 

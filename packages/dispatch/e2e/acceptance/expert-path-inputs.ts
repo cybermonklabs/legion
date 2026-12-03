@@ -12,6 +12,9 @@ export const NAMED_PRESS_NAMES = [
 ] as const;
 export type NamedPressName = (typeof NAMED_PRESS_NAMES)[number];
 export const PRESS_LIMIT_MS = 15_000;
+// A RUM action and the handler exit are stamped by different wall clocks.
+export const PRESS_CLOCK_SKEW_MS = 5_000;
+
 export const RUM_MARKS = [
   "dispatch.first-screen",
   ...NAMED_PRESS_NAMES,
@@ -55,6 +58,10 @@ export const PRESS_WRITES = {
 export interface Window {
   from: number;
   to: number;
+}
+
+export function namedPressLogWindow({ from, to }: Window): Window {
+  return { from: from - PRESS_LIMIT_MS - PRESS_CLOCK_SKEW_MS, to: to + PRESS_CLOCK_SKEW_MS };
 }
 
 /** Only these errors may reach the terminal. They never include raw source responses. */
@@ -598,6 +605,8 @@ export interface Mark {
   requestId: string | undefined;
   requestRoute: string | undefined;
   requestMs: number | undefined;
+  // Missing on older builds. Null means the new evidence was present but unusable.
+  pressToMark: number | null | undefined;
   render: "element" | "frame_bound" | undefined;
   renderBound: number | undefined;
   elapsed: number | undefined;
@@ -629,8 +638,17 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const action = record(event?.action);
   const named = record(action?.target)?.name;
   const name = RUM_MARKS.find((mark) => mark === named);
-  // For Send only, the SDK view is where the answer arrived. The press names its own route.
-  const view = name === "dispatch.send" ? context?.send_view : record(event?.view)?.name;
+  // The response can arrive in a different SDK view from the one where the press happened.
+  const sdkView = record(event?.view)?.name;
+  const pressView = NAMED_PRESS_NAMES.some((press) => press === name)
+    ? context?.press_view
+    : undefined;
+  const view =
+    name === "dispatch.send"
+      ? context?.send_view
+      : pressView === undefined
+        ? sdkView
+        : pressView;
   if (
     data?.type !== "rum" ||
     event?.type !== "action" ||
@@ -658,6 +676,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const render = context.render_source;
   const reason = context.reason;
   const requestRoute = context.request_route;
+  const emissionSpan = context.press_to_mark_ms;
   const namedRequest =
     name === "dispatch.inbox.open"
       ? isInboxRumView(view) && isInboxPressRoute(requestRoute)
@@ -678,6 +697,10 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     requestId: namedRequest ? text(context.request_id, timingIdPattern) : undefined,
     requestRoute: namedRequest && typeof requestRoute === "string" ? requestRoute : undefined,
     requestMs: namedRequest ? number(context.request_ms) : undefined,
+    pressToMark:
+      emissionSpan === undefined && pressView === undefined
+        ? undefined
+        : (number(emissionSpan) ?? null),
     render: render === "element" || render === "frame_bound" ? render : undefined,
     renderBound: render === "frame_bound" ? number(context.render_bound_ms) : undefined,
     elapsed: number(context.duration_ms),

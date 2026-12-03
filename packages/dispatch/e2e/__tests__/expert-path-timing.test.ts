@@ -508,6 +508,16 @@ test("missing, duplicate or mismatched exact press joins give no browser or serv
   const mark = required(input.marks.find((row) => row.id === "issue-a-comment-1"));
   const request = required(input.requests.find((row) => row.requestId === mark.requestId));
   const without = input.requests.filter((row) => row !== request);
+  const legacy = required(pressExamples(1).find((example) => example.step === "issue-a-comment"));
+  const malformedSpan = required(
+    projectMark(
+      markEnvelope(mark.id, mark.at, mark.name, mark.view, mark.login, {
+        ...legacy.mark.attributes.attributes.context,
+        press_to_mark_ms: "61",
+      }),
+      scope
+    )
+  );
   const mismatches: Partial<RequestRow>[] = [
     { caller: other },
     { build: build.toLowerCase() },
@@ -523,6 +533,7 @@ test("missing, duplicate or mismatched exact press joins give no browser or serv
     { marks: [...input.marks, { ...mark, id: "duplicate" }] },
     { marks: [...input.marks, { ...mark, id: "duplicate-other-issue", issue: issues[1] }] },
     { marks: input.marks.map((row) => (row === mark ? { ...row, issue: "OTHER-1" } : row)) },
+    { marks: input.marks.map((row) => (row === mark ? malformedSpan : row)) },
     ...mismatches.map((patch) => ({ requests: [...without, { ...request, ...patch }] })),
   ]) {
     const { rows, notes } = makeReport({ ...input, ...variant });
@@ -545,6 +556,61 @@ test("missing, duplicate or mismatched exact press joins give no browser or serv
       });
     }
     expect(notes.join("\n")).toMatch(/Configured login Issue A post comment, .* 19 joined/);
+  }
+});
+
+test("a live-first comment keeps its draw percentile and joins a request logged before the window", () => {
+  const input = allSteps();
+  const original = required(pressExamples(18).find((example) => example.step === "issue-a-comment"));
+  const { id } = original.mark;
+  const at = window.from + 50;
+  const context = {
+    ...original.mark.attributes.attributes.context,
+    duration_ms: 78,
+    request_ms: 900,
+    press_to_mark_ms: 1_000,
+    press_view: issue,
+  };
+  const project = (patch: Record<string, unknown> = {}) =>
+    projectMark(
+      markEnvelope(id, at, "dispatch.issue.comment", "/settings", login, { ...context, ...patch }),
+      scope
+    );
+  const mark = required(project());
+  const request = required(
+    projectRequest({
+      ...original.request,
+      timestamp: stamp(window.from - 120),
+      jsonPayload: { ...original.request.jsonPayload, elapsed_ms: 800 },
+    })
+  );
+  const report = (candidate: Mark, log = request) =>
+    makeReport({
+      ...input,
+      marks: input.marks.map((row) => (row.id === id ? candidate : row)),
+      requests: input.requests.map((row) => (row.requestId === request.requestId ? log : row)),
+    }).rows;
+  const rows = report(mark);
+  expect(figures(rows, "issue-a-comment", "configured")).toEqual({
+    count: 20,
+    median: 70.5,
+    p90: 78,
+    max: 80,
+  });
+  const server = `Server POST ${ROUTES.issueComments}`;
+  expect(figures(rows, "issue-a-comment", "configured", server).max).toBe(800);
+  expect(figures(rows, "issue-a-comment", "configured", "Browser request").max).toBe(900);
+
+  for (const rejected of [
+    report(required(project({ press_to_mark_ms: 850 }))),
+    report(required(project({ duration_ms: 1_001 }))),
+    report(required(project({ press_view: live }))),
+    report(mark, { ...request, at: window.from - 5_200 }),
+    report(mark, { ...request, at: window.from + 5_000 }),
+  ]) {
+    for (const part of ["Whole step", server, "Browser request"]) {
+      expect(figures(rejected, "issue-a-comment", "configured", part).count).toBe(19);
+    }
   }
 });
 
@@ -1363,7 +1429,10 @@ test("listener Cloud Logging reads exact envelope batches and refuses a capped r
   });
   const requests = entries.flatMap((entry) => entry.slice(0, 2));
   const listeners = entries.map(([, , listener]) => listener);
-  const requestFilters = fixtureAccessFilters(stamp(window.from), stamp(window.to + ACCEPT_WINDOW));
+  const requestFilters = fixtureAccessFilters(
+    stamp(window.from - 20_000),
+    stamp(window.to + ACCEPT_WINDOW)
+  );
   const predicates = [
     'resource.labels.namespace_name="dispatch"',
     'resource.labels.container_name="envoy-listener"',
@@ -1592,7 +1661,10 @@ test("Cloud and file reads time exact press joins and attribute historical issue
     },
   }));
   const historyFilters = fixtureAccessFilters(stamp(window.from), stamp(window.to));
-  const postFilters = fixtureAccessFilters(stamp(window.from), stamp(window.to + ACCEPT_WINDOW));
+  const postFilters = fixtureAccessFilters(
+    stamp(window.from - 20_000),
+    stamp(window.to + ACCEPT_WINDOW)
+  );
   const isSharedRead = ({ jsonPayload }: { jsonPayload: { method: string; route: string } }) =>
     jsonPayload.method === "GET" && jsonPayload.route === ROUTES.live;
   const responses = {

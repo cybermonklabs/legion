@@ -16,6 +16,7 @@ import {
   loginPattern,
   logsFromFile,
   type Mark,
+  namedPressLogWindow,
   parseJSON,
   projectFleet,
   projectJournal,
@@ -1004,7 +1005,10 @@ async function run(argv: string[]): Promise<string> {
   const requestReadWindow =
     opts.rum === undefined
       ? opts.requestWindow
-      : { ...opts.requestWindow, to: Math.min(Date.now(), opts.window.to + ACCEPT_WINDOW) };
+      : {
+          from: namedPressLogWindow(opts.window).from,
+          to: Math.min(Date.now(), opts.window.to + ACCEPT_WINDOW),
+        };
   let requests: RequestRow[];
   let listeners: ListenerRow[];
   if (opts.logFile !== undefined) {
@@ -1022,7 +1026,7 @@ async function run(argv: string[]): Promise<string> {
   if (opts.logging !== undefined) {
     // A listener can log completion after the acceptance request starts or the Send exits.
     const listenerWindow = {
-      ...requestReadWindow,
+      from: opts.requestWindow.from,
       to: Math.min(Date.now(), requestReadWindow.to + ACCEPT_WINDOW),
     };
     const envelopes = pairs.flatMap(({ send }) => send.envelope ?? []);

@@ -161,7 +161,13 @@ function boundedDraw(lower: number, at: number): Draw {
   return { at, context: { render_bound_ms: at - lower, render_source: "frame_bound" } };
 }
 
-const DRAW_ATTRIBUTES = ["aria-hidden", "class", "data-markdown-pending", "elementtiming", "hidden"];
+const DRAW_ATTRIBUTES = [
+  "aria-hidden",
+  "class",
+  "data-markdown-pending",
+  "elementtiming",
+  "hidden",
+];
 
 /** A mutation or scroll queues a sample, not a timer that polls an unchanged page. */
 function watchDrawFrames(
@@ -325,10 +331,10 @@ function waitForDraw(
 }
 
 let cancelFirstScreen: (() => void) | undefined;
-const namedDraws = new Set<() => void>();
+const namedDraws = new Map<() => void, () => void>();
 
-function clearNamedPresses(): void {
-  for (const cancel of namedDraws) cancel();
+function clearNamedPresses(reason: "identity" | "view"): void {
+  for (const end of reason === "identity" ? namedDraws.keys() : namedDraws.values()) end();
   namedWrites.clear();
   recordedAnswers = new WeakMap();
   recentPresses.length = 0;
@@ -339,7 +345,7 @@ export function identifyBrowserUser(login: string | undefined, signingOut?: stri
   if (change === undefined) return;
   if (change !== "navigation") firstVisit = false;
   cancelFirstScreen?.();
-  clearNamedPresses();
+  clearNamedPresses("identity");
   visit = undefined;
   navigationPress = undefined;
   sends.clear();
@@ -364,7 +370,7 @@ export function startBrowserVisit(
   firstVisit = false;
   navigationPress = undefined;
   cancelFirstScreen?.();
-  clearNamedPresses();
+  clearNamedPresses("view");
   for (const cancel of liveDraws.values()) cancel();
   const route = { issueKey, liveSession, path, pattern, screen };
   visit = route;
@@ -427,9 +433,13 @@ export function beginNamedPress(
   };
 }
 
-function recent(press: NamedPress, visibility: "visible" | "allow-hidden" = "visible"): boolean {
-  const elapsed = performance.now() - press.started;
-  return elapsed >= 0 && elapsed < PRESS_LIMIT_MS && stillHere(press.visit, visibility);
+function pressInTime(press: NamedPress, at = performance.now()): boolean {
+  const elapsed = at - press.started;
+  return elapsed >= 0 && elapsed < PRESS_LIMIT_MS;
+}
+
+function recent(press: NamedPress): boolean {
+  return pressInTime(press) && stillHere(press.visit);
 }
 
 const namedWrites = new Map<string, NamedPress>();
@@ -486,7 +496,8 @@ export function finishNamedRequest(
   if (
     id !== null &&
     TIMING_UUID.test(id) &&
-    recent(press, press.result === undefined ? "visible" : "allow-hidden") &&
+    pressInTime(press, at) &&
+    (press.result !== undefined ? rumTracking() : stillHere(press.visit)) &&
     at > startedAt
   ) {
     press.request = { at, id, ms: at - startedAt, route };
@@ -523,7 +534,7 @@ function waitForNamedResult(
 ): (() => void) | undefined {
   const request = press.request;
   if (request === undefined || !recent(press)) return;
-  if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.();
+  if (namedDraws.size === PRESS_LIMIT) namedDraws.keys().next().value?.();
   const route = press.visit;
   const cancel = waitForDraw(
     route,
@@ -541,7 +552,7 @@ function waitForNamedResult(
       watchScroll: true,
     }
   );
-  namedDraws.add(cancel);
+  namedDraws.set(cancel, cancel);
   return cancel;
 }
 
@@ -549,25 +560,9 @@ function emitNamedResult(press: NamedPress, draw: Draw): void {
   const request = press.request;
   if (request === undefined) return;
   delete press.request;
-  acceptPresses(eventObserver?.takeRecords() ?? []);
-  let timing: EventPaint | undefined;
-  for (const entry of recentPresses) {
-    if (entry.name !== press.eventType || Math.abs(entry.startTime - press.started) >= 1) {
-      continue;
-    }
-    if (
-      entry.target !== press.target &&
-      (entry.target !== null || entry.startTime !== press.started)
-    ) {
-      continue;
-    }
-    if (timing !== undefined) {
-      timing = undefined;
-      break;
-    }
-    timing = entry;
-  }
-  const { issueKey } = press.visit;
+  const onPressView = stillHere(press.visit, "allow-hidden");
+  const timing = onPressView ? namedPressEventTiming(press) : undefined;
+  const { issueKey, pattern } = press.visit;
   rumMark(press.name, {
     ...draw.context,
     duration_ms: draw.at - press.started,
@@ -584,7 +579,27 @@ function emitNamedResult(press: NamedPress, draw: Draw): void {
         }),
     ...(issueKey === undefined ? {} : { issue_key: issueKey }),
     press_to_mark_ms: performance.now() - press.started,
+    ...(onPressView ? {} : { press_view: pattern }),
   });
+}
+
+function namedPressEventTiming(press: NamedPress): EventPaint | undefined {
+  acceptPresses(eventObserver?.takeRecords() ?? []);
+  let timing: EventPaint | undefined;
+  for (const entry of recentPresses) {
+    if (entry.name !== press.eventType || Math.abs(entry.startTime - press.started) >= 1) {
+      continue;
+    }
+    if (
+      entry.target !== press.target &&
+      (entry.target !== null || entry.startTime !== press.started)
+    ) {
+      continue;
+    }
+    if (timing !== undefined) return;
+    timing = entry;
+  }
+  return timing;
 }
 
 let recordedAnswers = new WeakMap<object, NamedPress>();
@@ -737,7 +752,7 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
       ? press.answerTarget && answerTargets(press.answerTarget)
       : savedRowTargets(press);
   if (targets === undefined || !targets.root.isConnected) return;
-  if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.();
+  if (namedDraws.size === PRESS_LIMIT) namedDraws.keys().next().value?.();
 
   const { root } = targets;
   const candidates = new Map<string, CandidateDraw>();
@@ -752,9 +767,9 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
     candidates.clear();
   };
   const freeze = () => {
-    // The tab can hide after a valid draw but before the response joins it. Keep only draws
-    // already observed; returning to the tab does not resume this press's measurement.
-    watch.stop();
+    // Leave the old surface without losing a draw that the pending response can still confirm.
+    // A candidate seen in only one frame has not given a draw measurement.
+    if (!watch.stop()) return;
     document.removeEventListener("visibilitychange", onVisibilityChange);
     for (const [key, candidate] of candidates) {
       if ("lower" in candidate) candidates.delete(key);
@@ -769,7 +784,7 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
     const draw = candidates.get(confirmed);
     if (draw === undefined || "lower" in draw) return;
     cancel();
-    if (recent(press, "allow-hidden")) emitNamedResult(press, draw);
+    if (pressInTime(press) && rumTracking()) emitNamedResult(press, draw);
   };
   const keep = (key: string, candidate: CandidateDraw) => {
     if (!candidates.has(key) && candidates.size === PRESS_LIMIT) {
@@ -811,9 +826,9 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
     emit();
   };
   const sample = () => {
-    if (!recent(press, "allow-hidden")) return cancel();
-    if (document.hidden || !surfaceIsCurrent()) return freeze();
     const at = performance.now();
+    if (!pressInTime(press, at) || !rumTracking()) return cancel();
+    if (!stillHere(press.visit) || !surfaceIsCurrent()) return freeze();
     if (at <= since) return watch.queue();
     frame++;
     targets.scan((element) => {
@@ -838,16 +853,17 @@ function startWatchingNamedWrite(press: NamedPress, since: number): void {
   const watch = watchDrawFrames(root, drawn, sample, true, NAMED_DRAW_ATTRIBUTES);
   const timeout = setTimeout(cancel, PRESS_LIMIT_MS - (since - press.started));
   document.addEventListener("visibilitychange", onVisibilityChange);
-  namedDraws.add(cancel);
+  namedDraws.set(cancel, freeze);
   press.result = {
     cancel,
     confirm: (key) => {
       if (targets.excluded?.has(key)) return cancel();
+      if (!stillHere(press.visit) || !surfaceIsCurrent()) freeze();
       confirmed = key;
       for (const candidate of candidates.keys()) {
         if (candidate !== key) candidates.delete(candidate);
       }
-      if (recent(press)) acceptDraws(elementObserver?.takeRecords() ?? []);
+      if (drawings.has(drawn) && recent(press)) acceptDraws(elementObserver?.takeRecords() ?? []);
       emit();
       if (!drawings.has(drawn)) cancel();
     },
@@ -860,7 +876,8 @@ export function cancelNamedWriteResult(press: NamedPress): void {
 
 export function recordNamedWriteAnswer(press: NamedPress, answer: unknown): void {
   if (press.request === undefined || typeof answer !== "object" || answer === null) {
-    return cancelNamedWriteResult(press);
+    cancelNamedWriteResult(press);
+    return;
   }
   if (press.name === "dispatch.issue.answer") {
     const target = press.answerTarget;
