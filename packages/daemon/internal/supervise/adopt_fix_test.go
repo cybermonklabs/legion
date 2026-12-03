@@ -108,6 +108,51 @@ func TestAFixDeliveryAdoptsItsCopyFirst(t *testing.T) {
 	}
 }
 
+// Every decision ends by publishing the working copies the claim's task touches (unlock, publish,
+// servedCopies), and for a fix's task that reads the pod that echoed the fix's copy
+// (Machine.fixCopyPod), so a decision can read it while the send's adoption is in flight: the
+// send's goroutine holds no lock of the machine. That goroutine writes nothing of the machine; the
+// pod it learned reaches the machine with the send's outcome, whose decision records it under the
+// lock (fenceOutcome), and the claim is then published touching the fix's copy alone. The test
+// holds the machine's lock as a decision does, lets the adoption through while it holds it, and
+// publishes as the decision's end does. Its red, under -race, is the field written on the send's
+// goroutine as the adoption returns (adopt): the race detector reports that write against the
+// publish's read, since nothing orders the two, whichever runs first.
+func TestADecisionWhileAFixsAdoptionIsInFlightReadsNothingTheSendWrites(t *testing.T) {
+	h := newBareHarness(t)
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return adoptingBot, nil }
+	gated := &gatedAdoption{Runtime: h.rt, entered: make(chan string, 1), release: make(chan struct{}, 1)}
+	h.deps.Runtime = gated
+	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	h.reach(StateReady)
+	task := fixTask()
+	task.MoveTo = ""
+
+	if err := h.m.Handle(h.ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the fix's adoption", gated.entered)
+	if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
+		t.Fatalf("the claim is published touching copies %b while its adoption is in flight, want both (%b)", copies, CopyFix|CopyIssue)
+	}
+
+	h.m.mu.Lock()
+	gated.release <- struct{}{}
+	h.m.publish()
+	h.m.mu.Unlock()
+	h.m.Wait()
+
+	if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
+		t.Fatalf("the prompt carries delivery %s, want the fix's task %s", prompts[0].DeliveryID, h.pending().ID)
+	}
+	if copies := h.m.View().Copies; copies != CopyFix {
+		t.Fatalf("the claim is published touching copies %b after its pod echoed the fix's copy, want the fix's alone (%b)", copies, CopyFix)
+	}
+}
+
 // A pod built before a fix ran beside the other steps runs a shim that ignores the adoption's
 // members and answers ok with no echo. The daemon reads the missing echo as that pod: the task is
 // not sent, the claim's prompt budget is not charged, and one WARN line names the claim and the
