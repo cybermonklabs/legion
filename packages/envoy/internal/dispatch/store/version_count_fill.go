@@ -4,59 +4,35 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// VersionCountFillBatch is how many unfilled artifacts one transaction of FillVersionCounts locks
-// and fills.
+// VersionCountFillBatch is how many unfilled artifacts one statement of FillVersionCounts fills.
 const VersionCountFillBatch = 1000
-
-const versionCountFillRetryDelay = 10 * time.Millisecond
 
 // FillVersionCounts fills artifacts.version_count (migration 20261203071000) for artifacts stored
 // before the column and its triggers went live, returning how many rows it filled. Boot runs it
 // after Migrate and before the server listens (cmd/dispatch/main.go).
 //
-// Each batch runs in its own READ COMMITTED transaction: first it locks up to VersionCountFillBatch
-// rows whose version_count is null (`for no key update skip locked`), then in a second statement it
-// counts each locked artifact's rows in artifact_versions and writes version_count. A version
-// insert whose trigger acquired the artifact's row lock first commits before the fill locks that
-// artifact (so the fill's second statement sees and counts it); one whose trigger arrives after the
-// fill locks the artifact waits for the fill's commit and then adds itself to the filled count.
+// Each batch is one update of up to VersionCountFillBatch rows whose count is null, which sets
+// each to its artifact's count of versions and keeps `version_count is null` in its filter. It
+// takes no row lock but its update's (api/lock_level_test.go, TestNoForUpdateOnOwnerTables). A
+// version write counts a null row itself (the migration's triggers: `coalesce(version_count +
+// delta, count(*))`) and holds the row until it commits, so the fill's update waits on that row
+// and then finds it filled and passes it by: a write the fill's count missed adds its delta to
+// the filled count, and one it counted finds the row filled. A write that rolls back leaves the
+// row null, and the update then counts it.
 //
-// The batches walk the artifacts in id order, each starting after the last id the batch before it
-// locked, so the fill reads each unfilled row once rather than scanning the filled ones again at
-// every batch. A row a batch skipped because another transaction held its lock stays null; once
-// the walk reaches the end, the fill starts it again from the first id until no artifact has a
-// null version_count.
+// The batches walk the artifacts in id order, each after the last id of the batch before it, so
+// the fill reads each unfilled row once rather than every filled one again at each batch. Once
+// the walk reaches the end, the fill reads whether a null row is left, and walks again only then.
 func FillVersionCounts(ctx context.Context, pool *Pool) (int64, error) {
-	var hasNull bool
-	if err := pool.QueryRow(ctx, `select exists (select 1 from artifacts where version_count is null)`).Scan(&hasNull); err != nil {
-		return 0, fmt.Errorf("check unfilled artifacts.version_count: %w", err)
-	}
-	if !hasNull {
-		return 0, nil
-	}
-
 	var filled, batches int64
-	var after *string
 	for {
-		rows, last, err := fillVersionCountsBatch(ctx, pool, after)
-		if err != nil {
-			return filled, err
-		}
-		if rows > 0 {
-			filled += rows
-			batches++
-			after = &last
-			slog.Info("dispatch: artifacts.version_count fill committed a batch", "rows", rows, "filled", filled, "batches", batches)
-			continue
-		}
 		var remaining bool
 		if err := pool.QueryRow(ctx, `select exists (select 1 from artifacts where version_count is null)`).Scan(&remaining); err != nil {
-			return filled, fmt.Errorf("check remaining unfilled artifacts: %w", err)
+			return filled, fmt.Errorf("check unfilled artifacts.version_count: %w", err)
 		}
 		if !remaining {
 			if filled > 0 {
@@ -64,51 +40,56 @@ func FillVersionCounts(ctx context.Context, pool *Pool) (int64, error) {
 			}
 			return filled, nil
 		}
-		// The walk reached the end with rows left null: a batch skipped them for a lock another
-		// transaction held. Walk again from the first id once that transaction has had a moment.
-		after = nil
-		timer := time.NewTimer(versionCountFillRetryDelay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return filled, ctx.Err()
-		case <-timer.C:
+		var after *string
+		for {
+			rows, last, err := fillVersionCountsBatch(ctx, pool, after)
+			if err != nil {
+				return filled, err
+			}
+			if last == "" {
+				break
+			}
+			filled += rows
+			batches++
+			after = &last
+			slog.Info("dispatch: artifacts.version_count fill committed a batch", "rows", rows, "filled", filled, "batches", batches)
 		}
 	}
 }
 
-// fillVersionCountsBatch locks and fills up to VersionCountFillBatch null artifacts whose id comes
-// after after (every id where after is nil) in one transaction, returning the number of rows
-// written and the last id it locked.
+// fillVersionCountsBatch fills the count of up to VersionCountFillBatch null artifacts whose id
+// comes after after (every id where after is nil), returning the number of rows it wrote and the
+// last id the batch read, "" when no null artifact follows after.
 func fillVersionCountsBatch(ctx context.Context, pool *Pool, after *string) (int64, string, error) {
-	ctx = WithTransactionTracking(ctx)
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return 0, "", fmt.Errorf("begin an artifacts.version_count fill batch: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	locked, err := tx.Query(ctx, `
+	listed, err := pool.Query(ctx, `
 		select id::text
 		  from artifacts
 		 where version_count is null
 		   and ($2::uuid is null or id > $2::uuid)
 		 order by id
 		 limit $1
-		   for no key update skip locked
 	`, VersionCountFillBatch, after)
 	if err != nil {
-		return 0, "", fmt.Errorf("lock a batch of unfilled artifacts: %w", err)
+		return 0, "", fmt.Errorf("read a batch of unfilled artifacts: %w", err)
 	}
-	ids, err := pgx.CollectRows(locked, pgx.RowTo[string])
+	ids, err := pgx.CollectRows(listed, pgx.RowTo[string])
 	if err != nil {
-		return 0, "", fmt.Errorf("read locked unfilled artifact ids: %w", err)
+		return 0, "", fmt.Errorf("read unfilled artifact ids: %w", err)
 	}
 	if len(ids) == 0 {
 		return 0, "", nil
 	}
+	tag, err := pool.Exec(ctx, versionCountFillStatement, ids)
+	if err != nil {
+		return 0, "", fmt.Errorf("fill a batch of artifacts.version_count: %w", err)
+	}
+	return tag.RowsAffected(), ids[len(ids)-1], nil
+}
 
-	tag, err := tx.Exec(ctx, `
+// versionCountFillStatement sets the count of each artifact of $1 whose count is still null to
+// its count of versions, and passes by a row a version write filled while the statement waited
+// for it.
+const versionCountFillStatement = `
 		update artifacts a
 		   set version_count = (
 		         select count(*)::integer
@@ -116,12 +97,5 @@ func fillVersionCountsBatch(ctx context.Context, pool *Pool, after *string) (int
 		          where v.artifact_id = a.id
 		       )
 		 where a.id = any($1::uuid[])
-	`, ids)
-	if err != nil {
-		return 0, "", fmt.Errorf("fill a batch of artifacts.version_count: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, "", fmt.Errorf("commit an artifacts.version_count fill batch: %w", err)
-	}
-	return tag.RowsAffected(), ids[len(ids)-1], nil
-}
+		   and a.version_count is null
+	`

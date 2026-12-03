@@ -19,12 +19,15 @@
 --     artifacts.version_count.
 --
 -- No trigger on UPDATE of artifact_versions: no writer changes artifact_id on an existing version.
--- When an artifact's version_count is still null (unfilled before the boot fill reaches it),
--- `version_count + delta` stays null, and the UPDATE still takes the artifacts row's FOR NO KEY
--- UPDATE lock so FillVersionCounts (`for no key update skip locked`) and concurrent version writes
--- serialize per artifact: a write that takes the lock first commits before the fill counts the
--- row, and one that arrives after the fill locks the row waits for the fill's commit and then adds
--- itself to the filled count.
+--
+-- A null version_count (an artifact stored before this migration that the boot fill has not
+-- reached) is counted by the trigger itself: `coalesce(version_count + delta, count(*))`, the
+-- count(*) read by the trigger's own statement, which sees the writer's new rows and every
+-- committed one. The update takes the artifacts row's lock, so writers of one artifact take it one
+-- at a time, and a writer that waited reads the row its predecessor committed: no longer null, it
+-- adds its delta. store.FillVersionCounts fills the rest with a plain update of the rows still
+-- null, which waits on a row a writer holds and then finds it no longer null, and takes no row
+-- lock of its own beyond its update's (api/lock_level_test.go, TestNoForUpdateOnOwnerTables).
 --
 -- Locking: functions come first (pg_proc only, no table locks), then artifacts (ACCESS EXCLUSIVE
 -- for ADD COLUMN, then CREATE TRIGGER on the same already-locked table), then artifact_versions
@@ -51,7 +54,8 @@ language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
     update public.artifacts a
-       set version_count = a.version_count + d.delta
+       set version_count = coalesce(a.version_count + d.delta,
+             (select pg_catalog.count(*)::integer from public.artifact_versions v where v.artifact_id = a.id))
       from (
         select artifact_id, pg_catalog.count(*)::integer as delta
           from new_rows
@@ -61,7 +65,8 @@ begin
      where a.id = d.artifact_id;
   else
     update public.artifacts a
-       set version_count = a.version_count - d.delta
+       set version_count = coalesce(a.version_count - d.delta,
+             (select pg_catalog.count(*)::integer from public.artifact_versions v where v.artifact_id = a.id))
       from (
         select artifact_id, pg_catalog.count(*)::integer as delta
           from old_rows

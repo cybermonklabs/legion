@@ -277,16 +277,29 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		if _, err := s.Pool.Exec(ctx, `update artifacts set version_count = null where id = $1::uuid`, id); err != nil {
 			t.Fatalf("set version_count null as pre-migration state: %v", err)
 		}
-		// Inserting a version while version_count is null keeps it null until the fill runs.
-		insertDocVersion(t, id, 4, false, nil, new(int64(4)))
-		keptBefore, liveBefore := versionCountRow(t, ctx, s.Pool, id)
-		if liveBefore != 4 || keptBefore != nil {
-			t.Fatalf("before fill: kept=%v live=%d, want kept=nil live=4", keptBefore, liveBefore)
-		}
 		if _, err := fillVersionCounts(ctx, s.Pool); err != nil {
 			t.Fatalf("fillVersionCounts: %v", err)
 		}
-		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "after fill", 4)
+		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "after fill", 3)
+	})
+
+	t.Run("a version written on a pre-migration document counts it", func(t *testing.T) {
+		id := seedVersionCountArtifact(t, ctx, s, project, issueKey, "pre-mig-written", "doc", false)
+		for number := 1; number <= 3; number++ {
+			insertDocVersion(t, id, number, number == 1, nil, new(int64(number)))
+		}
+		if _, err := s.Pool.Exec(ctx, `update artifacts set version_count = null where id = $1::uuid`, id); err != nil {
+			t.Fatalf("set version_count null as pre-migration state: %v", err)
+		}
+		insertDocVersion(t, id, 4, false, nil, new(int64(4)))
+		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "after a version written before the fill reached it", 4)
+		if _, err := s.Pool.Exec(ctx, `update artifacts set version_count = null where id = $1::uuid`, id); err != nil {
+			t.Fatalf("set version_count null again: %v", err)
+		}
+		if _, err := s.Pool.Exec(ctx, `delete from artifact_versions where artifact_id = $1::uuid and number = 4`, id); err != nil {
+			t.Fatalf("delete version 4: %v", err)
+		}
+		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "after a version deleted before the fill reached it", 3)
 	})
 
 	t.Run("trigger-off sparse import", func(t *testing.T) {
@@ -377,97 +390,20 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 }
 
 // TestAVersionWrittenDuringTheFillIsCountedOnce holds the concurrency invariant between the boot
-// fill (store.FillVersionCounts) and concurrent version inserts on an unfilled (version_count is
-// null) artifact: whether the insert's trigger fires before the fill locks the row or waits behind
-// the fill's lock, the final version_count equals count(*) (counted once, neither missed nor
-// doubled).
+// fill (FillVersionCounts) and a version write on an unfilled artifact (version_count null): the
+// final count equals count(*), the write counted once, neither missed nor doubled, whether the
+// write's trigger takes the artifact's row before the fill's update reaches it or after; and a
+// write that rolls back while the fill waits on it is not counted.
 func TestAVersionWrittenDuringTheFillIsCountedOnce(t *testing.T) {
 	t.Parallel()
 
-	t.Run("insert trigger before fill lock", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		s := openMigratedTestStore(t, latestVersion)
-		seedVersionCountIssue(t, ctx, s, "FILLB", "FILLB-1", 1)
-		locked := seedVersionCountArtifact(t, ctx, s, "FILLB", "FILLB-1", "locked-doc", "doc", false)
-		other := seedVersionCountArtifact(t, ctx, s, "FILLB", "FILLB-1", "other-doc", "doc", false)
-		for number := 1; number <= 2; number++ {
-			if _, err := s.Pool.Exec(ctx, `
-				insert into artifact_versions (artifact_id, number, markdown, authors)
-				values ($1::uuid, $2, '# v', '[]'::jsonb)
-			`, locked, number); err != nil {
-				t.Fatalf("seed version %d: %v", number, err)
-			}
-		}
-		if _, err := s.Pool.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			values ($1::uuid, 1, '# other', '[]'::jsonb)
-		`, other); err != nil {
-			t.Fatalf("seed other version: %v", err)
-		}
-		if _, err := s.Pool.Exec(ctx, `update artifacts set version_count = null where id = any($1::uuid[])`, []string{locked, other}); err != nil {
-			t.Fatalf("clear version_count to pre-migration null: %v", err)
-		}
-
-		// Writer inserts version 3 first (trigger updates artifacts row keeping version_count null
-		// and holding its row lock across the fill's first batch).
-		writer, err := s.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin writer: %v", err)
-		}
-		defer writer.Rollback(context.Background())
-		if _, err := writer.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			values ($1::uuid, 3, '# v3', '[]'::jsonb)
-		`, locked); err != nil {
-			t.Fatalf("writer insert version 3: %v", err)
-		}
-
-		fillDone := make(chan error, 1)
-		var wg sync.WaitGroup
-		t.Cleanup(wg.Wait)
-		wg.Go(func() {
-			_, err := fillVersionCounts(ctx, s.Pool)
-			fillDone <- err
-		})
-
-		// Wait until the fill's first batch has committed `other` (skipping `locked`), or until the
-		// fill returns an error (such as at main before the fill exists).
-		testwait.Until(t, "fill to process unlocked sibling or return", func() (string, bool) {
-			if len(fillDone) == 1 {
-				return "", true
-			}
-			var count *int
-			if err := s.Pool.QueryRow(ctx, `select version_count from artifacts where id = $1::uuid`, other).Scan(&count); err != nil {
-				return fmt.Sprintf("query sibling version_count: %v", err), true
-			}
-			if count != nil && *count == 1 {
-				return "", true
-			}
-			return fmt.Sprintf("sibling version_count = %v, waiting for fill batch", count), false
-		})
-
-		if err := writer.Commit(ctx); err != nil {
-			t.Fatalf("commit writer: %v", err)
-		}
-		if err := testwait.Receive(t, "fillVersionCounts", fillDone); err != nil {
-			t.Fatalf("fillVersionCounts: %v", err)
-		}
-		requireVersionCountEqualsLive(t, ctx, s.Pool, locked, "insert trigger before fill lock", 3)
-		requireVersionCountEqualsLive(t, ctx, s.Pool, other, "sibling after fill", 1)
-	})
-
-	t.Run("insert trigger after fill lock", func(t *testing.T) {
-		t.Parallel()
-		ctx, cancel := context.WithCancel(testwait.Context(t))
-		var wg sync.WaitGroup
-		t.Cleanup(func() {
-			cancel()
-			wg.Wait()
-		})
-		s := openMigratedTestStore(t, latestVersion)
-		seedVersionCountIssue(t, ctx, s, "FILLA", "FILLA-1", 1)
-		id := seedVersionCountArtifact(t, ctx, s, "FILLA", "FILLA-1", "raced-doc", "doc", false)
+	// unfilled seeds an artifact of FILL<suffix>-1 with versions 1 and 2 and clears its count to
+	// null, as a row stored before the migration reads until the fill reaches it.
+	unfilled := func(t *testing.T, ctx context.Context, s *Store, suffix, slug string) string {
+		t.Helper()
+		project := "FILL" + suffix
+		seedVersionCountIssue(t, ctx, s, project, project+"-1", 1)
+		id := seedVersionCountArtifact(t, ctx, s, project, project+"-1", slug, "doc", false)
 		for number := 1; number <= 2; number++ {
 			if _, err := s.Pool.Exec(ctx, `
 				insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -479,26 +415,107 @@ func TestAVersionWrittenDuringTheFillIsCountedOnce(t *testing.T) {
 		if _, err := s.Pool.Exec(ctx, `update artifacts set version_count = null where id = $1::uuid`, id); err != nil {
 			t.Fatalf("clear version_count to pre-migration null: %v", err)
 		}
-
-		// Fill transaction locks the null row FOR NO KEY UPDATE SKIP LOCKED and writes the count
-		// as of its snapshot (2), holding the lock uncommitted.
-		fillTx, _ := beginTitlesWrite(t, s, "fill batch")
-		var lockedID string
-		if err := fillTx.QueryRow(ctx, `
-			select id::text from artifacts where id = $1::uuid and version_count is null for no key update skip locked
-		`, id).Scan(&lockedID); err != nil {
-			t.Fatalf("fill lock row: %v", err)
+		return id
+	}
+	// aBackendWaits reports whether a backend of the test's own database other than the ones
+	// named waits for a lock: the fill's, which runs on the pool.
+	aBackendWaits := func(t *testing.T, s *Store) bool {
+		t.Helper()
+		var waits bool
+		if err := s.Pool.QueryRow(context.Background(), `
+			select exists(select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			              where not l.granted and a.datname = current_database())
+		`).Scan(&waits); err != nil {
+			t.Fatalf("read whether a backend waits for a lock: %v", err)
 		}
-		if _, err := fillTx.Exec(ctx, `
-			update artifacts a
-			set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
-			where a.id = $1::uuid
-		`, id); err != nil {
+		return waits
+	}
+
+	for _, row := range []struct {
+		name   string
+		commit bool
+		want   int
+	}{
+		{name: "a write whose trigger takes the row before the fill's update commits", commit: true, want: 3},
+		{name: "a write that rolls back while the fill waits on it is not counted", commit: false, want: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openMigratedTestStore(t, latestVersion)
+			suffix := "W"
+			if !row.commit {
+				suffix = "R"
+			}
+			id := unfilled(t, ctx, s, suffix, "written-doc")
+			other := seedVersionCountArtifact(t, ctx, s, "FILL"+suffix, "FILL"+suffix+"-1", "other-doc", "doc", false)
+			if _, err := s.Pool.Exec(ctx, `
+				insert into artifact_versions (artifact_id, number, markdown, authors)
+				values ($1::uuid, 1, '# other', '[]'::jsonb)
+			`, other); err != nil {
+				t.Fatalf("seed other version: %v", err)
+			}
+			if _, err := s.Pool.Exec(ctx, `update artifacts set version_count = null where id = $1::uuid`, other); err != nil {
+				t.Fatalf("clear the other's version_count: %v", err)
+			}
+
+			// The write inserts version 3: its trigger counts the null row itself (3, the write's
+			// own version among them) and holds the row until it ends.
+			writer, _ := beginTitlesWrite(t, s, "version writer")
+			if _, err := writer.Exec(ctx, `
+				insert into artifact_versions (artifact_id, number, markdown, authors)
+				values ($1::uuid, 3, '# v3', '[]'::jsonb)
+			`, id); err != nil {
+				t.Fatalf("writer insert version 3: %v", err)
+			}
+
+			fillDone := make(chan error, 1)
+			var wg sync.WaitGroup
+			t.Cleanup(wg.Wait)
+			wg.Go(func() {
+				_, err := fillVersionCounts(ctx, s.Pool)
+				fillDone <- err
+			})
+			testwait.Until(t, "the fill's update to wait on the written row, or the fill to end", func() (string, bool) {
+				if len(fillDone) == 1 || aBackendWaits(t, s) {
+					return "", true
+				}
+				return "no backend waits for a lock yet", false
+			})
+
+			if row.commit {
+				if err := writer.Commit(ctx); err != nil {
+					t.Fatalf("commit writer: %v", err)
+				}
+			} else if err := writer.Rollback(ctx); err != nil {
+				t.Fatalf("roll back writer: %v", err)
+			}
+			if err := testwait.Receive(t, "fillVersionCounts", fillDone); err != nil {
+				t.Fatalf("fillVersionCounts: %v", err)
+			}
+			requireVersionCountEqualsLive(t, ctx, s.Pool, id, row.name, row.want)
+			requireVersionCountEqualsLive(t, ctx, s.Pool, other, "the other artifact of the batch", 1)
+		})
+	}
+
+	t.Run("a write whose trigger waits on the fill's update", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		var wg sync.WaitGroup
+		t.Cleanup(func() {
+			cancel()
+			wg.Wait()
+		})
+		s := openMigratedTestStore(t, latestVersion)
+		id := unfilled(t, ctx, s, "A", "raced-doc")
+
+		// The fill's own statement, in a transaction held open: it counts 2 and holds the row.
+		fillTx, _ := beginTitlesWrite(t, s, "fill batch")
+		if _, err := fillTx.Exec(ctx, versionCountFillStatement, []string{id}); err != nil {
 			t.Fatalf("fill update version_count: %v", err)
 		}
 
-		// Concurrent writer inserts version 3; its trigger must block on fillTx's row lock on
-		// artifacts even though version_count was null in the writer's snapshot before commit.
+		// The write's trigger waits on the fill's row, then adds itself to the filled count.
 		writerTx, writerPid := beginTitlesWrite(t, s, "concurrent version writer")
 		inserted := make(chan error, 1)
 		wg.Go(func() {
@@ -508,7 +525,7 @@ func TestAVersionWrittenDuringTheFillIsCountedOnce(t *testing.T) {
 			`, id)
 			inserted <- err
 		})
-		testwait.Until(t, "writer trigger to wait on fill lock or return", func() (string, bool) {
+		testwait.Until(t, "writer trigger to wait on the fill's row or return", func() (string, bool) {
 			if len(inserted) == 1 || waitsForALock(t, s, writerPid) {
 				return "", true
 			}
@@ -524,7 +541,7 @@ func TestAVersionWrittenDuringTheFillIsCountedOnce(t *testing.T) {
 		if err := writerTx.Commit(ctx); err != nil {
 			t.Fatalf("commit concurrent version writer: %v", err)
 		}
-		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "insert trigger after fill lock", 3)
+		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "a write whose trigger waits on the fill's update", 3)
 	})
 }
 
