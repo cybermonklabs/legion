@@ -121,7 +121,8 @@ func newRefsDrains() (forms, oneSource *refsFormsDrain) {
 // block-index pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a
 // rolling update a period the older process served there would drain nothing of these queues.
 // One pass of each at start, then every blockIndexStep while either pass's batch is full or the
-// walk is not done, and every BlockIndexReconcileInterval once none of these holds, until ctx
+// walk ran a batch or gave way to a writer, and every BlockIndexReconcileInterval once none of
+// these holds (a seed batch that fails for another reason waits that interval too), until ctx
 // ends, as the block-index pass is paced (duty.RunLeasedAfterEachPass). One loop under one
 // lease, and no lease of its own for the second queue or for the walk, so store.LeasePoolSize
 // and the connections each process opens stay as they are, and one process walks the stored
