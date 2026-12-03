@@ -250,6 +250,8 @@ select x.artifact_id,
  where x.version->>'number' ~ '^[0-9]{1,9}$'
  order by x.artifact_id, (x.version->>'number')::integer, x.event_id
     on conflict (artifact_id, number) do nothing;
+update public.artifacts a
+   set version_count = (select count(*)::integer from public.artifact_versions v where v.artifact_id = a.id);
 
 insert into public.document_search (artifact_id, number, created_at, search)
 select distinct on (v.artifact_id) v.artifact_id, v.number, v.created_at, v.search

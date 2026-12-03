@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,9 +18,7 @@ import (
 
 // fillVersionCounts is the boot fill Task 2 adds as store.FillVersionCounts(ctx, pool).
 // Task 2 wires this package-level seam to FillVersionCounts.
-var fillVersionCounts = func(ctx context.Context, pool *Pool) (int64, error) {
-	return 0, errors.New("store.FillVersionCounts is not implemented yet")
-}
+var fillVersionCounts = FillVersionCounts
 
 // versionCountRow reads an artifact's kept version_count alongside its live count(*) from
 // artifact_versions.

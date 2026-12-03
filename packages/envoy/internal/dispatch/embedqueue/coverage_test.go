@@ -83,6 +83,10 @@ func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 		}
 	}()
 	fn(conn)
+	mustExec(t, conn, `
+		update artifacts a
+		   set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
+		 where a.version_count is distinct from (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)`)
 }
 
 // withTableTriggersOff runs fn in one transaction that disables every user trigger of table
@@ -103,6 +107,12 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 	defer func() { _ = tx.Rollback(ctx) }()
 	mustExec(t, tx, "alter table "+table+" disable trigger user")
 	fn(tx)
+	if table == "artifacts" || table == "artifact_versions" {
+		mustExec(t, tx, `
+			update artifacts a
+			   set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
+			 where a.version_count is distinct from (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)`)
+	}
 	mustExec(t, tx, "alter table "+table+" enable trigger user")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the writes to %s with its triggers off: %v", table, err)

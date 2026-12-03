@@ -9,6 +9,8 @@ package asof
 //     keys it.
 //   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
 //     for a document whose events are its issue's.
+//   - version_count: the count of artifact_versions rows the artifact held at or before the cut
+//     (createdByTheCut), never the present count and never the highest version number.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id; role is set from the slug, at the insert or at the
 //     first version a release with the column writes (api/artifacts.go).
@@ -36,7 +38,9 @@ func artifactsShadow(cut string) string {
 		coalesce((select e.seq from public.events e where e.artifact_id = a.id and e.created_at <= ` + cut + `
 			order by e.seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
-		a.role as role
+		a.role as role,
+		(select count(*)::integer from public.artifact_versions v
+			where v.artifact_id = a.id and v.created_at <= ` + cut + `) as version_count
 	from public.artifacts a
 	where a.created_at <= ` + cut
 }
