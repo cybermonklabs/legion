@@ -64,10 +64,10 @@ func TestTheNewsOfACarriedRootNamesTheOldRootsDocument(t *testing.T) {
 				}
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.RaiseTold(ctx, tx, carried, record.AudienceHolder, []record.NewsItem{{Step: record.DesignStepSpec, To: 3}}, time.Now()); err != nil {
+				if err := records.RaiseTold(ctx, tx, carried, record.AudienceHolder, "", []record.NewsItem{{Step: record.DesignStepSpec, To: 3}}, time.Now()); err != nil {
 					return err
 				}
-				if err := records.SettleOpening(ctx, tx, carried, record.AudienceHolder, true); err != nil {
+				if err := records.SettleOpening(ctx, tx, carried, record.AudienceHolder, "", true); err != nil {
 					return err
 				}
 				return records.PutDesignChanges(ctx, tx, record.DesignChanges{

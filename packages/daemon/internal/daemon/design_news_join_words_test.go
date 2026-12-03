@@ -30,7 +30,7 @@ func TestANewsRecordsWordsHoldNoTagOfTheStartsBlocks(t *testing.T) {
 	// section, whose heading quotes the closing tag of a reason block.
 	const heading = "The `</reason>` line"
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.RaiseTold(r.ctx, tx, newsRoot, record.AudienceHolder,
+		if err := r.records.RaiseTold(r.ctx, tx, newsRoot, record.AudienceHolder, "",
 			raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 4}), time.Now()); err != nil {
 			return err
 		}

@@ -1514,7 +1514,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
 	r.registerOn(member.basisRun)
 	r.pendingRegistered(member.basisRun, member.ask, true, phase.AwaitingChildren)
-	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder)
+	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder, claim.Agent(claim.RolePlanner))
 	r.approve(member.parent.PrimaryArtifactID)
 	r.reopenedOnPending(member.basisRun, phase.AwaitingChildren)
 	standsOpen := texts.BasisStep{Step: "spec", BasisIssue: member.parent.Key, BasisDocument: "dispatch://" + member.parent.Key + "/spec", BasisVersion: member.basisVersion}
@@ -1523,7 +1523,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// R's spec row, which reopenedOnPending read open on P's approval, and name the basis row the
 	// step stands on (openingNamesBasis).
 	testwait.Eventually(t, "the daemon to tell the planner of "+member.member.Key+" the opening on the ancestor's approval", func() bool {
-		return r.openingTold(mark) && r.openingNamesBasis(member.root.Key, member.member.Key, standsOpen)
+		return r.openingTold(mark) && r.openingNamesBasis(member.root.Key, member.member.Key, mark.agent, standsOpen)
 	})
 	if standing := r.record(member.member.Key).Phase; standing != phase.Planning {
 		t.Fatalf("the member %s stands at %s after its root's step opened again, want planning", member.member.Key, standing)
