@@ -576,8 +576,9 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 // of another task has waited for it since earlier, so a freed agent goes to the step that waited
 // longest among those that can start: where no children wait stands, that waiter is read with
 // record.Store.AgentWaiter; where one stands, record.Store.AgentWaiters is scanned skipping any
-// waiting step whose own start the children wait holds (waiterHeldByChildren, on s.plan, which every
-// caller of Engine.start read fresh in tx). The step a move just put at s's task's place is a
+// waiting step whose own start the children wait holds (record.StartHeldByChildren, on the stored
+// issue read fresh in tx and s.plan, which every caller of Engine.start read fresh in tx). The step
+// a move just put at s's task's place is a
 // running step until this start (moveTask), and it is of s's task, so it is no busy step. A step
 // that waits keeps the moment its wait began, so its place in the line holds, and the log names the
 // task and the step the agent runs, or the task whose step waits before it. A step whose agent is
@@ -590,6 +591,14 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	agent := step.AgentName()
 	if !ok || agent == "" {
 		return false, nil
+	}
+	stored, err := e.store.Issue(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	on := issue
+	if stored != nil {
+		on = *stored
 	}
 	running, err := e.store.RunningSteps(ctx, tx, issue)
 	if err != nil {
@@ -612,7 +621,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 				return false, err
 			}
 			for _, waiter := range waiters {
-				if waiter.Agent != agent || waiterHeldByChildren(issue, s.plan, waiter) {
+				if waiter.Agent != agent || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
 					continue
 				}
 				if waiter.Task != w.Task {
@@ -648,21 +657,6 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	}
 	e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
 	return true, nil
-}
-
-// waiterHeldByChildren says whether waiter, a step of stored that waits for its agent, has its
-// own start held by issue's wait on its open children (record.StandingOfTask, heldStartOf): such
-// a step cannot start until the return out of awaiting_children (handOn skips it), so it holds no
-// other task's step back from taking a freed agent.
-func waiterHeldByChildren(issue record.Issue, stored *record.StoredPlan, waiter record.RunningStep) bool {
-	if issue.ChildrenWait == nil {
-		return false
-	}
-	if stored.HoldsStarts() {
-		row, ok := stored.TaskOf(waiter.Task)
-		return ok && row.HeldStart.Start == waiter.Phase
-	}
-	return issue.ChildrenWait.Start == waiter.Phase
 }
 
 // placeWords is place as a log line names it: `step <i>`, `retro` or `merge`.
