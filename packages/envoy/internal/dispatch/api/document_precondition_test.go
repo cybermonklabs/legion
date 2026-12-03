@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -391,6 +392,19 @@ func TestDocumentEditPreconditionRejectsWriterAfterDurableAppendRace(t *testing.
 	issue := createInteractionIssue(t, handler, "TEST", "Precondition race", "before")
 	stale := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
 
+	// The browser connects and authenticates before blocker takes the room lock, because the token
+	// step reads the document's delete count under that lock (docs.Service.roomAtRowsCount).
+	peer := connectBrowserPeer(t, service, issue.PrimaryArtifactID)
+	t.Cleanup(peer.close)
+	written, err := pmdoc.Parse("writer")
+	if err != nil {
+		t.Fatalf("parse the browser's document: %v", err)
+	}
+	rendered, err := pmdoc.Render(written)
+	if err != nil {
+		t.Fatalf("render the browser's document: %v", err)
+	}
+
 	blocker, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin document lock holder: %v", err)
@@ -403,7 +417,11 @@ func TestDocumentEditPreconditionRejectsWriterAfterDurableAppendRace(t *testing.
 	// A browser's edit reaches the room at once, and its durable append waits for the room's
 	// lock: the one writer that does not first take the document's owner row, as every server
 	// write and the conditional edit below do.
-	writeBrowserDocument(t, service, issue.PrimaryArtifactID, "writer")
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		tree.Children = written.Children
+		return nil
+	})
+	waitForLiveText(t, service, issue.PrimaryArtifactID, rendered)
 	waitForDatabaseLocks(t, blocker, 1)
 
 	conditionalDone := make(chan *httptest.ResponseRecorder, 1)

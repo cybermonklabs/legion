@@ -11,7 +11,7 @@ import (
 
 // The stored head - the greatest version a document's stored history holds - is what this
 // process's view of a document is judged against while another envoy-dispatch process writes the
-// same document: what a read compares a resident room's cursor against (readStoredHead,
+// same document: what a read compares a resident room's cursor against (readStoredHeadAndDeletes,
 // roomHoldsHead, docTree), what a write's fork is read against under the document's lock, which
 // its transaction takes with that head and holds to its end (readFork, roomBehindHead), what a
 // committed write's lost operations are judged on (lostAtStoredHead), what a published write's
@@ -42,33 +42,35 @@ func (s *Service) flushOtherRooms(ctx context.Context, tx Queryer, artifactID st
 	return err
 }
 
-// readStoredHead is the stored head a read of artifactID compares a resident room's cursor
-// against (roomHoldsHead): the greatest stored version, as the gate and a version capture read it
-// (currentUpdateCursor). It reads through the caller's transaction when there is one, since a
-// second connection of the shared pool taken under it is what deadlocks the pool
+// readStoredHeadAndDeletes is the stored head a read of artifactID compares a resident room's
+// cursor against (roomHoldsHead): the greatest stored version, as the gate and a version capture
+// read it (currentUpdateCursor), and the document's count of deletes (artifacts.delete_count) in
+// the same statement (currentHeadAndDeletes), which the read judges the room's instance by
+// (residentRoomAt). It reads through the caller's transaction when there is one, since a second
+// connection of the shared pool taken under it is what deadlocks the pool
 // (store.ErrNestedAcquire), and otherwise on the pool that owns loads, as a cold read reads the
 // store's stamp (PgVersioned.DocumentStamp), so a caller holding a pooled connection it did not
 // join, settlement's transaction, takes no second one either. It takes no lock and waits for
 // nothing. It is the one place a read learns the head.
-func (s *Service) readStoredHead(ctx context.Context, artifactID string) (int64, error) {
+func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {
 	var q Queryer
 	if tx, joined := txFromContext(ctx); joined {
 		q = tx
 	} else {
 		rooms, err := s.store.Pool.Rooms()
 		if err != nil {
-			return 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+			return 0, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 		}
 		q = rooms
 	}
-	head, err := currentUpdateCursor(ctx, q, artifactID)
+	head, deletes, err = currentHeadAndDeletes(ctx, q, artifactID)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return 0, ctxErr
+			return 0, 0, ctxErr
 		}
-		return 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return 0, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	return head, nil
+	return head, deletes, nil
 }
 
 // roomHoldsHead reports whether live, a resident room, holds every stored update through head:
@@ -158,11 +160,12 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 
 // lostAtStoredHead is write's lost operations on the document at its stored head: this process's
 // room - caught up through rooms first when others says another process may have stored what it
-// lacks - or the stored document when no room is resident here or its catch-up did not bring it
-// to the head.
+// lacks - or the stored document when no room is resident here, the one that is, is stale, or its
+// catch-up did not bring it to the head. The room is asked for through the one door
+// (residentRoomAt), by the count the write's read found (liveWrite.deletes).
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms Queryer, write *liveWrite, others bool) ([]int, error) {
 	room := write.artifactID
-	if live := s.srv.GetDoc(room); live != nil {
+	if live := s.residentRoomAt(room, write.deletes); live != nil {
 		current := true
 		if others {
 			outcome, err := s.catchUpRoom(ctx, rooms, room, live)

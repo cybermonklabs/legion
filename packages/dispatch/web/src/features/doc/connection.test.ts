@@ -646,15 +646,28 @@ test.each([
 // later, and are every other tab's. A tab that is still open at a lower count, offline, records a
 // row after the sweep; the restore leaves that row out, and deletes it, rather than replaying it
 // on a socket that carries the row's count. A row another tab records at the connection's own
-// count is replayed.
+// count is replayed. A row a tab records at a higher count, having read the document after a
+// restore this page has not heard of, is that tab's to send: it is neither replayed nor deleted.
 test.each([
   [
     "a row another tab records at a lower count after the sweep is not replayed, and is deleted",
     2,
     false,
+    0,
   ],
-  ["a row another tab records at the connection's own count after the sweep is replayed", 3, true],
-] as const)("%s", async (_name, recordedAt, restored) => {
+  [
+    "a row another tab records at the connection's own count after the sweep is replayed",
+    3,
+    true,
+    0,
+  ],
+  [
+    "a row another tab records at a higher count after the sweep is neither replayed nor deleted",
+    4,
+    false,
+    1,
+  ],
+] as const)("%s", async (_name, recordedAt, restored, remaining) => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   await withProvider(
@@ -674,7 +687,7 @@ test.each([
         expect(paragraphText(connection.doc).toString()).toBe("shared");
         expect(syncPayloads(first, artifact, 2)).toEqual([]);
       }
-      await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
+      await waitFor(async () => expect(await rowsOf(artifact)).toHaveLength(remaining));
     },
     0,
     OpenSocket,

@@ -264,7 +264,9 @@ test("the rows written at a lower count of deletes than a fresh read answered ar
 
   await deleteStalePendingEdits(artifact, 3);
 
-  expect((await keysOf(stores[0] as PendingEdits)).map(([, client]) => client)).toEqual([4, 5]);
+  // Read through a store that holds its rows to no count of its own, so the sweep alone decides.
+  const reader = await open(artifact, 9);
+  expect((await keysOf(reader)).map(([, client]) => client)).toEqual([4, 5]);
   expect(await other.count()).toBe(1);
 });
 
@@ -284,10 +286,12 @@ test("a fresh count of 0, or none, drops no row, one that names no count among t
 // The rows a connection replays are read by `restoreRows`, long after the sweep that ran as the
 // connection opened, and a tab still open at a lower count can record one in between. The store
 // holds each row it restores to its own count: a row written at a lower count is deleted in the
-// transaction that reads the rows and is not returned, and one written at the store's count, or a
-// higher one, is returned. A row that names no count reads as written at 0. A store with no count
-// of its own, a server that answers none, restores every row.
-test("a store restores the rows written at its own count or above, and deletes the rows written at a lower one", async () => {
+// transaction that reads the rows and is not returned, one written at the store's count is
+// returned, and one written at a higher count is left where it is to the tab that wrote it: a tab
+// that read the document after a restore this page has not heard of. A row that names no count
+// reads as written at 0. A store with no count of its own, a server that answers none, restores
+// every row.
+test("a store restores the rows written at its own count alone, deletes the rows written at a lower one and leaves the rows written at a higher one", async () => {
   const artifact = artifactId();
   const written = [
     [1, 2],
@@ -303,8 +307,35 @@ test("a store restores the rows written at its own count or above, and deletes t
 
   const restored = await reader.restoreRows();
 
-  expect(restored.map((row) => row.key[1])).toEqual([3, 4]);
+  expect(restored.map((row) => row.key[1])).toEqual([3]);
   expect(await reader.count()).toBe(2);
+  // The row of the higher count stays for its own tab's store, which restores it at its count.
+  const higher = await open(artifact, 8, 4);
+  expect((await higher.restoreRows()).map((row) => row.key[1])).toEqual([4]);
+});
+
+// A page that has read a count of the document's deletes and then learns the document is deleted
+// drops the rows written at that count or lower, and the rows of a tab that read it after a
+// restore this page has not heard of stay; a page that has read none drops every row.
+test("deletePendingEdits drops the rows through the count it is given, and every row where it is given none", async () => {
+  const artifact = artifactId();
+  const written = [
+    [1, undefined],
+    [2, 0],
+    [3, 1],
+    [4, 2],
+  ] as const;
+  for (const [client, count] of written) {
+    const writer = await open(artifact, client, count);
+    await writer.record(edit(client, "typed")).written;
+  }
+  const reader = await open(artifact, 9);
+
+  await deletePendingEdits(artifact, 1);
+  expect((await reader.restoreRows()).map((row) => row.key[1])).toEqual([4]);
+
+  await deletePendingEdits(artifact);
+  expect(await reader.count()).toBe(0);
 });
 
 test("a store of count 0, or of none, restores every row, one that names no count among them", async () => {

@@ -64,6 +64,11 @@ type liveWrite struct {
 	// closed issue (gateAppend, appendBrowser). A write that never read the owner holds the zero
 	// value, which forks as every write does.
 	ownerClosed bool
+	// deletes is the document's count of deletes (artifacts.delete_count) the transaction's one
+	// read of the document found, under the document's advisory lock the transaction holds from
+	// then to its end (readFork), so no delete moves it while the write runs. The room the write
+	// meets after that read, its loss check's among them, is judged by it (residentRoomAt).
+	deletes int64
 	// clientID authors every item the transaction writes, on fork: the document as the
 	// transaction's one read of it found it, with the transaction's updates applied (forkLive). A
 	// rebuilt fork authors under a new one (rebuildFork), which replaces it.
@@ -553,6 +558,7 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err != nil {
 		return nil, err
 	}
+	write.deletes = deletes
 	if live := s.roomToForkFrom(ctx, write, head, deletes); live != nil {
 		return s.warmFork(write, live)
 	}
@@ -562,23 +568,22 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 // roomToForkFrom is the one lookup of the room a write's fork is taken from, which readFork makes
 // first and coldFork makes again once it has read the store, a room being free to load in
 // between (a browser's load takes no lock the write holds). It answers the room resident for
-// write's document, or nil where the write forks from the store: a stale room instance is absent
-// here. An instance loaded before a delete the document has had since, which deletes - the count
-// the write read under the document's lock (headUnderDocumentLock) - tells, is marked and closed
-// (Service.dropOutlivedInstance) wherever the lookup finds it, so a room whose load read the count
-// before the delete and was published after the first lookup is dropped by the second as the one
-// published before it is dropped by the first: a warm fork of it would flush its queue or append
-// its own update, which the gate refuses for the count (gateAppend), and the write would fail
-// where the store can serve it. The instance that has dropped an update the gate refused, the room
-// that stands behind head (roomBehindHead) and a comment's anchor on a closed issue
+// write's document, or nil where the write forks from the store: the room is asked for through
+// the one door (residentRoomAt), so a stale instance is absent here, and closed. An instance
+// loaded before a delete the document has had since, which deletes - the count the write read
+// under the document's lock (headUnderDocumentLock) - tells, or one that dropped an update the
+// gate refused, is stale: a room whose load read the count before the delete and was published
+// after the first lookup is dropped by the second as the one published before it is dropped by
+// the first, since a warm fork of it would flush its queue or append its own update, which the
+// gate refuses for the count (gateAppend), and the write would fail where the store can serve
+// it. The room that stands behind head (roomBehindHead) and a comment's anchor on a closed issue
 // (closedIssueCommentMark) are absent too.
 func (s *Service) roomToForkFrom(ctx context.Context, write *liveWrite, head, deletes int64) *crdt.Doc {
-	live := s.srv.GetDoc(write.artifactID)
+	live := s.residentRoomAt(write.artifactID, deletes)
 	if live == nil {
 		return nil
 	}
-	s.dropOutlivedInstance(write.artifactID, s.instanceOf(live), deletes)
-	if closedIssueCommentMark(ctx, write) || s.cursorOf(live).droppedRefusal() || s.roomBehindHead(ctx, write.artifactID, live, head) {
+	if closedIssueCommentMark(ctx, write) || s.roomBehindHead(ctx, write.artifactID, live, head) {
 		return nil
 	}
 	return live
@@ -859,7 +864,7 @@ func (w *liveWrite) releaseFork() {
 // With a write of its own open it returns the fork holding that write. Otherwise, for a caller in
 // a transaction, it takes the document owner's lock and waits until no other transaction's write
 // to artifactID is open on this process, then returns nil: what the caller reads next includes
-// every committed write, the head it reads next (readStoredHead) included. Outside a transaction
+// every committed write, the head it reads next (readStoredHeadAndDeletes) included. Outside a transaction
 // it takes nothing and returns nil. It never waits for a room's catch-up: a read of a room behind
 // the stored head reads the store instead (heldTree, docTree).
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
@@ -878,7 +883,7 @@ func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, e
 // docTree is the tree of the document the caller sees: the transaction's fork's when there is one
 // (joinRead), otherwise the live room's, which it loads, read as of one moment (liveTree): the
 // room's peers and the service write the room while a walk reads it. It is older than neither the
-// stored head read before the room (readStoredHead) nor the room itself: a room behind that head,
+// stored head read before the room (readStoredHeadAndDeletes) nor the room itself: a room behind that head,
 // one another process wrote past and whose catch-up has not landed, is read as the stored document
 // merged with the updates only that room holds (storedWithUpdates), so the read holds both the
 // other process's committed write and the keystroke whose append is still in flight, and waits for
@@ -898,15 +903,21 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 		valid, err := s.readForkTree(fork)
 		return valid.Node(), err
 	}
-	head, err := s.readStoredHead(ctx, artifactID)
+	head, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
 	var tree *pmdoc.Node
 	var treeErr error
 	var unstored []byte
-	behind := false
+	behind, stale := false, false
 	err = s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		// The room the Apply found, or loaded, is read through the one door: a stale instance is
+		// absent, and the stored document is what the read answers (residentRoomAt).
+		if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
+			stale = true
+			return
+		}
 		if !s.roomHoldsHead(doc, head) {
 			behind = true
 			unstored, treeErr = s.unstoredShare(artifactID, doc)
@@ -919,6 +930,9 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return nil, err
+	}
+	if stale {
+		return s.storedTree(ctx, artifactID)
 	}
 	if behind {
 		return s.storedWithUpdates(ctx, artifactID, unstored)

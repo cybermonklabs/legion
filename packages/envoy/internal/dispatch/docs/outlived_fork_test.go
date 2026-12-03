@@ -38,11 +38,11 @@ func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTh
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
 	closeDocumentRoom(t, service, artifactID)
 
-	// A browser's room load reads the count of deletes, 0, and is held there, unpublished: ygo
-	// reports a loading room as absent, so the write's first lookup finds none.
+	// A browser's room load reads the count of deletes, 0, checks it, and is held there,
+	// unpublished: ygo reports a loading room as absent, so the write's first lookup finds none.
 	reached, resume := make(chan struct{}), make(chan struct{})
 	var held atomic.Bool
-	service.afterLoadDeletesRead = func(room string) {
+	service.afterLoadDeletesVerified = func(room string) {
 		if room == artifactID && held.CompareAndSwap(false, true) {
 			close(reached)
 			<-resume

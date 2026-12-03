@@ -38,6 +38,7 @@ export type {
   AskAnswer,
   AskAnswerWithTrees,
   AskApproval,
+  AskApprovalDocument,
   AskBlockArtifact,
   AskEdit,
   AskEditPrevious,
