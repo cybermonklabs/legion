@@ -45,7 +45,7 @@ docs/research/internet-of-cognition/check.test.sh no job runs it today: the self
 packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live lease-renewal proof of minutes that starts the real stack
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
-.github/scripts/ci-bazel-jobs.test.sh no job runs it today: the inventory harness of the plan (I1, I2), which asks Bazel about the tree it runs in, so it runs beside Bazel, never inside a Bazel test
+.github/scripts/ci-bazel-jobs.test.sh a step of the lint job runs it: the inventory harness of the plan (I1, I2), which asks Bazel about the tree it runs in, so it runs beside Bazel, never inside a Bazel test
 '
 
 excluded() {

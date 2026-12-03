@@ -5,8 +5,10 @@
 # is in no job that builds code
 # (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
 #
-#   commit <family>  refill-superseded and ci-caches-changes.yaml's superseded job: KEEP is the key
-#                    a fill saved, the readers' key followed by `-$SHA`. Deletes every entry of REF
+#   commit <family>  refill-superseded, bazel-superseded and ci-caches-changes.yaml's superseded
+#                    job: KEEP is the key a fill saved, the readers' key followed by `-$SHA` (a
+#                    Bazel entry's readers' key ends in its job's id in brackets, so no job's key
+#                    starts another's). Deletes every entry of REF
 #                    created before KEEP's whose key is the readers' key or starts with it and a
 #                    `-`. ci-caches.yaml's fills run one at a time, so there no entry is newer and
 #                    every other one goes. ci-caches-changes.yaml's runs can overlap, and there the

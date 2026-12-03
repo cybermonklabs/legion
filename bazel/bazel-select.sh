@@ -73,6 +73,15 @@
 #       them, or, for a `whole` file, the leg's share of `tests(<patterns>)` (command test) or the
 #       patterns themselves on leg 1 (command build). .github/actions/bazel-test runs it.
 #
+#   units
+#       Prints, as one JSON object, the units as the answer reads them, each with where it runs:
+#       `{"<job>": {"<unit>": {"legs": n, "patterns": [...], "runs": [...]}}}`, where each run is
+#       a sub-job that writes the unit, with its workflow, its job id, its `runs-on`, whether it
+#       sets Bazel up (.github/actions/setup-bazel), and each .github/actions/bazel-test step of
+#       it that runs the unit, with its command and its flags as words. It is the one reader of
+#       the units for the other readers too: .github/scripts/ci-bazel-jobs.test.sh holds the jobs
+#       to them, and bazel/cache-fill.sh builds each job's units where they run.
+#
 # BAZEL names the Bazel command (default: bazel). BAZEL_SELECT_DIR, BAZEL_REACHED_DIR and
 # BAZEL_AFFECTED_DIR default to bazel-select, bazel-reached and bazel-affected under
 # $RUNNER_TEMP (or $TMPDIR). Run from the root of the checkout at the head. Its harness is
@@ -102,9 +111,9 @@ case "$verb" in
     }' "$GITHUB_EVENT_PATH"
     exit 0
     ;;
-  plan | answer | leg) ;;
+  plan | answer | leg | units) ;;
   *)
-    echo "usage: bazel/bazel-select.sh event-fields | plan | answer | leg <file> <legs> <leg> <command>" >&2
+    echo "usage: bazel/bazel-select.sh event-fields | plan | answer | leg <file> <legs> <leg> <command> | units" >&2
     exit 2
     ;;
 esac
@@ -191,10 +200,11 @@ def job_workflows():
     return found
 
 
-def read_units():
+def read_units(runs=None):
     """{job: {unit: {"legs": n, "patterns": [...]}}} from every BAZEL_UNIT the workflows of
     ci.yaml's jobs write (CUTOVER.md), each checked: the job it names is a job of ci.yaml that
-    runs that workflow, its targets are not empty, and one unit is written one way."""
+    runs that workflow, its targets are not empty, and one unit is written one way. Where runs is
+    a dict, it gets {job: {unit: [run, ...]}}, each sub-job that writes the unit (run_of)."""
     workflows = job_workflows()
     units, problems = {}, []
     for path in sorted(set().union(*workflows.values())):
@@ -223,9 +233,25 @@ def read_units():
                     problems.append(f"{where} writes {job}/{unit} again, and otherwise than before")
                     continue
                 units[job][unit] = entry
+                if runs is not None:
+                    runs.setdefault(job, {}).setdefault(unit, []).append(run_of(path, sub_id, sub, unit))
     if problems:
         raise Failed("the units cannot be read: " + "; ".join(problems))
     return units
+
+
+def run_of(path, sub_id, sub, unit):
+    """Where a sub-job runs a unit: its runner, whether it sets Bazel up, and each bazel-test step
+    of it whose `unit` is this unit, with that step's command and flags."""
+    steps = [step for step in (sub.get("steps") or []) if isinstance(step, dict)]
+    uses = [str(step.get("uses", "")) for step in steps]
+    runs_unit = []
+    for step in steps:
+        given = step.get("with") or {}
+        if str(step.get("uses", "")).endswith("/actions/bazel-test") and str(given.get("unit", "")) == unit:
+            runs_unit.append({"command": str(given.get("command") or "test"), "flags": str(given.get("flags") or "").split()})
+    return {"workflow": str(path), "job": sub_id, "runs_on": str(sub.get("runs-on", "")),
+            "setup_bazel": any(use.endswith("/actions/setup-bazel") for use in uses), "steps": runs_unit}
 
 
 def outputs_of_ci():
@@ -498,6 +524,11 @@ try:
         plan()
     elif verb == "answer":
         answer()
+    elif verb == "units":
+        where = {}
+        found = read_units(where)
+        print(json.dumps({job: {unit: {**entry, "runs": where[job][unit]} for unit, entry in sorted(units.items())}
+                          for job, units in sorted(found.items())}, sort_keys=True))
     else:
         if len(sys.argv) != 6:
             raise SystemExit("usage: bazel/bazel-select.sh leg <file> <legs> <leg> <command>")

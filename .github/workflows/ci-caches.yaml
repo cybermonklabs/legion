@@ -978,3 +978,103 @@ jobs:
         with:
           path: ${{ runner.temp }}/elan
           key: ${{ steps.elan-cache.outputs.cache-primary-key }}
+
+  # The Bazel caches each job of ci.yaml restores through .github/actions/setup-bazel, for each
+  # job and each architecture its sub-jobs run Bazel on (dispatch://INFRA-6699's plan, D12): the
+  # pairs, read from the units the workflows write, for the bazel job's matrix.
+  bazel-units:
+    if: inputs.only != 'dispatch-builds'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.units.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: units
+        run: echo "matrix=$(bazel/cache-fill.sh matrix)" >> "$GITHUB_OUTPUT"
+
+  # For each pair, a build with no test of what the job runs with Bazel there, on the newest entry
+  # of its caches, which are then kept to what this build read or wrote and saved under this
+  # commit: the keys the restore reads by their prefix (bazel/cache-fill.sh says how).
+  bazel:
+    needs: bazel-units
+    if: inputs.only != 'dispatch-builds'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    # Not measured: a first fill builds every target of the job from nothing (envoy-go's legs,
+    # the race units), a later one mostly reads its restored entry. The longest fill above has 90.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # bazel-superseded names this leg's entries by the matrix's OS and architecture, and the
+      # restore and the saves below by the runner's: the two must be one.
+      - name: Check the runner is the OS and architecture the matrix names
+        env:
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_OS" != "$OS" ] || [ "$RUNNER_ARCH" != "$ARCH" ]; then
+            echo "::error::bazel/cache-fill.sh matrix names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
+            exit 1
+          fi
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ matrix.job }}
+      - name: Build what the job runs with Bazel, with no test, and keep what the build used
+        env:
+          JOB: ${{ matrix.job }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+          REPOSITORY_CACHE: ${{ runner.temp }}/bazel-repository-cache
+          DISK_CACHE: ${{ runner.temp }}/bazel-disk-cache
+        run: bazel/cache-fill.sh build "$JOB" "$RUNNER_LABEL"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bazel-repository-cache
+          key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bazel-disk-cache
+          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
+
+  # The Bazel entries of this ref that the fills above superseded, each deleted once its job's new
+  # entry is saved, in a job of its own so the token that may delete caches is in no job that
+  # builds code. A pair whose fill saved nothing keeps its old entries (cache-superseded.sh).
+  bazel-superseded:
+    needs: [bazel-units, bazel]
+    if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
+      # public, so the checkout needs no scope beyond the one the deletes need.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Delete this ref's Bazel entries of each pair that its new ones supersede
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MATRIX: ${{ needs.bazel-units.outputs.matrix }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          mapfile -t pairs < <(jq -r '.[] | "\(.os)-\(.arch)-[\(.job)]"' <<<"$MATRIX")
+          for pair in "${pairs[@]}"; do
+            for family in bazel-repository bazel-disk; do
+              KEEP="$family-$pair-$SHA" .github/scripts/cache-superseded.sh commit "$family-$pair"
+            done
+          done

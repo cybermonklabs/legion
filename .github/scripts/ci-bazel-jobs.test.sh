@@ -7,11 +7,15 @@
 #   every-job-has-a-class      I1. Each job of ci.yaml is in one class of ci-ok's, as
 #                              ci_ok_classes.py reads them off its if: (CI_OK_EXEMPT, run on
 #                              every change, or selected by an output of changes), and each job
-#                              an output selects carries bazel-targets, as a with: input of the
-#                              workflow it calls (which declares that input) or in the env: of
-#                              its inline job; each config its bazel-config names is a config of
-#                              .bazelrc, and each config of .bazelrc but ci is named by a job;
-#                              each pattern of bazel-targets matches at least one test target.
+#                              an output selects has a unit: a BAZEL_UNIT and its BAZEL_TARGETS
+#                              in the env: of a sub-job of the workflow it calls, or of its
+#                              inline job (CUTOVER.md), as `bazel/bazel-select.sh units` reads
+#                              them, the reader the first job's answer uses. Each config a
+#                              bazel-test step of a unit names among its flags (--config=<x>) is
+#                              a config of .bazelrc, and each config of .bazelrc but ci is named
+#                              so; each pattern of a unit matches at least one test target (a
+#                              target, for a unit no step runs with bazel test), but the job's
+#                              own //.github/ci/jobs:<job>_steps, which holds its step files.
 #   every-step-file-declared   I1. For each such job, and each other job that has a _steps target,
 #                              each local action its steps use, each file under .github/scripts/
 #                              its steps run, each tracked file a step's with: names, and each
@@ -27,13 +31,16 @@
 #                              passes, and the script with no argument writes what it lacks.
 #   lock-inputs                bun.lock, the root package.json, each workspace package.json, each
 #                              file: tarball a manifest installs and each patch under patches/ are
-#                              inputs of every Bun test target (rdeps); target-determinator's
+#                              inputs of every Bun test target that installs (rdeps): one tagged
+#                              bun-no-install (install = False in bazel/bun/defs.bzl) runs with
+#                              no node_modules and reads none of them. target-determinator's
 #                              answers (fixtures F1) for a go.sum change and a MODULE.bazel.lock
-#                              change name every Go test target of the module that reads them.
+#                              change name each Go test target that reads them.
 #   pin-inputs                 .bazelversion and .bazelrc are inputs of every test target,
 #                              .bun-version of every Bun test target; each of the pins only shell
-#                              steps read is an input of a target of each job whose step files
-#                              name it; target-determinator's answer (fixture F1) for a change to
+#                              steps read is an input of a target of the units of each job whose
+#                              step files name it (its _steps target among them, which starts it
+#                              whole); target-determinator's answer (fixture F1) for a change to
 #                              the go line of go.work names every Go test target.
 #   go-name-lists              the Go test name lists of the targets are current
 #                              (.github/scripts/go_name_lists.py, which ports ci_job_reads.py's
@@ -47,9 +54,19 @@
 #                              as CUTOVER.md writes them.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The F1 fixtures are
-# target-determinator's stdout for one scratch change each, under bazel/testdata/f1/: go-sum.txt,
-# module-bazel-lock.txt and go-work-go-line.txt. Each starts with the line "# changed: <path>",
-# the file the change edits; every other line is a label it printed.
+# target-determinator's answer for one scratch change each, under bazel/testdata/f1/: go-sum.txt
+# (an empty line after packages/daemon/go.sum's last), module-bazel-lock.txt (the same after
+# MODULE.bazel.lock's) and go-work-go-line.txt (go.work's go line one patch release up), each the
+# raw answer of bazel/affected.sh from the commit the fixture names to a scratch commit on it that
+# makes the change. Each starts with the line "# changed: <path>", the file the change edits, and
+# a comment of how it was captured; each "# expect: <label>" line is a test the answer must name,
+# the query the comment gives at that commit: the tests that read the file (rdeps), and for
+# go.work's go line, which picks the Go SDK of every Go target, every go_test too. Every other line
+# is a label the tool printed. The expectation is the capture's, not the head's: a test added later
+# is in no answer captured before it, and the fixture is evidence of the tool's answer, which a
+# change to these files recaptures. A go.sum edit that changes no module the build resolves
+# changes no repository go_deps makes, so a Go test that reads only those repositories is not
+# reached, rightly: under Bazel the go command reads go.sum only in the tests that run it.
 #
 # The cases read the tree they run in and ask Bazel about it, so they need a Bazel server and the
 # graph's external repositories, as ci.yaml's first job does.
@@ -136,27 +153,33 @@ CLASSES = classes(ci)
 modelled = [name for name in jobs if name in CLASSES["selected_by"]]
 
 
-def holder(job):
-    return (job.get("with") if "uses" in job else job.get("env")) or {}
+def ci_units():
+    """{job: {unit: {legs, patterns, runs}}}, as bazel/bazel-select.sh's units verb reads them."""
+    run = subprocess.run(["bazel/bazel-select.sh", "units"], capture_output=True, text=True)
+    if run.returncode != 0:
+        lines = [line for line in run.stderr.splitlines() if line.strip()]
+        problems.append(f"bazel/bazel-select.sh units fails: {lines[-1] if lines else f'exit {run.returncode}'}")
+        return {}
+    return json.loads(run.stdout)
 
 
-def words(value):
-    return value.split() if isinstance(value, str) else []
+UNITS = ci_units()
 
 
-def targets_of(name):
-    return words(holder(jobs[name]).get("bazel-targets"))
+def expression(patterns):
+    """A unit's patterns as one query, read left to right as a command line reads them (a leading
+    - subtracts), as bazel/bazel-select.sh reads them."""
+    text = ""
+    for pattern in patterns:
+        word = json.dumps(pattern[1:] if pattern.startswith("-") else pattern)
+        text = f"({text} {'-' if pattern.startswith('-') else '+'} {word})" if text else word
+    return text
 
 
-def configs_of(name):
-    return words(holder(jobs[name]).get("bazel-config"))
-
-
-def workflow_call_inputs(path):
-    document = load(path)
-    on = document.get("on", document.get(True)) or {}
-    call = on.get("workflow_call") if isinstance(on, dict) else None
-    return (call or {}).get("inputs") or {}
+def where_units(name):
+    """Where the units of ci.yaml's job name are written, for a message."""
+    uses = jobs[name].get("uses")
+    return f"a sub-job of {uses[2:]}" if isinstance(uses, str) and uses.startswith("./") else "its env:"
 
 
 def bazelrc_configs():
@@ -360,32 +383,34 @@ def every_job_has_a_class():
     for name, outputs in sorted(CLASSES["unclassified"].items()):
         problems.append(f"{name}: ci-ok reads no one class off its if:, which tests the outputs {', '.join(outputs) or 'none'}")
     for name in modelled:
-        job = jobs[name]
-        where = "with:" if "uses" in job else "env:"
-        targets = targets_of(name)
-        if not targets:
-            problems.append(f"{name}: the output {CLASSES['selected_by'][name]} of changes selects it, and it carries no bazel-targets in its {where}")
+        units = UNITS.get(name) or {}
+        if not units:
+            problems.append(f"{name}: the output {CLASSES['selected_by'][name]} of changes selects it, and no BAZEL_UNIT of {where_units(name)} names it")
             continue
-        uses = job.get("uses")
-        if isinstance(uses, str) and uses.startswith("./"):
-            inputs = workflow_call_inputs(uses[2:])
-            for key in ["bazel-targets"] + (["bazel-config"] if configs_of(name) else []):
-                if key not in inputs:
-                    problems.append(f"{name}: {uses[2:]} declares no {key} input")
-        for config in configs_of(name):
-            named.add(config)
-            if config not in configs:
-                problems.append(f"{name}: its bazel-config names {config}, which is no config of .bazelrc")
-        for pattern in targets:
-            if pattern.startswith("-"):
-                continue
-            found, error = query(f"tests({pattern})")
-            if found is None:
-                problems.append(f"{name}: its bazel-targets pattern {pattern} fails: {error}")
-            elif not found:
-                problems.append(f"{name}: its bazel-targets pattern {pattern} matches no test target")
+        steps_target = f"//.github/ci/jobs:{name}_steps"
+        for unit, entry in sorted(units.items()):
+            steps = [step for run in entry["runs"] for step in run["steps"]]
+            for step in steps:
+                for flag in step["flags"]:
+                    if flag.startswith("--config="):
+                        config = flag.split("=", 1)[1]
+                        named.add(config)
+                        if config not in configs:
+                            problems.append(f"{name}/{unit}: a bazel-test step of it names --config={config}, which is no config of .bazelrc")
+            # A unit a bazel test step runs holds tests; one only a build step or no step runs
+            # (a step gate's unit) holds targets.
+            tested = any(step["command"] == "test" for step in steps)
+            for pattern in entry["patterns"]:
+                if pattern.startswith("-"):
+                    continue
+                found, error = query(f'tests("{pattern}")' if tested and pattern != steps_target else f'"{pattern}"')
+                what = "test target" if tested and pattern != steps_target else "target"
+                if found is None:
+                    problems.append(f"{name}/{unit}: its pattern {pattern} fails: {error}")
+                elif not found:
+                    problems.append(f"{name}/{unit}: its pattern {pattern} matches no {what}")
     for config in sorted(configs - {"ci"} - named):
-        problems.append(f".bazelrc: no job names the config {config} in its bazel-config, so no job runs the tests it builds")
+        problems.append(f".bazelrc: no bazel-test step of a unit names the config {config} in its flags, so no job runs the tests it builds")
 
 
 def every_step_file_declared():
@@ -435,23 +460,9 @@ def held_by(inputs, universe, what):
             problems.append(f"{target}: {label} is no input of it, and {what} must hold it")
 
 
-def go_tests(under=None):
-    if under is None:
-        found, error = query('kind("^go_test rule$", //...)')
-    else:
-        nested = sorted(
-            path[: -len("/go.mod")] for path in TRACKED
-            if path.endswith("/go.mod") and path.startswith(under + "/") and path != f"{under}/go.mod"
-        )
-        expression = f'kind("^go_test rule$", //{under}/...)' + "".join(f" except //{module}/..." for module in nested)
-        found, error = query(expression)
-    if found is None:
-        problems.append(f"the Go test targets cannot be listed: {error}")
-    return set(found or [])
-
-
-def f1(name, expected_of):
-    """Fixture F1 name: target-determinator's answer names each test expected_of(changed) gives."""
+def f1(name):
+    """Fixture F1 name: target-determinator's answer for its change names each test its expect
+    lines list, the tests that read the changed file at the commit it was captured at."""
     path = F1 / name
     if not path.is_file():
         problems.append(f"{path}: no such fixture (target-determinator's answer for a scratch change, plan F1)")
@@ -461,10 +472,12 @@ def f1(name, expected_of):
     if not changed:
         problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
         return
+    if changed not in TRACKED:
+        problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
+    expected = {canonical(line.split(":", 1)[1].strip()) for line in lines if line.startswith("# expect:")}
     answered = {canonical(line.strip()) for line in lines if line.strip() and not line.startswith("#")}
-    expected = expected_of(changed)
     if not expected:
-        problems.append(f"{path}: the change to {changed} is expected to reach no Go test target, which tests nothing")
+        problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
     for target in sorted(expected - answered):
         problems.append(f"{path}: target-determinator's answer for the change to {changed} does not name {target}")
 
@@ -487,9 +500,10 @@ def workspace_inputs():
 def lock_inputs():
     targets = bun_targets()
     if targets is not None:
-        held_by(workspace_inputs(), BUN_TARGETS, "every Bun test target")
-    f1("go-sum.txt", lambda changed: go_tests(os.path.dirname(changed)))
-    f1("module-bazel-lock.txt", lambda changed: go_tests())
+        # A target that runs with no install (bun-no-install) reads no manifest or lock file.
+        held_by(workspace_inputs(), f'{BUN_TARGETS} except attr(tags, "bun-no-install", tests(//...))', "every Bun test target that installs")
+    f1("go-sum.txt")
+    f1("module-bazel-lock.txt")
 
 
 def pin_inputs():
@@ -500,16 +514,17 @@ def pin_inputs():
         for name in modelled:
             if pin not in step_files(name):
                 continue
-            targets = " + ".join(pattern for pattern in targets_of(name) if not pattern.startswith("-"))
-            if not targets:
-                problems.append(f"{name}: its steps read {pin}, and it carries no bazel-targets whose target could hold it")
+            units = UNITS.get(name) or {}
+            if not units:
+                problems.append(f"{name}: its steps read {pin}, and it has no unit whose target could hold it")
                 continue
-            found, error = query(f'tests({targets}) intersect rdeps(tests({targets}), "{label_of(pin)}")')
+            targets = " + ".join(expression(entry["patterns"]) for _, entry in sorted(units.items()))
+            found, error = query(f'({targets}) intersect rdeps({targets}, "{label_of(pin)}")')
             if found is None:
                 problems.append(f"{name}: rdeps of {pin} fails: {error}")
             elif not found:
-                problems.append(f"{name}: its steps read {pin}, and no target of its bazel-targets holds it")
-    f1("go-work-go-line.txt", lambda changed: go_tests())
+                problems.append(f"{name}: its steps read {pin}, and no target of its units holds it")
+    f1("go-work-go-line.txt")
 
 
 {

@@ -57,8 +57,9 @@ jobs:
     # a stand-in curl shortens that job's arranged refusals, and this job, whose measured runs
     # drive no such ladder, must not move.
     # That paragraph is about the two Bun halves, which run first, behind no stand-in curl.
-    # The other cases are the arm64 installs of crane, changie, gotestsum, jj and elan, once
-    # from their release assets and once more under the fault, from their ghcr copies;
+    # The other cases are the arm64 installs of crane, changie, gotestsum, jj, elan and
+    # setup-bazel's three rows (bazelisk, Bazel, target-determinator), once from their release
+    # assets and once more under the fault, from their ghcr copies;
     # those faulted installs try their primary first, as every install action does, so they run
     # behind the stand-in curl the tool-fallback job uses, which ends each arranged refusal in
     # about a second, and the Bun halves above it are left as they were measured.
@@ -69,14 +70,15 @@ jobs:
     # which is the outage this job exists to survive; after it, the primary of each faulted
     # install is refused at once by the fault and cut to about a second by the stand-in, and the
     # slow source left is its ghcr copy. install-jj makes two fetches each time, mise's archive
-    # and jj itself (mise's own download on the healthy half, the jj copy on the faulted half), so
-    # the five healthy and five faulted installs make (5 + 1) × 2 = 12 fetches: 12 × 124 s,
-    # 24.8 minutes (25). The five probes that mark the log before these faulted installs each
-    # make two requests bounded at 15 s (3). The probe that reads the fault before any install
-    # meets it is already in the Bun halves' 15. The rest of these cases, the readings, the
-    # stand-in and the removals, took 2 s in run 44073112404 and 1 s in the every-job run
-    # 46131305951 at 8cc4da41 (1). That is 29, and with the Bun halves' 15 it is 44, so the limit
-    # is the next minute up, 45.
+    # and jj itself (mise's own download on the healthy half, the jj copy on the faulted half),
+    # and setup-bazel three, so the six healthy and six faulted installs make (5 + 1 + 3) × 2 =
+    # 18 fetches: 18 × 124 s, 37.2 minutes (38). The six probes that mark the log before these
+    # faulted installs each make two requests bounded at 15 s (3). The probe that reads the fault
+    # before any install meets it is already in the Bun halves' 15. The rest of these cases, the
+    # readings, the stand-in, the removals and setup-bazel's two cache restores, took 2 s in run
+    # 44073112404 and 1 s in the every-job run 46131305951 at 8cc4da41 before setup-bazel's cases
+    # (1). That is 42, and with the Bun halves' 15 it is 57, so the limit is the next minute up,
+    # 58.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which ci-ok fails on exactly the day the copies are doing their
     # work.
@@ -88,13 +90,13 @@ jobs:
     # gives. None of them carries
     # `continue-on-error`, so a held install here is loud by itself: the bound fails the job at
     # about 11.5 minutes, the steps after it are skipped, and the job uploads its log. The last
-    # install of the job started 72 s into run 44073112404, so its bound ends near 12.7 minutes
-    # in, and the limit of 45 is reached first only when the steps before an install take more
-    # than about 33 minutes. Either way this job has a log. The twenty-nine
+    # install of the job started 72 s into run 44073112404, before setup-bazel's two, so its bound
+    # ended near 12.7 minutes in, and the limit of 58 is reached first only when the steps before
+    # an install take more than about 46 minutes. Either way this job has a log. The twenty-nine
     # timed installs of tool-fallback need their own clock to distinguish a timeout from a refusal.
-    timeout-minutes: 45
+    timeout-minutes: 58
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 58 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The proof's one target is its step files' own, so ci.yaml's first job starts this job when
       # a change reaches them. No step runs that target: the proof runs actions, and the target
       # checks only that their files parse, which the steps prove by running.
@@ -141,6 +143,12 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/install-elan
 
+      - timeout-minutes: 11
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: tool-fallback-arm
+          target-determinator: "true"
+
       # What each installed tool answers, against the row it was held to, and the jj binary held
       # to its row once more where the job's PATH finds it.
       - name: Read what the release assets served of the other arm64 rows
@@ -157,6 +165,11 @@ jobs:
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           "$proof" version-answers elan-aarch64 "$(elan --version)" || wrong="$wrong elan-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
+          # bazelisk answers its own version only through `bazel version`, which starts a Bazel
+          # server behind it, so its reading is the digest of the binary on PATH, as jj's is.
+          ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
+          "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
+          "$proof" version-answers target-determinator-aarch64 "$(target-determinator -version)" || wrong="$wrong target-determinator-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
             exit 1
@@ -287,6 +300,33 @@ jobs:
           proof=.github/scripts/ci-tools-proof.sh
           "$proof" version-answers elan-aarch64 "$(elan --version)" ||
             { echo "::error::the elan the copy served does not answer the elan-aarch64 row's version" >&2; exit 1; }
+          "$proof" refusals github.com
+
+      - name: Mark the fault's log before the faulted setup-bazel install
+        run: .github/scripts/ci-tools-proof.sh probe github.com
+
+      # setup-bazel fetches its three rows on every run, whatever it finds, so nothing is taken
+      # away here: the binaries the healthy half left are overwritten by the ones the copies serve.
+      - timeout-minutes: 11
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: tool-fallback-arm
+          target-determinator: "true"
+
+      - name: Read the bazelisk, Bazel and target-determinator the copies served
+        run: |
+          set -euo pipefail
+          # shellcheck source=.github/scripts/ci-tools.sh
+          . .github/scripts/ci-tools.sh
+          proof=.github/scripts/ci-tools-proof.sh
+          wrong=""
+          ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
+          "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
+          "$proof" version-answers target-determinator-aarch64 "$(target-determinator -version)" || wrong="$wrong target-determinator-aarch64"
+          if [ -n "$wrong" ]; then
+            echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
+            exit 1
+          fi
           "$proof" refusals github.com
 
       # `always()`, because the reading a reader wants most is the one from a job that failed.

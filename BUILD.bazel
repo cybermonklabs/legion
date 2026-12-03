@@ -362,6 +362,8 @@ exports_files(
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/browser-image.yaml",
+        ".github/workflows/ci-job-dispatch-two-builds.yaml",
+        ".github/workflows/ci-job-lint.yaml",
         ".github/workflows/ci.yaml",
         ".github/workflows/large-pr-label.yaml",
         ".github/workflows/large-pr-lanes.yaml",

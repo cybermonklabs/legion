@@ -655,4 +655,53 @@ printf '//a:b_test\n//a:c_test\n' > "$leg_dir/reached.txt"
 check "a reached file is the leg's targets as written" \
   "$(is "$("$select_script" leg "$leg_dir/reached.txt" 2 1 test | tr '\n' ' ')" "//a:b_test //a:c_test ")"
 
+echo "case: the units verb: each unit as the answer reads it, with the runner, setup-bazel and bazel-test steps that run it"
+root=$(repo units)
+cat > "$root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  daemon-go-legs:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: daemon-go/legs[3]
+      BAZEL_TARGETS: >-
+        //packages/daemon/...
+        -//packages/daemon/internal/lookpath/...
+      BAZEL_UNIT_2: daemon-go/services
+      BAZEL_TARGETS_2: //packages/daemon/internal/lookpath:lookpath
+    steps:
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: daemon-go
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          flags: --config=race --test_timeout=60
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: services
+          command: build
+YAML
+units_status=0
+units_out=$(cd "$root" && "$select_script" units) || units_status=$?
+check "it exits 0" "$(is "$units_status" 0)"
+check "a unit's legs and patterns are the answer's" \
+  "$(is "$(jq -c '.["daemon-go"].legs | [.legs, .patterns]' <<<"$units_out")" '[3,["//packages/daemon/...","-//packages/daemon/internal/lookpath/..."]]')"
+check "  with the sub-job that writes it: its workflow, job id, runs-on and setup-bazel" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.workflow, .job, .runs_on, .setup_bazel])' <<<"$units_out")" '[[".github/workflows/ci-job-daemon-go.yaml","daemon-go-legs","ubuntu-24.04",true]]')"
+check "  and the bazel-test step that runs it, its flags as words" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps' <<<"$units_out")" '[{"command":"test","flags":["--config=race","--test_timeout=60"]}]')"
+check "a second unit of the sub-job gets its own step, a build" \
+  "$(is "$(jq -c '.["daemon-go"].services.runs[0].steps' <<<"$units_out")" '[{"command":"build","flags":[]}]')"
+check "an inline job of ci.yaml that sets no Bazel up says so, and runs its unit with no step" \
+  "$(is "$(jq -c '.["text-checks"]["text-checks"].runs | map([.workflow, .setup_bazel, .steps])' <<<"$units_out")" '[[".github/workflows/ci.yaml",false,[]]]')"
+called "$root" ci-job-daemon-go.yaml no-such-job/legs //packages/daemon/...
+units_status=0
+units_err=$(cd "$root" && "$select_script" units 2>&1 >/dev/null) || units_status=$?
+check "a unit that names no job of ci.yaml: exit 1" "$(is "$units_status" 1)"
+check "  naming the unit and why" \
+  "$(contains "$units_err" "::error::bazel-select units: the units cannot be read: .github/workflows/ci-job-daemon-go.yaml job no-such-job BAZEL_UNIT names no-such-job, which is no job of .github/workflows/ci.yaml that runs .github/workflows/ci-job-daemon-go.yaml")"
+
 summary "bazel/bazel-select.sh"

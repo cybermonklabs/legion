@@ -45,9 +45,10 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    # The 30 this job carried, and the 30 of the inventory cases' step below.
+    timeout-minutes: 60
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # Step-gate unit: ci.yaml's first job answers the go_notices output from these two targets
       # (bazel/bazel-select.sh). lint runs on every change and runs those two steps directly below.
       BAZEL_UNIT: lint/go-notices
@@ -90,6 +91,18 @@ jobs:
 
       - name: Check image triggers cover every image input
         run: .github/scripts/check-image-trigger-paths.sh
+
+      # The inventory cases of dispatch://INFRA-6699's plan over this head's workflows and graph
+      # (I1, and R1's lock and pin inputs): every job an output selects has its units, each
+      # modelled job's step files are its _steps target's, the tree aggregates are whole, the lock
+      # files and pins are inputs of the targets that read them, and the Go name lists are
+      # current. They ask Bazel about the tree, so they run here, beside Bazel, and in no Bazel
+      # test; the first job runs the remaining case, bazel/test-inventory.sh (D15).
+      # Its bound is a measure from a slower machine: all seven cases took 1,769 s in a pod of two
+      # shared CPUs, so 30 minutes holds the six here on a runner.
+      - name: Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
+        timeout-minutes: 30
+        run: .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared tree-aggregates-complete lock-inputs pin-inputs go-name-lists
 
       - name: Check every image a CI job fetches is a row of .github/ci-images.yaml
         run: .github/scripts/check-ci-images.sh tree

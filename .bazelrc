@@ -23,6 +23,13 @@ test --test_env=LEGION_GH_PATH
 test --test_env=HOME=
 test --test_output=errors
 
+# A CI step runs every Bazel command with --config=ci: bazel test, and bazel build, run and cquery
+# too (envoy-go-build's steps, a unit's build mode in .github/actions/bazel-test, the cache fill of
+# .github/workflows/ci-caches.yaml). Bazel refuses a --config that no line defines for the
+# command, and build, run and cquery read build lines, not test lines, so the config is defined
+# for build as well, which test inherits: a failed action prints its command line in the job's
+# log.
+build:ci --verbose_failures
 # CI runs each reached test once in each run: no result is read back from a cache (D12).
 test:ci --nocache_test_results
 # Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
@@ -58,15 +65,14 @@ test:ci --test_env=GOROOT
 # The race detector: the go_test targets of the -race jobs.
 build:race --@rules_go//go/config:race
 
-# One configuration for each Go build tag a CI step runs tests or vet under; each builds the
-# files of that tag into the same go_test targets.
+# One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
+# the files of that tag into the same go_test targets. A go vet target passes its tags in its own
+# args (modellive, moto), and forced-order.sh its own -tags odatrace to the host go, so neither
+# has a configuration here.
 build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory
-build:modellive --@rules_go//go/config:tags=modellive
-build:moto --@rules_go//go/config:tags=moto
 build:multiprocess --@rules_go//go/config:tags=multiprocess
 build:natslive --@rules_go//go/config:tags=natslive
-build:odatrace --@rules_go//go/config:tags=odatrace
 build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke

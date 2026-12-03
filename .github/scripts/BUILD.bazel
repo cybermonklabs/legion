@@ -934,19 +934,24 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: "Test the router outputs' label terms". With no CI_FILTERS_FILE (the changes job's
-# artifact, which the path filters' removal ends, plan D16) the harness computes the filters with
-# check-ci-filters.sh generate over the whole checkout (git ls-files, go list, bunx tsc), so it runs
-# in the checkout and reads the whole tree until that rewrite.
+# Job test: "Test the router outputs' label terms". It evaluates ci.yaml's outputs, and the steps
+# of the two workflows whose steps a gate of changes holds (lint's notices, the two-build Go step),
+# over the select step's answer with ci_router_outputs.py, and runs lane-verdicts.py and
+# ci-ok-classes.sh beside them, on copies of those three files where a case changes one.
 harness_test(
     name = "ci_router_outputs_test",
     timeout = "long",
     src = "ci-router-outputs.test.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = [
+        "ci-ok-classes.jq",
+        "ci-ok-classes.sh",
+        "ci_ok_classes.py",
+        "ci_router_outputs.py",
+        "lane-verdicts.py",
+        "test-lib.sh",
+        "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
+        "//:.github/workflows/ci-job-lint.yaml",
+        "//:.github/workflows/ci.yaml",
     ],
 )
 
