@@ -478,6 +478,13 @@ var copyRules = map[string]copyTableRule{
 		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
 		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue",
 	},
+	"pull_request_closes": {
+		Table:        copyRuleGlobal,
+		IssueKeyCol:  "issue_key",
+		MetaTextCols: []string{"rule", "status"},
+		PKCols:       []string{"id"},
+		Why:          "the pull request closer's record of each close it made or held back (internal/dispatch/prclose), keyed by repo, number and issue; a replica holds no pull request of its own, so the copy keeps each row once, attributed to the clone's issue; it holds no free text",
+	},
 	"going_requests": {
 		Table:             copyRuleGlobal,
 		TextCols:          []string{"words"},
