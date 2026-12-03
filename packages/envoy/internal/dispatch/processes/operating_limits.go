@@ -1,0 +1,9 @@
+package processes
+
+import "github.com/sjawhar/envoy/internal/oplimit"
+
+var _ = oplimit.Declare(
+	oplimit.Duration("HeartbeatInterval", HeartbeatInterval, "Default interval at which a process stamps its registry row, even while it refuses a restart. A test boot with DISPATCH_TEST_PROCESS_HEARTBEAT shortens this interval. A process waiting for admission retries at the same interval."),
+	oplimit.Duration("LiveWindow", LiveWindow, "Default maximum age of a heartbeat, measured by the database clock, for a registry row to count as live. This includes rows left by killed processes and the liveness check for CI passes. The starting process allows this window for a refusing row to lapse. It can retry for a further heartbeat interval before it exits. The server also checks its writable document sockets at this interval. A test boot with DISPATCH_TEST_PROCESS_HEARTBEAT shortens this window."),
+	oplimit.Duration("LiveWindow + HeartbeatInterval", LiveWindow+HeartbeatInterval, "Default maximum wait to register after the registry refuses a restart, such as after a kill. The new process allows the live window for the old row to lapse and a further heartbeat interval to retry. If the refusing process stays live, the new process returns the refusal."),
+)

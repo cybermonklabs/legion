@@ -207,6 +207,9 @@ jobs:
       - name: Build envoy services
         run: go build ./cmd/dispatch ./cmd/listener
         working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#why-envoy-go-build-checks-operating-limit-declarations
+      - name: Check that envoy-dispatch links every package that declares an operating limit
+        run: .github/scripts/check-operating-limits-linked.sh
       # A migration a database may already have run must keep its identity, or accept what such a
       # database records of it, its first identity, the base's text and every identity and text the
       # base's replaces lines name, in `-- replaces:` lines that begin with the base's, in their

@@ -3440,6 +3440,12 @@ go-envoy-test, the family of the slow half (the test binary of every package of 
 module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
 
+### Why envoy-go-build checks operating limit declarations
+
+An operating limit enters the reference only if `envoy-dispatch` imports the package that declares it, directly or through another package.
+The build job compares Git's list of tracked `operating_limits.go` files with `go list -deps ./cmd/dispatch`.
+It refuses a declaration outside that import list, so a package can add a limit without editing a central list.
+
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 
 envoy's script tests: each step runs one bash harness of packages/envoy (scripts/, loadtest/

@@ -2777,6 +2777,9 @@ EDITED_MIGRATIONS_SCRIPT = "\n".join([
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     '"$RUNNER_TEMP/edited-migrations" --base "$base"',
 ])
+OPERATING_LIMITS_LINK_STEP = "Check that envoy-dispatch links every package that declares an operating limit"
+OPERATING_LIMITS_LINK_SCRIPT = ".github/scripts/check-operating-limits-linked.sh"
+OPERATING_LIMITS_LINK_GO = f"if ! dependencies=$(go -C {ENVOY} list -deps ./cmd/dispatch); then"
 SMOKE_IMAGE_STEP = "Build the listener image the smoke test runs against"
 BASE_IMAGES_STEP = "Read the smoke image's base images"
 FOLD_CHECK_STEP = "Check every changelog fragment renders"

@@ -9,6 +9,8 @@
 GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     step_run("envoy-go-build", "Build envoy services", "go build ./cmd/dispatch ./cmd/listener", ENVOY,
              ["./cmd/dispatch", "./cmd/listener"], mode="build"),
+    script_run(OPERATING_LIMITS_LINK_SCRIPT, OPERATING_LIMITS_LINK_GO,
+               at("envoy-go-build", OPERATING_LIMITS_LINK_STEP), ENVOY, ["./cmd/dispatch"], mode="build"),
     # The architecture-note and spec-file rules and their commands: the closure of the five
     # packages, tests, testdata and all, built from the list `.github/go-legs.yaml#elsewhere`
     # names them in, which keeps them out of envoy-go's unit legs.
@@ -57,6 +59,9 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     darwin_vet("envoy-go-build", ENVOY_DARWIN_VET, ENVOY),
 ], reads=reads(
     (f"{ENVOY}/**", f"{at('envoy-go-build', 'Check Go formatting')}: gofmt -l . in packages/envoy reads every .go file under it, infra included"),
+    (OPERATING_LIMITS_LINK_SCRIPT, f"{at('envoy-go-build', OPERATING_LIMITS_LINK_STEP)} runs this script"),
+    (f"{ENVOY}/**/operating_limits.go",
+     f"{at('envoy-go-build', OPERATING_LIMITS_LINK_STEP)} reads Git's list of tracked operating limit declarations"),
     ("packages/contracts/scripts/gen-go.ts", f"{at('envoy-go-build', 'Check Go contracts are generated from the shared schema')} (packages/contracts/package.json check:go)"),
     ("packages/contracts/scripts/gen-go-tools.ts", "`packages/contracts/scripts/gen-go.ts#renderDispatchTools` imports renderDispatchTools, whose output --check compares"),
     ("packages/contracts/scripts/gen-go-dispatch-frame.ts", "`packages/contracts/scripts/gen-go.ts#renderDispatchFrameSchema`, `packages/contracts/scripts/gen-go.ts#renderDispatchFrameSchemaGo` and `packages/contracts/scripts/gen-go.ts#renderDispatchFrameVerdicts` import the Dispatch frame renderers, whose outputs --check compares"),
