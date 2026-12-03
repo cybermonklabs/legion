@@ -525,17 +525,23 @@ type nextSetMarker struct {
 	similarity float64
 }
 
-// nextSetEmbedder embeds under nextSetIdentity at nextSetSize: every query as the unit vector of
-// dimension 0, and each text the queue embeds at the similarity to it of the first of markers the
-// text holds, or at rest when it holds none; batch texts a call at most (Bedrock's limits where
-// batch is 0).
+// nextSetEmbedder embeds under its identity (nextSetIdentity where it names none) at nextSetSize:
+// every query as the unit vector of dimension 0, and each text the queue embeds at the similarity
+// to it of the first of markers the text holds, or at rest when it holds none; batch texts a call
+// at most (Bedrock's limits where batch is 0).
 type nextSetEmbedder struct {
-	markers []nextSetMarker
-	rest    float64
-	batch   int
+	identity string
+	markers  []nextSetMarker
+	rest     float64
+	batch    int
 }
 
-func (e nextSetEmbedder) Identity() string { return nextSetIdentity }
+func (e nextSetEmbedder) Identity() string {
+	if e.identity != "" {
+		return e.identity
+	}
+	return nextSetIdentity
+}
 
 func (e nextSetEmbedder) Limits() embed.Limits { return setEmbedder{batch: e.batch}.Limits() }
 
@@ -933,46 +939,173 @@ func TestTheRecordNamesTheSetTheMeaningStatementRead(t *testing.T) {
 	requireRecordNamesNoSet(t, "the record of a search that fell back", fellBack)
 }
 
-// RC4's "never mixes two sets in one search": a search and a related-item check whose query the
-// current set's embedder holds while the move is recorded and read answer from the current set,
-// the set of the snapshot each took before it embedded, with the current set's vector, and the
-// next search and check answer from the next set. A request that read the sets again after its
-// embedding would read the next set with the current embedder's vector of another size, which
-// Postgres refuses, or answer the next set's issue.
+// RC4's "never mixes two sets in one search", in two cases.
+//
+// A move met in flight: a search and a related-item check whose query the current set's embedder
+// holds while the move is recorded and read answer from the current set, the set of the snapshot
+// each took before it embedded, with the current set's vector, and the next search and check
+// answer from the next set. A request that read the sets again after its embedding would read the
+// next set with the current embedder's vector of another size, which Postgres refuses, or answer
+// the next set's issue.
+//
+// Two sets of the new store at one size: from the second change of model on, the current set (a
+// set of the new store since the first move) and the next set both keep their rows in
+// embedding_set_rows, and only the set's id in each meaning read (meaningSetMatch) holds a read to
+// one of them. The first case cannot see that id go, since its current set is the embeddings
+// store's and the next set alone is of the new store. Here both sets are at 1,024 dimensions, so
+// the cast to a set's size refuses no row of the other set; both hold rows of the same issues and
+// windows, each set wholly embedded by its own embedder; and each embedder holds another issue
+// near the query. Before the move a search and the check answer the current set's near issue
+// alone, and after it the next set's alone: an answer of the other set's near issue is a read of
+// the other set's rows. The fixture's own control is that each set holds its own near issue near
+// the query and the other set's near issue far from it.
 func TestNoSearchMixesTwoSets(t *testing.T) {
 	t.Parallel()
-	w := newSetSearchWorld(t, nextSetEmbedder{markers: nextSetMarkers})
-	w.fillNext(t, w.next, 0)
-	w.served.queryEmbedBound = time.Hour
-	checker := w.checker(t)
-	checker.queryEmbedBound = time.Hour
+	t.Run("a move met in flight", func(t *testing.T) {
+		t.Parallel()
+		w := newSetSearchWorld(t, nextSetEmbedder{markers: nextSetMarkers})
+		w.fillNext(t, w.next, 0)
+		w.served.queryEmbedBound = time.Hour
+		checker := w.checker(t)
+		checker.queryEmbedBound = time.Hour
 
-	held, release := w.current.holdQueries()
-	searched := make(chan *httptest.ResponseRecorder, 1)
-	checked := make(chan *model.Suggestions, 1)
-	go func() { searched <- dispatchRequest(t, w.handler, http.MethodGet, setSearchTarget, nil, "alice") }()
-	go func() {
-		checked <- checker.relatedCheck(context.Background(), relatedInput{project: setSearchProject, text: setRelatedText})
-	}()
-	testwait.Receive(t, "the search's or the check's query embedding", held)
-	testwait.Receive(t, "the other of the two query embeddings", held)
-	w.move(t)
-	release()
+		held, release := w.current.holdQueries()
+		searched := make(chan *httptest.ResponseRecorder, 1)
+		checked := make(chan *model.Suggestions, 1)
+		go func() { searched <- dispatchRequest(t, w.handler, http.MethodGet, setSearchTarget, nil, "alice") }()
+		go func() {
+			checked <- checker.relatedCheck(context.Background(), relatedInput{project: setSearchProject, text: setRelatedText})
+		}()
+		testwait.Receive(t, "the search's or the check's query embedding", held)
+		testwait.Receive(t, "the other of the two query embeddings", held)
+		w.move(t)
+		release()
 
-	current := w.keysOf(astrolabeTitle)
-	if got := searchedIssuesOf(t, "the search the move met", testwait.Receive(t, "the search's answer", searched)); !slices.Equal(got, current) {
-		t.Errorf("the search the move met in flight answers %v, want %v from the set it started on", got, current)
-	}
-	if got := relatedIssuesOf(t, "the check the move met", testwait.Receive(t, "the check's answer", checked)); !slices.Equal(got, current) {
-		t.Errorf("the check the move met in flight offers %v, want %v from the set it started on", got, current)
-	}
-	moved := w.keysOf(quarryTitle)
-	if got := issuesSearched(t, "after the move", w.handler); !slices.Equal(got, moved) {
-		t.Errorf("the next search answers %v, want %v from the next set", got, moved)
-	}
-	if got := relatedIssues(t, "after the move", checker); !slices.Equal(got, moved) {
-		t.Errorf("the next check offers %v, want %v from the next set", got, moved)
-	}
+		current := w.keysOf(astrolabeTitle)
+		if got := searchedIssuesOf(t, "the search the move met", testwait.Receive(t, "the search's answer", searched)); !slices.Equal(got, current) {
+			t.Errorf("the search the move met in flight answers %v, want %v from the set it started on", got, current)
+		}
+		if got := relatedIssuesOf(t, "the check the move met", testwait.Receive(t, "the check's answer", checked)); !slices.Equal(got, current) {
+			t.Errorf("the check the move met in flight offers %v, want %v from the set it started on", got, current)
+		}
+		moved := w.keysOf(quarryTitle)
+		if got := issuesSearched(t, "after the move", w.handler); !slices.Equal(got, moved) {
+			t.Errorf("the next search answers %v, want %v from the next set", got, moved)
+		}
+		if got := relatedIssues(t, "after the move", checker); !slices.Equal(got, moved) {
+			t.Errorf("the next check offers %v, want %v from the next set", got, moved)
+		}
+	})
+	t.Run("two sets of the new store at one size", func(t *testing.T) {
+		t.Parallel()
+		// laterSetIdentity is the identity of a second change of model: the next set's, which the
+		// registry keys apart from the current set's (nextSetKey) by its identity alone.
+		const laterSetIdentity = "azure:example.services.ai.azure.com/embed-v-6-0"
+		currentEmbedder := nextSetEmbedder{markers: []nextSetMarker{{"Astrolabe", 0.9}}}
+		nextEmbedder := nextSetEmbedder{identity: laterSetIdentity, markers: []nextSetMarker{{"Quarry", 0.8}}}
+		handler, database, deps, sets := vectorSetsServer(t, vectorsets.Setup{
+			Current: searchKey(nextSetKey, currentEmbedder, vectorsets.DefaultFloor),
+			Next: searchKey(vectorsets.Key{Identity: laterSetIdentity, TextVersion: itemblocks.TextTwo, Dimension: nextSetSize},
+				nextEmbedder, vectorsets.DefaultFloor),
+		})
+		current, next := *sets.State().Current, *sets.State().Next
+		if current.Store != vectorsets.SetRowsStore || next.Store != vectorsets.SetRowsStore || current.Dimension != next.Dimension {
+			t.Fatalf("registered %s and %s, want two sets of the new store at one size", current, next)
+		}
+		createSuggestionProject(t, handler, setSearchProject)
+		keys := map[string]string{}
+		for _, title := range setSearchTitles {
+			keys[title] = createSearchIssue(t, handler, setSearchProject, title, setSearchSpec)
+		}
+		windowOwedOwners(t, deps)
+		for _, filled := range []struct {
+			set      vectorsets.Set
+			embedder embed.Embedder
+		}{{current, currentEmbedder}, {next, nextEmbedder}} {
+			embedSet(t, database, filled.set, filled.embedder, 0)
+			if total, _ := setCountsOf(t, database, filled.set); total.Items == 0 || total.Current != total.Items {
+				t.Fatalf("%s holds %+v once its own embedder ran its queue, want every item embedded", filled.set, total)
+			}
+		}
+		ctx := context.Background()
+		var unmatched int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from (
+				(select kind, id from embedding_set_rows where set_id = $1 except select kind, id from embedding_set_rows where set_id = $2)
+				union all
+				(select kind, id from embedding_set_rows where set_id = $2 except select kind, id from embedding_set_rows where set_id = $1)
+			) unmatched`, current.ID, next.ID).Scan(&unmatched); err != nil {
+			t.Fatalf("compare the owners of the two sets' rows: %v", err)
+		}
+		if unmatched != 0 {
+			t.Fatalf("%d rows of one set have no row of the same owner in the other, want rows of the same issues and windows in both", unmatched)
+		}
+
+		// heldSet is one of the two sets as a failure names it, with the key of the issue near the
+		// query in that set alone.
+		type heldSet struct {
+			name string
+			set  vectorsets.Set
+			near string
+		}
+		currentHeld := heldSet{"the current set", current, keys[astrolabeTitle]}
+		nextHeld := heldSet{"the next set", next, keys[quarryTitle]}
+		query := make([]float32, nextSetSize)
+		query[0] = 1
+		// similarity is the cosine similarity to the query of issue's row in held's set, by the
+		// distance the set's readers order by (vectorsets.OrderExpression).
+		similarity := func(held heldSet, issue string) float64 {
+			t.Helper()
+			var got float64
+			if err := database.Pool.QueryRow(ctx, `
+				select 1 - (`+vectorsets.OrderExpression(held.set, "embedding", "$2::vector")+`)
+				from embedding_set_rows where set_id = $1 and kind = 'issue' and id = $3 and embedding is not null`,
+				held.set.ID, embed.Literal(query), issue).Scan(&got); err != nil {
+				t.Fatalf("read the similarity to the query of %s's row in %s: %v", issue, held.name, err)
+			}
+			return got
+		}
+		for _, pair := range [][2]heldSet{{currentHeld, nextHeld}, {nextHeld, currentHeld}} {
+			held, other := pair[0], pair[1]
+			if got := similarity(held, held.near); got < vectorsets.DefaultFloor {
+				t.Fatalf("%s holds %s at %.2f to the query, under the floor %v, so a read of its rows would answer nothing this test can see",
+					held.name, held.near, got, vectorsets.DefaultFloor)
+			}
+			if got := similarity(held, other.near); got >= vectorsets.DefaultFloor {
+				t.Fatalf("%s holds %s, the near issue of %s, at %.2f to the query, at or above the floor %v, so an answer of it would not say which set's row was read",
+					held.name, other.near, other.name, got, vectorsets.DefaultFloor)
+			}
+		}
+
+		// requireServes fails t unless got, the issues what answered, is the issue near the query
+		// in serves alone, and names an answer of the issue near it in other alone: a row of the
+		// set the request does not serve.
+		requireServes := func(what string, got []string, serves, other heldSet) {
+			t.Helper()
+			if slices.Contains(got, other.near) {
+				t.Errorf("%s answers %v, with %s, which is near the query only in %s: it read a row of %s, which it does not serve",
+					what, got, other.near, other.name, other.name)
+			} else if !slices.Equal(got, []string{serves.near}) {
+				t.Errorf("%s answers %v, want %s alone, the near issue of %s, the set it serves", what, got, serves.near, serves.name)
+			}
+		}
+		checker := directServer(deps).withRelatedBound(meaningVerdictBound(t))
+		if read := sets.Snapshot(); read.Set != current {
+			t.Fatalf("the snapshot before the move reads %s, want the current set %s", read.Set, current)
+		}
+		requireServes("before the move the search", issuesSearched(t, "before the move", handler), currentHeld, nextHeld)
+		requireServes("before the move the related-item check", relatedIssues(t, "before the move", checker), currentHeld, nextHeld)
+
+		recordMove(t, database, sets.State(), 0, 0, 0)
+		if err := sets.Reload(ctx); err != nil {
+			t.Fatalf("read the sets again after the move: %v", err)
+		}
+		if read := sets.Snapshot(); !sets.State().Moved || read.Set != next {
+			t.Fatalf("after the move the snapshot reads %s, want the next set %s", read.Set, next)
+		}
+		requireServes("after the move the search", issuesSearched(t, "after the move", handler), nextHeld, currentHeld)
+		requireServes("after the move the related-item check", relatedIssues(t, "after the move", checker), nextHeld, currentHeld)
+	})
 }
 
 // RC1, RC2 and RC4's "each set embeds its own text": the current set's queue embeds main's texts
