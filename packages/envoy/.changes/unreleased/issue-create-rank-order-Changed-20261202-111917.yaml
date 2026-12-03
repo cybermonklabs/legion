@@ -3,7 +3,12 @@ body: |-
   Dispatch prepares a new issue's spec before opening its transaction. It holds the project's
   owner lock through commit for the issue number, work that needs the issue's key, and the
   inserts. The spec's parsing, rendering, first update encoding, task counting and mention
-  scan no longer hold that lock.
+  scan no longer hold that lock. A create under a parent checks the parent's priority chain,
+  its architect, the depth cap and the spec writer before it takes that lock, and reads the
+  project's controller row under it only to make an issue P0. The targets its spec cites and
+  its advice are read before the lock too, and the work that stays under it goes to Postgres
+  in fewer round trips. An unscoped create in a project that does not exist, under a parent of
+  another project already at the depth cap, now answers the depth 409 before the 404.
 
   Issue boards and the priority list share one rank allocator. The rank lock is the last new
   advisory lock in each rank write. A create takes its board's rank lock after updating the
