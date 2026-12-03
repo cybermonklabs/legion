@@ -439,3 +439,13 @@ func TestReadTrialFileRefusesWhatTheFormatDoesNotName(t *testing.T) {
 		})
 	}
 }
+
+func TestReadTrialFileKeepsHeadinglessDecisionOccurrences(t *testing.T) {
+	file := newVerdictFile(1, 0, 1)
+	first := ItemName{Kind: ItemDecision, Ref: "dispatch://ACME-1/artifact/decisions-md@v2"}
+	second := first
+	second.Occurrence = 1
+	file.refuse(0, map[ItemName]bool{second: true}, Match{ItemName: first, Score: 1}, Match{ItemName: second, Score: 1})
+	out := table(t, file)
+	requireLines(t, out, "bar 0.95: refused 1; with a settling pair 1, with none 0; share 0.00%")
+}

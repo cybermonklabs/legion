@@ -1560,7 +1560,7 @@ func answerIsPossibleRepeat(body []byte) bool {
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return false
 	}
-	return envelope.Code == apicode.PossibleRepeat.Name() || envelope.Code == apicode.PossibleRepeat.V1Name()
+	return envelope.Code == apicode.PossibleRepeat.Name()
 }
 
 // settleRequestKey records what claim's handler answered: a stored answer finishes the row with

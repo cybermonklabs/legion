@@ -437,6 +437,25 @@ func measureNearCopyGate(
 	}
 }
 
+// readDuplicateCandidates picks the new text's rarest words and scores the project's open issues
+// against them, in one read transaction, answering those at or above floor, best score first.
+// The gate's floor is duplicateNudgeScore, the lowest score it ever names; the replay that sets
+// the two bars reads from zero, so the whole distribution is visible to it.
+func (s *server) readDuplicateCandidates(
+	ctx context.Context, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
+) ([]scoredDuplicate, error) {
+	if ancestors == nil {
+		ancestors = []string{}
+	}
+	var candidates []scoredDuplicate
+	_, err := s.runNearCopyRead(ctx, project, duplicateGateText(title, spec), title, bound, func(read nearCopyReadTx) error {
+		var err error
+		candidates, err = readDuplicateCandidatesInTx(ctx, read, project, title, spec, ancestors, floor)
+		return err
+	})
+	return candidates, err
+}
+
 // replayNearCopyGate runs the real gate for one create, against the project as the walk has left
 // it: the create's own issue is not inserted yet, so it is no competitor of its own text.
 func replayNearCopyGate(t *testing.T, srv *server, corpus nearCopyCorpus, key string) nearCopyScore {

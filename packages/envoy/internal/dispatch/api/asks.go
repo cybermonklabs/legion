@@ -464,7 +464,7 @@ func (s *server) openAsk(
 		repeatOutcome.Row.ask = ask.ID
 		repeatOutcome.Row.issue = deref(owner.IssueKey)
 		repeatOutcome.Row.artifact = deref(owner.ArtifactID)
-		if repeatOutcome.RecordInTx {
+		if repeatOutcome.recordInTx() {
 			if err := s.queueNearCopyCheck(ledger, repeatOutcome.Row, repeatOutcome.Check); err != nil {
 				s.writeHandlerError(w, r, err)
 				return model.Ask{}, nil, nil, false
@@ -499,7 +499,7 @@ func (s *server) openAsk(
 	}
 	ask.OpenedEventID = &event.ID
 	s.publish(r.Context(), appendedEvents(appended...)...)
-	if repeatOutcome.Check != nil && !repeatOutcome.RecordInTx {
+	if repeatOutcome.Check != nil && !repeatOutcome.recordInTx() {
 		s.recordNearCopyCheck(r.Context(), repeatOutcome.Row, repeatOutcome.Check)
 	}
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)

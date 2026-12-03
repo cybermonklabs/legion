@@ -18,14 +18,11 @@
 -- and restricted_candidates = '[]' by their defaults, leaves ask_id and artifact_id null, and
 -- never reads restricted_candidates.
 --
--- Every subcommand is catalog-only (pgmigrate's catalogOnlyAlterTable: add column with a constant
--- default or no default, drop constraint without cascade, add constraint ... check ... not valid),
--- so it is exempt from the census table size limit at any size, rewrites no existing row, and
--- holds near_copy_checks' ACCESS EXCLUSIVE lock for its catalog write alone under the runner's
--- lock_timeout (pgmigrate.LockTimeout, 5 s). Every existing row already satisfies the widened
--- checks, and every subsequent insert or update is validated against them. The identifier is the
--- UTC moment this was written, as `migrationid` requires of every migration past the numbered
--- series.
+-- The alter table subcommands rewrite no existing row. Every existing row satisfies the
+-- widened checks, and every subsequent insert or update is validated against them.
+-- The index serves the read of the most recent forced check for one ask. It scans
+-- near_copy_checks under the alter's ACCESS EXCLUSIVE lock, so the census table size
+-- limit applies. The concurrent form needs its own migration and cannot run here.
 alter table near_copy_checks
   add column kind text not null default 'issue',
   add column ask_id uuid,
@@ -42,3 +39,6 @@ alter table near_copy_checks
     check ((kind = 'issue' and (outcome = 'refused') = (issue_key is null)) or (kind = 'ask' and (outcome = 'refused') = (ask_id is null))) not valid,
   add constraint near_copy_checks_read_stage_check
     check (read_stage in ('connect', 'terms', 'keys', 'score', 'decisions')) not valid;
+
+create index near_copy_checks_forced_ask on near_copy_checks (ask_id, created_at desc)
+  where kind = 'ask' and outcome = 'forced';

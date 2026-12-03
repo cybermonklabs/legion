@@ -2,7 +2,6 @@
 -- replaces the spec and issue_key checks with kind-aware ones, and widens read_stage to admit
 -- 'decisions'. Every existing row takes kind = 'issue' and restricted_candidates = '[]' from
 -- their constant defaults, holds ask_id and artifact_id null, and already satisfies the widened
--- constraints. Every subcommand is catalog-only (add column with constant default or no default,
--- drop constraint without cascade, add constraint ... check ... not valid), so no existing row is
--- refused or rewritten.
+-- constraints. The partial index needs no data validation; the census checks the table
+-- size separately, because the index build scans the table.
 select 0;

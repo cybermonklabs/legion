@@ -8,19 +8,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/decisiondoc"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The decisions arm of the ask repeat check: the third set of items R1 names, each `##` section of
 // an issue's decisions.md in the ask's project outside `## Replaced`, read from the document's
 // latest stored version - the version document_search indexes - by the Decisions view's own walk
-// (decisionSectionsIn), never from the live text, which can hold edits no version stored yet. The
+// (decisiondoc.Walk), never from the live text, which can hold edits no version stored yet. The
 // filter, the score, the link and the time all read that one version.
 
 // decisionsUncutBytes is the longest markdown whose stored vector search_vector (migration 0087)
@@ -47,9 +48,6 @@ import (
 // so Postgres never refuses one (askRepeatDecisionParts).
 const decisionsUncutBytes = 1_048_575 / 5
 
-// decisionsRoleSlug is the slug of an issue's decisions document, as its role names it.
-var decisionsRoleSlug = model.RoleDocumentSlugs[model.ArtifactRoleDecisions]
-
 // askRepeatDecisionDocuments is the CTE decisions_documents: each issue's decisions.md in project,
 // found as the Decisions view finds it (issueDecisionsDocument), the document at the slug its role
 // names, else the one document of the issue whose filename it is, and only where the writer may
@@ -57,6 +55,7 @@ var decisionsRoleSlug = model.RoleDocumentSlugs[model.ArtifactRoleDecisions]
 // read is never scored. every_reader is whether every reader of the project may read both, which
 // makes a match of the document restricted where it is false.
 func askRepeatDecisionDocuments(project, visibleProjects, writer, every string) string {
+	slug := decisiondoc.RoleSlug()
 	return `decisions_documents as materialized (
   select ar.id, ar.ref_key, ar.issue_key, i.project_key, ar.slug, ar.kind, ar.is_primary,
          (` + refs.VisibleKind("issue", "i.key", every) + `)
@@ -65,12 +64,12 @@ func askRepeatDecisionDocuments(project, visibleProjects, writer, every string) 
     join artifacts ar on ar.issue_key = i.key
    where i.project_key = ` + project + `
      and i.project_key = any(` + visibleProjects + `::text[])
-     and (ar.slug = '` + decisionsRoleSlug + `'
-          or ar.kind = 'doc' and ar.name = '` + decisionsDocumentName + `'
-             and not exists (select 1 from artifacts r where r.ref_key = i.key || '/` + decisionsRoleSlug + `')
+     and (ar.slug = '` + slug + `'
+          or ar.kind = 'doc' and ar.name = '` + decisiondoc.DocumentName + `'
+             and not exists (select 1 from artifacts r where r.ref_key = i.key || '/` + slug + `')
              and not exists (select 1 from artifacts o
                               where o.issue_key = i.key and o.kind = 'doc'
-                                and o.name = '` + decisionsDocumentName + `' and o.id <> ar.id))
+                                and o.name = '` + decisiondoc.DocumentName + `' and o.id <> ar.id))
      and ` + refs.VisibleKind("issue", "i.key", writer) + `
      and ` + refs.VisibleKind("artifact", "ar.ref_key", writer) + `
 )`
@@ -153,9 +152,8 @@ select t.address, ` + refs.VisibleKind("block", "t.address", "$2") + `, ` + refs
 // askRepeatDecisionScoreQuery scores each decision section through the shared statement
 // (nearCopyScoreStatement) as the distinct picked lexemes any of its parts holds: each part's
 // vector is to_tsvector('english', search_text(<part markdown>)), with no ask-block removal, so a
-// part's words are the words the view shows, and the statement's union of hits counts each lexeme
-// of a section once, as duplicateScoreQuery counts a lexeme an issue's title and spec both hold
-// once.
+// part's words are the words the view shows. A section can hold the same lexeme in several parts;
+// deduplicate the hits before summing their weights.
 //
 // Parameters: $1 the picked lexemes, $2 their idf, $3 each part's section key (text[]), $4 each
 // part's markdown (text[]), $5 the bar.
@@ -167,7 +165,7 @@ var askRepeatDecisionScoreQuery = nearCopyScoreStatement(nearCopyScoreSpec{
     from unnest($3::text[], $4::text[]) p(key, markdown)
 )`},
 	Arms: []string{
-		`  select p.key, w.lexeme, w.idf
+		`  select distinct p.key, w.lexeme, w.idf
     from term_weights w
     join section_parts p on p.vec @@ w.tq`,
 	},
@@ -237,9 +235,6 @@ type askRepeatDecisionItem struct {
 	restrictedBlocks []string
 }
 
-// byteRange is [from, to) of a markdown.
-type byteRange struct{ from, to int }
-
 // readDecisionRepeatCandidatesInTx is the decisions arm, on the shared near-copy read
 // (read.SetStage(nearCopyStageDecisions) while it reads): the decision sections of the project's
 // decisions.md documents at or above floor, or, for a short question, those whose heading holds the
@@ -292,11 +287,11 @@ func (s *server) readDecisionRepeatCandidatesInTx(
 }
 
 // askRepeatDecisionSections lists the decision sections of each kept version the writer may read.
-// Each version is parsed as a stored rendering (pmdoc.ParseRendering, which reads renderings the
-// write parser refuses) and rendered with its block offsets (pmdoc.RenderWithBlockOffsets),
-// writing nothing, and walked as the Decisions view walks the document (decisionSectionsIn), so
-// every section the view lists is an item, a heading inside a quote, a list item or a footnote
-// definition included. A version the parser refuses gives none, and makes unreadable true.
+// Each version is read as a stored rendering (pmdoc.StoredRenderingBlocks, which reads
+// renderings the write parser refuses) and walked as the Decisions view walks the document
+// (decisiondoc.Walk). Every section the view lists is an item, including headings inside a
+// quote, a list item or a footnote definition. A version the parser refuses gives none and
+// makes unreadable true.
 //
 // A block of a visible document can be reserved to its author, so each block of a version takes
 // its id as the block index's record of that version establishes it (establishedBlockIDs), each
@@ -319,26 +314,32 @@ func askRepeatDecisionSections(
 		version  *askRepeatDecisionVersion
 		rendered string
 		blocks   []model.ArtifactBlock
-		sections []decisionSection
+		sections []decisiondoc.Section
 	}
 	unreadable := false
 	walks := make([]walked, 0, len(versions))
 	for index := range versions {
+		if err := ctx.Err(); err != nil {
+			return nil, unreadable, err
+		}
 		version := &versions[index]
-		rendered, blocks, err := askRepeatDecisionRendering(version.markdown)
+		rendered, blocks, err := pmdoc.StoredRenderingBlocks(version.markdown)
 		if err != nil {
 			unreadable = true
 			slog.Warn("dispatch: the repeat check cannot cut a decisions document's latest stored version",
 				"artifact", version.id, "version", version.number, "error", err)
 			continue
 		}
-		sections := decisionSectionsIn(rendered, blocks)
+		sections := decisiondoc.Walk(rendered, blocks)
 		for _, section := range sections {
-			if !section.replaced {
+			if !section.Replaced {
 				walks = append(walks, walked{version: version, rendered: rendered, blocks: blocks, sections: sections})
 				break
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, unreadable, err
 	}
 	if len(walks) == 0 {
 		return nil, unreadable, nil
@@ -371,6 +372,9 @@ func askRepeatDecisionSections(
 	var addresses []string
 	listed := map[string]bool{}
 	for index, walk := range walks {
+		if err := ctx.Err(); err != nil {
+			return nil, unreadable, err
+		}
 		texts := recorded[walk.version.id]
 		established := establishedBlockIDs(walk.rendered, walk.blocks, texts)
 		holders := make(map[string][]string, len(texts))
@@ -411,8 +415,11 @@ func askRepeatDecisionSections(
 
 	var items []askRepeatDecisionItem
 	for index, walk := range walks {
+		if err := ctx.Err(); err != nil {
+			return nil, unreadable, err
+		}
 		hidden := make([]bool, len(walk.blocks))
-		var hiddenRanges []byteRange
+		var hiddenRanges []decisiondoc.ByteRange
 		for block := range walk.blocks {
 			for _, address := range addressesOf[index][block] {
 				if !writerSees[address] {
@@ -420,36 +427,27 @@ func askRepeatDecisionSections(
 				}
 			}
 			if hidden[block] {
-				hiddenRanges = append(hiddenRanges, byteRange{walk.blocks[block].From, walk.blocks[block].To})
+				hiddenRanges = append(hiddenRanges, decisiondoc.ByteRange{From: walk.blocks[block].From, To: walk.blocks[block].To})
 			}
 		}
-		hiddenRanges = mergeByteRanges(walk.rendered, hiddenRanges, false)
+		hiddenRanges = decisiondoc.MergeByteRanges(walk.rendered, hiddenRanges, false)
 		withheld := func(block int) bool {
-			return hidden[block] || coveredBy(hiddenRanges, byteRange{walk.blocks[block].From, walk.blocks[block].To})
+			return hidden[block] || coveredBy(hiddenRanges, decisiondoc.ByteRange{From: walk.blocks[block].From, To: walk.blocks[block].To})
 		}
 		seen := map[string]int{}
 		counts := map[string]int{}
 		for _, section := range walk.sections {
-			counts[section.heading]++
+			counts[section.Heading]++
 		}
 		for _, section := range walk.sections {
-			occurrence := seen[section.heading]
-			seen[section.heading] = occurrence + 1
-			if section.replaced || withheld(section.members[0]) {
+			occurrence := seen[section.Heading]
+			seen[section.Heading] = occurrence + 1
+			if section.Replaced || withheld(section.FirstBlock) {
 				continue
 			}
-			closing := section.closedAt
-			if closing < len(walk.rendered) {
-				closing = strings.LastIndexByte(walk.rendered[:closing], '\n') + 1
-			}
-			var held []byteRange
 			restricted := map[string]bool{}
 			var restrictedBlocks []string
-			for _, member := range section.members {
-				block := walk.blocks[member]
-				if to := min(block.To, closing); to > block.From {
-					held = append(held, byteRange{block.From, to})
-				}
+			for member := section.FirstBlock; member < section.AfterBlock; member++ {
 				if withheld(member) {
 					continue
 				}
@@ -460,10 +458,10 @@ func askRepeatDecisionSections(
 					}
 				}
 			}
-			kept := subtractByteRanges(mergeByteRanges(walk.rendered, held, true), hiddenRanges)
+			kept := subtractByteRanges(section.Ranges(walk.rendered, walk.blocks), hiddenRanges)
 			pieces := make([]string, len(kept))
 			for piece, at := range kept {
-				pieces[piece] = walk.rendered[at.from:at.to]
+				pieces[piece] = walk.rendered[at.From:at.To]
 			}
 			items = append(items, askRepeatDecisionItem{
 				version: walk.version,
@@ -473,37 +471,17 @@ func askRepeatDecisionSections(
 					at:         walk.version.at,
 					stored:     walk.version.markdown,
 					rendered:   walk.rendered,
-					start:      section.start,
-					heading:    section.heading,
+					start:      section.Start,
+					heading:    section.Heading,
 					occurrence: occurrence,
 				},
-				duplicateHeading: counts[section.heading] > 1,
+				duplicateHeading: counts[section.Heading] > 1,
 				pieces:           pieces,
 				restrictedBlocks: restrictedBlocks,
 			})
 		}
 	}
-	return items, unreadable, nil
-}
-
-// askRepeatDecisionRendering is a stored version's rendering and its blocks, whose byte ranges
-// index it: the version parsed as a stored rendering (pmdoc.ParseRendering) and rendered with its
-// block offsets (pmdoc.RenderWithBlockOffsets), writing nothing. Only a typed block's id is the
-// version's own; the parse mints every other (establishedBlockIDs).
-func askRepeatDecisionRendering(markdown string) (string, []model.ArtifactBlock, error) {
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		return "", nil, err
-	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		return "", nil, err
-	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
-	}
-	return rendered, blocks, nil
+	return items, unreadable, ctx.Err()
 }
 
 // scoreAskRepeatDecisionItems scores each item, by its index in items: for a short question
@@ -657,27 +635,30 @@ func (d *askRepeatDecision) unchangedSince(ctx context.Context, q queryer) (time
 	if err != nil {
 		return time.Time{}, err
 	}
-	type earlier struct {
-		number   int
-		at       time.Time
-		markdown string
-	}
-	run, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (earlier, error) {
-		var version earlier
-		err := row.Scan(&version.number, &version.at, &version.markdown)
-		return version, err
-	})
-	if err != nil {
-		return time.Time{}, err
-	}
+	defer rows.Close()
 	since := d.at
-	for _, version := range run {
-		cut := documentCuts.cut(documentCutKey{artifactID: d.artifactID, number: version.number}, version.markdown)
-		held, ok := cut.cuts[key]
-		if !ok || held.sum != section.sum {
-			break
+	same := true
+	for rows.Next() {
+		var number int
+		var at time.Time
+		var markdown string
+		if err := rows.Scan(&number, &at, &markdown); err != nil {
+			return time.Time{}, err
 		}
-		since = version.at
+		// Even after the first changed version, read the remaining rows so a scan error
+		// still fails the check instead of accepting a timestamp from a partial read.
+		if !same {
+			continue
+		}
+		cut := documentCuts.cut(documentCutKey{artifactID: d.artifactID, number: number}, markdown)
+		held, ok := cut.cuts[key]
+		same = ok && held.sum == section.sum
+		if same {
+			since = at
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return time.Time{}, err
 	}
 	return since, nil
 }
@@ -709,10 +690,8 @@ func askRepeatDecisionParts(pieces []string) []string {
 			cut := strings.LastIndexAny(piece[:decisionsUncutBytes+1], " \t\n\r\f\v")
 			if cut <= 0 {
 				// A run of more than decisionsUncutBytes with no blank: cut it at a rune.
-				cut = decisionsUncutBytes
-				for cut > 0 && !utf8.RuneStart(piece[cut]) {
-					cut--
-				}
+				head, _ := text.HeadBytes(piece, decisionsUncutBytes)
+				cut = len(head)
 			}
 			parts = append(parts, piece[:cut])
 			piece = strings.TrimLeft(piece[cut:], " \t\n\r\f\v")
@@ -724,47 +703,34 @@ func askRepeatDecisionParts(pieces []string) []string {
 	return parts
 }
 
-// mergeByteRanges merges ranges, sorted by from, into the ranges they cover together, in order:
-// ranges that overlap or touch, and with acrossBlank, ranges between which markdown holds only
-// blanks, such as the blank line between two blocks, which no word stands in.
-func mergeByteRanges(markdown string, ranges []byteRange, acrossBlank bool) []byteRange {
-	var merged []byteRange
-	for _, next := range ranges {
-		if last := len(merged) - 1; last >= 0 && (next.from <= merged[last].to ||
-			acrossBlank && strings.TrimSpace(markdown[merged[last].to:next.from]) == "") {
-			merged[last].to = max(merged[last].to, next.to)
-			continue
-		}
-		merged = append(merged, next)
+// subtractByteRanges is kept less removed, both merged and in order.
+func subtractByteRanges(kept, removed []decisiondoc.ByteRange) []decisiondoc.ByteRange {
+	if len(removed) == 0 {
+		return kept
 	}
-	return merged
-}
-
-// subtractByteRanges is kept less removed, both merged and in order (mergeByteRanges).
-func subtractByteRanges(kept, removed []byteRange) []byteRange {
-	var left []byteRange
+	var left []decisiondoc.ByteRange
 	for _, at := range kept {
-		from := at.from
+		from := at.From
 		for _, gone := range removed {
-			if gone.to <= from || gone.from >= at.to {
+			if gone.To <= from || gone.From >= at.To {
 				continue
 			}
-			if gone.from > from {
-				left = append(left, byteRange{from, gone.from})
+			if gone.From > from {
+				left = append(left, decisiondoc.ByteRange{From: from, To: gone.From})
 			}
-			from = max(from, gone.to)
+			from = max(from, gone.To)
 		}
-		if from < at.to {
-			left = append(left, byteRange{from, at.to})
+		if from < at.To {
+			left = append(left, decisiondoc.ByteRange{From: from, To: at.To})
 		}
 	}
 	return left
 }
 
 // coveredBy reports whether one of ranges, merged and in order, holds at whole.
-func coveredBy(ranges []byteRange, at byteRange) bool {
+func coveredBy(ranges []decisiondoc.ByteRange, at decisiondoc.ByteRange) bool {
 	for _, held := range ranges {
-		if held.from <= at.from && at.to <= held.to {
+		if held.From <= at.From && at.To <= held.To {
 			return true
 		}
 	}

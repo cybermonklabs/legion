@@ -132,6 +132,24 @@ func RenderWithBlockOffsets(doc *Node) (string, []BlockOffset, error) {
 	return renderWithBlockOffsets(doc, true)
 }
 
+// StoredRenderingBlocks reads stored markdown as canonical text and block offsets into that text.
+// Untyped blocks get fresh IDs on parse; only typed blocks can carry stored IDs.
+func StoredRenderingBlocks(markdown string) (string, []model.ArtifactBlock, error) {
+	tree, err := ParseRendering(markdown)
+	if err != nil {
+		return "", nil, err
+	}
+	rendered, offsets, err := RenderWithBlockOffsets(tree)
+	if err != nil {
+		return "", nil, err
+	}
+	blocks := make([]model.ArtifactBlock, len(offsets))
+	for index, offset := range offsets {
+		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
+	}
+	return rendered, blocks, nil
+}
+
 // RenderWithBlockOffsets is RenderWithBlockOffsets of d's tree without validating it again: the
 // renderer's own refusals still run, and a panic in it is still an ErrPanic. The zero
 // ValidDocument is RenderWithBlockOffsets' error for a nil tree.

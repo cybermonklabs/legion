@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/askreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/decisiondoc"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchterms"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -356,6 +357,7 @@ func (r *askReplay) stage(at time.Time, stats bool) {
 	}
 	r.names, ids = askReplayChanges(r.names, at)
 	changedOwners := make(map[string]bool)
+	roleSlug := decisiondoc.RoleSlug()
 	for _, id := range ids {
 		doc := c.Documents[id]
 		name, exists := c.NameAt(id, at)
@@ -365,8 +367,8 @@ func (r *askReplay) stage(at time.Time, stats bool) {
 		batch.Queue(`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
 			values ($1, $2, $3, $4, $5, $6, '{"kind":"user","id":"replay"}', $7)
 			on conflict (id) do update set name = excluded.name`, id, doc.IssueKey, r.project, doc.Slug, name, doc.Kind, doc.CreatedAt)
-		if doc.IssueKey != nil && (doc.Slug == decisionsRoleSlug || slices.ContainsFunc(doc.Names, func(n askreplay.NameAt) bool {
-			return n.Name == decisionsDocumentName
+		if doc.IssueKey != nil && (doc.Slug == roleSlug || slices.ContainsFunc(doc.Names, func(n askreplay.NameAt) bool {
+			return n.Name == decisiondoc.DocumentName
 		})) {
 			changedOwners[*doc.IssueKey] = true
 		}

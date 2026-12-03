@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -13,12 +14,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The ask repeat check's recorded-decision tests (R1, R2 and R3 for `##` sections of an issue's
@@ -1014,6 +1017,60 @@ func TestCreateAskRepeatScoresALongSectionWhole(t *testing.T) {
 					tc.name, *longScore, *shortScore)
 			}
 		})
+	}
+}
+
+func TestAskRepeatScoresAPickedLexemeOnceAcrossDecisionParts(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	read := nearCopyReadTx{Tx: tx, Terms: nearCopyPickedTerms{
+		Lexemes: []string{"orchard"}, Weights: []float64{1},
+	}}
+	items := []askRepeatDecisionItem{
+		{pieces: []string{"## First\n\norchard."}},
+		{pieces: []string{"## Second\n\norchard " + strings.Repeat("the ", decisionsUncutBytes/4+1) + "orchard."}},
+	}
+	scores, err := scoreAskRepeatDecisionItems(ctx, read, "orchard", items, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scores[0] != 1 || scores[1] != scores[0] {
+		t.Fatalf("decision scores = %v, want 1 for both sections: the same lexeme is in both parts of the second", scores)
+	}
+}
+
+func TestAskRepeatDecisionReadCannotPassAfterItsBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	fake := clocktest.New(fakeClockEpoch)
+	bound := nearCopyVerdictBound(t)
+	served := &server{deps: Deps{Store: database, Clock: fake}, duplicateBound: bound}
+	versions := []askRepeatDecisionVersion{{markdown: "No decision section in this version.\n"}}
+	timing := served.runBoundedNearCopyRead(t.Context(), "ACME", askRepeatQ1, askRepeatQ1,
+		func(ctx context.Context, read nearCopyReadTx) error {
+			read.SetStage(nearCopyStageDecisions)
+			items, unreadable, err := askRepeatDecisionSections(ctx, read.Tx, versions, nil, nil)
+			if err != nil || unreadable || len(items) != 0 {
+				t.Fatalf("decision walk = (%v, %t, %v), want no sections or errors", items, unreadable, err)
+			}
+			fake.Set(fake.Now().Add(bound))
+			// No later SQL call would observe the deadline on this path.
+			return nil
+		})
+	if timing.NotMade != nearCopyNotMadeBound || timing.ReadStage != nearCopyStageDecisions {
+		t.Fatalf("read = %+v, want not made for time in the decisions stage", timing)
+	}
+
+	expired, cancel := fake.WithTimeout(t.Context(), 0)
+	defer cancel()
+	if _, _, err := askRepeatDecisionSections(expired, nil, versions, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("walking versions past the bound returned %v, want %v", err, context.DeadlineExceeded)
 	}
 }
 

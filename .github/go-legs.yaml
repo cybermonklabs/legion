@@ -319,6 +319,7 @@ packages/envoy:
       - internal/dispatch/askreplay/cmd/ask-repeat-items
       - internal/dispatch/askreplay/cmd/ask-repeat-table
       - internal/dispatch/searchterms
+      - internal/dispatch/decisiondoc
       - internal/dispatch/auth
       - internal/dispatch/specgraph/specgraphtest
       - dispatchblocks

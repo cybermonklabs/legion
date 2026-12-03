@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/decisiondoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchterms"
 )
 
@@ -397,30 +398,22 @@ func (version *Version) replayMarkdown() (*string, error) {
 	}
 }
 
-// decisionsRoleSlug and decisionsDocumentName are how the Decisions view finds an issue's
-// decisions document (api/decisions.go issueDecisionsDocument): the document at the slug the
-// decisions role names (model.RoleDocumentSlugs), else the one document of the issue whose
-// filename it is.
-const (
-	decisionsRoleSlug     = "decisions-md"
-	decisionsDocumentName = "decisions.md"
-)
-
 // DecisionsDocumentAt is the decisions document of the issue key at t, as the Decisions view finds
 // it then: the issue's document at the slug decisions-md, else the one document of kind doc of
 // the issue named decisions.md at t (by its artifact.renamed history, as asof/shadows_documents.go
 // reads a document's name at a cut); "" where it has none, or more than one so named.
 func (c *Corpus) DecisionsDocumentAt(key string, t time.Time) string {
 	var named []string
+	roleSlug := decisiondoc.RoleSlug()
 	for _, id := range c.documentOrder {
 		document := c.Documents[id]
 		if document.IssueKey == nil || *document.IssueKey != key || t.Before(document.CreatedAt) {
 			continue
 		}
-		if document.Slug == decisionsRoleSlug {
+		if document.Slug == roleSlug {
 			return id
 		}
-		if name, _ := c.NameAt(id, t); document.Kind == "doc" && name == decisionsDocumentName {
+		if name, _ := c.NameAt(id, t); document.Kind == "doc" && name == decisiondoc.DocumentName {
 			named = append(named, id)
 		}
 	}

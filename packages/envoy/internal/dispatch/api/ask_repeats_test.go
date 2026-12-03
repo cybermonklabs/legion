@@ -447,58 +447,39 @@ func countAskOpenedEvents(t *testing.T, handler http.Handler, issueKey string) i
 	return n
 }
 
-// readAskForcedV1 reads GET /api/v1/asks/{id} and returns whether "forced" is present and its
-// value, checking ask.forced (since askRead wraps shapedAsk under "ask") and top-level forced.
-func readAskForcedV1(t *testing.T, resp *httptest.ResponseRecorder) (present bool, forced *forcedAskWire) {
+// Both versions put forced at the top level and omit it when the ask was not forced.
+func readAskForcedV1(t *testing.T, resp *httptest.ResponseRecorder) (bool, *forcedAskWire) {
 	t.Helper()
-	if resp.Code != http.StatusOK {
-		t.Fatalf("GET v1 ask: status=%d body=%s", resp.Code, resp.Body.String())
-	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(resp.Body.Bytes(), &root); err != nil {
-		t.Fatalf("decode v1 ask root: %v", err)
-	}
-	if raw, ok := root["forced"]; ok && string(raw) != "null" {
-		var f forcedAskWire
-		if err := json.Unmarshal(raw, &f); err != nil {
-			t.Fatalf("decode v1 top-level forced %s: %v", raw, err)
-		}
-		return true, &f
-	}
-	if askRaw, ok := root["ask"]; ok {
-		var askMap map[string]json.RawMessage
-		if err := json.Unmarshal(askRaw, &askMap); err != nil {
-			t.Fatalf("decode v1 ask object: %v", err)
-		}
-		if raw, ok := askMap["forced"]; ok && string(raw) != "null" {
-			var f forcedAskWire
-			if err := json.Unmarshal(raw, &f); err != nil {
-				t.Fatalf("decode v1 ask.forced %s: %v", raw, err)
-			}
-			return true, &f
-		}
-	}
-	return false, nil
+	return readAskForced(t, resp, "v1")
 }
 
-// readAskForcedV2 reads GET /api/v2/asks/{id} and returns whether "forced" is present and its value.
-func readAskForcedV2(t *testing.T, resp *httptest.ResponseRecorder) (present bool, forced *forcedAskWire) {
+func readAskForcedV2(t *testing.T, resp *httptest.ResponseRecorder) (bool, *forcedAskWire) {
+	t.Helper()
+	return readAskForced(t, resp, "v2")
+}
+
+func readAskForced(t *testing.T, resp *httptest.ResponseRecorder, version string) (bool, *forcedAskWire) {
 	t.Helper()
 	if resp.Code != http.StatusOK {
-		t.Fatalf("GET v2 ask: status=%d body=%s", resp.Code, resp.Body.String())
+		t.Fatalf("GET %s ask: status=%d body=%s", version, resp.Code, resp.Body.String())
 	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(resp.Body.Bytes(), &root); err != nil {
-		t.Fatalf("decode v2 ask root: %v", err)
+	root := decodeBody[struct {
+		Forced json.RawMessage `json:"forced"`
+		Ask    struct {
+			Forced json.RawMessage `json:"forced"`
+		} `json:"ask"`
+	}](t, resp)
+	if root.Ask.Forced != nil {
+		t.Fatalf("GET %s ask: nested ask.forced=%s, want forced only at the top level", version, root.Ask.Forced)
 	}
-	if raw, ok := root["forced"]; ok && string(raw) != "null" {
-		var f forcedAskWire
-		if err := json.Unmarshal(raw, &f); err != nil {
-			t.Fatalf("decode v2 forced %s: %v", raw, err)
-		}
-		return true, &f
+	if root.Forced == nil {
+		return false, nil
 	}
-	return false, nil
+	var forced *forcedAskWire
+	if err := json.Unmarshal(root.Forced, &forced); err != nil || forced == nil {
+		t.Fatalf("GET %s ask: forced=%s, want an object when present (decode error: %v)", version, root.Forced, err)
+	}
+	return true, forced
 }
 
 // askOwnerSnapshot holds every consumer-visible artifact of an ask create so refusal tests prove
@@ -1463,8 +1444,35 @@ func TestCreateAskRepeatRefusesAQuestionAtTheBar(t *testing.T) {
 	refreshTermStats(t, database, "ATBR")
 
 	query := strings.Join(askRepeatWords[:n], " ") + "?"
-	if share := pickedShare(t, served, "ATBR", query, askRepeatWords[:atOrAbove]); share < askRepeatRefuseScore+1e-3 {
-		t.Fatalf("fixture: the candidate's share %v is not above the bar %v", share, askRepeatRefuseScore)
+	// The production bar need not be exactly representable by the fixture's weights. Read
+	// the score from PostgreSQL, then pass it back unchanged as the cutoff in the same read.
+	ctx := t.Context()
+	caller := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := served.runNearCopyRead(ctx, "ATBR", query, query, nearCopyVerdictBound(t), func(read nearCopyReadTx) error {
+		if read.Terms.Short {
+			t.Fatal("the fixture uses the short-question rule, which does not compare scores")
+		}
+		atFloor := func(floor float64) ([]scoredAskRepeat, error) {
+			return readAskRepeatCandidatesInTx(ctx, read, "ATBR", query, []string{issue.Key}, []string{"ATBR"}, caller, floor)
+		}
+		matches, err := atFloor(0)
+		if err != nil {
+			return err
+		}
+		if len(matches) != 1 || matches[0].Candidate.Ref != ref || matches[0].Score < askRepeatRefuseScore {
+			t.Fatalf("fixture matches = %+v, want just %s at or above %v", matches, ref, askRepeatRefuseScore)
+		}
+		score := matches[0].Score
+		matches, err = atFloor(score)
+		if err != nil {
+			return err
+		}
+		if len(matches) != 1 || matches[0].Candidate.Ref != ref || matches[0].Score != score {
+			t.Fatalf("matches at the exact floor %v = %+v, want %s at %v", score, matches, ref, score)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	resp := askSessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
 		askBody(query, nil), "agent-token", "")

@@ -103,9 +103,13 @@ type askRepeatOutcome struct {
 	Check *nearCopyCheck
 	// Row is the near_copy_checks row built from the gate's answer.
 	Row nearCopyCheckRow
-	// RecordInTx is true when Row must commit in the ask's own transaction: every forced ask
-	// (so the ask and its restricted_candidates commit atomically) and every unrecorded refusal.
-	RecordInTx bool
+}
+
+// recordInTx reports whether the ask and its check row must commit together: the check
+// found matches and was forced, or an attempted refusal could not be recorded.
+func (outcome askRepeatOutcome) recordInTx() bool {
+	return outcome.Check != nil &&
+		(outcome.Check.outcome == nearCopyForced || outcome.Check.reason == nearCopyNotMadeUnrecorded)
 }
 
 // askRepeatVisibilityClause is the visibility predicate applied to every candidate ask before
@@ -188,7 +192,7 @@ var askRepeatScoreQuery = nearCopyScoreStatement(nearCopyScoreSpec{
     ) a
     ` + askNodeAnswerLateral + `
    where na.state = '` + asks.StateAnswered + `'
-     and not (a.state = '` + asks.StateAnswered + `' and ask_search_suffix('[]'::jsonb, a.answer) = ask_search_suffix('[]'::jsonb, jsonb_build_object('text', na.answer_text, 'selected', na.selected_json::jsonb)))
+     and not (` + askRowMatchesNodeAnswerExpr + `)
      and ` + refs.VisibleKind("ask", "a.id::text", "$6") + `
      and (a.issue_key is null or ` + refs.VisibleKind("issue", "a.issue_key", "$6") + `)
      and (a.artifact_id is null or ` + refs.VisibleKind("artifact", "a.ref_key", "$6") + `)
@@ -319,11 +323,10 @@ func (s *server) runAskRepeatGate(
 		askedPast = append(askedPast, match.Candidate)
 	}
 	return askRepeatOutcome{
-		Forced:     &model.ForcedAsk{Past: past},
-		AskedPast:  askedPast,
-		Check:      check,
-		Row:        row,
-		RecordInTx: true,
+		Forced:    &model.ForcedAsk{Past: past},
+		AskedPast: askedPast,
+		Check:     check,
+		Row:       row,
 	}
 }
 
@@ -337,7 +340,6 @@ func (outcome askRepeatOutcome) unrecorded() askRepeatOutcome {
 		NearCopyCheck: askRepeatUnrecordedNote(outcome.Refuse),
 		Check:         &check,
 		Row:           outcome.Row,
-		RecordInTx:    true,
 	}
 }
 
@@ -700,22 +702,16 @@ func askRepeatUnrecordedNote(matches []scoredAskRepeat) string {
 // check before opening the owner transaction.
 func (s *server) askOwnerProject(ctx context.Context, q queryer, owner owner) (string, error) {
 	if owner.IssueKey != nil {
-		var project string
-		if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, *owner.IssueKey).Scan(&project); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return "", errorf(apicode.IssueNotFound, "issue not found")
-			}
-			return "", err
+		project, _, err := issueProject(ctx, q, *owner.IssueKey)
+		if err == nil && project == "" {
+			err = errorf(apicode.IssueNotFound, "issue not found")
 		}
-		return project, nil
+		return project, err
 	}
 	if owner.ArtifactID != nil {
 		var project string
 		if err := q.QueryRow(ctx, `select project_key from artifacts where id = $1 and issue_key is null`, *owner.ArtifactID).Scan(&project); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return "", errorf(apicode.ArtifactNotFound, "artifact not found")
-			}
-			return "", err
+			return "", refuseMissingArtifact(err)
 		}
 		return project, nil
 	}

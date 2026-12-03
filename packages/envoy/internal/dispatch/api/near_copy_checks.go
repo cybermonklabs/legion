@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -368,17 +369,6 @@ func scanNearCopyCheck(row pgx.Row, check *model.NearCopyCheck) ([]storedRestric
 	return restricted, nil
 }
 
-// authenticatedActor resolves the request's caller with its credential (for access.Resolve and
-// refs.VisibilityArg) and writes the authentication refusal when none resolves.
-func (s *server) authenticatedActor(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, false
-	}
-	return actor, true
-}
-
 type restrictedNodeKey struct {
 	kind    string
 	address string
@@ -416,7 +406,7 @@ func restrictedCandidateNodes(candidate storedRestrictedCandidate) ([]restricted
 			nodes = append(nodes, restrictedNodeKey{kind: "issue", address: ref.IssueKey})
 		}
 		if ref.Document != "" && ref.Project != "" {
-			nodes = append(nodes, restrictedNodeKey{kind: "artifact", address: ref.Project + "/" + ref.Document})
+			nodes = append(nodes, restrictedNodeKey{kind: "artifact", address: graphstore.ArtifactRefKey("", ref.Project, "", ref.Document)})
 		}
 		return nodes, true
 	case "decision":
@@ -424,7 +414,7 @@ func restrictedCandidateNodes(candidate storedRestrictedCandidate) ([]restricted
 		if ref.Kind != "artifact" || ref.ID == "" || owner == "" {
 			return nil, false
 		}
-		refKey := owner + "/" + ref.ID
+		refKey := graphstore.ArtifactRefKey(ref.IssueKey, ref.Project, "", ref.ID)
 		nodes := []restrictedNodeKey{{kind: "artifact", address: refKey}}
 		if ref.IssueKey != "" {
 			nodes = append(nodes, restrictedNodeKey{kind: "issue", address: ref.IssueKey})

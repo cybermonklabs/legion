@@ -359,7 +359,7 @@ type duplicateGateResult struct {
 	Candidates []scoredDuplicate
 	// ReadMS is how long the create waited on the read, from the gate's start until the read
 	// returned, its transaction's rollback included, and ReadStage the step the read was in when
-	// it answered or ended (nearCopyReadStage), as near_copy_checks.read_ms and read_stage record
+	// it answered or ended, as near_copy_checks.read_ms and read_stage record
 	// them: with NotMade, the step where a read that did not answer was waiting.
 	ReadMS    *int
 	ReadStage string
@@ -460,17 +460,6 @@ func (e nearCopyReadError) Error() string {
 
 func (e nearCopyReadError) Unwrap() error { return e.err }
 
-// nearCopyReadStage is the step a read that returned err ended in: the one its error names
-// (runNearCopyRead names one on every error it returns), and nearCopyStageScore for a read that
-// answered, since every answered issue read ends there.
-func nearCopyReadStage(err error) string {
-	var read nearCopyReadError
-	if errors.As(err, &read) {
-		return read.stage
-	}
-	return nearCopyStageScore
-}
-
 // nearCopyIsShortText reports whether a new text holds too few words or too few picked terms to
 // score a share of: fewer than duplicateMinTerms picked lexemes, or at most duplicateMinTerms
 // distinct lexemes in the text itself. Both the issue gate and the ask check fall back to exact
@@ -480,11 +469,9 @@ func nearCopyIsShortText(picked relatedTerms, lexemes []string) bool {
 }
 
 // nearCopyPickedTerms is what the shared term-picking steps of a near-copy read produce inside
-// its read transaction: the picked rarest terms (pickRelatedTerms), the lexemes and IDF weights
-// with issue-key lexemes removed (duplicateKeyLexemes, nearCopyScoreTerms), and whether the text
-// is too short to score a share of (nearCopyIsShortText).
+// its read transaction: the picked lexemes and IDF weights with issue-key lexemes removed
+// (duplicateKeyLexemes, nearCopyScoreTerms), and whether the text is too short to score a share of.
 type nearCopyPickedTerms struct {
-	Picked  relatedTerms
 	Lexemes []string
 	Weights []float64
 	Short   bool
@@ -529,7 +516,17 @@ func (s *server) runBoundedNearCopyRead(
 	gateCtx, cancel := clock.WithTimeout(ctx, bound)
 	defer cancel()
 	stage, err := s.runNearCopyRead(gateCtx, project, text, title, bound, func(read nearCopyReadTx) error {
-		return fn(gateCtx, read)
+		if err := fn(gateCtx, read); err != nil {
+			return err
+		}
+		if err := gateCtx.Err(); err != nil {
+			return err
+		}
+		// A CPU-only tail can finish after the deadline before its timer wakes.
+		if deadline, ok := gateCtx.Deadline(); ok && !clock.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+		return nil
 	})
 	readMS := milliseconds(clock.Now().Sub(start))
 	switch {
@@ -604,7 +601,6 @@ func (s *server) runNearCopyRead(
 	stage = nearCopyStageScore
 	lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
 	terms := nearCopyPickedTerms{
-		Picked:  picked,
 		Lexemes: lexemes,
 		Weights: weights,
 		Short:   nearCopyIsShortText(picked, lexemes),
@@ -613,25 +609,6 @@ func (s *server) runNearCopyRead(
 		return stage, err
 	}
 	return stage, nil
-}
-
-// readDuplicateCandidates picks the new text's rarest words and scores the project's open issues
-// against them, in one read transaction, answering those at or above floor, best score first.
-// The gate's floor is duplicateNudgeScore, the lowest score it ever names; the replay that sets
-// the two bars reads from zero, so the whole distribution is visible to it.
-func (s *server) readDuplicateCandidates(
-	ctx context.Context, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
-) ([]scoredDuplicate, error) {
-	if ancestors == nil {
-		ancestors = []string{}
-	}
-	var candidates []scoredDuplicate
-	_, err := s.runNearCopyRead(ctx, project, duplicateGateText(title, spec), title, bound, func(read nearCopyReadTx) error {
-		var err error
-		candidates, err = readDuplicateCandidatesInTx(ctx, read, project, title, spec, ancestors, floor)
-		return err
-	})
-	return candidates, err
 }
 
 // readDuplicateCandidatesInTx runs the issue gate's own equal-lexemes or scoring statement inside

@@ -470,7 +470,7 @@ func (r *trialReader) addPairVerdict(verdict PairVerdict) error {
 }
 
 // check holds an item's name to its kind: an ask's reference and nothing else, or a decision's
-// version reference with its heading.
+// version reference, heading (which can be empty), and occurrence.
 func (n ItemName) check() error {
 	switch n.Kind {
 	case ItemAsk:
@@ -481,9 +481,6 @@ func (n ItemName) check() error {
 	case ItemDecision:
 		if !strings.HasPrefix(n.Ref, "dispatch://") || !strings.Contains(n.Ref, "/artifact/") || !strings.Contains(n.Ref, "@v") {
 			return fmt.Errorf("%q is no reference of a document version, dispatch://KEY/artifact/<slug>@v<n>", n.Ref)
-		}
-		if n.Heading == "" {
-			return fmt.Errorf("the decision %s names no heading", n.Ref)
 		}
 		if n.Occurrence < 0 {
 			return fmt.Errorf("the decision %s has occurrence %d, below zero", n.Ref, n.Occurrence)
