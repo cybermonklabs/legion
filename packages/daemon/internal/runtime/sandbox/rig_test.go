@@ -1373,7 +1373,7 @@ func (g *rig) stillMode(s *sandbox, mode string) bool {
 // to avoid overwriting a simultaneous spec patch. A reactor can hold that lock while it waits
 // for a pod action; leave the status write for the next pass rather than blocking the controller.
 func (g *rig) reportSuspended(s *sandbox, listVersion string) {
-	if c := s.condition(conditionSuspended); c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == s.Generation {
+	if c := s.condition(conditionSuspended); c != nil && c.Status == metav1.ConditionTrue {
 		return
 	}
 	if !g.dyn.TryLock() {

@@ -22,6 +22,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -506,7 +507,8 @@ func TestEnsureRepositoryCacheWaitsForSuspensionBeforeRetemplatingAfterEviction(
 		if s == nil || s.UID != uid {
 			return false
 		}
-		c := s.condition(conditionSuspended)
+		// The Running patch preserves this condition but advances the Sandbox generation.
+		c := meta.FindStatusCondition(s.Status.Conditions, conditionSuspended)
 		return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == suspendedGeneration
 	}
 	g := newRig(t, []k8sruntime.Object{before, evicted}, func(g *rig, _ *Options) {
@@ -523,7 +525,7 @@ func TestEnsureRepositoryCacheWaitsForSuspensionBeforeRetemplatingAfterEviction(
 			patch := a.(k8stesting.PatchAction)
 			if patch.GetName() == name && modePatched(t, string(patch.GetPatch()), modeRunning) {
 				s := g.sandbox(name)
-				if !acknowledged(s) || s.mode() != modeSuspended || g.pod(name) != nil {
+				if !acknowledged(s) || s.Generation != suspendedGeneration || s.mode() != modeSuspended || g.pod(name) != nil {
 					premature.Store(true)
 					return true, nil, errors.New("Running patch before the controller removed the pod and confirmed this suspension")
 				}
@@ -1551,8 +1553,8 @@ func TestRepositoryCacheBucketAccountReconciliation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// written is the configuration the Sandbox's pod template was written under, and runs
-		// the account its live pod runs as: "" for a Sandbox whose pod is not made yet, whose rig
-		// runs no controller, so none is.
+		// the account its live pod runs as: "" for a Sandbox with no pod. Its controller
+		// acknowledges suspension but does not create pods.
 		written func(*Options)
 		runs    string
 		// configured is the configuration the ensure runs under, and replaced whether it makes
@@ -1582,7 +1584,7 @@ func TestRepositoryCacheBucketAccountReconciliation(t *testing.T) {
 			objects := []k8sruntime.Object{cacheObjectOf(t, configuredRuntime(t, tc.written), cacheRepo, "uid-cache", modeRunning, "")}
 			options := []rigOption{withOptions(tc.configured)}
 			if tc.runs == "" {
-				options = append(options, withoutController())
+				options = append(options, withHeld())
 			} else {
 				live := cachePod(cacheRepo, "uid-pod-old", "uid-cache", testImage, corev1.PodRunning)
 				live.Spec.ServiceAccountName = tc.runs
