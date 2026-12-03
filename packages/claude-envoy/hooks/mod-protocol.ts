@@ -495,6 +495,9 @@ export type ModUnreadMessage =
   | { readonly kind: "person"; readonly text: string; readonly messageId: string }
   | { readonly kind: "card"; readonly text: string }
 
+/** Marks a private card in native rows and in the bridge's text projection. Not authorization. */
+export const DISPATCH_ATTACHMENT_CARD_MARKER = "[claude-envoy: Dispatch attachment card]"
+
 /**
  * How many characters a prompt's fence holds, and the mark one message's label carries.
  *
@@ -617,7 +620,7 @@ export interface ModCallArguments {
     readonly content: readonly ModContentBlock[]
     /** What the message is, which decides whether an idle session reads it as the person's own
      *  words (`asUser`) and how the prompt at a row no request read quotes it. */
-    readonly message: ModUnreadMessage
+    readonly message: ModUnreadMessage | { readonly kind: "attachment-card" }
   }
   /** `$.command.run(args)` (`CommandRunArgs`). */
   "command.run": { readonly command: string; readonly args?: string }

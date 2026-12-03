@@ -22,13 +22,14 @@ import {
   type AgentStreamSettingsState,
   modelReference,
 } from "@legion/pi-shared/agent-stream"
-import type {
-  ModAppendMessage,
-  ModCommandInfo,
-  ModConfigRow,
-  ModContentBlock,
-  ModEffort,
-  ModEvent,
+import {
+  DISPATCH_ATTACHMENT_CARD_MARKER,
+  type ModAppendMessage,
+  type ModCommandInfo,
+  type ModConfigRow,
+  type ModContentBlock,
+  type ModEffort,
+  type ModEvent,
 } from "../hooks/mod-protocol"
 import {
   claudeEchoedCommandLine,
@@ -390,6 +391,23 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // The step that produced the answer already carried it, and the publisher would key this row
     // into a slot of its own: publishing both shows the viewer the same answer twice.
     if (door === "response") return
+    // Dispatch already supplies the visible row. Skip the native card and any text projection
+    // Claude made of it before calling the publisher, including the bridge's queued user row.
+    if (door === "prompt" || door === "note" || door === "delivery") {
+      const marker = DISPATCH_ATTACHMENT_CARD_MARKER
+      const privateRow = message.content.some((block) => {
+        const text = block["text"]
+        if (block.type !== "text" || typeof text !== "string" || !text.includes(marker))
+          return false
+        const projected = door === "delivery" ? (claudeMidTurnMessage(text) ?? text) : text
+        return (
+          projected === marker ||
+          projected.startsWith(`${marker}\n`) ||
+          (door === "prompt" && origin.kind === "plugin" && text.includes(`\n${marker}\n`))
+        )
+      })
+      if (privateRow) return
+    }
     // A row Claude Code marks `isMeta` is one the person does not see as typed
     // (`ModAppendMessage.isMeta`), so drawing it attributes to a person something they never
     // wrote - unless this session appended the row itself, which is the one `isMeta` row the

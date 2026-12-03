@@ -38,7 +38,13 @@ import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-ans
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Agent, Message, MessageDelivery, MessageRead, UserAgentStates } from "../../api/types";
+import type {
+  Agent,
+  Message,
+  MessageDelivery,
+  MessageRead,
+  UserAgentStates,
+} from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -639,7 +645,10 @@ test("the sender sees the latest delivery's omitted files on the stored or strea
       ...messages,
       {
         message: message("plain", "All files fit this time.", {
-          deliveries: [attempt("plain", 1, { attachment_omissions: [omission] }), attempt("plain", 2)],
+          deliveries: [
+            attempt("plain", 1, { attachment_omissions: [omission] }),
+            attempt("plain", 2),
+          ],
         }),
         replies: [],
       },

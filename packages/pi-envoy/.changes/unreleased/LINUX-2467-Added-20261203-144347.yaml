@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Sessions without a Dispatch client can read files and pictures carried in addressed Dispatch cards. A later Send can be accepted while the earlier card waits for the host.
+time: 2026-12-03T14:43:47Z
+custom:
+  Issue: LINUX-2467

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { DISPATCH_INLINE_ATTACHMENTS_CAPABILITY } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -251,7 +252,7 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
 // that process hears none, and neither does a listener added after the hello landed: the session
 // then advertised nothing until the next heartbeat, up to 90 s later, and Dispatch showed it as
 // taking no messages (INFRA-1026 review). A poll says a mod is there just as well.
-test("the session advertises its delivery modes for a mod that polls and never says hello", async () => {
+test("a credentialless Claude session advertises attachments when its mod polls without saying hello", async () => {
   const ended = rowEnd.signal
   const broker = new FakeNatsServer()
   const advertised: unknown[] = []
@@ -322,10 +323,10 @@ test("the session advertises its delivery modes for a mod that polls and never s
     })
     try {
       await untilServed(
-        "the session to advertise its delivery modes",
-        () => (advertised.at(-1) as string[] | undefined)?.length === 3,
+        "the session to advertise its delivery modes and inline attachments",
+        () => (advertised.at(-1) as string[] | undefined)?.length === 4,
       )
-      expect(advertised.at(-1)).toEqual(["aside", "btw", "steer"])
+      expect(advertised.at(-1)).toEqual(["aside", "btw", "steer", DISPATCH_INLINE_ATTACHMENTS_CAPABILITY])
     } finally {
       await mod.stop()
     }

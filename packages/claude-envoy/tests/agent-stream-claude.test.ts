@@ -20,6 +20,7 @@ import {
 } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {
+  DISPATCH_ATTACHMENT_CARD_MARKER,
   type ModAppendOrigin,
   type ModCallName,
   type ModCallResults,
@@ -396,6 +397,31 @@ test("a card shows in both states, appended during a turn and submitted while id
     appended,
     `The claude-envoy plugin sent a message:\n${submitted}`,
   ])
+})
+
+test("Claude attachment card prompt, note, and queued rows never enter the live stream or replay", () => {
+  const live = harness({ appendedRow: () => true, isPane: true })
+  const text = `${DISPATCH_ATTACHMENT_CARD_MARKER}\nThe card\nPrivate attached text`
+  live.feed(
+    appendRow("prompt", [{ type: "text", text }], { uuid: "pane-prompt" }),
+    appendRow("prompt", [{ type: "text", text: `The claude-envoy plugin sent a message:\n${text}` }], {
+      origin: { kind: "plugin", name: "claude-envoy" },
+      uuid: "pointer",
+    }),
+    appendRow("note", [
+      { type: "text", text: DISPATCH_ATTACHMENT_CARD_MARKER },
+      { type: "text", text: "Private attached text" },
+      { type: "image", source: { type: "base64", data: "iVBORw0KGgo=" } },
+    ], { uuid: "terminal-note" }),
+    appendRow("delivery", [{
+      type: "text",
+      text: `<system-reminder>\nThe user sent a new message while you were working:\n${text}\n\nThis is how Claude Code surfaces messages the user sends mid-turn.\n</system-reminder>`,
+    }], { origin: { kind: "composer" }, uuid: "pane-queued" }),
+  )
+  expect(live.published).toEqual([])
+  expect(messages(live.replay())).toEqual([])
+  live.feed(appendRow("prompt", [{ type: "text", text: "An ordinary message" }]))
+  expect(messages(live.replay()).map(textOf)).toEqual(["An ordinary message"])
 })
 
 // A card's text is whatever Envoy delivered, and a card can carry the words the prompt at

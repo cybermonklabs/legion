@@ -50,7 +50,9 @@ function attachmentOmissions(
       attempt.session_id === sessionId &&
       !attempt.duplicate &&
       (attempt.delivery === "steer" || attempt.delivery === "aside") &&
-      (attempt.state === "sent" || attempt.state === "queued" || attempt.accepted_as === "user_turn") &&
+      (attempt.state === "sent" ||
+        attempt.state === "queued" ||
+        attempt.accepted_as === "user_turn") &&
       (latest === undefined || attempt.attempt > latest.attempt)
     ) {
       latest = attempt;

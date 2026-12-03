@@ -30,6 +30,7 @@ import type {
 } from "claude-code"
 import { register } from "../hooks/mod"
 import {
+  DISPATCH_ATTACHMENT_CARD_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   type ModCallResults,
@@ -37,6 +38,7 @@ import {
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
 import { type ModLink, startModLink } from "../src/mod-link"
+import { modSession } from "../src/mod-session"
 
 /** Where the socket homes are made. A mod socket is `<home>/claude-envoy/ce-<hash>.sock`, and that
  *  whole path has 100 bytes to fit in (`MOD_SOCKET_PATH_MAX_BYTES`): under `tmpdir()` a deep
@@ -659,6 +661,31 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   expect((await message("ship it", undefined, "person")).as).toBe("prompt")
   expect(submits[sent + 1]).toEqual({ asUser: true, text: "ship it" })
   await turn("turn-after-person", 1)
+})
+
+test("an idle Claude mod appends the complete native attachment card once and wakes without quoting it", async () => {
+  const { server } = started()
+  const session = modSession({ link: server, warn: () => undefined })
+  const previousAppends = appends.length
+  const previousPrompts = submits.length
+  const file = "private file bytes\n"
+  const blocks = [
+    { type: "text", text: DISPATCH_ATTACHMENT_CARD_MARKER },
+    { type: "text", text: "The Dispatch card, including its references" },
+    { type: "text", text: file },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
+  ]
+  const card = { attachmentCard: true, content: blocks, text: "", eventId: "evt-inline-once" } as const
+  await session.show(card)
+  await session.show(card)
+  expect(appends).toHaveLength(previousAppends + 1)
+  const uuid = appendedRow(previousAppends + 1)
+  expect((await rowReported(uuid)).message.content).toEqual(blocks)
+  expect(submits).toHaveLength(previousPrompts + 1)
+  expect(submits[previousPrompts]?.text).toContain(uuid)
+  expect(submits[previousPrompts]?.text).not.toContain(file)
+  expect(submits[previousPrompts]?.text).not.toContain("iVBORw0KGgo=")
+  await turn("turn-after-inline-card", 1)
 })
 
 // A subagent runs a loop of its own, and Claude Code says so with one key: measured live on

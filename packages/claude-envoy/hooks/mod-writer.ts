@@ -21,6 +21,7 @@ import type {
   SessionAppendResult,
 } from "claude-code"
 import {
+  DISPATCH_ATTACHMENT_CARD_MARKER,
   MOD_PLUGIN_NAME,
   type ModCallArguments,
   type ModCallResults,
@@ -104,7 +105,7 @@ interface WatchedRow {
    * message (INFRA-1026 review, repro `R-B`).
    */
   readonly requests: number
-  readonly message: ModUnreadMessage
+  readonly message: ModCallArguments["session.message"]["message"]
 }
 
 /** One prompt this mod submitted whose row has not arrived: the text the row carries, and what
@@ -289,12 +290,30 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
    */
   const pointAtUnread = (leaves: (uuid: string, row: WatchedRow) => boolean): void => {
     const unread: ModUnreadMessage[] = []
+    const attachmentRows: string[] = []
     for (const [uuid, row] of watched) {
       if (!leaves(uuid, row)) continue
       watched.delete(uuid)
-      if (row.requests === requests) unread.push(row.message)
+      if (row.requests !== requests) continue
+      if (row.message.kind === "attachment-card") attachmentRows.push(uuid)
+      else unread.push(row.message)
     }
-    if (unread.length > 0) pointAt(unread)
+    if (unread.length === 0 && attachmentRows.length === 0) return
+    const text = unread.length > 0 ? unreadRowPrompt(unread) : ""
+    // A text-only prompt cannot quote native images. Point to their existing rows without
+    // repeating any file text. The marker also hides this prompt if its own stamp is unavailable.
+    const pointer =
+      attachmentRows.length === 0
+        ? text
+        : [
+            DISPATCH_ATTACHMENT_CARD_MARKER,
+            `Read and respond to the Dispatch attachment ${attachmentRows.length === 1 ? "card" : "cards"} already in this conversation (row ${attachmentRows.join(", ")}).`,
+            ...(text === "" ? [] : ["", text]),
+          ].join("\n")
+    const engine = options.engine()
+    if (engine !== undefined) {
+      void submitPrompt(engine, pointer, false, "pointer").catch(() => undefined)
+    }
   }
 
   /** Stop waiting for the turn a prompt was to start: it started none, so every row handed over
@@ -366,22 +385,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return {}
   }
 
-  /** Submit the one prompt that points the model at `unread`, quoting each message in full
-   *  (`unreadRowPrompt`). Its own row is stamped `pointer`, so the live view draws nothing of
-   *  it: it quotes rows that view has already drawn. */
-  const pointAt = (unread: readonly ModUnreadMessage[]): void => {
-    const engine = options.engine()
-    if (engine === undefined) return
-    void submitPrompt(engine, unreadRowPrompt(unread), false, "pointer").catch(() => undefined)
-  }
-
-  /** Write one message into the session as the session stands now: a row of the turn running,
-   *  or the prompt of a new turn. */
+  /** Write a row during a turn, or submit a prompt when idle. An attachment card always needs
+   * a row for its native blocks, and wakes an idle session with a prompt pointing at that row. */
   const writeMessage = async (
     engine: WriterHost,
     args: ModCallArguments["session.message"],
   ): Promise<ModCallResults["session.message"]> => {
-    if (turn === undefined && !prompting) {
+    if (turn === undefined && !prompting && args.message.kind !== "attachment-card") {
       // Nothing is running: an appended row would be read at the turn's next request, and an
       // idle session makes none, so the message is the prompt itself and nothing else is
       // stored for it — a row beside a prompt quoting it put the one message in front of the

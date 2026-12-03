@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A person's direct Dispatch send can carry up to 192 KiB of file content to the session's own delivery subject. Dispatch reports which files did not fit. The listener removes the attachment field from messages it hands to a Legion daemon.
+time: 2026-12-03T14:43:47Z
+custom:
+  Issue: LINUX-2467

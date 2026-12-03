@@ -3,6 +3,7 @@ import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -14,7 +15,9 @@ import {
 } from "@legion/envoy-client/transport"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
+import { modSession } from "../src/mod-session"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { createUserTurnRouter } from "../src/user-turn-router"
 import {
   FakeNats,
   FakeNotifier,
@@ -106,6 +109,128 @@ test("a terminal session answers a relay frame received at once and done only on
     held.pending[0]?.resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.one").length === 2, "done")
     expect(nats.repliesOn("_INBOX.one")).toEqual(["received", "done"])
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+test("Claude accepts a later Send while an attachment card is held, then hands the card and Send over in order", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const accepted: string[] = []
+  const cardId = "11111111-1111-4111-8111-111111111111"
+  const sendId = "22222222-2222-4222-8222-222222222222"
+  const privateText = "file-only text\n"
+  const png = "iVBORw0KGgo="
+  const attachments = JSON.stringify([
+    { name: "shot.png", media_type: "image/png", size: 8, data: png },
+    {
+      name: "notes.txt",
+      media_type: "text/plain",
+      size: Buffer.byteLength(privateText),
+      data: Buffer.from(privateText).toString("base64"),
+    },
+  ])
+  const message = (id: string, body: string, dispatchAttachments?: string) => {
+    const actor = { id: "alice", kind: "user" }
+    return JSON.stringify({
+      ...JSON.parse(peerMessage(id).raw),
+      source: "dispatch",
+      source_session: undefined,
+      dispatch_attachments: dispatchAttachments,
+      payload: JSON.stringify({
+        event: {
+          actor,
+          issue_key: null,
+          payload: {
+            author: actor,
+            body,
+            created_at: "2026-09-12T00:00:00Z",
+            deliveries: [],
+            id,
+            in_reply_to: null,
+            issue_key: null,
+            target: `session:${SESSION}`,
+          },
+          type: "message.created",
+        },
+        delivery: { attempt: 1, mode: "steer" },
+      }),
+    })
+  }
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      attachmentCards: true,
+      client,
+      router: (state, reply) =>
+        createUserTurnRouter({
+          state,
+          reply,
+          sessionId: () => SESSION,
+          inbox: (input) => held.notifier.notification(input),
+          session: modSession({
+            link: {
+              connected: () => false,
+              request: () => Promise.reject(new Error("a pane writes through its inbox")),
+            },
+            warn: () => undefined,
+          }),
+          dispatch: async () =>
+            ({
+              acceptMessageDelivery: async (id: string) => {
+                accepted.push(id)
+                return { message_id: id, body: "the later stored Send", delivery: "steer" }
+              },
+            }) as unknown as DispatchClient,
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: () => undefined,
+        }),
+    }),
+  )
+  try {
+    const ref = `dispatch://agent/${SESSION}/artifact/shot@v1`
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 7,
+      raw: message(cardId, `See ![shot.png](${ref})`, attachments),
+      reply: "_INBOX.card",
+    })
+    await waitFor(async () => held.written.length === 1, "the attachment card's held write")
+    expect(accepted).toEqual([])
+    const [card] = held.written
+    expect(card?.content).toContain(ref)
+    expect(card?.content).toContain(privateText)
+    expect(card?.blocks).toContainEqual({
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data: png },
+    })
+    expect(card?.content).toBe(
+      card?.blocks?.flatMap((block) => (block.type === "text" ? [block["text"]] : [])).join("\n"),
+    )
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 8,
+      raw: message(sendId, "the frame's words"),
+      reply: "_INBOX.send",
+    })
+    await waitFor(async () => accepted.length > 0, "the later Send's accept before releasing the card")
+    expect(accepted).toEqual([sendId])
+    expect(held.written).toHaveLength(1)
+    expect(nats.repliesOn("_INBOX.card")).toEqual(["received"])
+    expect(nats.repliesOn("_INBOX.send")).toEqual(["received"])
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => held.written.length === 2, "the later Send's ordered write")
+    expect(held.written.map((write) => write.eventId)).toEqual([`evt-${cardId}`, sendId])
+    expect(held.written[1]?.content).toBe("the later stored Send")
+    held.pending[1]?.resolve()
+    await waitFor(async () => nats.repliesOn("_INBOX.send").includes("done"), "the Send's done")
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()

@@ -582,7 +582,13 @@ describe("the Codex router of a person's messages", () => {
         warned.resolve()
       },
     })
-    return { asked, delivered, expected, replies, router, warned: warned.promise, warnings }
+    const route = async (rendered: Parameters<typeof router.prepare>[0]) => {
+      const write = await router.prepare(rendered, () => undefined, () => undefined)
+      if (write === undefined) return false
+      await write()
+      return true
+    }
+    return { asked, delivered, expected, replies, router: { route }, warned: warned.promise, warnings }
   }
 
   test("a Send puts the body Dispatch stored into the session as the person's message", async () => {

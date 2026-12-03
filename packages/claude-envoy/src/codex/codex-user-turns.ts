@@ -60,14 +60,17 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   }
 
   return {
-    async route(rendered: RenderInboundResult) {
+    async prepare(rendered: RenderInboundResult, checkRecipient, startHandoff) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
-        runBtw(btw)
-        return true
+        return () => {
+          startHandoff()
+          runBtw(btw)
+        }
       }
       const accepted = await acceptUserTurn({
         actorId: options.sessionId(),
+        checkRecipient,
         dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
         handle: state.handle,
         handled: state.handled,
@@ -82,26 +85,30 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           )
         },
       })
-      if (accepted === undefined) return false
+      if (accepted === undefined) return undefined
       const { delivery, turn } = accepted
       if (turn.body.startsWith("/")) {
-        const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
-        if (said !== undefined) {
-          void options.reply(delivery, { body: said }).catch((error: unknown) => {
-            warn(replyWarning(delivery.id, error))
-          })
+        return () => {
+          startHandoff()
+          const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
+          if (said !== undefined) {
+            void options.reply(delivery, { body: said }).catch((error: unknown) => {
+              warn(replyWarning(delivery.id, error))
+            })
+          }
         }
-        return true
       }
-      options.expect(turn.body, turn.messageId)
-      await options.deliver({
-        content: turn.body,
-        dispatchMessageId: turn.messageId,
-        ...(rendered.envelope?.event_id === undefined
-          ? {}
-          : { eventId: rendered.envelope.event_id }),
-      })
-      return true
+      return () => {
+        startHandoff()
+        options.expect(turn.body, turn.messageId)
+        return options.deliver({
+          content: turn.body,
+          dispatchMessageId: turn.messageId,
+          ...(rendered.envelope?.event_id === undefined
+            ? {}
+            : { eventId: rendered.envelope.event_id }),
+        })
+      }
     },
     observe() {
       // Codex reports no mod events: the live view tags a person's row from the transcript.

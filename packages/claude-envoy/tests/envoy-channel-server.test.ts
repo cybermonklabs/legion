@@ -383,7 +383,11 @@ test("a card the mod never answered is written again when Envoy resends it", asy
         if (call !== "session.message") {
           return Promise.reject(new Error(`the card path made an unexpected mod call: ${call}`))
         }
-        written.push((args as ModCallArguments["session.message"]).message.text)
+        const { message } = args as ModCallArguments["session.message"]
+        if (message.kind === "attachment-card") {
+          return Promise.reject(new Error("the fixture expects a text card"))
+        }
+        written.push(message.text)
         // A mod that answers nothing: the caller's own bound ends the wait, as the link's does.
         const held = Promise.withResolvers<ModCallResults[N]>()
         const timer = setTimeout(
@@ -901,7 +905,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
           notifier: new FakeNotifier(),
           router: (_state, reply) => {
             replies.push(reply)
-            return { route: async () => false, observe: () => undefined }
+            return { prepare: async () => undefined, observe: () => undefined }
           },
         }),
         ...(userAgent === undefined ? {} : { userAgent }),

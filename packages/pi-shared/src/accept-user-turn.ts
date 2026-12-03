@@ -77,6 +77,8 @@ export interface UserTurnAcceptOptions {
   readonly dispatch: () => Promise<DispatchClient | undefined>;
   /** The id this session accepts as, read at the call so a `/clear` moves it. */
   readonly actorId: string;
+  /** Throws if the session or relay stopped serving the recipient. */
+  readonly checkRecipient?: () => void;
   /** Where the host says why a frame kept its card. */
   readonly warn: (refusal: UserTurnRefusal) => void;
 }
@@ -135,15 +137,20 @@ export async function acceptUserTurn(
   const { rendered } = options;
   if (!isUserTurnCandidate(rendered)) return undefined;
   const { delivery } = rendered;
+  options.checkRecipient?.();
   const key = handledAttemptKey(delivery.id, delivery.attempt);
   if (options.handled(key)) {
     options.warn({ delivery, reason: "handled" });
     return undefined;
   }
   await options.handle(key, delivery);
+  // Dispatch sent native blocks for the card path, not for a separately accepted turn.
+  // Keep the handled attempt record, but do not ask Dispatch for the body or its files.
+  if (rendered.attachmentBlocks !== undefined) return undefined;
   try {
     const dispatch = await options.dispatch();
     if (dispatch === undefined) return undefined;
+    options.checkRecipient?.();
     const accepted = await dispatch.acceptMessageDelivery(delivery.id, delivery.attempt, {
       actor: { id: options.actorId, kind: "session" },
     });

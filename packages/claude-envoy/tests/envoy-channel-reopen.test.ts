@@ -62,9 +62,11 @@ async function sessionMod(
     throw error
   }
   const notices = (heading: string) =>
-    mod
-      .madeOf("session.message")
-      .filter((args) => args.eventId === undefined && args.message.text.includes(heading))
+    mod.madeOf("session.message").flatMap(({ eventId, message }) =>
+      eventId === undefined && message.kind === "card" && message.text.includes(heading)
+        ? [message.text]
+        : [],
+    )
   return { mod, notices }
 }
 
@@ -114,7 +116,7 @@ test(
       const why =
         "this session holds no relay subject, so the listener can give it no consumer and it can receive nothing, because its relay subject could not be opened: Authorization Violation"
       expect(notices("Envoy inbound unavailable")).toHaveLength(1)
-      expect(notices("Envoy inbound unavailable")[0]?.message.text).toContain(why)
+      expect(notices("Envoy inbound unavailable")[0]).toContain(why)
       expect(count(stderr(), `envoy-channel: this session receives nothing (${why})`)).toBe(1)
       expect(count(stderr(), "this session receives nothing")).toBe(1)
 
@@ -310,7 +312,7 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
     ).toEqual([])
     // Told once over every refusal, naming the close.
     expect(notices("Envoy inbound unavailable")).toHaveLength(1)
-    expect(notices("Envoy inbound unavailable")[0]?.message.text).toContain(
+    expect(notices("Envoy inbound unavailable")[0]).toContain(
       "because its relay subject could not be opened: Authorization Violation",
     )
     expect(count(stderr(), "this session receives nothing")).toBe(1)

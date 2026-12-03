@@ -15,3 +15,7 @@ AskGate's rules check (`extensions/askgate/rules-check.ts`) reads the new asks o
 The ask gate's rules (`extensions/askgate/rules.md`) name the citations an ask may rest on, and one of them is a decision Dispatch already holds. That sentence is written as "a decision already recorded" rather than in the words Dispatch's related-item check once printed over an earlier answered ask: the check makes no such claim since dispatch://INFRA-2337, whose own check `k-claim-gone` greps the tree for those words at review time. No check of CI greps for them.
 
 The Dispatch requests the plugin makes name it in their `User-Agent` as `pi-envoy/<version>`, from its own `package.json` (`PI_ENVOY_USER_AGENT`, `extensions/envoy.ts`), and the `dispatch` command it puts on `PATH` names itself `dispatch/<version> (@sjawhar/pi-envoy)`. They still call `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`.
+
+A session that starts with Dispatch off and has a delivery relay advertises `dispatch-inline-attachments`.
+It hands the native file blocks to the model in the addressed Dispatch card and does not publish a second card on the live stream.
+The relay accepts a later Send before the earlier card's host write finishes; host writes still follow delivery order.

@@ -42,6 +42,7 @@ import { askAnswerText, dispatchWordsText, textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
 import { type AsOfRead, DispatchClient } from "./dispatch-http";
+import { type AttachmentBlock, renderInlineAttachments } from "./dispatch-inline-attachments";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "./dispatch-owner";
 import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
@@ -439,6 +440,8 @@ export type RenderInboundResult = {
   /** The Dispatch addresses of the pictures the delivered message, comment, ask question, answer
    *  or resolution reason embeds, in writing order; absent when it embeds none. */
   readonly pictures?: readonly string[];
+  /** Native blocks outside the TOON card, only for a directly addressed Dispatch message. */
+  readonly attachmentBlocks?: readonly AttachmentBlock[];
   /** The comment or message whose body this event carried only in part, or not at all: the item
    *  a host reads whole (`wholeCarriedBody`) before it renders the frame again with that body.
    *  Absent when the event carried the body whole, and from a render given that body. */
@@ -1406,6 +1409,7 @@ export function renderInbound(
   let rejectedDelivery: DispatchDelivery | undefined;
   let malformedDelivery = false;
   let pictures: string[] = [];
+  let attachmentBlocks: readonly AttachmentBlock[] | undefined;
   // The note a cut body earns on the rendered record (carriedBodyNote), and the item whose
   // whole body the host can read in its place; both undefined when the event carried the body
   // whole, and after a render that was given that body (wholeBody).
@@ -1548,6 +1552,26 @@ export function renderInbound(
                 ? { broadcastId: message.data.broadcast_id }
                 : {}),
             };
+            const { dispatch_attachments: attachmentWire, role } = envelope;
+            const { act } = frame.event.actor;
+            if (
+              typeof attachmentWire === "string" &&
+              toReader &&
+              subject !== undefined &&
+              topicForms(subject).includes(legacyAgentSubject(sessionID)) &&
+              role === undefined &&
+              envelope.kept_at === undefined &&
+              envelope.source_session === undefined &&
+              delivery.issueKey === null &&
+              message.data.issue_key === null &&
+              delivery.broadcastId === undefined &&
+              delivery.mode !== "btw" &&
+              message.data.target === `session:${sessionID}` &&
+              frame.event.actor.kind === "user" &&
+              act === undefined
+            ) {
+              attachmentBlocks = renderInlineAttachments(attachmentWire);
+            }
             // A human's direct message to this session carries no issue key, and
             // `dispatch message` answers it with `--in-reply-to` alone; every other targeted
             // message names the issue the reply posts into.
@@ -1641,7 +1665,7 @@ export function renderInbound(
         dispatchActor = frame.event.actor;
         bodyNote = carriedBodyNote(frame.event);
         if (bodyWasCut(frame.event.payload)) cutItem = carriedItem(frame.event);
-        pictures = eventPictures(frame.event);
+        if (attachmentBlocks === undefined) pictures = eventPictures(frame.event);
         if (frame.event.type === "artifact.human_edited") {
           const edit = ArtifactHumanEditedPayloadSchema.safeParse(frame.event.payload);
           if (edit.success) trailer = humanEditDiffBlock(edit.data.diff, edit.data.diff_truncated);
@@ -1811,6 +1835,7 @@ export function renderInbound(
     ...(rejectedDelivery === undefined ? {} : { rejectedDelivery }),
     ...(malformedDelivery ? { malformedDelivery: true as const } : {}),
     ...(pictures.length === 0 ? {} : { pictures }),
+    ...(attachmentBlocks === undefined ? {} : { attachmentBlocks }),
     ...(cutItem === undefined ? {} : { cutItem }),
     ...(payloadShownAsText === undefined ? {} : { payloadShownAsText }),
   };

@@ -54,6 +54,7 @@ let prompts = 0
 function promptRow(
   args: ModCallArguments["session.message"],
 ): Extract<ModEvent, { kind: "append" }> {
+  if (args.message.kind === "attachment-card") throw new Error("the fixture expects a prompt")
   prompts += 1
   const asUser = args.message.kind === "person"
   const text = asUser

@@ -27,12 +27,12 @@
 // events and hands each one here (`observe`).
 import { messageFor } from "@legion/envoy-client/errors"
 import type {
+  ModCallArguments,
   ModCallResults,
   ModConfigValue,
   ModContentBlock,
   ModEffort,
   ModEvent,
-  ModUnreadMessage,
 } from "../hooks/mod-protocol"
 import { rememberBounded } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
@@ -178,6 +178,7 @@ export interface ModSession {
   show(card: {
     readonly text: string
     readonly content: readonly ModContentBlock[]
+    readonly attachmentCard?: true
     /** The Envoy event this card is, which the mod's write is idempotent by. */
     readonly eventId?: string
   }): Promise<void>
@@ -387,7 +388,7 @@ export function modSession(options: ModSessionOptions): ModSession {
    * comes with it.
    */
   const written = async (
-    message: ModUnreadMessage,
+    message: ModCallArguments["session.message"]["message"],
     content: readonly ModContentBlock[],
     eventId: string | undefined,
   ): Promise<ModCallResults["session.message"]> =>
@@ -418,8 +419,12 @@ export function modSession(options: ModSessionOptions): ModSession {
         rememberBounded(claimedUnreadPrompts, event.uuid, CLAIMED_ROWS_MAX)
       }
     },
-    async show({ text, content, eventId }) {
-      const answer = await written({ kind: "card", text }, content, eventId)
+    async show({ text, content, eventId, attachmentCard }) {
+      const answer = await written(
+        attachmentCard === true ? { kind: "attachment-card" } : { kind: "card", text },
+        content,
+        eventId,
+      )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },
     async deliver({ text, messageId, content, eventId, failed }) {

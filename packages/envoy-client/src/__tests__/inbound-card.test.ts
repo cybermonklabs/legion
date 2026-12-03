@@ -15,27 +15,31 @@ const BRIEF = [
   "Work on the Dispatch issue ACME-1: https://dispatch.example/issues/ACME-1.",
 ].join("\n");
 
+function envelope(fields: Record<string, unknown>): string {
+  return JSON.stringify({
+    event_id: "event-1",
+    source: "agent",
+    source_event_id: "agent.event-1",
+    topic: `notifications.agent.${reader}`,
+    dedupe_key: "agent.event-1",
+    issued_at: Date.parse("2026-11-22T13:38:52Z"),
+    payload_summary: "message",
+    trace_id: "trace-1",
+    ...fields,
+  });
+}
+
 function card(fields: Record<string, unknown>): string {
-  return renderInbound(
-    JSON.stringify({
-      event_id: "event-1",
-      source: "agent",
-      source_event_id: "agent.event-1",
-      topic: `notifications.agent.${reader}`,
-      dedupe_key: "agent.event-1",
-      issued_at: Date.parse("2026-11-22T13:38:52Z"),
-      payload_summary: "message",
-      trace_id: "trace-1",
-      ...fields,
-    }),
-    reader
-  ).content;
+  return renderInbound(envelope(fields), reader).content;
 }
 
 /** A person's direct message to the reader from Dispatch, as its delivery frame carries it. */
-function dispatchMessage(body: string): string {
+function dispatchMessageFields(
+  body: string,
+  options: { readonly target?: string; readonly broadcastId?: string; readonly mode?: "btw" } = {}
+) {
   const actor = { id: "alice", kind: "user" };
-  return card({
+  return {
     source: "dispatch",
     dedupe_key: "send-1",
     payload: JSON.stringify({
@@ -50,15 +54,134 @@ function dispatchMessage(body: string): string {
           id: "44444444-4444-4444-8444-444444444444",
           in_reply_to: null,
           issue_key: null,
-          target: `session:${reader}`,
+          target: options.target ?? `session:${reader}`,
+          ...(options.broadcastId === undefined ? {} : { broadcast_id: options.broadcastId }),
         },
         type: "message.created",
       },
-      delivery: { attempt: 1, mode: "steer" },
+      delivery: { attempt: 1, mode: options.mode ?? "steer" },
     }),
     payload_summary: body,
-  });
+  };
 }
+
+test("a legacy Dispatch delivery keeps its body and refs with or without the optional attachment field", () => {
+  const subject = `notifications.agent.${reader}`;
+  const ref = `dispatch://agent/${reader}/artifact/shot@v1`;
+  const body = `See ![shot.png](${ref})`;
+  const fields = dispatchMessageFields(body);
+  const text = "α line\r\nlast line\n";
+  const png = "iVBORw0KGgo=";
+  const attachments = JSON.stringify([
+    { name: "shot.png", media_type: "image/png", size: 8, data: png },
+    {
+      name: "notes.txt",
+      media_type: "text/plain",
+      size: Buffer.byteLength(text),
+      data: Buffer.from(text).toString("base64"),
+    },
+    { name: "raw", media_type: "application/octet-stream", size: 2, data: "//4=" },
+    {
+      name: 'big\n"file"',
+      media_type: "application/octet-stream",
+      size: 300_000,
+      reason: "Too large to carry in this delivery.",
+    },
+    { omitted_count: 2 },
+  ]);
+  const legacy = renderInbound(envelope(fields), reader, subject);
+  const extended = envelope({ ...fields, dispatch_attachments: attachments });
+  const inline = renderInbound(extended, reader, subject);
+
+  expect(legacy.attachmentBlocks).toBeUndefined();
+  expect(legacy.pictures).toEqual([ref]);
+  expect(inline.pictures).toBeUndefined();
+  expect(readInboundCard(inline.content)?.words?.text).toBe(body);
+  expect(inline.content).toBe(legacy.content);
+  expect(card({ ...fields, dispatch_attachments: attachments })).toBe(legacy.content);
+  expect(inline.attachmentBlocks).toEqual([
+    { type: "text", text: 'Dispatch attachment "shot.png" ("image/png", 8 bytes)' },
+    { type: "image", mimeType: "image/png", data: png },
+    {
+      type: "text",
+      text: `Dispatch attachment "notes.txt" ("text/plain", ${Buffer.byteLength(text)} bytes) — UTF-8 text:\n${text}`,
+    },
+    {
+      type: "text",
+      text: 'Dispatch attachment "raw" ("application/octet-stream", 2 bytes) — base64:\n//4=',
+    },
+    {
+      type: "text",
+      text: 'Dispatch attachment "big\\n\\"file\\"" ("application/octet-stream", 300000 bytes) — omitted: "Too large to carry in this delivery."',
+    },
+    { type: "text", text: "2 more omitted files could not be listed in this delivery." },
+  ]);
+
+  for (const dispatch_attachments of [
+    null,
+    "{",
+    "[]",
+    JSON.stringify([{ name: "x", media_type: "text/plain", size: 1, data: "Yh==" }]),
+  ]) {
+    const malformed = renderInbound(envelope({ ...fields, dispatch_attachments }), reader, subject);
+    expect(malformed.content).toBe(legacy.content);
+    expect(malformed.pictures).toEqual([ref]);
+    expect(malformed.attachmentBlocks).toBeUndefined();
+  }
+  const single = renderInbound(
+    envelope({ ...fields, dispatch_attachments: JSON.stringify([{ omitted_count: 1 }]) }),
+    reader,
+    subject
+  );
+  expect(single.attachmentBlocks).toEqual([
+    { type: "text", text: "1 more omitted file could not be listed in this delivery." },
+  ]);
+  const misplaced = renderInbound(
+    envelope({
+      ...fields,
+      dispatch_attachments: JSON.stringify([{ omitted_count: 1 }, { omitted_count: 2 }]),
+    }),
+    reader,
+    subject
+  );
+  expect(misplaced.attachmentBlocks).toBeUndefined();
+});
+
+test("inline attachments require the addressed Dispatch session subject and fit the aggregate raw bound", () => {
+  const subject = `notifications.agent.${reader}`;
+  const fields = dispatchMessageFields("body");
+  const bytes = Buffer.alloc(96 * 1024);
+  const file = {
+    name: "file",
+    media_type: "application/octet-stream",
+    size: bytes.length,
+    data: bytes.toString("base64"),
+  };
+  const wire = (files: readonly unknown[]) => JSON.stringify(files);
+  const dispatch_attachments = wire([file, file]);
+  const addressed = envelope({ ...fields, dispatch_attachments });
+
+  expect(renderInbound(addressed, reader, subject).attachmentBlocks).toHaveLength(2);
+  expect(
+    renderInbound(addressed, reader, "notifications.role.reviewer").attachmentBlocks
+  ).toBeUndefined();
+  expect(
+    renderInbound(addressed, reader, `notifications.agent.${sender}`).attachmentBlocks
+  ).toBeUndefined();
+  expect(renderInbound(addressed, reader).attachmentBlocks).toBeUndefined();
+  for (const delivery of [
+    { target: "role:reviewer" },
+    { broadcastId: "broadcast" },
+    { mode: "btw" },
+  ] as const) {
+    const raw = envelope({ ...dispatchMessageFields("body", delivery), dispatch_attachments });
+    expect(renderInbound(raw, reader, subject).attachmentBlocks).toBeUndefined();
+  }
+  const stamp = envelope({ ...fields, dispatch_attachments, role: "reviewer" });
+  expect(renderInbound(stamp, reader, subject).attachmentBlocks).toBeUndefined();
+  const large = envelope({ ...fields, dispatch_attachments: wire([file, file, file]) });
+  expect(renderInbound(large, reader, subject).attachmentBlocks).toBeUndefined();
+});
 
 /** The card's line `line`, so a row reads the words where the card holds them. */
 function lineOf(text: string, line: number | undefined): string | undefined {
@@ -164,7 +287,9 @@ describe("readInboundCard", () => {
   });
 
   test("reads a Dispatch message's body, past the card's header", () => {
-    const text = dispatchMessage("Reply with the single word fromweb and nothing else.");
+    const text = card(
+      dispatchMessageFields("Reply with the single word fromweb and nothing else.")
+    );
 
     const read = readInboundCard(text);
 

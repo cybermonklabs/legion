@@ -129,7 +129,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: UserTurnRouter
+  readonly router: { route(rendered: Parameters<UserTurnRouter["prepare"]>[0]): Promise<boolean> }
   /** The Claude Code session under the router: the card path writes through it too, as this
    *  server's notifier does (`createChannelDelivery`, `../src/envoy-channel-server.ts`). */
   readonly session: ModSession
@@ -238,7 +238,14 @@ async function harness(input: {
     },
     order,
     replies,
-    router,
+    router: {
+      async route(rendered) {
+        const write = await router.prepare(rendered, () => undefined, () => undefined)
+        if (write === undefined) return false
+        await write()
+        return true
+      },
+    },
     session,
     state,
     stateFile,

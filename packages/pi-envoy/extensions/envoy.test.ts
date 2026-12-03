@@ -29,6 +29,7 @@ import { hostname, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
   canonicalTopic,
+  DISPATCH_INLINE_ATTACHMENTS_CAPABILITY,
   type Envelope,
   EnvelopeSchema,
   githubDefaultBranchWorkflowSubject,
@@ -283,6 +284,7 @@ function directDispatchEnvelope(
     readonly attempt?: number;
     readonly body?: string;
     readonly bodyTruncated?: boolean;
+    readonly attachments?: readonly unknown[];
     readonly broadcastID?: string;
     readonly messageID?: string;
     readonly topic?: string;
@@ -292,6 +294,9 @@ function directDispatchEnvelope(
   const body = frame.body ?? DIRECT_MESSAGE_BODY;
   return JSON.stringify({
     dedupe_key: dedupeKey,
+    ...(frame.attachments === undefined
+      ? {}
+      : { dispatch_attachments: JSON.stringify(frame.attachments) }),
     event_id: `dispatch-${dedupeKey}`,
     issued_at: 1,
     payload: JSON.stringify({
@@ -444,11 +449,12 @@ async function bootDirectSession(
      *  (`AGENT_SECRETS_URL`) and which trades one token per session. No token is written there:
      *  a written one is read before the broker route, and the trade that names the session
      *  would never happen. */
-    readonly dispatchCredential?: "broker";
+    readonly dispatchCredential?: "broker" | "none";
   } = {}
 ) {
-  process.env.DISPATCH_URL = "http://dispatch.test";
-  if (options.dispatchCredential === "broker") delete process.env.DISPATCH_TOKEN;
+  if (options.dispatchCredential === "none") delete process.env.DISPATCH_URL;
+  else process.env.DISPATCH_URL = "http://dispatch.test";
+  if (options.dispatchCredential !== undefined) delete process.env.DISPATCH_TOKEN;
   else process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
   const accepts: {
     readonly path: string;
@@ -3231,7 +3237,7 @@ describe("envoy OMP extension", () => {
           self_subscribed: true,
           // Minted once per extension instance and sent on every registration (R5).
           client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
-          capabilities: ["aside", "steer"],
+          capabilities: ["aside", "steer", DISPATCH_INLINE_ATTACHMENTS_CAPABILITY],
           // The relay subject is open, so the registration asks for consumer delivery.
           delivery: { consumer: true, epoch: expect.any(String) },
           host: machineID(),
@@ -13816,7 +13822,7 @@ console.log(JSON.stringify(args));
         self_subscribed: true,
         // Minted once per extension instance and sent on every registration (R5).
         client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
-        capabilities: ["aside", "steer"],
+        capabilities: ["aside", "steer", DISPATCH_INLINE_ATTACHMENTS_CAPABILITY],
         // The relay subject is open, so the registration asks for consumer delivery.
         delivery: { consumer: true, epoch: expect.any(String) },
         host: machineID(),
@@ -14293,6 +14299,110 @@ console.log(JSON.stringify(args));
   // source from the caller - so the session takes it only once Dispatch records the one
   // acceptance of that attempt, and injects what Dispatch's answer says was stored.
   describe("a person's direct message", () => {
+    const inlinePNG = "iVBORw0KGgo=";
+    const inlineText = "the attachment's private words\n";
+    const inlineFiles = [
+      { name: "shot.png", media_type: "image/png", size: 8, data: inlinePNG },
+      {
+        name: "notes.txt",
+        media_type: "text/plain",
+        size: Buffer.byteLength(inlineText),
+        data: Buffer.from(inlineText).toString("base64"),
+      },
+    ];
+
+    test("a credentialless Pi session advertises attachments and hands the model private native blocks", async () => {
+      const registrations: string[][] = [];
+      const calls: string[] = [];
+      const { agent, context, delivered, fixture, accepts } = await bootDirectSession(
+        "inline-attachments-no-dispatch",
+        {
+          dispatchCredential: "none",
+          dispatch: (url, init) => {
+            if (url.pathname === "/v1/interests/subscribe") {
+              registrations.push(JSON.parse(init?.body?.toString() ?? "{}").capabilities ?? []);
+            }
+            if (url.pathname.startsWith("/api/v1/")) calls.push(url.pathname);
+            return undefined;
+          },
+        }
+      );
+      const ref = "dispatch://agent/ses_delivery/artifact/shot@v1";
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      agent.push(directDispatchEnvelope("steer", "inline-credentialless", {
+        body: `See ![shot.png](${ref})`,
+        attachments: inlineFiles,
+      }));
+      await delivered(1);
+      const [card] = fixture.deliveries;
+      if (card === undefined) throw new Error("the session showed no card");
+      expect(registrations.at(-1)).toContain(DISPATCH_INLINE_ATTACHMENTS_CAPABILITY);
+      expect(accepts).toEqual([]);
+      expect(calls).toEqual([]);
+      expect(card.content).toEqual([
+        { type: "text", text: expect.stringContaining(ref) },
+        { type: "text", text: 'Dispatch attachment "shot.png" ("image/png", 8 bytes)' },
+        { type: "image", mimeType: "image/png", data: inlinePNG },
+        { type: "text", text: expect.stringContaining(`UTF-8 text:\n${inlineText}`) },
+      ]);
+      const message = { ...card, role: "custom", timestamp: 10 };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      expect(cardFrames()).toEqual([]);
+    });
+
+    test("Pi accepts a later Send while an attachment card is held, then hands the card and Send over in order", async () => {
+      const armingStarted = Promise.withResolvers<void>();
+      const releaseCard = Promise.withResolvers<void>();
+      const registrations: string[][] = [];
+      const { agent, accepts, delivered, sends } = await bootDirectSession("inline-attachments-order", {
+        accept: () => ({ accepted: true, body: "the later stored Send" }),
+        sideTurn: () => "WAITING",
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: async (url, init) => {
+          if (url.pathname === "/v1/interests/subscribe") {
+            registrations.push(JSON.parse(init?.body?.toString() ?? "{}").capabilities ?? []);
+          }
+          if (url.pathname !== "/api/v1/asks/open") return undefined;
+          // This card's actual pre-write step: the extension must finish arming before
+          // `unwritten.sendCard` hands the card's files to Oh My Pi.
+          armingStarted.resolve();
+          await releaseCard.promise;
+          return response({
+            session_id: "ses_delivery",
+            as_of: "2026-11-10T00:00:00Z",
+            opened_since: false,
+            count: 0,
+            waiting_on_human: 0,
+            waiting_on_agent: 0,
+            asks: [],
+          });
+        },
+      });
+      try {
+        agent.push(directDispatchEnvelope("steer", "inline-held-card", { attachments: inlineFiles }));
+        await settled("the attachment card to reach its held pre-write step", armingStarted.promise);
+        expect(accepts).toEqual([]);
+        agent.push(directDispatchEnvelope("steer", "inline-later-send", { messageID: NEXT_MESSAGE_ID }));
+        await until("Dispatch to receive the later Send's accept", () => accepts.length === 1);
+        expect(accepts[0]?.path).toBe(`/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`);
+        expect(registrations.at(-1)).not.toContain(DISPATCH_INLINE_ATTACHMENTS_CAPABILITY);
+        expect(sends).toEqual([]);
+      } finally {
+        releaseCard.resolve();
+      }
+      await delivered(2);
+      expect(sends.map((send) => send.content)).toEqual([
+        expect.arrayContaining([
+          { type: "image", mimeType: "image/png", data: inlinePNG },
+          { type: "text", text: expect.stringContaining(inlineText) },
+        ]),
+        "the later stored Send",
+      ]);
+    });
+
     test("is accepted with Dispatch and arrives as the user's own turn, recorded first, with nothing posted", async () => {
       const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
         await bootDirectSession("direct-send");

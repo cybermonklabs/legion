@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Direct Dispatch cards can carry a picture as an image or a text file as text without reading Dispatch. The original references remain in the card.
+time: 2026-12-03T14:43:47Z
+custom:
+  Issue: LINUX-2467

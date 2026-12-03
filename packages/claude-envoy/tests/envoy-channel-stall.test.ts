@@ -36,6 +36,7 @@ const SOCKET_ROOT = "/tmp"
  *  writes into the session as the prompt of a new turn or as a row of the turn running
  *  (INFRA-1026). */
 function shownText(args: ModCallArguments["session.message"]): string {
+  if (args.message.kind === "attachment-card") throw new Error("the fixture expects plain text")
   return args.message.text
 }
 

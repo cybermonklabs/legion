@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A direct Dispatch envelope can carry optional attachments separately from its message text. The delivery attempt returned to the sender can name omitted files and their reasons, but does not contain the file bytes.
+time: 2026-12-03T14:43:47Z
+custom:
+  Issue: LINUX-2467

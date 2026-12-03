@@ -16,6 +16,9 @@ export const EXPECTS_REPLY_VALUES = [false, "optional", "required"] as const;
 
 export type ExpectsReply = (typeof EXPECTS_REPLY_VALUES)[number];
 
+/** A card-writing session can take inline files without a Dispatch client. Not a delivery mode. */
+export const DISPATCH_INLINE_ATTACHMENTS_CAPABILITY = "dispatch-inline-attachments";
+
 /**
  * The envelope the Envoy listener stores and delivers. A field added to it is optional, and every
  * reader of a delivered envelope takes one it does not know without refusing it: the readers in
