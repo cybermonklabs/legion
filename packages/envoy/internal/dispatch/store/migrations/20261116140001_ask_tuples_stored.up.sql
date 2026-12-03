@@ -15,7 +15,7 @@
 -- asks (user_threads_ask, migration 0096, as 20261116160001 replaces it), the answer writers and
 -- the backfill read. It is a moment rather than a flag because an answer sets it again at its own
 -- moment, which is how an answer an older build wrote is told apart from one this release wrote.
--- graph_edges does not read it: the ask's citations are told apart row by row (refs.tuples_stored,
+-- graph_edges does not read it: the ask's citations are told apart row by row (ref_tuples_stored,
 -- migration 20261116135959). It names no node column: an ask's node columns, where a sibling child
 -- adds them, say which node the row projects, not whether its tuples were stated.
 --

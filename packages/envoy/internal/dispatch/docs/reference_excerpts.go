@@ -453,9 +453,9 @@ func versionWriterOf(ctx context.Context, tx pgx.Tx, artifactID string, version 
 // this one for the next. A comment's, a message's or an ask's is planned with the item's
 // citations (planItemReplace) under scope, the item's node as the calling write queued it
 // (refs.WrittenItem), or nil to read it; a second one of the same item in this transaction is
-// planned against the rows the first leaves, each with the tuples_stored it holds then
-// (refs.Replacement.PlanItemAfter), so it retracts the citations the first stated of the rows it
-// drops and states those of the rows it adds.
+// planned against the rows the first leaves, each with whether it has a row of ref_tuples_stored
+// then (refs.Replacement.PlanItemAfter), so it retracts the citations the first stated of the rows
+// it drops and states those of the rows it adds.
 func planReplacement(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, scope *refs.ItemScope) (refs.Replacement, error) {
 	return planReplacementOver(ctx, tx, fromKind, fromID, found, insertedAt, scope, nil)
 }
@@ -463,8 +463,8 @@ func planReplacement(ctx context.Context, tx pgx.Tx, fromKind, fromID string, fo
 // planReplacementOver is planReplacement given index, the item index of the source an earlier
 // read of this transaction made (planAskPartIndex): the transaction's own queued reconciliation
 // of the source still comes first, then the source's own refs rows that read found, each with its
-// kind and tuples_stored (refs.ItemIndex.PlanOwnRefs), and only with neither a read of its own in
-// tx. index is nil where no such read was made.
+// kind and whether it has a row of ref_tuples_stored (refs.ItemIndex.PlanOwnRefs), and only with
+// neither a read of its own in tx. index is nil where no such read was made.
 func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, scope *refs.ItemScope, index *refs.ItemIndex) (refs.Replacement, error) {
 	ledger := queueFor(ctx, tx)
 	source := refs.Target{Kind: fromKind, ID: fromID}
@@ -496,7 +496,8 @@ func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 
 // planItemReplace plans the reconciliation of item itemID's references with found together with
 // the item's citations (refs.PlanItemReplace), which every writer of an item's refs rows states,
-// so no row is written holding tuples_stored without the tuple it says the store holds. scope is
+// so no row is written with its row of ref_tuples_stored without the tuple it says the store
+// holds. scope is
 // the item's node as the calling write queued it with the item's insert, which no read finds yet
 // (refs.WrittenItem); nil reads it from the store (refs.ReadItemScope). Where this transaction
 // has queued a reconciliation of the item already (known), it is planned against the rows that
@@ -610,8 +611,8 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 // the ask's refs rows plans it (planItemReplace), under scope as planAskPartIndex took it. It
 // plans against the question's edges as the transaction's own queued reconciliation of them
 // leaves them, when there is one, else as index, the read of the ask's part index, found them,
-// each with its kind and tuples_stored (refs.ItemIndex.PlanOwnRefs), which costs the write no read
-// of its own, else as read in tx (planReplacementOver).
+// each with its kind and whether it has a row of ref_tuples_stored (refs.ItemIndex.PlanOwnRefs),
+// which costs the write no read of its own, else as read in tx (planReplacementOver).
 func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, scope *refs.ItemScope, index refs.ItemIndex) (refs.Replacement, error) {
 	replacement, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(r.Mentions(ask.Question)), &at, scope, &index)
 	if err != nil {

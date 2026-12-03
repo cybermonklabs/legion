@@ -226,12 +226,13 @@ func inboxPasses() []inboxPass {
 // inboxTables is every table the inbox backfill's passes read or write: the rows each pass walks,
 // with its item and block tables, the store's two tables, the log each row's event is read from,
 // the queues of the events an older build's outbox published (events_published_owed), of the
-// events of its writes no row's marker records (events_inbox_owed) and of the comments it wrote
-// (comments_tuples_owed), the owner rows a batch takes and an ask's waiting person is read under,
-// and a document's block index the block identity pass reads.
+// events of its writes no row's marker records (events_inbox_owed), of the comments it wrote
+// (comments_tuples_owed) and of the refs rows out of an item it wrote (refs_item_tuples_owed), the
+// owner rows a batch takes and an ask's waiting person is read under, and a document's block index
+// the block identity pass reads.
 func inboxTables() []string {
 	tables := []string{"messages", "message_nodes", "comments", "comment_tuples_stored", "comments_tuples_owed", "comment_mentions", "asks", "ask_tuples_stored",
-		"refs", "user_threads", "graph_nodes", "graph_tuples", "events", "events_published_owed", "events_inbox_owed", "issues", "artifacts", "projects",
+		"refs", "ref_tuples_stored", "refs_item_tuples_owed", "user_threads", "graph_nodes", "graph_tuples", "events", "events_published_owed", "events_inbox_owed", "issues", "artifacts", "projects",
 		"document_block_versions", "document_blocks", "document_block_texts"}
 	for _, kind := range inboxItemKinds {
 		tables = append(tables, kind.blocks, kind.links, kind.state)
@@ -833,7 +834,9 @@ type RollRows struct {
 // (TestTheRollPassesReadTheirOwedRowsThroughThePartialIndexes), but two: the asks pass reads asks
 // whole, as the object pass does, since its marker test reads an answer's moment through a cast no
 // index predicate may hold, and the fallback copies pass reads the published copies whole, a copy
-// holding no marker.
+// holding no marker. The three citation passes read the queue the trigger of migration
+// 20261122100114 fills as such a build inserts a refs row out of an item (citationsQueued), the
+// rows the backfill's own run reads from refs whole.
 // kept for one release: inbox-roll-catch-up
 func rollPasses() []inboxPass {
 	passes := []inboxPass{fallbackSessionsPass()}
@@ -852,6 +855,13 @@ func rollPasses() []inboxPass {
 			pass.batch, pass.remaining = commentsQueuedBatch(commentPointersOwedRows), commentsQueued(commentPointersOwedRows)
 		case pastBoundComments.kind:
 			pass.batch, pass.remaining = commentsQueuedBatch(pastBoundCommentsRows), commentsQueued(pastBoundCommentsRows)
+		default:
+			for _, kind := range inboxItemKinds {
+				if pass.kind == kind.kind+"_refs" {
+					// kept for one release: inbox-roll-catch-up
+					pass.batch, pass.remaining = kind.citationsQueuedBatch(), kind.citationsQueued()
+				}
+			}
 		}
 		passes = append(passes, pass)
 	}
@@ -1610,21 +1620,55 @@ func (kind inboxItemKind) writeLinks(ctx context.Context, tx pgx.Tx, keys [][]st
 	return inboxWrote{rows: int64(len(tuples)), tuples: int64(len(tuples))}, nil
 }
 
-// citationsOwed is the refs rows out of an item of kind the citation pass owes: each whose
-// tuples_stored is false (migration 20261116135959), out of an item whose node the store holds, to
-// a far end the store can key (refs' planItemReplaceOver, inboxwrite's queueMarkCitations).
+// citationsOwed is the refs rows out of an item of kind the citation pass owes: each with no row
+// of ref_tuples_stored (migration 20261116135959), out of an item whose node the store holds, to a
+// far end the store can key (refs' planItemReplaceOver, inboxwrite's queueMarkCitations).
 func (kind inboxItemKind) citationsOwed() string {
 	return `
-	from refs r
+	from refs r` + kind.citationsOwedRows()
+}
+
+// citationsOwedRows is citationsOwed after the refs row it reads, r: the item's node and the test
+// the citation pass owes the row by.
+func (kind inboxItemKind) citationsOwedRows() string {
+	return `
 	join graph_nodes item on item.kind = r.from_kind and item.id = r.from_id
-	where r.from_kind = '` + kind.kind + `' and not r.tuples_stored and octet_length(r.to_id) <= ` + addressBound
+	where r.from_kind = '` + kind.kind + `' and not exists (
+		select 1 from ref_tuples_stored rts
+		where rts.from_kind = r.from_kind and rts.from_id = r.from_id
+		  and rts.to_kind = r.to_kind and rts.to_id = r.to_id)
+	  and octet_length(r.to_id) <= ` + addressBound
+}
+
+// citationsQueued is the refs rows out of an item of kind the trigger of migration 20261122100114
+// queued as a build before this one inserted them (refs_item_tuples_owed), each joined to its refs
+// row, r, and read by citationsOwedRows: the rows the block-index tick's catch-up reads in place of
+// refs whole (rollPasses). Every row this release writes for an item holds its row of
+// ref_tuples_stored from its own insert, where its far end fits the store's bound, so the rows the
+// citation pass owes after the backfill are an older build's, and each is queued.
+// kept for one release: inbox-roll-catch-up
+func (kind inboxItemKind) citationsQueued() string {
+	return `
+	from refs_item_tuples_owed owed
+	join refs r on r.from_kind = owed.from_kind and r.from_id = owed.from_id
+	  and r.to_kind = owed.to_kind and r.to_id = owed.to_id` + kind.citationsOwedRows() + `
+	  and owed.from_kind = '` + kind.kind + `'`
+}
+
+// citationsQueuedBatch is the read of one batch of the refs rows citationsQueued holds, in the
+// order of the queue's key.
+// kept for one release: inbox-roll-catch-up
+func (kind inboxItemKind) citationsQueuedBatch() string {
+	return `select r.from_id, r.to_kind, r.to_id ` + kind.citationsQueued() + `
+		and (owed.from_id, owed.to_kind, owed.to_id) > ($1, $2, $3)
+		order by owed.from_id, owed.to_kind, owed.to_id limit $4`
 }
 
 // itemCitationsPass states each refs row out of an item of kind an older build wrote as refs'
 // PlanItemReplace states a citation, and as an answer's catch-up states an older ask's
 // (queueMarkCitations): the mentions tuple of the row's own kind out of the item's node to its far
 // end, dated by the row and carrying its source_seq, made by who made the item's node, under the
-// event that recorded the item; and sets the row's tuples_stored.
+// event that recorded the item; and gives the row its row of ref_tuples_stored.
 func itemCitationsPass(kind inboxItemKind) inboxPass {
 	return inboxPass{
 		kind: kind.kind + "_refs",
@@ -1679,12 +1723,23 @@ func (kind inboxItemKind) writeCitations(ctx context.Context, tx pgx.Tx, keys []
 		return inboxWrote{}, fmt.Errorf("state a batch of %s citations: %w", kind.kind, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		update refs r set tuples_stored = true
+		insert into ref_tuples_stored (from_kind, from_id, to_kind, to_id)
+		select $4, named.from_id, named.to_kind, named.to_id
 		from unnest($1::text[], $2::text[], $3::text[]) as named (from_id, to_kind, to_id)
-		where r.from_kind = $4 and r.from_id = named.from_id and r.to_kind = named.to_kind and r.to_id = named.to_id
-		  and not r.tuples_stored
+		on conflict do nothing
 	`, items, toKinds, toIDs, kind.kind); err != nil {
 		return inboxWrote{}, fmt.Errorf("mark a batch of %s citations stored: %w", kind.kind, err)
+	}
+	// The rows this batch stated, off the queue the block-index tick's catch-up reads
+	// (citationsQueued), after their refs rows, which the read above took.
+	// kept for one release: inbox-roll-catch-up
+	if _, err := tx.Exec(ctx, `
+		delete from refs_item_tuples_owed owed
+		using unnest($1::text[], $2::text[], $3::text[]) as named (from_id, to_kind, to_id)
+		where owed.from_kind = $4 and owed.from_id = named.from_id
+		  and owed.to_kind = named.to_kind and owed.to_id = named.to_id
+	`, items, toKinds, toIDs, kind.kind); err != nil {
+		return inboxWrote{}, fmt.Errorf("take a batch of %s citations off the queue of what an older build wrote: %w", kind.kind, err)
 	}
 	return inboxWrote{rows: int64(len(tuples)), tuples: int64(len(tuples))}, nil
 }

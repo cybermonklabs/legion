@@ -17,23 +17,23 @@ import (
 
 // The roll passes whose owed rows no index held before this release's partial indexes read them
 // through those indexes, which hold the owed rows alone in the order each pass walks them: the
-// user_threads rows whose marked_seq is null, the citations of an item whose tuples_stored is
-// false, the rows of the five other read-state tables whose tuples_stored_at is null, the
-// comment_mentions rows whose tuples_stored is false, and the documents whose identities_stated
-// is false; and the published-delivery pass, the pass over an older build's events and the two
-// passes over the comments an older build wrote read their queues (events_published_owed,
-// events_inbox_owed, comments_tuples_owed) through their keys. Without them, each tick that owes
-// the catch-up read each of those tables whole (CatchUpOwedRows). The plan is taken with
-// sequential scans off, since a fixture's few rows are read fastest whole however the statement
-// is written; the index a plan then reads by is the one its predicate and its order let it read
-// by.
+// user_threads rows whose marked_seq is null, the rows of the five other read-state tables whose
+// tuples_stored_at is null, the comment_mentions rows whose tuples_stored is false, and the
+// documents whose identities_stated is false; and the published-delivery pass, the pass over an
+// older build's events, the two passes over the comments an older build wrote and the three over
+// the citations of an item an older build wrote read their queues (events_published_owed,
+// events_inbox_owed, comments_tuples_owed, refs_item_tuples_owed) through their keys. Without
+// them, each tick that owes the catch-up read each of those tables whole (CatchUpOwedRows). The
+// plan is taken with sequential scans off, since a fixture's few rows are read fastest whole
+// however the statement is written; the index a plan then reads by is the one its predicate and
+// its order let it read by.
 func TestTheRollPassesReadTheirOwedRowsThroughThePartialIndexes(t *testing.T) {
 	database := storetest.Open(t)
 	readsBy := map[string]string{
 		"user_threads":                "user_threads_unmarked",
-		"comment_refs":                "refs_item_tuples_unstored",
-		"message_refs":                "refs_item_tuples_unstored",
-		"ask_refs":                    "refs_item_tuples_unstored",
+		"comment_refs":                "refs_item_tuples_owed_pkey",
+		"message_refs":                "refs_item_tuples_owed_pkey",
+		"ask_refs":                    "refs_item_tuples_owed_pkey",
 		"user_agent_read":             "user_agent_read_unmarked",
 		"user_agent_state":            "user_agent_state_unmarked",
 		"user_agent_reply_read":       "user_agent_reply_read_unmarked",

@@ -304,7 +304,9 @@ func writeInboxKindsAsThePreviousRelease(t *testing.T, conn *pgx.Conn, seeded se
 		return `select count(*) from ` + table + ` where ` + column + ` = '` + id + `' and node_kind is null`
 	}
 	unstated := func(kind, id string) string {
-		return `select count(*) from refs where from_kind = '` + kind + `' and from_id = '` + id + `' and not tuples_stored`
+		return `select count(*) from refs r where r.from_kind = '` + kind + `' and r.from_id = '` + id + `'
+			and not exists (select 1 from ref_tuples_stored rts where rts.from_kind = r.from_kind and rts.from_id = r.from_id
+			                and rts.to_kind = r.to_kind and rts.to_id = r.to_id)`
 	}
 	threadRow := func(thread string) string {
 		return `select count(*) from user_threads where thread_id = '` + thread + `' and marked_seq is null`

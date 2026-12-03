@@ -41,7 +41,8 @@ var (
 // body blocks as `block` nodes whose part_of is the item, each row naming its node, and no node of
 // the comment_block, message_block or ask_block kind is written, those staying address forms. The
 // block holding a citation reads its link as a tuple out of its node, and the item reads the
-// citation as a mentions tuple out of the item's node, its refs row holding tuples_stored. An ask's
+// citation as a mentions tuple out of the item's node, its refs row having its row of
+// ref_tuples_stored. An ask's
 // create writes its ask_tuples_stored row at its created_at. A re-index of the unchanged text
 // appends no tuple. An edit that drops the citation appends the retraction of the item's mention
 // and of the block's link.
@@ -183,12 +184,15 @@ func TestItemBodyBlocksAreBlockNodesWithTheirLinksAndCitations(t *testing.T) {
 	// The spec's own citation is a document's refs row, which the refs arm answers.
 	var documentStored bool
 	if err := database.Pool.QueryRow(ctx, `
-		select tuples_stored from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2
+		select rts.from_kind is not null from refs r
+		left join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id
+		  and rts.to_kind = r.to_kind and rts.to_id = r.to_id
+		where r.from_kind = 'artifact' and r.from_id = $1 and r.to_kind = 'issue' and r.to_id = $2
 	`, issue.PrimaryArtifactID, cited.Key).Scan(&documentStored); err != nil {
 		t.Fatalf("read the spec's refs row: %v", err)
 	}
 	if documentStored {
-		t.Errorf("the spec's refs row holds tuples_stored, want a document's row left to its refs arm")
+		t.Errorf("the spec's refs row has a row of ref_tuples_stored, want a document's row left to its refs arm")
 	}
 	requireEdgeOnce(t, database, "the spec's citation", "artifact", issue.PrimaryArtifactID, "mentions", "issue", cited.Key)
 }
@@ -230,8 +234,8 @@ func requireItemBlockNodes(t *testing.T, database *store.Store, what string, sor
 
 // requireItemLinkAndCitation fails unless the block of item id holding the citation of issue
 // reads it as a current mentions tuple out of the block's node, its link row naming that node, and
-// the item reads it as a current mentions tuple out of the item's node, its refs row holding
-// tuples_stored.
+// the item reads it as a current mentions tuple out of the item's node, its refs row having its
+// row of ref_tuples_stored.
 func requireItemLinkAndCitation(t *testing.T, database *store.Store, what string, sort itemBlockSort, id, issue string) {
 	t.Helper()
 	ctx := context.Background()
@@ -254,12 +258,15 @@ func requireItemLinkAndCitation(t *testing.T, database *store.Store, what string
 	}
 	var stored bool
 	if err := database.Pool.QueryRow(ctx, `
-		select tuples_stored from refs where from_kind = $1 and from_id = $2 and to_kind = 'issue' and to_id = $3
+		select rts.from_kind is not null from refs r
+		left join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id
+		  and rts.to_kind = r.to_kind and rts.to_id = r.to_id
+		where r.from_kind = $1 and r.from_id = $2 and r.to_kind = 'issue' and r.to_id = $3
 	`, string(sort.kind), id, issue).Scan(&stored); err != nil {
 		t.Fatalf("read the refs row of %s's citation: %v", what, err)
 	}
 	if !stored {
-		t.Errorf("the refs row of %s's citation holds no tuples_stored", what)
+		t.Errorf("the refs row of %s's citation has no row of ref_tuples_stored", what)
 	}
 }
 

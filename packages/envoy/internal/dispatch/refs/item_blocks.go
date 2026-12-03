@@ -59,7 +59,8 @@ func (kind ItemKind) tables() (itemTables, error) {
 // block node of the item carries in its turn, so a block is read under its item's rules and its
 // part_of and each citation point out of and at a node the store holds. An item the store holds
 // no node of - one an older build wrote, which no backfill reached - has no block node and no
-// citation either: its rows name no node and hold no tuples_stored, and its old arms answer them.
+// citation either: its rows name no node and have no row of ref_tuples_stored, and its old arms
+// answer them.
 type ItemScope struct {
 	held bool
 	node graphstore.Node
@@ -449,8 +450,8 @@ type ItemIndex struct {
 	// states of a link it inserts is dated by the row's created_at and carries its source_seq for
 	// its target (planItemBlocks), from the same refs row queueBlockRefs's insert copies them from.
 	firstRefs map[Target]itemRefRow
-	// own is an indexed ask's own refs rows, each with its kind and tuples_stored, and ownRead
-	// whether the read of the index made them (PlanOwnRefs).
+	// own is an indexed ask's own refs rows, each with its kind and whether it has a row of
+	// ref_tuples_stored, and ownRead whether the read of the index made them (PlanOwnRefs).
 	own     []heldCitation
 	ownRead bool
 	// mentioned is each identity the store holds a mention of out of the item's node now, read
@@ -547,8 +548,9 @@ func (i ItemIndex) Scoped(scope ItemScope) ItemIndex {
 // as PlanItemReplace plans it under the index's scope - each row with the citation it stands for -
 // against the item's own refs rows as the read of its index found them, and reports whether that
 // read made them: the read of an indexed ask's index makes them, with each row's kind and
-// tuples_stored, in the statement that reads its parts' links (heldItemBlockLinks), so a write of
-// the ask's parts alone plans its question's reconciliation after them with no read of its own.
+// whether it has a row of ref_tuples_stored, in the statement that reads its parts' links
+// (heldItemBlockLinks), so a write of the ask's parts alone plans its question's reconciliation
+// after them with no read of its own.
 // An index that did not read them - another kind's, an ask's no block-aware build indexed, one
 // planned rather than read (ItemIndexing.Held) - answers false, and its caller plans with
 // PlanItemReplace, which reads them.
@@ -1210,8 +1212,9 @@ type heldItemLinks struct {
 	// blocks is the block mentions the item's blocks hold, each with whether its row names its
 	// block's node.
 	blocks []itemBlockLink
-	// own is an ask's own refs rows, each with its kind and tuples_stored, and ownRead whether the
-	// statement read them, which it does for an ask alone.
+	// own is an ask's own refs rows, each with its kind and whether it has a row of
+	// ref_tuples_stored, and ownRead whether the statement read them, which it does for an ask
+	// alone.
 	own     []heldCitation
 	ownRead bool
 	// mentioned is each identity the store holds a mention of out of the item's node now, and
@@ -1237,11 +1240,12 @@ const (
 // reconciling delete visits them by, so the index knows what it moves before it writes, and
 // whether each row names its block's node, which a retraction of the link it stands for needs.
 // For an ask the same statement reads the ask's own refs rows too, with the predicate HeldTargets
-// reads them by, each with its kind and tuples_stored (own, ownRead true): a write of an ask's
-// parts alone reconciles its question's references after them (PlanAskParts), and plans that, with
-// the citations those rows stand for, against these rows rather than a read of its own
-// (ItemIndex.PlanOwnRefs). A row of the ask's own has its last column its tuples_stored where a
-// link's is whether it names its block's node. For a comment or a message the same statement reads
+// reads them by, each with its kind and whether it has a row of ref_tuples_stored (own, ownRead
+// true): a write of an ask's parts alone reconciles its question's references after them
+// (PlanAskParts), and plans that, with the citations those rows stand for, against these rows
+// rather than a read of its own (ItemIndex.PlanOwnRefs). A row of the ask's own has in its last
+// column whether it has that row, where a link's is whether it names its block's node. For a
+// comment or a message the same statement reads
 // the identities the store holds a mention of out of the item's node now (mentioned,
 // IdentityMentionsRead): what the index appends no mention of again, and retracts the mention of
 // where the text no longer names it. For a comment it reads its delivery routes too (routes,
@@ -1267,7 +1271,11 @@ func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables it
 		query = `
 			select '` + heldRowBlock + `', block_id, kind, to_kind, to_id, node_kind is not null from ask_block_refs where ask_id = $1::uuid
 			union all
-			select '` + heldRowOwn + `', null, kind, to_kind, to_id, tuples_stored from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
+			select '` + heldRowOwn + `', null, r.kind, r.to_kind, r.to_id, rts.from_kind is not null
+			from refs r
+			left join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id
+			  and rts.to_kind = r.to_kind and rts.to_id = r.to_id
+			where r.from_kind = 'ask' and r.from_id = $2 and r.to_kind = any($3)
 		`
 		args, held.ownRead = []any{itemID, itemID, nodeKinds}, true
 	}

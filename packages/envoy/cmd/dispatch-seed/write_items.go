@@ -201,9 +201,10 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			// references after them and settles the ask's row of the forms queue there
 			// (refs.Replacement.SettlingForms). They are planned as the server's ask create plans
 			// them, with the ask's citations (refs.PlanItemReplace) under the node this batch wrote
-			// (refs.WrittenItem), so a row they insert holds tuples_stored with the tuple it says
-			// the store holds, against the rows the ask holds: none, its row having just been
-			// inserted. Those citations are stated with the mention rows' at the end of the batch.
+			// (refs.WrittenItem), so a row they insert has its row of ref_tuples_stored beside the
+			// tuple it says the store holds, against the rows the ask holds: none, its row having
+			// just been inserted. Those citations are stated with the mention rows' at the end of
+			// the batch.
 			partIndex, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
 			if err != nil {
 				return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
@@ -775,18 +776,25 @@ func (m *mentionRows) add(id string, mentioned []text.Ref, at time.Time) {
 // states beside each row it inserts (refs.Replacement.Queue): a `mentions` tuple, of the row's
 // own kind, out of the item's node to the row's far end, dated by the row and made by the seed's
 // author. The batch wrote every item's node before its rows, so each row is a citation of the
-// store's and says so in its own insert (refs.tuples_stored), but for a far end past the store's
-// address bound, which is no tuple and holds false.
+// store's and says so with its row of ref_tuples_stored, written in the same statement as the row,
+// but for a far end past the store's address bound, which is no tuple and has none.
 func (m *mentionRows) write(ctx context.Context, tx pgx.Tx) ([]graphstore.UncausedTuple, error) {
 	if len(m.ids) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at, tuples_stored)
-		select $1, r.id, r.kind, r.target, r.at, octet_length(r.target) <= $6
-		from unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[]) as r (id, kind, target, at)
-		on conflict (from_kind, from_id, to_kind, to_id) do nothing
-		returning from_id, kind, to_kind, to_id, created_at, tuples_stored
+		with inserted as (
+			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+			select $1, r.id, r.kind, r.target, r.at
+			from unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[]) as r (id, kind, target, at)
+			on conflict (from_kind, from_id, to_kind, to_id) do nothing
+			returning from_id, kind, to_kind, to_id, created_at
+		), stored as (
+			insert into ref_tuples_stored (from_kind, from_id, to_kind, to_id)
+			select $1, from_id, to_kind, to_id from inserted
+			where octet_length(to_id) <= $6
+		)
+		select from_id, kind, to_kind, to_id, created_at, octet_length(to_id) <= $6 from inserted
 	`, m.kind, m.ids, m.kinds, m.targets, m.times, graphstore.MaxAddressBytes)
 	if err != nil {
 		return nil, fmt.Errorf("write %s mentions: %w", m.kind, err)

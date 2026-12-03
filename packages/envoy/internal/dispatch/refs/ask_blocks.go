@@ -337,9 +337,9 @@ func planAskIfOwed(ctx context.Context, q Queryer, askID, serverURL string) (Ite
 		return ItemRepair{}, err
 	}
 	// The question's edges were read beside the parts' links when the ask's index was read, each
-	// with its kind and tuples_stored (ItemIndex.PlanOwnRefs), so its reconciliation is planned
-	// against them, with the citations they stand for under the ask's scope, with no read of its
-	// own; an ask no block-aware build indexed reads them here.
+	// with its kind and whether it has a row of ref_tuples_stored (ItemIndex.PlanOwnRefs), so its
+	// reconciliation is planned against them, with the citations they stand for under the ask's
+	// scope, with no read of its own; an ask no block-aware build indexed reads them here.
 	found := text.Refs(resolve.Mentions(ask.Question))
 	var planned bool
 	if repair.refs, planned = index.PlanOwnRefs(found, writtenAt); !planned {

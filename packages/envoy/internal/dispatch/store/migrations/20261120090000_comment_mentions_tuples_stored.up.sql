@@ -9,8 +9,8 @@
 --                   comment the store leaves out, and for a target or a session past the store's
 --                   address bound, which states no tuple.
 --
--- It is the row's marker, as comment_tuples_stored.tuples_stored (20261116124447) and
--- refs.tuples_stored (20261116135959) are: the census of the inbox's projections reads a row that
+-- It is the row's marker, as comment_tuples_stored.tuples_stored (20261116124447) and a row of
+-- ref_tuples_stored (20261116135959) are: the census of the inbox's projections reads a row that
 -- holds true as the projection of those tuples, and a row that holds false as the old writer's,
 -- until nothing writes one. A flag rather than a moment, as those two are, because nothing updates a
 -- comment_mentions row: its writer inserts it with its comment, in the same transaction, and every

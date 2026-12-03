@@ -757,15 +757,15 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	})
 	arms := []string{
 		// refs_to (to_kind, to_id), over the rows whose citation the store does not hold
-		// (tuples_stored false: a document's row, and an item's row an older build wrote or the
-		// store holds no tuple of, migration 20261116135959). heldByABlock belongs on this arm
+		// (no row of ref_tuples_stored: a document's row, and an item's row an older build wrote
+		// or the store holds no tuple of, migration 20261116135959). heldByABlock belongs on this arm
 		// and its store twin below alone: it is gated on kind = 'mentions' and from_kind in
 		// artifact, comment, message, ask, and refs is the only table of the view that can emit
 		// that pair, every other arm fixing from_kind as a literal that is none of the four. Its
 		// exists probes carry no position filter, as the view's readers do not. The source-kind
 		// filter is this arm's alone for the same reason: every other arm's literal from_kind is
 		// a kind nodeRegistry resolves, so the filter would drop nothing there.
-		arm(`refs r`, ` and r.from_kind = any($2) and not r.tuples_stored and not `+heldByABlock("r"),
+		arm(`refs r`, ` and r.from_kind = any($2) and `+refNotStored("r")+` and not `+heldByABlock("r"),
 			VisibleEnd(`r.from_kind`, `r.from_id`, false, backlinkSeen)),
 		// block_refs_to_source (to_kind, to_id, (artifact_id::text)), by its first two columns,
 		// over the rows that name no node. The view's own arm lists a block[] pointer's row only
@@ -825,7 +825,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	for _, item := range itemKinds {
 		// An item's citations in the store: the current `mentions` tuples out of the item's node,
 		// read through graph_tuples_as_of_in, which leads with the far end and the kind, each
-		// counted only while the refs row of its pair stands holding tuples_stored
+		// counted only while the refs row of its pair stands with its row of ref_tuples_stored
 		// (citationCarries), as the view's tuple arm joins it, and held by no block of the item as
 		// its refs row would be (heldByABlock over the tuple's own columns). Its test of the citing
 		// item is the view's state rule and the item kind's predicate out of one read of its node
@@ -864,13 +864,24 @@ func byItemBlockAddress(column string, of func(ItemKind, itemTables) string) str
 }
 
 // citationCarries is projectionCarries for an item's citation, whose projection row is the refs
-// row of the pair, holding tuples_stored (migration 20261116135959).
+// row of the pair joined to its row of ref_tuples_stored (migration 20261116135959).
 func citationCarries(alias string) string {
 	return `exists (select 1 from refs projected
+		join ref_tuples_stored rts on rts.from_kind = projected.from_kind and rts.from_id = projected.from_id
+			and rts.to_kind = projected.to_kind and rts.to_id = projected.to_id
 		where projected.from_kind = ` + alias + `.from_kind and projected.from_id = ` + alias + `.from_id
 			and projected.to_kind = ` + alias + `.to_kind and projected.to_id = ` + alias + `.to_id
-			and projected.kind = ` + alias + `.kind and projected.tuples_stored
+			and projected.kind = ` + alias + `.kind
 		offset 0)`
+}
+
+// refNotStored is the test that the refs row at alias is one whose citation the store does not
+// hold, which the refs arm answers: it has no row of ref_tuples_stored (migration 20261116135959).
+// The view's refs arm carries the same test (migration 20261126045005).
+func refNotStored(alias string) string {
+	return `not exists (select 1 from ref_tuples_stored rts
+		where rts.from_kind = ` + alias + `.from_kind and rts.from_id = ` + alias + `.from_id
+			and rts.to_kind = ` + alias + `.to_kind and rts.to_id = ` + alias + `.to_id)`
 }
 
 // itemLinkCarries is projectionCarries for a link of an item's block, whose projection row is the

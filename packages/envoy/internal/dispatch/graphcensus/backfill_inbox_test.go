@@ -325,12 +325,13 @@ func TestTheBackfillStatesAnOlderBuildsMessagesAndCommentPointers(t *testing.T) 
 
 // A comment, an issue message and an ask written as the release before this one writes them, with
 // the body blocks its block index wrote for each, a link out of each block and the item's citation:
-// every row naming no node and holding no tuples_stored. The backfill states each block as refs'
-// item index states one - a live block node in its item's project, made by its maker at its row's
-// time, and its part_of to the item - each link as a tuple out of the block's node and each
-// citation as the item's mentions, each dated by its row and carrying its source_seq, under the
-// event that recorded the item; and names the nodes on the rows and sets tuples_stored. A block
-// the item no longer holds is stated gone. An ask's answer part is made by whoever answered.
+// every row naming no node and having no row of ref_tuples_stored. The backfill states each block
+// as refs' item index states one - a live block node in its item's project, made by its maker at
+// its row's time, and its part_of to the item - each link as a tuple out of the block's node and
+// each citation as the item's mentions, each dated by its row and carrying its source_seq, under
+// the event that recorded the item; and names the nodes on the rows and gives each citation its
+// row of ref_tuples_stored. A block the item no longer holds is stated gone. An ask's answer part
+// is made by whoever answered.
 func TestTheBackfillStatesAnOlderBuildsItemBlocksLinksAndCitations(t *testing.T) {
 	writes := newAddressingWrites(t)
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
@@ -464,7 +465,10 @@ func TestTheBackfillStatesAnOlderBuildsItemBlocksLinksAndCitations(t *testing.T)
 		select (select count(*) from comment_blocks where node_kind is null) + (select count(*) from message_blocks where node_kind is null)
 		     + (select count(*) from ask_blocks where node_kind is null) + (select count(*) from comment_block_refs where node_kind is null)
 		     + (select count(*) from message_block_refs where node_kind is null) + (select count(*) from ask_block_refs where node_kind is null)
-		     + (select count(*) from refs where not tuples_stored and from_kind in ('comment', 'message', 'ask'))
+		     + (select count(*) from refs r where r.from_kind in ('comment', 'message', 'ask')
+		        and not exists (select 1 from ref_tuples_stored rts
+		                        where rts.from_kind = r.from_kind and rts.from_id = r.from_id
+		                          and rts.to_kind = r.to_kind and rts.to_id = r.to_id))
 	`).Scan(&unmarked); err != nil {
 		t.Fatalf("count the unmarked item rows: %v", err)
 	}

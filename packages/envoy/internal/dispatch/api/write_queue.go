@@ -322,10 +322,10 @@ func queueReplacement(ledger *docs.Ledger, replacement refs.Replacement) error {
 //
 // A comment's, a message's or an ask's reconciliation is planned with the item's citations
 // (refs.PlanItemReplace), which every writer of an item's refs rows states, so no row is written
-// holding tuples_stored without the tuple it says the store holds: under scope, the item's node
-// as the calling write queued it (refs.WrittenItem), or, where scope is nil, the node the store
-// holds, read here (refs.ReadItemScope); its new rows and their citations are dated `at`, the
-// moment of the write. Any other source's is planned as refs.PlanReplace plans it.
+// with its row of ref_tuples_stored without the tuple it says the store holds: under scope, the
+// item's node as the calling write queued it (refs.WrittenItem), or, where scope is nil, the node
+// the store holds, read here (refs.ReadItemScope); its new rows and their citations are dated `at`,
+// the moment of the write. Any other source's is planned as refs.PlanReplace plans it.
 func planFoundReferences(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, moved []refs.Target, scope *refs.ItemScope, at time.Time) (refs.Replacement, model.ReferenceChanges, error) {
 	var replacement refs.Replacement
 	var err error

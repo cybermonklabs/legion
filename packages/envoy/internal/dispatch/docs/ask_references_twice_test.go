@@ -14,10 +14,11 @@ import (
 // request in one version write, the second planned before the first is written - ends where two
 // reconciliations run one after the other end. The ask, written as this build writes one, cites
 // CORE-2; the first rewording cites CORE-3 and the second CORE-4. Its one refs row is CORE-4's,
-// holding tuples_stored, and its mentions tuples stand for that row alone: CORE-4's asserted,
-// CORE-2's retracted by the first rewording, and CORE-3's, which the first asserted, retracted by
-// the second. A second plan that read only which targets the first leaves would insert CORE-4's
-// row with no tuples_stored and no citation, and leave CORE-3's citation standing with no row.
+// having its row of ref_tuples_stored, and its mentions tuples stand for that row alone: CORE-4's
+// asserted, CORE-2's retracted by the first rewording, and CORE-3's, which the first asserted,
+// retracted by the second. A second plan that read only which targets the first leaves would
+// insert CORE-4's row with no row of ref_tuples_stored and no citation, and leave CORE-3's
+// citation standing with no row.
 func TestAnAskReconciledTwiceInOneTransactionHoldsTheSecondsCitations(t *testing.T) {
 	database, _ := blockIndexService(t)
 	ctx := context.Background()
@@ -54,7 +55,11 @@ func TestAnAskReconciledTwiceInOneTransactionHoldsTheSecondsCitations(t *testing
 	}
 
 	rows, err := database.Pool.Query(ctx, `
-		select to_id, tuples_stored from refs where from_kind = 'ask' and from_id = $1 order by to_id
+		select r.to_id, rts.from_kind is not null
+		from refs r
+		left join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id
+		  and rts.to_kind = r.to_kind and rts.to_id = r.to_id
+		where r.from_kind = 'ask' and r.from_id = $1 order by r.to_id
 	`, ask)
 	if err != nil {
 		t.Fatalf("read the ask's refs rows: %v", err)
@@ -72,7 +77,7 @@ func TestAnAskReconciledTwiceInOneTransactionHoldsTheSecondsCitations(t *testing
 		t.Fatalf("read the ask's refs rows: %v", err)
 	}
 	if stored, ok := held["CORE-4"]; len(held) != 1 || !ok || !stored {
-		t.Errorf("the ask holds the refs rows %v (target: tuples_stored), want CORE-4's alone, holding tuples_stored", held)
+		t.Errorf("the ask holds the refs rows %v (target: has a row of ref_tuples_stored), want CORE-4's alone, with its row of ref_tuples_stored", held)
 	}
 
 	rows, err = database.Pool.Query(ctx, `

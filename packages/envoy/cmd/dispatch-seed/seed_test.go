@@ -733,7 +733,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // adds none, and neither does 20261120122700's filter of the tuple arm, which 20261125163554 and
 // the view both carry. Each of the fifteen arms over a kind the store now writes answers only the
 // rows of its table that name no node, each of the five over what a comment answers only the rows
-// whose pointers are no tuples, and the refs arm only the rows that hold no tuples_stored; the
+// whose pointers are no tuples, and the refs arm only the rows with no row of ref_tuples_stored; the
 // seed names the node of every row it writes but an ask's and an ask follower's, states every
 // comment's pointers and every item's citations, so an arm of those may answer nothing here
 // (armGatedPerRow). The identity arm answers the first message's mention of a session
@@ -748,11 +748,12 @@ var (
 // armGatedPerRow matches one of the arms over a kind the node and tuple store writes: the test
 // that keeps it to the rows of its own table that name no node, a messages row with no node in
 // message_nodes, over what a comment answers to the comments with no row of comment_tuples_stored
-// holding tuples_stored, or, over refs, to the rows whose tuples_stored is false.
+// holding tuples_stored, or, over refs, to the rows with no row of ref_tuples_stored.
 var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL` +
 	`|NOT \(?EXISTS \(\s*SELECT 1 FROM message_nodes [a-z_]+ WHERE [a-z_]+\.message_id = [a-z_]+\.id AND [a-z_]+\.node_kind IS NOT NULL\)\)?` +
 	`|NOT \(?EXISTS \(\s*SELECT 1 FROM comment_tuples_stored [a-z_]+ WHERE [a-z_]+\.comment_id = [a-z_]+\.id AND [a-z_]+\.tuples_stored\)\)?` +
-	`|\bNOT (?:[a-z_]+\.)?tuples_stored\b`)
+	`|NOT \(?EXISTS \(\s*SELECT 1\s+FROM ref_tuples_stored [a-z_]+\s+WHERE [a-z_]+\.from_kind = [a-z_]+\.from_kind` +
+	`\s+AND [a-z_]+\.from_id = [a-z_]+\.from_id\s+AND [a-z_]+\.to_kind = [a-z_]+\.to_kind\s+AND [a-z_]+\.to_id = [a-z_]+\.to_id\)\)?`)
 
 // assertEveryGraphArmHoldsRows runs each arm of store.GraphEdgesView as its own query and holds it
 // to at least one row, and holds each (kind, to_kind) pair the view's literals define to a

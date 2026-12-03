@@ -30,7 +30,7 @@
 -- release keeps the node pair the update itself gives the row, including a pair it clears. The
 -- foreign key is MATCH SIMPLE, which holds no row whose columns are null, so the unmarked row is
 -- checked against nothing. The other markers of this release - a comment's row of
--- comment_tuples_stored, refs.tuples_stored, messages' node pair and an ask's row of
+-- comment_tuples_stored, ref_tuples_stored, messages' node pair and an ask's row of
 -- ask_tuples_stored - each mark facts of columns no build updates (a comment's and a message's
 -- pointers, a refs row's key), or, for an ask, sit in a table no build before this one writes, at
 -- a moment an answer an older build writes is told apart by (20261116140001), so none of them

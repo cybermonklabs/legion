@@ -652,12 +652,12 @@ func (a edgesBlockArm) String() string {
 // message_block_refs and ask_block_refs, each joined to its source block, which must hold a
 // position; a comment's reply to a comment's block and to an ask's part, told apart by the ask/
 // that starts an ask part's node id; and a message's reply to a message's block. Each answers only
-// the rows the store does not: a refs row that holds tuples_stored false, a comment with no row of
+// the rows the store does not: a refs row with no row of ref_tuples_stored, a comment with no row of
 // comment_tuples_stored holding tuples_stored, and a row of the other four that names no node.
 // Over the store, graph_tuples, they are its own arm, which
 // answers the links of the block_refs rows that name their node, a block's link and an answered
-// ask's shaped among them (keyedTupleArm), and an item's citation whose refs row holds
-// tuples_stored (keyedCitationArm); its arm of every item's blocks, which answers the links of the
+// ask's shaped among them (keyedTupleArm), and an item's citation whose refs row has its row of
+// ref_tuples_stored (keyedCitationArm); its arm of every item's blocks, which answers the links of the
 // item block link rows that name their node (keyedItemBlockTupleArm); its three arms of a reply to
 // an ask's part, to a comment's block and to a message's block, which answer the replies whose row
 // says the store holds them (keyedReplyTupleArm); and its arm of a mention of a person, a session
@@ -668,7 +668,7 @@ func (a edgesBlockArm) String() string {
 // retracts (cite, subjectItem). The arms case holds the view to this list, so an arm a later
 // migration adds fails it until it is listed here, read by block ids and written in the fixture.
 var edgesBlockArms = []edgesBlockArm{
-	{arm: graphViewArm{table: "refs"}, from: "FROM refs r WHERE NOT r.tuples_stored"},
+	{arm: graphViewArm{table: "refs"}, from: "FROM refs r WHERE NOT (EXISTS ( SELECT 1 FROM ref_tuples_stored rts WHERE rts.from_kind = r.from_kind AND rts.from_id = r.from_id AND rts.to_kind = r.to_kind AND rts.to_id = r.to_id))"},
 	{
 		arm:  graphViewArm{table: "block_refs", fromKind: "block"},
 		from: "FROM block_refs WHERE (block_refs.to_types IS NULL OR block_ref_listed(block_refs.to_types, block_refs.to_id)) AND block_refs.node_kind IS NULL",
@@ -755,9 +755,11 @@ var edgesBlockArms = []edgesBlockArm{
 			projected.node_address = edge.from_id AND projected.session_id = edge.to_id OFFSET 0)) WHEN
 			'message'::text THEN (EXISTS ( SELECT 1 FROM message_nodes projected WHERE projected.node_kind =
 			edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN 'citation'::text
-			THEN (EXISTS ( SELECT 1 FROM refs projected WHERE projected.from_kind = edge.from_kind AND
+			THEN (EXISTS ( SELECT 1 FROM refs projected JOIN ref_tuples_stored rts ON rts.from_kind =
+			projected.from_kind AND rts.from_id = projected.from_id AND rts.to_kind = projected.to_kind
+			AND rts.to_id = projected.to_id WHERE projected.from_kind = edge.from_kind AND
 			projected.from_id = edge.from_id AND projected.to_kind = edge.to_kind AND projected.to_id
-			= edge.to_id AND projected.kind = edge.stated AND projected.tuples_stored OFFSET 0)) ELSE
+			= edge.to_id AND projected.kind = edge.stated OFFSET 0)) ELSE
 			NULL::boolean END`,
 	},
 	{
@@ -1563,7 +1565,8 @@ var edgesFixtureTables = []copyTable{
 	{name: "ask_blocks", columns: []string{"ask_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
 	{name: "comment_blocks", columns: []string{"comment_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
 	{name: "message_blocks", columns: []string{"message_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_at", "removed_at", "created_at"}},
-	{name: "refs", columns: []string{"from_kind", "from_id", "to_kind", "to_id", "kind", "created_at", "tuples_stored"}},
+	{name: "refs", columns: []string{"from_kind", "from_id", "to_kind", "to_id", "kind", "created_at"}},
+	{name: "ref_tuples_stored", columns: []string{"from_kind", "from_id", "to_kind", "to_id"}},
 	{name: "block_refs", columns: []string{"artifact_id", "block_id", "from_node", "to_kind", "to_id", "kind", "to_types", "created_version", "created_at", "node_kind", "node_address"}},
 	{name: "graph_tuples", columns: []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "legacy_source_seq", "asserted"}},
 	{name: "ask_block_refs", columns: []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at", "node_kind", "node_address"}},
@@ -1723,11 +1726,11 @@ func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, po
 }
 
 // ref writes a mention in the text of the item fromKind fromID, in a row whose citation the store
-// does not hold (tuples_stored false), which graph_edges answers from its arm over refs, and
-// answers its time.
+// does not hold (no row of ref_tuples_stored), which graph_edges answers from its arm over refs,
+// and answers its time.
 func (w *edgesFixtureWriter) ref(fromKind, fromID string, to Target) time.Time {
 	at := w.at()
-	w.add("refs", fromKind, fromID, to.Kind, to.ID, "mentions", at, "false")
+	w.add("refs", fromKind, fromID, to.Kind, to.ID, "mentions", at)
 	return at
 }
 
@@ -1811,13 +1814,14 @@ func (w *edgesFixtureWriter) storedTuple(fromKind, fromID, kind string, to Targe
 // storedCitation writes a mention of to in the text of a new comment or message of CORE-2 as this
 // build's writer of an item's citations states one, which graph_edges answers from the store's own
 // arm (its citation; keyedCitationArm): the item, stored, and its node, in seed's state; the refs
-// row of the mention, holding tuples_stored; and the mention's tuple (storedTuple). It answers the
-// item's id and the time of the tuple the view answers the edge at.
+// row of the mention, with its row of ref_tuples_stored; and the mention's tuple (storedTuple). It
+// answers the item's id and the time of the tuple the view answers the edge at.
 func (w *edgesFixtureWriter) storedCitation(kind ItemKind, to Target, seed edgesStoredState) (string, time.Time) {
 	id, _ := w.item(kind, edgesItem{issue: new("CORE-2"), stored: true})
 	w.storeNode(string(kind), id, string(kind), seed.state)
 	at := w.at()
-	w.add("refs", string(kind), id, to.Kind, to.ID, "mentions", at, "true")
+	w.add("refs", string(kind), id, to.Kind, to.ID, "mentions", at)
+	w.add("ref_tuples_stored", string(kind), id, to.Kind, to.ID)
 	w.storedTuple(string(kind), id, "mentions", to, at, seed)
 	return id, at
 }

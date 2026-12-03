@@ -159,9 +159,10 @@ type owed struct {
 // which reaches no asker by their own ask); and the ask's citations, taken from the ask's own refs
 // rows as they are stored rather than by indexing the question again - a fresh index resolves
 // bare keys against the database as it stands (refs' Reader), and an answer rewrites no question
-// - each row marked tuples_stored as its mentions tuple is stated (readCitations). An ask whose
-// log holds no ask.opened still owes them: its row is the record that it was created, by whom and
-// when, and the answer's update marks it, so a create left unstated here would be stated by
+// - each row given its row of ref_tuples_stored as its mentions tuple is stated (readCitations).
+// An ask whose log holds no ask.opened still owes them: its row is the record that it was created,
+// by whom and when, and the answer's update marks it, so a create left unstated here would be
+// stated by
 // nothing. Those tuples go under the store's sentinel (graphstore.NoEvent), the event the
 // backfill states the same create under where the log holds none (askOpenedOf), so the two
 // writers of one create agree on it whichever runs first. Where the ask holds an answer whose
@@ -232,7 +233,7 @@ func owedBy(ctx context.Context, tx pgx.Tx, ask *Ask) (owed, error) {
 }
 
 // readCitations is the citations of ask askID that its refs rows hold and the store does not:
-// each row whose tuples_stored is false - one an older build wrote - and whose far end fits the
+// each row with no row of ref_tuples_stored - one an older build wrote - and whose far end fits the
 // store's address bound, as the mentions tuple of its own kind out of the ask's node to its far
 // end, dated by the row's created_at, carrying the row's source_seq, made by who made the ask's
 // node, and caused by event, the ask's create (refs.PlanItemReplace states a citation the same
@@ -242,7 +243,10 @@ func owedBy(ctx context.Context, tx pgx.Tx, ask *Ask) (owed, error) {
 func readCitations(ctx context.Context, tx pgx.Tx, askID string, maker model.Actor, event int64) ([]graphstore.Tuple, error) {
 	rows, err := tx.Query(ctx, `
 		select kind, to_kind, to_id, created_at, source_seq from refs
-		where from_kind = $1 and from_id = $2 and not tuples_stored and octet_length(to_id) <= $3
+		where from_kind = $1 and from_id = $2 and octet_length(to_id) <= $3
+		  and not exists (select 1 from ref_tuples_stored rts
+		                  where rts.from_kind = refs.from_kind and rts.from_id = refs.from_id
+		                    and rts.to_kind = refs.to_kind and rts.to_id = refs.to_id)
 	`, graphstore.KindAsk, askID, graphstore.MaxAddressBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read the citations of ask %s: %w", askID, err)
@@ -259,12 +263,21 @@ func readCitations(ctx context.Context, tx pgx.Tx, askID string, maker model.Act
 	return cited, rows.Err()
 }
 
-// queueMarkCitations queues the mark of each row readCitations read: tuples_stored true, so
-// graph_edges answers it from the tuple the write states beside it, rather than from the refs arm,
-// which reads only the rows that hold false.
+// queueMarkCitations queues the mark of each row readCitations read: its row of ref_tuples_stored,
+// so graph_edges answers it from the tuple the write states beside it, rather than from the refs
+// arm, which reads only the rows with no such row. The same statement takes each of the ask's rows
+// off the queue of the refs rows an older build inserted (refs_item_tuples_owed), which the
+// block-index tick's catch-up reads, as its own write of a citation does.
 func queueMarkCitations(b *store.WriteBatch, askID string) {
+	// kept for one release: inbox-roll-catch-up
 	b.Queue(fmt.Sprintf("state the citations of ask %s", askID), `
-		update refs set tuples_stored = true
-		where from_kind = $1 and from_id = $2 and not tuples_stored and octet_length(to_id) <= $3
+		with marked as (
+			insert into ref_tuples_stored (from_kind, from_id, to_kind, to_id)
+			select from_kind, from_id, to_kind, to_id from refs
+			where from_kind = $1 and from_id = $2 and octet_length(to_id) <= $3
+			on conflict do nothing
+		)
+		delete from refs_item_tuples_owed
+		where from_kind = $1 and from_id = $2 and octet_length(to_id) <= $3
 	`, graphstore.KindAsk, askID, graphstore.MaxAddressBytes)
 }

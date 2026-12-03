@@ -296,7 +296,7 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	// marker when the insert below fires it: since when the store holds the tuples this release
 	// states of the ask at its create - its citations and its parts, appended below under its
 	// ask.opened - and an answer writer moves it to the answer's own moment. graph_edges does not
-	// read it: the ask's citations are told apart row by row by refs.tuples_stored (migration
+	// read it: the ask's citations are told apart row by row by ref_tuples_stored (migration
 	// 20261116135959). It is the ask's created_at: both are the transaction's now(), read above.
 	if err := queueExec(ledger, `
 		insert into ask_tuples_stored (ask_id, tuples_stored_at)

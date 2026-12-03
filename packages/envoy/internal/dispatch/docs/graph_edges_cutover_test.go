@@ -37,8 +37,9 @@ import (
 // apart (an empty one tells nothing). stated is, for an arm whose rows the store answers in part
 // but whose table is not one moved kind's, the projection the store's arms name for the rows it
 // answers: the refs arm, whose rows out of a comment, a message or an ask the store answers for a
-// row that holds tuples_stored and whose rows out of a document it answers none of, so it is no arm
-// held to answering rows before the backfill and none after it. joins is, for an arm over
+// row that has a row of ref_tuples_stored and whose rows out of a document it answers none of, so
+// it is no arm held to answering rows before the backfill and none after it. joins is, for an arm
+// over
 // graph_tuples, the projection tables whose row it requires to carry the tuple's node
 // (tupleJoins), or that marker. text is the arm's own SQL as the catalogue prints it, which only
 // an arm read back carries.
@@ -82,7 +83,7 @@ func inboxArmFate(what string) string {
 // twice. The fate of each is printed with the list, so a reader sees which arms are left and who
 // takes each.
 var graphEdgesArms = []graphEdgesArm{
-	{relation: "refs", stated: "citation", fate: "a mention of any node; the store answers an item's citation for a row that holds tuples_stored, " + inboxArmsMovedBy + " backfills an item's other rows, and a document's row is " + movedArmsDeletedBy + "'s"},
+	{relation: "refs", stated: "citation", fate: "a mention of any node; the store answers an item's citation for a row that has a row of ref_tuples_stored, " + inboxArmsMovedBy + " backfills an item's other rows, and a document's row is " + movedArmsDeletedBy + "'s"},
 	{relation: "issues", fate: "child_of; the change that makes an issue's relations typed edges takes it"},
 	{relation: "issue_links", fate: "blocked_by; the change that makes an issue's relations typed edges takes it"},
 	{relation: "artifacts", fate: "attached_to; no child has moved it"},
@@ -190,7 +191,8 @@ const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments
 // built the node store moved and the thirteen over the kinds inboxArmsMovedBy moved - is held to
 // its per-row test - `node_kind is null`, or `not tuples_stored` over a comment's pointers - and to
 // the child that deletes it, the refs arm, which the store has begun to answer (stated), to its
-// `not tuples_stored`, and each arm over the tuples to its join to each projection table it
+// `not exists` over ref_tuples_stored, and each arm over the tuples to its join to each projection
+// table it
 // declares; no arm may read a table that decides the switch by kind.
 //
 // Every reading reads the whole view, the previous release's view over the same rows, and each of
@@ -198,7 +200,8 @@ const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments
 // release's, row for row with each row's time and causing write. Each row of a moved kind the
 // previous release reads goes to exactly one arm, decided by its own projection row: the seventeen
 // arms answer exactly the rows whose row carries no marker, and the tuple arm exactly those whose
-// row carries it, with the rows of the refs arm whose row holds tuples_stored, and nothing else, so
+// row carries it, with the rows of the refs arm that have a row of ref_tuples_stored, and nothing
+// else, so
 // it answers no edge whose row is gone or names no node. Every reading counts as well: for every
 // node kind its arm table declares, refs.BacklinkCounts must answer what the previous release's
 // count statement answers over that release's view, at every id of the kind an edge of that view,
@@ -350,7 +353,7 @@ var switchedByKind = regexp.MustCompile(`graph_store_cutover`)
 // three over the kinds askArmsMovedBy moved and the thirteen over the kinds inboxArmsMovedBy
 // moved, the root deleting both of the last two sets. An arm's per-row test is `node_kind is
 // null`, or for an arm whose projection marks its rows another way the test of that marker
-// (statedRowTests): a comments row's tuples_stored.
+// (statedRowTests): a comments row's tuples_stored, a refs row's row of ref_tuples_stored.
 func movedArms(t *testing.T, read []graphEdgesArm, deletedBy, movedBy string, want int) []movedArm {
 	t.Helper()
 	for index, arm := range read {
@@ -390,9 +393,10 @@ func movedArms(t *testing.T, read []graphEdgesArm, deletedBy, movedBy string, wa
 	return moved
 }
 
-// notTuplesStored matches the test that keeps an arm to the rows of its own table whose tuples are
-// not stored, as the catalogue prints it.
-var notTuplesStored = regexp.MustCompile(`\bNOT (?:[a-z_]+\.)?tuples_stored\b`)
+// notRefTuplesStored matches the test that keeps the refs arm to the rows with no row of
+// ref_tuples_stored, as the catalogue prints it.
+var notRefTuplesStored = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 FROM ref_tuples_stored [a-z_]+ WHERE [a-z_]+\.from_kind = [a-z_]+\.from_kind` +
+	` AND [a-z_]+\.from_id = [a-z_]+\.from_id AND [a-z_]+\.to_kind = [a-z_]+\.to_kind AND [a-z_]+\.to_id = [a-z_]+\.to_id\)\)?`)
 
 // notCommentPointersStored matches the test that keeps a comments arm over what a comment answers
 // to the comments with no row of comment_tuples_stored holding tuples_stored, as the catalogue
@@ -411,7 +415,7 @@ var notMessageNode = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 FROM messag
 // whose citation is no tuple.
 var statedRowTests = map[string]*regexp.Regexp{
 	"comment_pointer": notCommentPointersStored,
-	"citation":        notTuplesStored,
+	"citation":        notRefTuplesStored,
 	"message":         notMessageNode,
 }
 
@@ -442,7 +446,8 @@ func requireTheStatedArmsTestTheirRows(t *testing.T, read []graphEdgesArm) {
 
 // tupleJoins are the joins an arm over graph_tuples makes to the projection row of each kind it
 // renders, as the catalogue prints them with their whitespace folded: the table, then the row
-// naming the tuple's own node, and for a comment's pointers that row's tuples_stored too. An arm
+// naming the tuple's own node, and for a comment's pointers that row's tuples_stored too, and for an
+// item's citation its row of ref_tuples_stored. An arm
 // with no join to one of them answers that table's kinds from the tuples alone, which is what
 // leaves a row a previous release deleted answered for good.
 var tupleJoins = map[string]*regexp.Regexp{
@@ -453,8 +458,10 @@ var tupleJoins = map[string]*regexp.Regexp{
 	"comment_pointers": regexp.MustCompile(`FROM comments (\w+) JOIN comment_tuples_stored (\w+) ON (\w+)\.comment_id = (\w+)\.id` +
 		` WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id AND (\w+)\.tuples_stored\b`),
 	"messages": regexp.MustCompile(`FROM message_nodes (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
-	"citations": regexp.MustCompile(`FROM refs (\w+) WHERE (\w+)\.from_kind = edge\.from_kind AND (\w+)\.from_id = edge\.from_id` +
-		` AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id AND (\w+)\.kind = edge\.stated AND (\w+)\.tuples_stored\b`),
+	"citations": regexp.MustCompile(`FROM refs (\w+) JOIN ref_tuples_stored (\w+) ON (\w+)\.from_kind = (\w+)\.from_kind` +
+		` AND (\w+)\.from_id = (\w+)\.from_id AND (\w+)\.to_kind = (\w+)\.to_kind AND (\w+)\.to_id = (\w+)\.to_id` +
+		` WHERE (\w+)\.from_kind = edge\.from_kind AND (\w+)\.from_id = edge\.from_id` +
+		` AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id AND (\w+)\.kind = edge\.stated\b`),
 	"asks": regexp.MustCompile(`FROM asks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"ask_followers": regexp.MustCompile(`FROM ask_followers (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
 		` AND (\w+)\.session_id = edge\.to_id`),
@@ -695,7 +702,8 @@ func statedProjectionOf(row graphEdgeRow) (string, bool) {
 
 // carriesItsNode reads whether the projection row behind row, in the table of the arm that holds
 // it (projection, the tuple arm's name for that table), carries its node, or for a comment's
-// pointers its node and tuples_stored, or for an item's citation its refs row's tuples_stored: the
+// pointers its node and tuples_stored, or for an item's citation its refs row's row of
+// ref_tuples_stored: the
 // marker that decides which arm answers the row.
 func carriesItsNode(t *testing.T, database *store.Store, projection string, row graphEdgeRow) bool {
 	t.Helper()
@@ -715,7 +723,9 @@ func carriesItsNode(t *testing.T, database *store.Store, projection string, row 
 	case "message":
 		statement = `select exists (select 1 from message_nodes where message_id = $1::uuid and node_kind is not null)`
 	case "citation":
-		statement = `select tuples_stored from refs where from_id = $1 and from_kind = $2 and to_kind = $3 and to_id = $4`
+		statement = `select rts.from_kind is not null from refs r
+			left join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id and rts.to_kind = r.to_kind and rts.to_id = r.to_id
+			where r.from_id = $1 and r.from_kind = $2 and r.to_kind = $3 and r.to_id = $4`
 		args = append(args, row.fromKind, row.toKind, row.toID)
 	case "item_block":
 		statement = `select node_kind is not null from ` + item + `_blocks where node_id = $1`
@@ -1510,7 +1520,7 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 		if err := database.Pool.QueryRow(ctx, `
 			select (select count(*) from `+sort.blocks+` where node_kind is not null),
 			       (select count(*) from `+sort.links+` where node_kind is not null),
-			       (select count(*) from refs where tuples_stored and from_kind = $1)
+			       (select count(*) from ref_tuples_stored where from_kind = $1)
 		`, sort.kind).Scan(&blocks, &links, &citations); err != nil {
 			t.Fatalf("count the %s items' marked blocks, links and citations: %v", sort.kind, err)
 		}
@@ -1526,7 +1536,8 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 // replies to thread, answers reply and names reply's first block, a comment on ask naming its
 // question, a message replying to root and naming its first block, and an ask, each on CORE-1 with
 // one body block that links to CORE-2 and, but the second comment, its citation of CORE-2: rows
-// that name no node and hold no tuples_stored, a comment naming no node as one written before the
+// that name no node and have no row of ref_tuples_stored, a comment naming no node as one written
+// before the
 // store does, which the backfill of the child that built the node store gives it. Each item's
 // block index is settled as that build's index settles it, so this build's tick reads nothing
 // owed and leaves the rows as they were written. Between them the rows give each of that child's

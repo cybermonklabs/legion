@@ -157,10 +157,10 @@ type Ledger struct {
 	// refuse the carry of any later version of the same document in the same transaction.
 	reviews map[string]model.ArtifactReview
 	// referenced is, per source, this transaction's last queued reconciliation of its references,
-	// whose rows - and, for an item, each row's tuples_stored - are what the source holds once it
-	// is written, and blockIndexes, per document, what its block index holds once its queued
-	// indexing is written: what a later reconciliation of the same source in this transaction
-	// plans against (planReplaceCounted, planBlockIndex).
+	// whose rows - and, for an item, whether each has a row of ref_tuples_stored - are what the
+	// source holds once it is written, and blockIndexes, per document, what its block index holds
+	// once its queued indexing is written: what a later reconciliation of the same source in this
+	// transaction plans against (planReplaceCounted, planBlockIndex).
 	referenced   map[refs.Target]refs.Replacement
 	blockIndexes map[string]refs.BlockIndex
 	// askParts holds, per ask this transaction has planned the parts of, what its part index

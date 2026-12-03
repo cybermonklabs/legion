@@ -75,10 +75,10 @@ type Replacement struct {
 	// write's event (Cited).
 	cited []graphstore.UncausedTuple
 	// scope and leaves are, for an item's replacement (PlanItemReplace, PlanItemAfter), the item's
-	// scope and the item's refs rows as the replacement leaves them once written, each with its
-	// tuples_stored: what a second replacement of the same item in the same transaction is
-	// planned against (PlanItemAfter). A row the insert writes holds tuples_stored where scope
-	// holds the item's node and its far end fits the store's bound.
+	// scope and the item's refs rows as the replacement leaves them once written, each with
+	// whether it has a row of ref_tuples_stored: what a second replacement of the same item in the
+	// same transaction is planned against (PlanItemAfter). A row the insert writes has one where
+	// scope holds the item's node and its far end fits the store's bound.
 	scope  ItemScope
 	leaves []heldCitation
 }
@@ -86,13 +86,14 @@ type Replacement struct {
 // PlanItemReplace is PlanReplace for a comment, a message or an ask, under the item's scope
 // (ItemScope), with the item's citations planned beside the rows: for an item whose node the store
 // holds, each row the insert writes is the item's citation, a `mentions` tuple out of the item's
-// node - the kind every refs row holds - to the row's own far end, and the row holds tuples_stored
-// from its own insert (migration 20261116135959), which is what the edge view reads to answer it
-// from that tuple rather than from its refs arm (migration 20261126045005). A row it deletes that
-// held tuples_stored is retracted; a row that held none had no tuple to retract. A surviving row
-// keeps its marker and earns nothing: a row an older build wrote for the item keeps false, and the
-// refs arm keeps answering it. An item the store holds no node of and a far end past the store's
-// address bound state no tuple and hold false. Every row it inserts takes `at` as its created_at,
+// node - the kind every refs row holds - to the row's own far end, and the row's row of
+// ref_tuples_stored is written beside it in the same statement (migration 20261116135959), which is
+// what the edge view reads to answer it from that tuple rather than from its refs arm (migration
+// 20261126045005). A row it deletes that had one is retracted, and the row's key cascades it away;
+// a row that had none had no tuple to retract. A surviving row keeps its marker and earns nothing:
+// a row an older build wrote for the item keeps none, and the refs arm keeps answering it. An item
+// the store holds no node of and a far end past the store's address bound state no tuple and have
+// no row there. Every row it inserts takes `at` as its created_at,
 // and every tuple is dated by `at`, the moment of the write whose text it indexes, made by the
 // item's maker; an asserted one takes the source_seq the write's event stamps on its row
 // (graphstore.UncausedTuple's LegacyFromCause). The tuples are held for the write's event (Cited).
@@ -104,9 +105,9 @@ func PlanItemReplace(ctx context.Context, q Queryer, scope ItemScope, kind ItemK
 	return planItemReplaceOver(held, scope, kind, itemID, found, at), nil
 }
 
-// planItemReplaceOver is PlanItemReplace against held, the item's refs rows with their
-// tuples_stored as they stand before this replacement: read from the table, or left by an earlier
-// replacement of the same item in this transaction (PlanItemAfter).
+// planItemReplaceOver is PlanItemReplace against held, the item's refs rows with whether each has a
+// row of ref_tuples_stored as they stand before this replacement: read from the table, or left by
+// an earlier replacement of the same item in this transaction (PlanItemAfter).
 func planItemReplaceOver(held []heldCitation, scope ItemScope, kind ItemKind, itemID string, found []text.Ref, at time.Time) Replacement {
 	targets := make([]Target, len(held))
 	stored := make(map[Target]heldCitation, len(held))
@@ -120,8 +121,8 @@ func planItemReplaceOver(held []heldCitation, scope ItemScope, kind ItemKind, it
 	for _, target := range replacement.held {
 		row, kept := stored[target]
 		if !kept {
-			// A row this replacement inserts holds tuples_stored as the insert writes it: for an
-			// item the store holds, where the far end fits the store's bound.
+			// A row this replacement inserts has its row of ref_tuples_stored as the insert writes
+			// it: for an item the store holds, where the far end fits the store's bound.
 			row = heldCitation{target: target, kind: graphstore.TupleMentions, stored: scope.held && graphstore.AddressFits(target.ID)}
 		}
 		replacement.leaves = append(replacement.leaves, row)
@@ -155,13 +156,15 @@ func planItemReplaceOver(held []heldCitation, scope ItemScope, kind ItemKind, it
 // PlanItemAfter plans the next reconciliation of r's item in the same transaction, with found,
 // written at `at`. It plans against the rows r leaves once written (leaves), not the table, which
 // still holds the rows from before r. So it retracts the citations r asserted for rows it drops,
-// asserts citations for rows it adds, and a row r inserted holding tuples_stored stays that way.
+// asserts citations for rows it adds, and a row r inserted with its row of ref_tuples_stored stays
+// that way.
 func (r Replacement) PlanItemAfter(found []text.Ref, at time.Time) Replacement {
 	return planItemReplaceOver(r.leaves, r.scope, ItemKind(r.fromKind), r.fromID, found, at)
 }
 
 // heldCitation is one refs row of a source as PlanItemReplace plans against it: its far end, its
-// kind, and whether it holds tuples_stored, which says the store holds the citation it stands for.
+// kind, and whether it has a row of ref_tuples_stored, which says the store holds the citation it
+// stands for.
 type heldCitation struct {
 	target Target
 	kind   string
@@ -169,11 +172,15 @@ type heldCitation struct {
 }
 
 // heldCitations is the refs rows q holds for one source, read with the predicate the reconciling
-// delete visits them by (HeldTargets), each with its kind and tuples_stored.
+// delete visits them by (HeldTargets), each with its kind and whether it has a row of
+// ref_tuples_stored.
 func heldCitations(ctx context.Context, q Queryer, fromKind, fromID string) ([]heldCitation, error) {
 	rows, err := q.Query(ctx, `
-		select to_kind, to_id, kind, tuples_stored from refs
-		where from_kind = $1 and from_id = $2 and to_kind = any($3)
+		select r.to_kind, r.to_id, r.kind, rts.from_kind is not null
+		from refs r
+		left join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id
+		  and rts.to_kind = r.to_kind and rts.to_id = r.to_id
+		where r.from_kind = $1 and r.from_id = $2 and r.to_kind = any($3)
 	`, fromKind, fromID, nodeKinds)
 	if err != nil {
 		return nil, fmt.Errorf("read references: %w", err)
@@ -285,12 +292,22 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 		  )
 	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
 	if len(r.kinds) > 0 {
+		// The refs rows the insert writes, and a row of ref_tuples_stored for each of them where
+		// the item's node is held and the far end fits the store's bound. A row the source
+		// already held conflicts and returns nothing, so a surviving row keeps the marker it has,
+		// or none.
 		b.Queue("write reference", `
-			insert into refs (from_kind, from_id, to_kind, to_id, created_at, tuples_stored)
-			select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now()),
-			       $6::boolean and octet_length(target.id) <= $7
-			from unnest($3::text[], $4::text[]) as target(kind, id)
-			on conflict (from_kind, from_id, to_kind, to_id) do nothing
+			with inserted as (
+				insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+				select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
+				from unnest($3::text[], $4::text[]) as target(kind, id)
+				on conflict (from_kind, from_id, to_kind, to_id) do nothing
+				returning from_kind, from_id, to_kind, to_id
+			)
+			insert into ref_tuples_stored (from_kind, from_id, to_kind, to_id)
+			select from_kind, from_id, to_kind, to_id from inserted
+			where $6::boolean and octet_length(to_id) <= $7
+			on conflict do nothing
 		`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, r.scope.held, graphstore.MaxAddressBytes)
 	}
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)

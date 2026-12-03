@@ -108,7 +108,7 @@ type owedBeside struct {
 // store does not hold yet: the unmarked rows the census counts of comment_pointers, comment_block,
 // comment_block_ref and user_threads (graphcensus.KindReport.Unmarked); the rows of comments holding
 // neither tuples_stored nor threads_recorded, the marker test the old triggers read
-// (user_threads_comment); and the citations out of comments that hold no tuples_stored.
+// (user_threads_comment); and the citations out of comments that have no row of ref_tuples_stored.
 func owedBesideComments(t *testing.T, database *store.Store, comments []string) []owedBeside {
 	t.Helper()
 	census := takeStoreCensus(t, database)
@@ -129,12 +129,15 @@ func owedBesideComments(t *testing.T, database *store.Store, comments []string) 
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from comments c left join comment_tuples_stored cts on cts.comment_id = c.id
 		        where c.id = any($1::uuid[]) and not (coalesce(cts.tuples_stored, false) or coalesce(cts.threads_recorded, false))),
-		       (select count(*) from refs where from_kind = 'comment' and from_id = any($1::text[]) and not tuples_stored)
+		       (select count(*) from refs r where r.from_kind = 'comment' and r.from_id = any($1::text[])
+		        and not exists (select 1 from ref_tuples_stored rts
+		                        where rts.from_kind = r.from_kind and rts.from_id = r.from_id
+		                          and rts.to_kind = r.to_kind and rts.to_id = r.to_id))
 	`, comments).Scan(&unrecorded, &unstated); err != nil {
 		t.Fatalf("read the comments rows and citations the store does not hold: %v", err)
 	}
 	return append(owed, owedBeside{"comments row(s) holding neither tuples_stored nor threads_recorded", unrecorded},
-		owedBeside{"citation(s) of those comments holding no tuples_stored", unstated})
+		owedBeside{"citation(s) of those comments with no row of ref_tuples_stored", unstated})
 }
 
 // writeBesideAsThePreviousRelease has the stand-in for the release before this one write a comment

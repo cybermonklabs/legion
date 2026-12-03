@@ -100,14 +100,14 @@
 -- ask_block_refs) each answer only the rows whose node_kind is null (migration 20261116140000).
 -- The store answers a block's part_of while the block's row names the block's node and stands at a
 -- position, and a link while the link's row names that node and its block stands at a position,
--- which is the old arms' own position filter carried over. The refs arm answers only the rows
--- whose tuples_stored is false (migration 20261116135959): every row of a document, which another
+-- which is the old arms' own position filter carried over. The refs arm answers only the rows with
+-- no row of ref_tuples_stored (migration 20261116135959): every row of a document, which another
 -- child moves, and every row of an item the store states no citation for. The store answers an
 -- item's citation, its `mentions` tuple out of the item's node, while the refs row of that pair
--- stands and holds tuples_stored. So a row this release writes goes to the store's arms, a row the
--- release before it wrote - during a roll, or after a rollback, an item of this release's
--- re-indexed by that build among them - goes to its old arm, and a row either release deleted goes
--- to neither.
+-- stands and has its row of ref_tuples_stored. So a row this release writes goes to the store's
+-- arms, a row the release before it wrote - during a roll, or after a rollback, an item of this
+-- release's re-indexed by that build among them - goes to its old arm, and a row either release
+-- deleted goes to neither.
 --
 -- Every writer of this release states those facts in the transaction that writes the rows, and
 -- names the node in the insert or update that writes each row (refs.IndexItem, refs.PlanAskParts
@@ -115,11 +115,12 @@
 -- address its row's node_id already holds, `<item kind>/<item uuid>#<block id>`, the address a
 -- reply to a block names; its part_of to the item; each link it holds, under that link's own kind
 -- and to that link's own far end, as a document block's links are (refs.PlanBlocks); and the
--- item's citations, under `mentions`, to each far end its refs rows name, each row holding
--- tuples_stored from its own insert. An item the store holds no node of has no block node and no
--- citation either, and its rows name none and hold false; a block whose address, or a link or a
--- citation whose far end, is past the store's address bound is no tuple, and its row names no node
--- or holds false. Each of those rows is answered by its old arm for as long as that is so.
+-- item's citations, under `mentions`, to each far end its refs rows name, each row holding its row
+-- of ref_tuples_stored from its own statement. An item the store holds no node of has no block node
+-- and no citation either, and its rows name none and hold no such row; a block whose address, or a
+-- link or a citation whose far end, is past the store's address bound is no tuple, and its row names
+-- no node or holds no such row. Each of those rows is answered by its old arm for as long as that
+-- is so.
 --
 -- An item's block is rendered under the address form the old arms answered it by, `comment_block`,
 -- `message_block` or `ask_block`, so every reader keyed on those forms reads one relation whichever
@@ -150,10 +151,11 @@
 -- The tuple arm renders an item's citation under its own kinds, which are the tuple's columns: its
 -- `projects` case names a comment's, a message's and an ask's `mentions`, and each probe binds the
 -- refs row of the pair by the four columns of its primary key (from_kind, from_id, to_kind, to_id)
--- and tests its tuples_stored. The marker is the row's and not its source's for the reason
--- 20261116135959 gives: a source marker would leave a row an older build writes for an item of
--- this release's answered by neither arm. The refs arm's own test is a column of the row it has
--- already read, so it adds no table, index or subquery to that arm.
+-- and joins its row of ref_tuples_stored by the same four columns, which is that table's primary
+-- key. The marker is the row's and not its source's for the reason 20261116135959 gives: a source
+-- marker would leave a row an older build writes for an item of this release's answered by neither
+-- arm. The refs arm's own test is a probe of that table by the row's primary key, which adds no
+-- scan of refs to that arm.
 --
 -- The mentions of a person, an agent's session or a role (R5). Such a `mentions` tuple runs from
 -- the comment, the issue message or the document block that holds it to the identity's node: the
@@ -321,7 +323,9 @@
 create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
   from refs r
-  where not r.tuples_stored
+  where not exists (select 1 from ref_tuples_stored rts
+                    where rts.from_kind = r.from_kind and rts.from_id = r.from_id
+                      and rts.to_kind = r.to_kind and rts.to_id = r.to_id)
   union all
   select 'issue', key, 'child_of', 'issue', parent_key, created_at, null
   from issues where parent_key is not null
@@ -511,9 +515,12 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
             offset 0)
           when 'citation' then exists (
             select 1 from refs projected
+            join ref_tuples_stored rts on rts.from_kind = projected.from_kind
+              and rts.from_id = projected.from_id and rts.to_kind = projected.to_kind
+              and rts.to_id = projected.to_id
             where projected.from_kind = edge.from_kind and projected.from_id = edge.from_id
               and projected.to_kind = edge.to_kind and projected.to_id = edge.to_id
-              and projected.kind = edge.stated and projected.tuples_stored
+              and projected.kind = edge.stated
             offset 0)
         end
   union all

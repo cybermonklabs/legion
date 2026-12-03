@@ -201,8 +201,9 @@ const itemBlockCurrent = `b.position is not null`
 // item's block holds while that block is current (itemBlockLinks), and a reply to an ask's part
 // told from one to a comment's block by its prefix. Each projection table the view reads is read
 // twice by the row's target, as the view answers it: its rows the store does not answer, by the
-// marker the view's arm over the table tests (rowNamesNoNode, a refs row's tuples_stored false,
-// repliesNotStored), and its rows the store does answer, through the newest tuple each stands for
+// marker the view's arm over the table tests (rowNamesNoNode, a refs row with no row of
+// ref_tuples_stored, repliesNotStored), and its rows the store does answer, through the newest
+// tuple each stands for
 // (keyedTupleArm, keyedCitationArm, keyedItemBlockTupleArm, keyedReplyTupleArm), which are the
 // view's store arms that can end at a block. Each edge comes once: a node's block ids are
 // distinct, document_blocks being keyed by document and block and an item's blocks table holding
@@ -210,7 +211,7 @@ const itemBlockCurrent = `b.position is not null`
 func keyedBlockArm(blockKind, ids, source string) string {
 	arms := []string{
 		`select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
-				from refs r where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id and not r.tuples_stored`,
+				from refs r where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id and ` + refNotStored(`r`),
 		`select 'block', b.from_node, b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq
 				from block_refs b where b.to_kind = '` + blockKind + `' and b.to_id = k.node_id
 				and (b.to_types is null or block_ref_listed(b.to_types, b.to_id)) and ` + rowNamesNoNode(`b.node_kind`),
@@ -280,12 +281,12 @@ func keyedTupleArm(blockKind string) string {
 
 // keyedCitationArm is the store's own arm of store.GraphEdgesView (its citation, migration
 // 20261126045005) for an item's mention that ends at the block k.node_id: the refs rows of an
-// ask, a comment or a message that hold tuples_stored, read by target through refs_to as the refs
-// arm beside it reads the rows that hold it false. Such a row is the projection of the mention
-// its item's node states (citationCarries), and the view answers the edge from that node while
-// the newest tuple of the relation asserts (newestTuple) and the node is not gone
+// ask, a comment or a message that have a row of ref_tuples_stored, read by target through refs_to
+// as the refs arm beside it reads the rows that have none. Such a row is the projection of the
+// mention its item's node states (citationCarries), and the view answers the edge from that node
+// while the newest tuple of the relation asserts (newestTuple) and the node is not gone
 // (storeNodeStands), at that tuple's time and sequence. A row of any other source or kind that
-// holds tuples_stored is no edge of the view, and none of this arm.
+// has a row of ref_tuples_stored is no edge of the view, and none of this arm.
 func keyedCitationArm(blockKind string) string {
 	sources := make([]string, len(itemKinds))
 	for index, item := range itemKinds {
@@ -293,8 +294,10 @@ func keyedCitationArm(blockKind string) string {
 	}
 	return `select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, newest.at, newest.legacy_source_seq
 				from refs r
+				join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id
+					and rts.to_kind = r.to_kind and rts.to_id = r.to_id
 				` + newestTuple(`r.from_kind`, `r.from_id`, `r.kind`, `r.to_kind`, `r.to_id`) + `
-				where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id and r.tuples_stored
+				where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id
 				and r.from_kind in (` + strings.Join(sources, ", ") + `) and r.kind = '` + graphstore.TupleMentions + `' and newest.asserted
 				and ` + storeNodeStands(`r.from_kind`, `r.from_id`)
 }
