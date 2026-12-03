@@ -645,7 +645,7 @@ SQL
 want_value "$section" "$second holds no document_rooms row, no tree and no doc_updates row of a tree" "0|0|0" "
     select (select count(*) from document_rooms d join artifacts a on a.id = d.artifact_id where a.issue_key = '$second') || '|' ||
            (select count(*) from issue_trees where issue_key = '$second') || '|' ||
-           (select count(*) from doc_updates u join artifacts a on a.id = u.artifact_id where a.issue_key = '$second' and a.kind = 'tree')"
+           (select count(*) from doc_updates u join issue_trees t on t.artifact_id = u.artifact_id join artifacts a on a.id = u.artifact_id where a.issue_key = '$second')"
 tree_converted "$section" "$second"
 [[ "$converted" == false ]] || fail "$section" "$second, whose conversion failed, reads converted: false" "it reads converted: $converted"
 tree_peer "$section" "wait for the held socket to close" wait-close held 60

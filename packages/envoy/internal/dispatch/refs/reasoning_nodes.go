@@ -428,7 +428,7 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 		from artifacts pinned_keyed
 		cross join lateral (select substr(` + idExpr + `, length(pinned_keyed.ref_key) + 2) as id) pinned_block
 		join artifacts pinned_document on pinned_document.id = case
-			when ` + kindExpr + ` = '` + BlockNodeKind + `' and pinned_keyed.kind = 'tree'
+			when ` + kindExpr + ` = '` + BlockNodeKind + `' and ` + model.IssueTreeSQL("pinned_keyed") + `
 			then coalesce(` + RoomBlockDocumentSQL("pinned_keyed.id", block) + `, pinned_keyed.id)
 			else pinned_keyed.id end
 		cross join lateral (

@@ -576,9 +576,11 @@ issue_tree_graph_census() {
   shift 2
   issue_tree_graph_keys "$@"
   query "$section" "list the documents of the $half half" "
-    select a.id::text || '|' || a.ref_key || '|' || a.slug || '|' || a.is_primary::text::char(1) || '|' || a.kind || '|' || a.issue_key
+    select a.id::text || '|' || a.ref_key || '|' || a.slug || '|' || a.is_primary::text::char(1) || '|' ||
+           case when exists (select 1 from issue_trees t where t.artifact_id = a.id) then 'tree' else a.kind end || '|' || a.issue_key
     from artifacts a
-    where a.issue_key = any($keys_sql) and a.kind in ('doc', 'tree') and a.retired_at is null
+    where a.issue_key = any($keys_sql) and (a.kind = 'doc' or exists (select 1 from issue_trees t where t.artifact_id = a.id))
+      and a.retired_at is null
       and not exists (select 1 from graph_nodes q where q.kind = 'artifact' and q.id = a.ref_key and q.supertag = 'query'
                       and q.attributes->>'query' = 'decisions')
     order by a.issue_key, a.created_at, a.id"
@@ -717,7 +719,8 @@ issue_tree_graph_classes() {
       with held as (
         select i.key,
                (select count(*) from artifacts a
-                where a.issue_key = i.key and a.kind in ('doc', 'tree') and a.retired_at is null) as documents,
+                where a.issue_key = i.key and (a.kind = 'doc' or exists (select 1 from issue_trees t where t.artifact_id = a.id))
+                  and a.retired_at is null) as documents,
                (select count(*) from document_blocks d join artifacts a on a.id = d.artifact_id
                 where a.issue_key = i.key) as block_rows
         from issues i

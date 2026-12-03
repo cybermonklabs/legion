@@ -52,7 +52,7 @@ var errSettleJoined = errors.New("docs: an issue's documents settle outside ever
 // converted, a doc row with no fragment and no document_rooms row (refs.DecisionsQuerySQL, D6 of
 // the issue-tree plan), holds none.
 func holdsFragmentSQL(alias string) string {
-	return `(` + alias + `.kind = 'tree' or ` + alias + `.kind = 'doc' and not ` + refs.DecisionsQuerySQL(alias) + `)`
+	return `(` + model.IssueTreeSQL(alias) + ` or ` + alias + `.kind = 'doc' and not ` + refs.DecisionsQuerySQL(alias) + `)`
 }
 
 // issueDocumentIDs lists the documents of the issue $1 that hold a fragment (holdsFragmentSQL), the
@@ -280,9 +280,9 @@ func (s *Service) writeDocumentAskStates(
 // rule in SQL, read off the stored resolution: kind "retracted", and an actor $2 (kind) and $3
 // (id) or a reason that opens with $4
 // (SettlementActor, SettlementRetractionReason), so the two change together.
-const reopenOwedAskDocuments = `
+var reopenOwedAskDocuments = `
 	select a.id::text from artifacts a
-	where a.issue_key = $1 and a.kind in ('doc', 'tree')
+	where a.issue_key = $1 and ` + model.DocumentOrTreeSQL("a") + `
 		and (exists (select from doc_ask_block_authors b where b.artifact_id = a.id)
 			or a.id = any($6::uuid[])
 			or exists (
@@ -502,10 +502,10 @@ var issueDocumentEditSources = `
 // dropSettledClosedEditSources deletes the kept closed edit source of each room of the issue $1
 // that owes no settlement (FollowClosedIssueVersions): a document that is its own room, or an
 // issue room's tree, the keys a settlement keeps a source and a pending row by.
-const dropSettledClosedEditSources = `
+var dropSettledClosedEditSources = `
 	delete from doc_closed_edit_sources kept
 	using artifacts a
-	where a.id = kept.artifact_id and a.issue_key = $1 and a.kind in ('doc', 'tree')
+	where a.id = kept.artifact_id and a.issue_key = $1 and ` + model.DocumentOrTreeSQL("a") + `
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
 // followLatestVersion is FollowClosedIssueVersions for one document, artifactID, moving its

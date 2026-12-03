@@ -430,7 +430,7 @@ const attachedArtifactStands = `exists (
 // (backlinkArms), and its Referenced-by list (issueOwnAttachment), by this one test. Every other
 // artifact attached to the issue is a backlink of it.
 func issueOwnArtifact(alias string) string {
-	return `(` + alias + `.kind = 'tree' or ` + DecisionsQuerySQL(alias) + `)`
+	return `(` + model.IssueTreeSQL(alias) + ` or ` + DecisionsQuerySQL(alias) + `)`
 }
 
 // issueOwnAttachment is the test that the graph_edges row aliased alias is the attached_to edge,

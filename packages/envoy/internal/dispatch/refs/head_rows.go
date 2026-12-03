@@ -215,7 +215,7 @@ const headCheckSQL = `(heads.supertag = '` + graphstore.BlockTypeCheck + `' or p
 // the read of the comment page (ConversationPageNodesOfHeads) adds no round trip.
 var headDocumentsStatement = `
 	select 'artifact', a.id::text, a.slug, a.issue_key, ` + DocumentBandSQL("a") + `, a.project_key, a.session_id, a.kind, a.is_primary,
-	       a.kind = 'tree' or exists (select 1 from document_rooms r where r.artifact_id = a.id)
+	       ` + model.IssueTreeSQL("a") + ` or exists (select 1 from document_rooms r where r.artifact_id = a.id)
 	from artifacts a
 	where a.id = any($1::uuid[])
 	union all

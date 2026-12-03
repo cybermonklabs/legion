@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The summary reads serve what a rendered dispatch:// reference shows, an issue's title and status
@@ -95,7 +97,7 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 	read := func(predicate string, value string) (documentSummary, error) {
 		var summary documentSummary
 		err := q.QueryRow(ctx, `
-			select a.id::text, coalesce(a.project_key, ''), a.slug, a.name, a.kind, `+summaryLatestVersion+`
+			select a.id::text, coalesce(a.project_key, ''), a.slug, a.name, `+model.ArtifactKindSQL("a")+`, `+summaryLatestVersion+`
 			from artifacts a where `+predicate, value).Scan(
 			&summary.ID, &summary.Project, &summary.Slug, &summary.Name, &summary.Kind, &summary.LatestVersion,
 		)

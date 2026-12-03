@@ -627,7 +627,7 @@ func TestAnIssuesBacklinksLeaveOutItsTreeAndItsDecisionsQuery(t *testing.T) {
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	var trees, queries int
 	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*) filter (where a.kind = 'tree' and exists (select 1 from issue_trees tree where tree.artifact_id = a.id)),
+		select count(*) filter (where `+model.IssueTreeSQL("a")+`),
 		       count(*) filter (where `+refs.DecisionsQuerySQL("a")+`)
 		from artifacts a where a.issue_key = $1
 	`, issue.Key).Scan(&trees, &queries); err != nil || trees != 1 || queries != 1 {

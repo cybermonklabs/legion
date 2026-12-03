@@ -133,7 +133,7 @@ func insertIssueRoom(t *testing.T, tx pgx.Tx, issueKey, project string, document
 	ctx := context.Background()
 	if err := tx.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, $2, 'tree', 'tree', 'tree', false, '{"kind":"user","id":"alice"}')
+		values ($1, $2, 'tree', 'tree', 'file', false, '{"kind":"user","id":"alice"}')
 		returning id::text, ref_key
 	`, issueKey, project).Scan(&tree, &treeRef); err != nil {
 		t.Fatalf("create the tree of %s: %v", issueKey, err)

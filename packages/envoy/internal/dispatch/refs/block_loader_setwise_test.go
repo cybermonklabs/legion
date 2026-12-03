@@ -133,7 +133,7 @@ func writeLoaderFixture(t *testing.T, database *store.Store) loaderFixture {
 		checks = "00000000-0000-4000-8000-00000000d103"
 	)
 	add("artifacts", spec, "LOAD-2", "LOAD", "spec", "spec", "doc", "LOAD-2/spec", "true", loaderAlice, at())
-	add("artifacts", tree, "LOAD-1", "LOAD", "tree", "tree", "tree", "LOAD-1/tree", "false", loaderAlice, at())
+	add("artifacts", tree, "LOAD-1", "LOAD", "tree", "tree", "file", "LOAD-1/tree", "false", loaderAlice, at())
 	add("artifacts", room, "LOAD-1", "LOAD", "spec", "spec", "doc", "LOAD-1/spec", "true", loaderAlice, at())
 	add("artifacts", checks, "LOAD-1", "LOAD", "verification-md", "verification.md", "doc", "LOAD-1/verification-md", "false", loaderAlice, at())
 	for number, authors := range []string{`[` + loaderAlice + `]`, `[` + loaderBob + `]`, `[` + loaderAlice + `,` + loaderBob + `]`} {

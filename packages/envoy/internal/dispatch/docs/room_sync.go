@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -685,10 +686,10 @@ type residentMovedRoom struct {
 // residentMovedStatement reads, of the rooms in $1, each that is a document moved into another
 // room (document_rooms), and each issue's tree with the layout of its room (roomLayoutSQL).
 var residentMovedStatement = `
-	select a.id::text, moved.artifact_id is not null, case when a.kind = 'tree' then ` + roomLayoutSQL("a.id") + ` end
+	select a.id::text, moved.artifact_id is not null, case when ` + model.IssueTreeSQL("a") + ` then ` + roomLayoutSQL("a.id") + ` end
 	from artifacts a
 	left join document_rooms moved on moved.artifact_id = a.id
-	where a.id = any($1::uuid[]) and (moved.artifact_id is not null or a.kind = 'tree')`
+	where a.id = any($1::uuid[]) and (moved.artifact_id is not null or ` + model.IssueTreeSQL("a") + `)`
 
 // recheckMovedRooms is the moved-rooms lane's work after each LISTEN stands: a move notified while
 // the hub had no connection reached nobody, and nothing announces it again. It reads, in one

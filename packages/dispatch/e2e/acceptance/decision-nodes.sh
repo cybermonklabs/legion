@@ -350,7 +350,7 @@ ask_document_sql() {
            and stood_in.kind = 'in_document' and stood_in.asserted
          order by stood_in.seq desc limit 1) stood_in
        join artifacts stood on stood.ref_key = stood_in.to_id
-       where room_tree.id = $1.block_artifact_id and room_tree.kind = 'tree'),
+       where room_tree.id = $1.block_artifact_id and exists (select 1 from issue_trees t where t.artifact_id = room_tree.id)),
       $1.block_artifact_id)"
 }
 

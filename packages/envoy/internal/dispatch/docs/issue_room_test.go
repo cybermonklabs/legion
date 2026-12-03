@@ -88,7 +88,7 @@ func createIssueRoom(t *testing.T, database *store.Store, number int) issueRoom 
 	room.spec = create("spec", "spec.md", "doc", true)
 	room.verification = create("verification-md", "verification.md", "doc", false)
 	room.plan = create("plan-md", "plan.md", "doc", false)
-	room.tree = create("tree", "tree", "tree", false)
+	room.tree = create("tree", "tree", "file", false)
 	if _, err := tx.Exec(ctx, `insert into issue_trees (issue_key, artifact_id) values ($1, $2)`, room.issue, room.tree); err != nil {
 		t.Fatalf("record the issue's tree: %v", err)
 	}
@@ -202,7 +202,7 @@ func moveIntoIssueRoom(t *testing.T, database *store.Store, document string) str
 	if err := database.Pool.QueryRow(context.Background(), `
 		with tree as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('DOC-1', 'DOC', 'tree', 'tree', 'tree', false, '{"kind":"user","id":"alice"}')
+			values ('DOC-1', 'DOC', 'tree', 'tree', 'file', false, '{"kind":"user","id":"alice"}')
 			returning id
 		), held as (
 			insert into issue_trees (issue_key, artifact_id) select 'DOC-1', id from tree
@@ -479,9 +479,14 @@ func TestAMoveAnnouncedAtItsCommitClosesTheOldRoomOnEveryProcess(t *testing.T) {
 	defer tx.Rollback(ctx)
 	var tree string
 	if err := tx.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('DOC-1', 'DOC', 'tree', 'tree', 'tree', false, '{"kind":"user","id":"alice"}')
-		returning id::text`).Scan(&tree); err != nil {
+		with tree as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('DOC-1', 'DOC', 'tree', 'tree', 'file', false, '{"kind":"user","id":"alice"}')
+			returning id
+		), held as (
+			insert into issue_trees (issue_key, artifact_id) select 'DOC-1', id from tree
+		)
+		select id::text from tree`).Scan(&tree); err != nil {
 		t.Fatalf("create the issue's tree: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `insert into document_rooms (artifact_id, room) values ($1, $2)`, document, tree); err != nil {
@@ -1271,8 +1276,8 @@ func TestAnIssuesTreeNoDocumentJoinedReconcilesAsItsOwnDocument(t *testing.T) {
 			       ('DOC-2', 'DOC', 2, 'Issue room with no version', '{"kind":"user","id":"alice"}', 'V')
 		), tree as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('DOC-1', 'DOC', 'tree', 'tree', 'tree', false, '{"kind":"user","id":"alice"}'),
-			       ('DOC-2', 'DOC', 'tree', 'tree', 'tree', false, '{"kind":"user","id":"alice"}')
+			values ('DOC-1', 'DOC', 'tree', 'tree', 'file', false, '{"kind":"user","id":"alice"}'),
+			       ('DOC-2', 'DOC', 'tree', 'tree', 'file', false, '{"kind":"user","id":"alice"}')
 			returning id, issue_key
 		), first as (
 			insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -1331,8 +1336,10 @@ func TestTheCompactionSweepDropsTheEntryOfAMovedDocument(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `
 		with tree as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('DOC-1', 'DOC', 'tree', 'tree', 'tree', false, '{"kind":"user","id":"alice"}')
+			values ('DOC-1', 'DOC', 'tree', 'tree', 'file', false, '{"kind":"user","id":"alice"}')
 			returning id
+		), held as (
+			insert into issue_trees (issue_key, artifact_id) select 'DOC-1', id from tree
 		)
 		insert into document_rooms (artifact_id, room) select moved.id, tree.id from tree, unnest($1::uuid[]) as moved (id)
 	`, []string{due, young}); err != nil {

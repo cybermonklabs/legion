@@ -353,7 +353,7 @@ func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
 		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
 				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end
-		left join artifacts place on place.id = case when placed.kind = 'tree'
+		left join artifacts place on place.id = case when ` + model.IssueTreeSQL("placed") + `
 			then coalesce(` + refs.RoomBlockDocumentSQL("placed.id", "a.block_id") + `, placed.id) else placed.id end
 		where ` + documents + ` and d.id <> ` + refs.DocumentRoomSQL("$2") + `
 		order by a.created_at, a.id

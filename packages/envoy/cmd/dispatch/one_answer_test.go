@@ -861,7 +861,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 			select (select to_id from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3 and asserted order by seq desc limit 1) as ref_key)
 		select coalesce(part.ref_key, ''),
 		       coalesce((select held.ref_key from artifacts placed
-		                 join artifacts held on held.id = case when placed.kind = 'tree'
+		                 join artifacts held on held.id = case when `+model.IssueTreeSQL("placed")+`
 		                     then coalesce(`+refs.RoomBlockDocumentSQL("placed.id", "$5::text")+`, placed.id) else placed.id end
 		                 where placed.ref_key = part.ref_key), ''),
 		       (select ref_key from artifacts where id = $4::uuid)

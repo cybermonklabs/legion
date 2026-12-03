@@ -1517,7 +1517,7 @@ func (w *edgesFixtureWriter) markedDocument(issue *string, project, slug string)
 // the room adds no edge any read lists; it gives the tables a read of a room reads their size.
 func (w *edgesFixtureWriter) roomOf(key, project string, document edgesDocument, blockID string) {
 	tree := w.uuid()
-	w.add("artifacts", tree, key, project, "tree", "tree", "tree", key+"/tree", edgesFixtureActor, w.at())
+	w.add("artifacts", tree, key, project, "tree", "tree", "file", key+"/tree", edgesFixtureActor, w.at())
 	w.add("issue_trees", key, tree)
 	w.add("document_rooms", document.id, tree)
 	w.add("issue_room_blocks", tree, blockID, document.id)

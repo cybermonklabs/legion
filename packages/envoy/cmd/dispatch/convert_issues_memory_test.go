@@ -63,7 +63,7 @@ func TestTheConversionPassesOverAnIssuePastTheRoomsBound(t *testing.T) {
 		t.Helper()
 		var artifacts, trees, rooms, small int
 		if err := database.Pool.QueryRow(ctx, `select
-			(select count(*) from artifacts where issue_key = 'CUT-1' and kind = 'tree'),
+			(select count(*) from artifacts a join issue_trees t on t.artifact_id = a.id where a.issue_key = 'CUT-1'),
 			(select count(*) from issue_trees where issue_key = 'CUT-1'),
 			(select count(*) from document_rooms r join artifacts a on a.id = r.artifact_id where a.issue_key = 'CUT-1'),
 			(select count(*) from issue_trees where issue_key = 'CUT-2')`).Scan(&artifacts, &trees, &rooms, &small); err != nil {

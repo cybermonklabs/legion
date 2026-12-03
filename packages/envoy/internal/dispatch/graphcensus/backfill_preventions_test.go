@@ -229,7 +229,7 @@ func seedRoomCheckPreventions(t *testing.T, database *store.Store) (retiredCheck
 		}
 		return id, refKey
 	}
-	treeID, treeKey := artifact("tree", "tree")
+	treeID, treeKey := artifact("tree", "file")
 	verificationID, _ := artifact("verification-md", "doc")
 	notesID, _ := artifact("notes", "doc")
 	retiredCheck, keptCheck = treeKey+"#k9", treeKey+"#k1"

@@ -664,7 +664,7 @@ type artifactOwner struct {
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
-		select issue_key, coalesce(project_key, ''), slug, name, kind
+		select issue_key, coalesce(project_key, ''), slug, name, `+model.ArtifactKindSQL("artifacts")+`
 		from artifacts where id = $1
 	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Kind); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
@@ -2611,7 +2611,7 @@ func (s *Service) BackfillBlockIDs(ctx context.Context) ([]BlockIDBackfill, erro
 	ctx = store.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, `
 		select a.id::text from artifacts a
-		where a.kind in ('doc', 'tree') and not exists (select 1 from document_rooms moved where moved.artifact_id = a.id)
+		where `+model.DocumentOrTreeSQL("a")+` and not exists (select 1 from document_rooms moved where moved.artifact_id = a.id)
 		order by a.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
@@ -2792,17 +2792,17 @@ type roomIssueState struct {
 
 // issueDocumentsStatement reads every room of issue $1 - its documents and its tree, whose room
 // is the issue room - and whether the issue is open now.
-const issueDocumentsStatement = `
+var issueDocumentsStatement = `
 	select a.id::text, i.closed_at is null
 	from artifacts a join issues i on i.key = a.issue_key
-	where a.issue_key = $1 and a.kind in ('doc', 'tree')`
+	where a.issue_key = $1 and ` + model.DocumentOrTreeSQL("a")
 
 // residentIssuesStatement reads whether the issue of each room in $1 is open now, true for a
 // document of no issue (as issueOpen has it).
-const residentIssuesStatement = `
+var residentIssuesStatement = `
 	select a.id::text, coalesce(i.closed_at is null, true)
 	from artifacts a left join issues i on i.key = a.issue_key
-	where a.id = any($1::uuid[]) and a.kind in ('doc', 'tree')`
+	where a.id = any($1::uuid[]) and ` + model.DocumentOrTreeSQL("a")
 
 // readRoomIssueStates runs sql, one of the two statements above, through the pool.
 func (s *Service) readRoomIssueStates(ctx context.Context, sql string, arg any) ([]roomIssueState, error) {
@@ -3802,12 +3802,12 @@ func indexedRoom(ctx context.Context, tx pgx.Tx, artifactID string) (string, roo
 // row.
 var documentRoomStatement = `
 	select coalesce(i.closed_at is null, true), room.id::text,
-		case when room.kind = 'tree' then ` + roomLayoutSQL("room.id") + ` end
+		case when ` + model.IssueTreeSQL("room") + ` then ` + roomLayoutSQL("room.id") + ` end
 	from artifacts asked
 	left join document_rooms moved on moved.artifact_id = asked.id
 	join artifacts room on room.id = coalesce(moved.room, asked.id)
 	left join issues i on i.key = room.issue_key
-	where asked.id = $1 and asked.kind in ('doc', 'tree') and room.kind in ('doc', 'tree')`
+	where asked.id = $1 and ` + model.DocumentOrTreeSQL("asked") + ` and ` + model.DocumentOrTreeSQL("room")
 
 // readDocumentRoom reads, in one statement (documentRoomStatement), the room artifactID's document
 // is edited in, its layout, and whether its issue is open, from q (issueOpen says which q).

@@ -744,7 +744,7 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 	// (refs' issueOwnArtifact), so its count of attachments is its spec and that document.
 	var issueArtifacts int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from artifacts where issue_key = $1 and kind in ('doc', 'tree')
+		select count(*) from artifacts where issue_key = $1 and `+model.DocumentOrTreeSQL("artifacts")+`
 	`, stamped.Key).Scan(&issueArtifacts); err != nil || issueArtifacts != 4 {
 		t.Fatalf("the artifacts of %s = %d (%v), want its spec, its tree, its decisions query and the release before's document",
 			stamped.Key, issueArtifacts, err)

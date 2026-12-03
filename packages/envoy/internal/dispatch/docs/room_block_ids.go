@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -268,7 +269,7 @@ func refuseBlockIDsOfAnotherDocument(ctx context.Context, q Queryer, written, be
 	}
 	first := taken[0]
 	var name, kind string
-	if err := q.QueryRow(ctx, `select name, kind from artifacts where id = $1::uuid`, holders[first]).Scan(&name, &kind); err != nil {
+	if err := q.QueryRow(ctx, `select name, `+model.ArtifactKindSQL("artifacts")+` from artifacts where id = $1::uuid`, holders[first]).Scan(&name, &kind); err != nil {
 		return fmt.Errorf("read the document holding block id %q in the issue room: %w", first, err)
 	}
 	holder := fmt.Sprintf("%q, another document of this issue", name)

@@ -32,13 +32,48 @@ var issueTreeMigrationName = regexp.MustCompile(`^[0-9]{14}_issue_tree_[a-z0-9_]
 const issueTreeTableLimit = 1
 
 // staysWhole are the names no statement of the set may give (R17, R19): artifact_versions, which
-// no migration of this child touches at all, and document_search, the
+// no migration of this child touches but through the one create trigger of markerRulesMigration
+// (treeVersionsTrigger), and document_search, the
 // artifact_versions_document_search trigger and its function, the asks_approval_kind_check
 // constraint and the asks_normalize_approval_documents function, which stay through this release
 // for the root's own pull request to drop.
 var staysWhole = []string{
 	"artifact_versions", "document_search", "artifact_versions_document_search",
 	"asks_approval_kind_check", "asks_normalize_approval_documents",
+}
+
+// markerRulesMigration is the migration of the set whose one statement may name artifact_versions:
+// its create trigger issue_tree_versions_hold_no_file (treeVersionsTrigger), which refuses a
+// version holding file bytes of an issue's tree artifact. A create trigger takes SHARE ROW EXCLUSIVE
+// on its table and writes pg_trigger alone, and the trigger runs only on later writes, so
+// artifact_versions keeps its rows, its shape and its size. Every other statement of the set that
+// names artifact_versions, and that statement in any other migration, is a finding.
+const (
+	markerRulesMigration = "20261203134807_issue_tree_marker_rules.up.sql"
+	treeVersionsTrigger  = "create trigger issue_tree_versions_hold_no_file "
+)
+
+// isTheTreeVersionsTrigger reports whether statement, as pgmigrate.CensusStatements gives it, of
+// the migration named migration, is treeVersionsTrigger of markerRulesMigration, touching
+// artifact_versions alone.
+func isTheTreeVersionsTrigger(migration, statement string) bool {
+	return migration == markerRulesMigration && strings.HasPrefix(strings.ToLower(statement), treeVersionsTrigger) &&
+		slices.Equal(pgmigrate.TouchedTables(statement), []string{"artifact_versions"})
+}
+
+// namesArtifactVersionsByTheTriggerAlone reports whether migration is markerRulesMigration and
+// every statement of it that names artifact_versions is treeVersionsTrigger, so the census's reading
+// of artifact_versions there is that trigger's.
+func namesArtifactVersionsByTheTriggerAlone(migration pgmigrate.Migration) bool {
+	if migration.Name != markerRulesMigration {
+		return false
+	}
+	for _, statement := range pgmigrate.CensusStatements(migration.SQL) {
+		if statementNames(statement)["artifact_versions"] && !isTheTreeVersionsTrigger(migration.Name, statement) {
+			return false
+		}
+	}
+	return true
 }
 
 // keepsItsShape are the tables that take no alter table, no drop table and no truncate from this
@@ -470,7 +505,7 @@ func readTypeStatements(migration pgmigrate.Migration) (typeMigration bool, find
 // staysWholeBecause says why no migration of this child may touch or name name, one of staysWhole.
 func staysWholeBecause(name string) string {
 	if name == "artifact_versions" {
-		return "no migration of this child touches artifact_versions at all (R19)"
+		return "no migration of this child touches artifact_versions but through the create trigger of " + markerRulesMigration + " (R19)"
 	}
 	return name + " stays through this release, and the root's own pull request drops it (R17)"
 }
@@ -513,7 +548,7 @@ func readIssueTreeMigrations(migrations []pgmigrate.Migration) issueTreeReading 
 			names := statementNames(statement)
 			touched := pgmigrate.TouchedTables(statement)
 			for _, name := range staysWhole {
-				if !names[name] {
+				if !names[name] || name == "artifact_versions" && isTheTreeVersionsTrigger(migration.Name, statement) {
 					continue
 				}
 				how := "names"
@@ -747,7 +782,8 @@ func requireTheIssueTreeMigrationsKeepToTheLimit(t *testing.T, fsys fs.FS) {
 			// The census finds a table through a statement that names it, through an index it
 			// drops or alters (pg_index), and through a foreign key, so a stays-whole table reached
 			// with no statement naming it is still one the migration touches.
-			if slices.Contains(staysWhole, table.Name) {
+			if slices.Contains(staysWhole, table.Name) &&
+				!(table.Name == "artifact_versions" && table.Through == "" && namesArtifactVersionsByTheTriggerAlone(entry.Migration)) {
 				how := "through an index the migration drops or alters"
 				switch {
 				case table.Through != "":

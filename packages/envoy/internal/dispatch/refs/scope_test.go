@@ -93,9 +93,14 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 	// whose ask the room's settlement keys by the room's tree artifact (AskBlockDocumentSQL).
 	plan := insertScopeDocument(t, tx, "ACME-1", "plan", false)
 	room := insertScopeRow(t, tx, "the issue's tree", `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('ACME-1', 'ACME', 'tree', 'tree', 'tree', false, '{"kind":"user","id":"alice"}')
-		returning id::text
+		with tree as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('ACME-1', 'ACME', 'tree', 'tree', 'file', false, '{"kind":"user","id":"alice"}')
+			returning id
+		), held as (
+			insert into issue_trees (issue_key, artifact_id) select 'ACME-1', id from tree
+		)
+		select id::text from tree
 	`)
 	if _, err := tx.Exec(ctx, `insert into document_rooms (artifact_id, room) values ($1, $2)`, plan, room); err != nil {
 		t.Fatalf("put the plan in the issue's room: %v", err)

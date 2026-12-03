@@ -100,7 +100,7 @@ func TestAPreventedByAppendedAtAChecksRoomAddressWhileItsDocumentIsRetiredIsNotL
 	room := rig.otherIssueCheckNode
 	// Else the address names the document the test retires, and the case is the test above.
 	var named string
-	if err := rig.database.Pool.QueryRow(context.Background(), `select kind from artifacts where ref_key = split_part($1, '#', 1)`, room).Scan(&named); err != nil || named != "tree" {
+	if err := rig.database.Pool.QueryRow(context.Background(), `select `+model.ArtifactKindSQL("artifacts")+` from artifacts where ref_key = split_part($1, '#', 1)`, room).Scan(&named); err != nil || named != "tree" {
 		t.Fatalf("the check's room address %s names an artifact of kind %q before its '#' (%v), want the issue's tree", room, named, err)
 	}
 	requirePreventedByLosesToRetirement(t, rig, room,

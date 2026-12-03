@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -385,7 +386,7 @@ func issueArtifactsBorn(t *testing.T, database *store.Store, key string) int {
 	t.Helper()
 	var born int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from artifacts where issue_key = $1 and kind in ('doc', 'tree')
+		select count(*) from artifacts where issue_key = $1 and `+model.DocumentOrTreeSQL("artifacts")+`
 	`, key).Scan(&born); err != nil || born != 3 {
 		t.Fatalf("the artifacts of %s = %d (%v), want its spec, its tree and its decisions query", key, born, err)
 	}

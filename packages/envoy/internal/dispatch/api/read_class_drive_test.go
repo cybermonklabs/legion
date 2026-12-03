@@ -86,10 +86,12 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+body,\s*ed
 
 // issueArtifactsListRead is the one read of an issue's artifacts list (issueArtifactsStatement):
 // the artifacts of the issue $1, in created order, with a retired one, the issue's tree artifact
-// and its decisions query (refs.DecisionsQuerySQL: a document whose node is the query node of
-// decisions and which no document_rooms row joins to a room) left out. No other read of the list's
-// request reads artifacts by issue: the batch after it reads versions, reviews and asks by id.
-const issueArtifactsListRead = `\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+and\s+artifacts\.retired_at\s+is\s+null\s+and\s+artifacts\.kind\s*<>\s*'tree'` +
+// (model.IssueTreeSQL: a row of kind file its issue_trees row marks) and its decisions query
+// (refs.DecisionsQuerySQL: a document whose node is the query node of decisions and which no
+// document_rooms row joins to a room) left out. No other read of the list's request reads
+// artifacts by issue: the batch after it reads versions, reviews and asks by id.
+const issueArtifactsListRead = `\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+and\s+artifacts\.retired_at\s+is\s+null` +
+	`\s+and\s+not\s*\(\s*artifacts\.kind\s*=\s*'file'\s+and\s+exists\s*\(\s*select\s+1\s+from\s+issue_trees\s+tree_mark\s+where\s+tree_mark\.artifact_id\s*=\s*artifacts\.id\s+offset\s+0\s*\)\s*\)` +
 	`\s+and\s+not\s*\(\s*artifacts\.kind\s*=\s*'doc'\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+document_rooms\s+moved\s+where\s+moved\.artifact_id\s*=\s*artifacts\.id\b[^)]*\)` +
 	`\s+and\s+exists\s*\(\s*select\s+1\s+from\s+graph_nodes\s+node\s+where\s+\(\s*node\.kind\s*=\s*'artifact'\s+and\s+node\.id\s*=\s*artifacts\.ref_key\s+and\s+node\.supertag\s*=\s*'query'\s*\)\s+and\s+node\.attributes->>'query'\s*=\s*'decisions'\s*\)\s*\)\s+order\s+by\s+created_at,\s*id\b`
 

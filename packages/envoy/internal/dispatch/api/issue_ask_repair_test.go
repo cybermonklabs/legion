@@ -606,7 +606,7 @@ func TestRepairSweepsAClosedConvertedIssueWhoseRoomOwesASettlement(t *testing.T)
 	awaitLiveText(t, f.handler, issue.PrimaryArtifactID, "#other-room")
 	var owing string
 	if err := f.database.Pool.QueryRow(context.Background(), `
-		select string_agg(a.kind, ',' order by a.kind) from doc_settlements_pending p join artifacts a on a.id = p.artifact_id
+		select string_agg(`+model.ArtifactKindSQL("a")+`, ',' order by a.kind) from doc_settlements_pending p join artifacts a on a.id = p.artifact_id
 		where a.issue_key = $1`, issue.Key).Scan(&owing); err != nil || owing != "tree" {
 		t.Fatalf("the converted issue owes the settlements of %q (%v), want its issue room's alone, keyed by its tree", owing, err)
 	}

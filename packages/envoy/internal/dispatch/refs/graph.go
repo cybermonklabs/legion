@@ -196,7 +196,7 @@ func blockRefListed(alias, target string) string {
 // converted document's own rows are none of them.
 func documentBlockIDs(param string) string {
 	return `(select d.node_id from artifacts a join document_blocks d on d.artifact_id = a.id
-		where a.ref_key = ` + param + ` and a.kind <> 'tree'
+		where a.ref_key = ` + param + ` and not ` + model.IssueTreeSQL("a") + `
 		  and not exists (select 1 from document_rooms moved where moved.artifact_id = a.id)
 		union all
 		select d.node_id from artifacts a
@@ -1498,7 +1498,7 @@ func blockNodesStatement(named blockNodesNamed, seenOnly bool) string {
 		), moved as (
 			select owned.artifact_id, owned.block_id
 			from owned
-			join artifacts moved_tree on moved_tree.id = owned.artifact_id and moved_tree.kind = 'tree'
+			join artifacts moved_tree on moved_tree.id = owned.artifact_id and ` + model.IssueTreeSQL("moved_tree") + `
 			join graph_tuples stood on stood.from_kind = '` + BlockNodeKind + `' and stood.from_id = moved_tree.ref_key || '#' || owned.block_id
 			  and stood.kind = '` + TupleInDocument + `' and stood.asserted
 			group by owned.artifact_id, owned.block_id

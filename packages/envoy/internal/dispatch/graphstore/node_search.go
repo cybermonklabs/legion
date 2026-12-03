@@ -3,6 +3,7 @@ package graphstore
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -173,7 +174,7 @@ var documentSearchWriteStatement = `
 		union
 		select member.ref_key
 		from unnest($2::text[]) owner(ref_key)
-		join artifacts room on room.ref_key = owner.ref_key and room.kind = 'tree'
+		join artifacts room on room.ref_key = owner.ref_key and ` + model.IssueTreeSQL("room") + `
 		join document_rooms d on d.room = room.id
 		join artifacts member on member.id = d.artifact_id
 	),

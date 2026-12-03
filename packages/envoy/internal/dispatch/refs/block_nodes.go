@@ -336,7 +336,7 @@ func recordsAuthors(typ string, band byte) bool {
 }
 
 func RecordsAuthorsSQL(row, artifact string) string {
-	return `(` + row + `.type in ` + AuthoredTypesSQL + ` or (` + artifact + `.issue_key is not null and ` + artifact + `.kind = 'tree'
+	return `(` + row + `.type in ` + AuthoredTypesSQL + ` or (` + artifact + `.issue_key is not null and ` + model.IssueTreeSQL(artifact) + `
 		and ` + row + `.type not in ('` + decisionType + `', '` + readingType + `')))`
 }
 

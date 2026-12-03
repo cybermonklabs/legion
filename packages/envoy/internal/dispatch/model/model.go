@@ -1737,6 +1737,28 @@ const (
 	ArtifactRolePlan         = "plan"
 )
 
+// IssueTreeSQL is true of the artifacts row aliased alias where it is an issue's tree artifact: a
+// row of kind file that an issue_trees row marks, probed by that table's unique key on artifact_id
+// (migration 20261117045607_issue_tree_rooms, whose rules 20261203134807_issue_tree_marker_rules
+// holds). offset 0 keeps the probe one index lookup for each row it is asked of, never a join
+// that reads issue_trees whole, and the kind's test before it leaves every row of another kind
+// unprobed.
+func IssueTreeSQL(alias string) string {
+	return `(` + alias + `.kind = 'file' and exists (select 1 from issue_trees tree_mark where tree_mark.artifact_id = ` + alias + `.id offset 0))`
+}
+
+// ArtifactKindSQL is the kind this build answers for the artifacts row aliased alias: tree for an
+// issue's tree artifact (IssueTreeSQL), the row's own kind for every other.
+func ArtifactKindSQL(alias string) string {
+	return `(case when ` + IssueTreeSQL(alias) + ` then 'tree' else ` + alias + `.kind end)`
+}
+
+// DocumentOrTreeSQL is true of the artifacts row aliased alias where it holds a Yjs document: a
+// row of kind doc, or an issue's tree artifact (IssueTreeSQL).
+func DocumentOrTreeSQL(alias string) string {
+	return `(` + alias + `.kind = 'doc' or ` + IssueTreeSQL(alias) + `)`
+}
+
 // ArtifactFragmentOwn is the fragment of a room's Yjs document that holds the room's own document
 // (docs' fragmentName): every document that is its own room, and an issue's tree artifact, whose
 // own fragment holds the nodes written into the issue rather than into a document.

@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -52,7 +53,7 @@ var blockProjections = []projection{{
 		from document_blocks d
 		join artifacts a on a.id = d.artifact_id
 		join artifacts document on document.id = ` + refs.BlockDocumentSQL("d") + `
-		where octet_length(d.node_id) <= ` + addressBound + ` and not (a.kind = 'tree' and ` + roomOwed("d.artifact_id") + `)`,
+		where octet_length(d.node_id) <= ` + addressBound + ` and not (` + model.IssueTreeSQL("a") + ` and ` + roomOwed("d.artifact_id") + `)`,
 	// A finding of a lens is a block no document holds, so no document_blocks row projects it
 	// (graphstore.FindingIDSQL).
 	nodes: `
@@ -254,7 +255,7 @@ var blockProjections = []projection{{
 			` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.asserted`,
 		`t.from_kind = n.kind and t.from_id = n.id and t.kind = '`+refs.TupleInDocument+`'`) + `
 		) held
-		where tree.kind = 'tree'
+		where ` + model.IssueTreeSQL("tree") + `
 		  and n.state <> '` + graphstore.StateGone + `' and held.asserted`,
 	pastBound: `
 		select count(*) from issue_room_blocks r
@@ -449,7 +450,7 @@ var convertedBlock = `left join lateral (
 		select held.from_id as address, oldest.version, oldest.known,
 		       exists (select 1 from (` + carriedAuthors("held.from_id") + `) carried where carried.asserted) as carries
 		from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.seq, t.asserted`,
-	`a.kind = 'tree' and t.to_kind = '`+refs.BlockNodeKind+`' and t.to_id = d.node_address and t.kind = '`+graphstore.TupleMovedTo+`'
+	model.IssueTreeSQL("a")+` and t.to_kind = '`+refs.BlockNodeKind+`' and t.to_id = d.node_address and t.kind = '`+graphstore.TupleMovedTo+`'
 			  and t.to_kind <> '`+graphstore.KindValue+`'`) + `) held
 		join artifacts origin on origin.ref_key = split_part(held.from_id, '#', 1) and origin.id = ` + refs.BlockDocumentSQL("d") + `
 		left join lateral (
@@ -603,7 +604,7 @@ func rowUnstated(alias string) string {
 // index (roomOwed): the room's reconciliation has yet to state what its rows project.
 var roomNodeOwed = `exists (
 		select 1 from artifacts tree
-		where tree.kind = 'tree' and tree.ref_key = split_part(node.id, '#', 1) and ` + roomOwed("tree.id") + `)`
+		where ` + model.IssueTreeSQL("tree") + ` and tree.ref_key = split_part(node.id, '#', 1) and ` + roomOwed("tree.id") + `)`
 
 // blockBackfills are the backfill's passes over the document blocks (backfillPasses): the blocks,
 // and the marking of every document no pass of the marking rule rule has stated, each mark of

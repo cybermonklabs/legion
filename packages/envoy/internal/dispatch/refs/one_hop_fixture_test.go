@@ -44,6 +44,7 @@ var oneHopTables = []copyTable{
 	{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank", "parent_key"}},
 	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at"}},
 	{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
+	{"issue_trees", []string{"issue_key", "artifact_id"}},
 	{"document_rooms", []string{"artifact_id", "room"}},
 	{"issue_room_blocks", []string{"tree_artifact_id", "block_id", "document_id"}},
 	{"artifact_versions", []string{"artifact_id", "number", "authors"}},
@@ -548,7 +549,8 @@ func newOneHopFixture(t *testing.T, whole bool) oneHopFixture {
 		for number := 1; number <= oneHopMinimumRows; number++ {
 			owner := "OPS-" + strconv.Itoa(number)
 			tree, member := seededUUID(random).String(), seededUUID(random).String()
-			add("artifacts", tree, owner, "OPS", "tree", "Tree of "+owner, "tree", edgesFixtureActor, owner+"/tree")
+			add("artifacts", tree, owner, "OPS", "tree", "Tree of "+owner, "file", edgesFixtureActor, owner+"/tree")
+			add("issue_trees", owner, tree)
 			add("artifacts", member, owner, "OPS", "room-md", "Room document of "+owner, "doc", edgesFixtureActor, owner+"/room-md")
 			add("document_rooms", member, tree)
 			add("issue_room_blocks", tree, "b1", member)

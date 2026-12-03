@@ -162,7 +162,7 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 // room its document is edited in - the document itself, or its issue room's tree artifact
 // (refs.DocumentRoomSQL) - so the rows are read among the issue's documents and its tree alike,
 // as reopenOwedAskDocuments reads them. It also answers the database's clock as the list was read.
-const issueAskRepairCandidates = `
+var issueAskRepairCandidates = `
 	select statement_timestamp(), array(
 		select key from (
 			select i.key, 0 as pass from issues i
@@ -180,7 +180,7 @@ const issueAskRepairCandidates = `
 			where i.closed_at is not null
 				and exists (
 					select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
-					where d.issue_key = i.key and d.kind in ('doc', 'tree')
+					where d.issue_key = i.key and ` + model.DocumentOrTreeSQL("d") + `
 						and ($1::timestamptz is null or p.marked_at > $1 or i.key = any($2::text[]))
 				)
 		) candidates
@@ -256,7 +256,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 			count(*) filter (where `+withdrawnAsk+`),
 			exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
-				where d.issue_key = $1 and d.kind in ('doc', 'tree')
+				where d.issue_key = $1 and `+model.DocumentOrTreeSQL("d")+`
 			)
 		from asks a where a.issue_key = $1
 	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {

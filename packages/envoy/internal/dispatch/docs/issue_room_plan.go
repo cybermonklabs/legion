@@ -72,14 +72,16 @@ type issueRoomRow struct {
 }
 
 // PlanIssueTree is the plan of the tree artifact id of the issue key in project under slug, made by
-// actor at at: its node (graphstore.ArtifactNode), its artifacts row of kind tree, and the issue's
-// issue_trees row, which holds the issue to one tree: a second tree of the issue is refused by that
-// row's key, and the transaction with it. The tree's version 1 is its writer's: the create's empty
-// version, the conversion's of the tree's own fragment.
+// actor at at: its node (graphstore.ArtifactNode), its artifacts row, of kind file, and the issue's
+// issue_trees row, which marks that row as the issue's tree, the kind every read of this build
+// answers for it (model.ArtifactKindSQL), and holds the issue to one tree: a second tree of the
+// issue is refused by that row's key, and the transaction with it. Both rows are queued on the one
+// batch, so the marker commits with the row it marks. The tree's version 1 is its writer's: the
+// create's empty version, the conversion's of the tree's own fragment.
 func PlanIssueTree(id, slug, key, project string, actor model.Actor, at time.Time) (IssueRoomArtifact, error) {
 	refKey := graphstore.ArtifactRefKey(key, project, "", slug)
 	node := graphstore.Created(graphstore.ArtifactNode(refKey, project, "", actor, at))
-	plan, err := planIssueRoomArtifact(id, slug, key, project, refKey, "tree", IssueTreeName, node,
+	plan, err := planIssueRoomArtifact(id, slug, key, project, refKey, "file", IssueTreeName, node,
 		[]graphstore.Tuple{graphstore.ArtifactPartOf(refKey, key, actor, at)}, actor, at)
 	if err != nil {
 		return IssueRoomArtifact{}, err

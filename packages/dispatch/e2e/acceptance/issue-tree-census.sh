@@ -23,8 +23,8 @@
 # is refused. A count above zero is lawful stored data and fails nothing. It runs the .census.sql
 # of the migration that makes block ids unique within an issue (20261117045607_issue_tree_rooms),
 # the single select the repository runs before a deploy, and reads zero: that census counts the
-# stored artifacts rows the migration's restated kind check refuses, so it reads the rows
-# themselves, and one row of a kind that check leaves out makes it read one and fails the run.
+# stored rows the migration refuses or rewrites, and the migration adds no constraint to a table
+# that holds rows, so one stored row it counts fails the run.
 #
 # It then waits for this head's build announcement, converts with `envoy-dispatch convert-issues
 # --project PROJECT`, and reads every block id of the collision issue's tree once, through every
@@ -84,7 +84,7 @@ readonly person_login="${DEV_SIGNIN_LOGIN:-alice}"
 session="issue-tree-census-$(date +%s)-$$"
 readonly session
 # The census of the migration that makes block ids unique within an issue, which the repository
-# runs before a deploy: the stored rows that migration's restated artifacts kind check refuses.
+# runs before a deploy: the stored rows that migration refuses or rewrites.
 census_sql="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../envoy/internal/dispatch/store/migrations" && pwd)/20261117045607_issue_tree_rooms.census.sql" || {
   printf '%s: cannot find packages/envoy/internal/dispatch/store/migrations from %s\n' "$driver" "$(dirname -- "${BASH_SOURCE[0]}")" >&2
   exit 2
@@ -256,8 +256,8 @@ census_answer="$answer"
 query "$section" "read the time of the migration census" "select clock_timestamp()"
 corpus_count issue_tree_rooms_census_refused "$census_answer" "$answer"
 [[ "$census_answer" == 0 ]] ||
-  fail "$section" "the migration census reads zero stored rows the migration refuses, no artifact of a kind its restated kind check leaves out" "it reads $census_answer"
-pass "$section" "the migration census reads zero stored rows the migration refuses, no artifact of a kind its restated kind check leaves out"
+  fail "$section" "the migration census reads zero stored rows the migration refuses or rewrites" "it reads $census_answer"
+pass "$section" "the migration census reads zero stored rows the migration refuses or rewrites"
 # The two old addresses of r1, each as a node id (`<ref_key>#r1`, text.TargetID) and as a citation
 # writes it.
 query "$section" "read the old addresses of r1" \

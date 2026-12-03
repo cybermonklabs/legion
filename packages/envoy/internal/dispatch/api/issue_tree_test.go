@@ -74,17 +74,18 @@ func TestAnIssuesTreeArtifactTakesItsSlugItsNodeAndItsIssueTreesRow(t *testing.T
 		t.Fatalf("create the issue's tree: %v", err)
 	}
 
-	var kind, slug, refKey, nodeKind, nodeAddress, held string
+	var stored, kind, slug, refKey, nodeKind, nodeAddress, held string
 	if err := database.Pool.QueryRow(ctx, `
-		select a.kind, a.slug, a.ref_key, n.node_kind, n.node_address, t.artifact_id::text
+		select a.kind, `+model.ArtifactKindSQL("a")+`, a.slug, a.ref_key, n.node_kind, n.node_address, t.artifact_id::text
 		from artifacts a
 		join artifact_nodes n on n.artifact_id = a.id
 		join issue_trees t on t.issue_key = a.issue_key
-		where a.id = $1`, id).Scan(&kind, &slug, &refKey, &nodeKind, &nodeAddress, &held); err != nil {
+		where a.id = $1`, id).Scan(&stored, &kind, &slug, &refKey, &nodeKind, &nodeAddress, &held); err != nil {
 		t.Fatalf("read the tree artifact: %v", err)
 	}
-	if kind != "tree" || slug != docs.IssueTreeName || held != id {
-		t.Errorf("the tree artifact is of kind %q with slug %q and the issue's tree is %s, want kind tree, slug %q and %s", kind, slug, held, docs.IssueTreeName, id)
+	if stored != "file" || kind != "tree" || slug != docs.IssueTreeName || held != id {
+		t.Errorf("the tree artifact is stored of kind %q, answers kind %q with slug %q and the issue's tree is %s, want stored file, answered tree, slug %q and %s",
+			stored, kind, slug, held, docs.IssueTreeName, id)
 	}
 	if nodeKind != graphstore.KindArtifact || nodeAddress != refKey {
 		t.Errorf("the tree artifact names the node %s %s, want %s %s", nodeKind, nodeAddress, graphstore.KindArtifact, refKey)

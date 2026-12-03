@@ -941,11 +941,12 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 			select * from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 		) v on true`
 	}
-	// The row's role columns, retired mark and room are artifactColumns', read as every reader of
-	// an artifact row reads them, so a member answers its room and fragment (placeArtifact).
+	// The row's kind, role columns, retired mark and room are artifactColumns', read as every reader
+	// of an artifact row reads them, so a member answers its kind, its room and its fragment
+	// (model.ArtifactKindSQL, placeArtifact).
 	rows, err := q.Query(ctx, `
 		select artifacts.id::text, artifacts.issue_key, coalesce(artifacts.project_key, ''), artifacts.session_id,
-		       artifacts.ref_key, artifacts.slug, artifacts.name, artifacts.kind, artifacts.is_primary,
+		       artifacts.ref_key, artifacts.slug, artifacts.name, `+model.ArtifactKindSQL("artifacts")+`, artifacts.is_primary,
 		       artifacts.role, `+graphstore.ArtifactQueryRoleSQL+`, artifacts.created_by, artifacts.created_at,
 		       artifacts.retired_at is not null, (`+refs.DocumentRoomSQL("artifacts.id")+`)::text,
 		       `+versionColumns+`

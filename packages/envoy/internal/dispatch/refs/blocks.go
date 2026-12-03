@@ -2976,13 +2976,13 @@ func zeroActorSQL(column string) string {
 	return `coalesce(` + column + ` in ('{"kind":"","id":""}'::jsonb, '{}'::jsonb), false)`
 }
 
-// roomBlockMakerJoin probes, for a block of an artifact of kind tree, the block's graph_nodes row
-// by primary key for whether made_by is the zero actor and its made_at. For a non-tree artifact
-// the probe stops at artifacts' primary key and answers nulls.
+// roomBlockMakerJoin probes, for a block of an issue's tree artifact (model.IssueTreeSQL), the
+// block's graph_nodes row by primary key for whether made_by is the zero actor and its made_at. For
+// any other artifact the probe stops at artifacts' primary key and answers nulls.
 func roomBlockMakerJoin(room, address string) string {
 	return `left join lateral (
 		select ` + zeroActorSQL("n.made_by") + ` as zero_maker, n.made_at
-		from (select id from artifacts where id = ` + room + ` and kind = 'tree' offset 0) tree
+		from (select room_tree.id from artifacts room_tree where room_tree.id = ` + room + ` and ` + model.IssueTreeSQL("room_tree") + ` offset 0) tree
 		cross join lateral (
 			select n.made_by, n.made_at from graph_nodes n
 			where n.kind = '` + BlockNodeKind + `' and n.id = ` + address + ` and tree.id = ` + room + `

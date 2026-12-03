@@ -504,7 +504,7 @@ func TestAConvertedDocumentsAskIsItsOwnAndItsAnswerOwesNoCopy(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `
 		select coalesce(array_agg(p.artifact_id::text order by p.artifact_id), '{}')
 		from doc_settlements_pending p join artifacts a on a.id = p.artifact_id
-		where a.issue_key = $1 and a.kind <> 'tree'`, issue.Key).Scan(&owed); err != nil {
+		where a.issue_key = $1 and not `+model.IssueTreeSQL("a"), issue.Key).Scan(&owed); err != nil {
 		t.Fatalf("read the issue's pending settlements: %v", err)
 	}
 	if len(owed) != 0 {

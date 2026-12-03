@@ -168,7 +168,7 @@ func convertWithoutARoom(t *testing.T, database *store.Store, project, issue str
 	if _, err := database.Pool.Exec(context.Background(), `
 		with tree as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ($1, $2, 'tree', 'tree', 'tree', false, '{"kind":"user","id":"alice"}')
+			values ($1, $2, 'tree', 'tree', 'file', false, '{"kind":"user","id":"alice"}')
 			returning id
 		)
 		insert into issue_trees (issue_key, artifact_id) select $1, id from tree`, issue, project); err != nil {

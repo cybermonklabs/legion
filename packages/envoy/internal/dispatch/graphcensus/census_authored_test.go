@@ -376,7 +376,7 @@ func TestTheCensusHoldsNoAuthorOfARoomBlockThatMovedBetweenFragments(t *testing.
 	censusIssue(t, database)
 	spec, _ := censusDocument(t, database, "spec-md", "doc", true)
 	verification, _ := censusDocument(t, database, "verification-md", "doc", false)
-	tree, treeRef := censusDocument(t, database, "tree", "tree", false)
+	tree, treeRef := censusDocument(t, database, "tree", "file", false)
 	joinIssueRoom(t, database, tree, spec, verification)
 	alice, carol, erin := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "carol"}, model.Actor{Kind: "user", ID: "erin"}
 	const check, words = "Check.", "Moved words."

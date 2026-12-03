@@ -21,7 +21,7 @@ func DocumentBandSQL(alias string) string {
 	role := func(role, slug string) string {
 		return `(` + a + `role = '` + role + `' or (` + a + `role is null and ` + a + `slug = '` + slug + `'))`
 	}
-	return `(case when ` + a + `issue_key is not null and ` + a + `kind = 'tree' then '` + string(RankBandTree) + `'
+	return `(case when ` + a + `issue_key is not null and ` + model.IssueTreeSQL(alias) + ` then '` + string(RankBandTree) + `'
 		when ` + a + `issue_key is null or ` + a + `kind <> 'doc' then '` + string(RankBandOther) + `'
 		when ` + a + `is_primary then '` + string(RankBandSpec) + `'
 		when ` + role(model.ArtifactRoleVerification, model.ArtifactSlugVerification) + ` then '` + string(RankBandVerification) + `'
@@ -111,7 +111,7 @@ func RoomBlockDocumentSQL(tree, block string) string {
 	return `coalesce(` + graphstore.RoomBlockRowSQL(tree, block) + `,
 		(select stood.id
 		 from (select room_tree.ref_key || '#' || ` + block + ` as address from artifacts room_tree
-		       where room_tree.id = ` + tree + ` and room_tree.kind = 'tree' offset 0) node
+		       where room_tree.id = ` + tree + ` and ` + model.IssueTreeSQL("room_tree") + ` offset 0) node
 		 cross join lateral (
 		   select stood_in.to_id from graph_tuples stood_in
 		   where stood_in.from_kind = '` + BlockNodeKind + `' and stood_in.from_id = node.address
@@ -317,5 +317,5 @@ func MovedRoomBlockSQL(artifact, block string) string {
 	return `(select count(distinct moved.to_id) > 1 from artifacts moved_tree
 		join graph_tuples moved on moved.from_kind = '` + BlockNodeKind + `' and moved.from_id = moved_tree.ref_key || '#' || ` + block + `
 		  and moved.kind = '` + TupleInDocument + `' and moved.asserted
-		where moved_tree.id = ` + artifact + ` and moved_tree.kind = 'tree')`
+		where moved_tree.id = ` + artifact + ` and ` + model.IssueTreeSQL("moved_tree") + `)`
 }

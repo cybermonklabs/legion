@@ -62,8 +62,9 @@ const (
 // but plays its node's query (R8 of the issue-tree spec keeps the read's role), the
 // issue's decisions query among them (model.Artifact.DecisionsQuery); retired_at as whether it is
 // set (model.Artifact.Retired); and last the room the document is edited in, its document_rooms
-// row's room or its own id (model.Artifact.Room, refs.DocumentRoomSQL).
-var artifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, role, ` +
+// row's room or its own id (model.Artifact.Room, refs.DocumentRoomSQL). kind is the kind this build
+// answers, tree for an issue's tree artifact (model.ArtifactKindSQL).
+var artifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, ` + model.ArtifactKindSQL("artifacts") + `, is_primary, role, ` +
 	graphstore.ArtifactQueryRoleSQL + `, created_by, created_at, retired_at is not null, ` +
 	`(` + refs.DocumentRoomSQL("artifacts.id") + `)::text`
 
@@ -2557,7 +2558,7 @@ var issueArtifactsStatement = `
 // issue's artifacts (issueArtifactsStatement): the tree read with no view lists the documents of
 // kind doc among them in its document_nodes by the same rule.
 func issueArtifactsListed(alias string) string {
-	return alias + `.retired_at is null and ` + alias + `.kind <> 'tree' and not ` + refs.DecisionsQuerySQL(alias)
+	return alias + `.retired_at is null and not ` + model.IssueTreeSQL(alias) + ` and not ` + refs.DecisionsQuerySQL(alias)
 }
 
 func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string) ([]model.Artifact, error) {

@@ -121,7 +121,7 @@ func TestTheUnresolvedCitationsLineCountsEveryCitationThatResolvesToNoNode(t *te
 	// The spec and the decisions document stand in the issue's room, whose rows are keyed by its
 	// tree artifact.
 	var tree testDocument
-	tree.id, tree.refKey = censusDocument(t, database, "tree", "tree", false)
+	tree.id, tree.refKey = censusDocument(t, database, "tree", "file", false)
 	joinIssueRoom(t, database, tree.id, fixture.spec.id, fixture.decisions.id)
 	insertTestBlock(t, database, tree, "room-only", "paragraph")
 	citeFromComment(t, database, third, fixture.spec.refKey+"#room-only")

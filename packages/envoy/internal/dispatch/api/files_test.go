@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -153,9 +154,10 @@ func TestAnUploadTheStoreRefusesLeavesNoVersionBehind(t *testing.T) {
 	if code := responseCode(t, response); code != "FILE_STORE_UNAVAILABLE" {
 		t.Fatalf("error code = %q, want FILE_STORE_UNAVAILABLE", code)
 	}
-	// The issue's tree artifact is no file: an issue is born converted, holding its room's tree.
+	// The issue's tree artifact is no uploaded file: an issue is born converted, holding its room's
+	// tree, a row of kind file that its issue_trees row marks (model.IssueTreeSQL).
 	var artifacts int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from artifacts where issue_key = $1 and kind not in ('doc', 'tree')`, issue).Scan(&artifacts); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from artifacts where issue_key = $1 and kind <> 'doc' and not `+model.IssueTreeSQL("artifacts"), issue).Scan(&artifacts); err != nil {
 		t.Fatalf("count artifacts: %v", err)
 	}
 	if artifacts != 0 {

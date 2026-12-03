@@ -1838,7 +1838,7 @@ func censusRoomArtifacts(t *testing.T, ctx context.Context, databaseURL, project
 	conn := censusConnect(t, ctx, databaseURL)
 	rows, err := conn.Query(ctx, `
 		select a.id::text from artifacts a
-		where a.project_key = $1 and (a.kind = 'tree' or `+refs.DecisionsQuerySQL("a")+`)
+		where a.project_key = $1 and (`+model.IssueTreeSQL("a")+` or `+refs.DecisionsQuerySQL("a")+`)
 		order by a.id
 	`, project)
 	if err != nil {

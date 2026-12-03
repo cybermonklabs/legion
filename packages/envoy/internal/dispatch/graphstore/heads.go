@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -361,7 +362,7 @@ func HeadRowsSQL(nodes string) string {
 			from (
 				select moved_tree.ref_key || '#' || block.block_id as address
 				from artifacts moved_tree
-				where moved_tree.id = block.artifact_id and moved_tree.kind = 'tree'
+				where moved_tree.id = block.artifact_id and ` + model.IssueTreeSQL("moved_tree") + `
 				offset 0
 			) moved_block
 			cross join lateral (

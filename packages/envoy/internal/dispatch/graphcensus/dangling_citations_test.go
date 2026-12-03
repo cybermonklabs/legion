@@ -357,7 +357,7 @@ func TestTheDanglingCounterReadsAMoveIntoAnIssueRoom(t *testing.T) {
 	ctx := context.Background()
 	fixture := seedRestoreFixture(t, database)
 	var tree testDocument
-	tree.id, tree.refKey = censusDocument(t, database, "tree", "tree", false)
+	tree.id, tree.refKey = censusDocument(t, database, "tree", "file", false)
 	joinIssueRoom(t, database, tree.id, fixture.spec.id)
 	oldAddress := fixture.decisions.refKey + "#ask-b"
 	specAddress := fixture.spec.refKey + "#ask-b"

@@ -148,9 +148,9 @@ func requireUnconverted(t *testing.T, database *store.Store, issue unconvertedIs
 		{"the issue_trees rows of the issue", `select count(*)::int from issue_trees where issue_key = $1`},
 		{"the document_rooms rows of the issue's documents", `
 			select count(*)::int from document_rooms d join artifacts a on a.id = d.artifact_id where a.issue_key = $1`},
-		{"the tree artifacts of the issue", `select count(*)::int from artifacts where issue_key = $1 and kind = 'tree'`},
+		{"the tree artifacts of the issue", `select count(*)::int from artifacts a where a.issue_key = $1 and ` + model.IssueTreeSQL("a")},
 		{"the stored updates of a tree of the issue", `
-			select count(*)::int from doc_updates u join artifacts a on a.id = u.artifact_id where a.issue_key = $1 and a.kind = 'tree'`},
+			select count(*)::int from doc_updates u join artifacts a on a.id = u.artifact_id where a.issue_key = $1 and ` + model.IssueTreeSQL("a")},
 	} {
 		if count := conversionCount(t, database, held.what, held.sql, issue.key); count != 0 {
 			t.Fatalf("%s holds %d of %s, want none: the issue is not converted", issue.key, count, held.what)

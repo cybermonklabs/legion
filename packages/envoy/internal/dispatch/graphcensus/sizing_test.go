@@ -1628,7 +1628,7 @@ func TestEachRowOfAnIssuesRoomIsCountedByOneTerm(t *testing.T) {
 	}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, issue := range []string{"CORE-1", "CORE-2"} {
-		for _, made := range []struct{ slug, kind string }{{"tree", "tree"}, {"decisions", "doc"}} {
+		for _, made := range []struct{ slug, kind string }{{"tree", "file"}, {"decisions", "doc"}} {
 			var id string
 			if err := database.Pool.QueryRow(ctx, `
 				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)

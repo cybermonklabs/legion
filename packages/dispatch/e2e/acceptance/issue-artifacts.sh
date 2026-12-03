@@ -453,7 +453,7 @@ issue_artifacts_walk() {
                           where tuple.from_kind = 'artifact' and tuple.from_id = a.ref_key and tuple.kind = 'part_of'
                             and tuple.to_kind = 'issue' and tuple.to_id = a.issue_key
                           order by tuple.seq desc limit 1), false)) as reached
-      from artifacts a where a.issue_key = :'k' and a.kind <> 'tree') a" "k=$2"
+      from artifacts a where a.issue_key = :'k' and not exists (select 1 from issue_trees t where t.artifact_id = a.id)) a" "k=$2"
   local unreached reached total
   IFS='|' read -r unreached reached total <<<"$answer"
   [[ "$total" -gt 0 ]] || fail "$1" "walk the artifacts of $2" "the issue holds no artifact"

@@ -1,6 +1,9 @@
 package refs
 
-import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 // NodeSearchBlockSQL is the block id of the node a node_search row names, alias the row: the part
 // of its address after the first '#', since a ref_key holds none (migration 0121).
@@ -16,8 +19,9 @@ func NodeSearchOwnerSQL(alias string) string {
 }
 
 // NodeSearchOwnersSQL is the body of a CTE over artifacts, alias owner, answering id, ref_key and
-// kind of each artifact whose ref_key can be the owner part of a node the reader answers: every
-// tree artifact (an issue room), and every doc that docs, an SQL condition over owner, admits. It
+// kind, as this build answers it (model.ArtifactKindSQL), of each artifact whose ref_key can be the
+// owner part of a node the reader answers: every tree artifact (an issue room, model.IssueTreeSQL),
+// and every doc that docs, an SQL condition over owner, admits. It
 // leaves out a document converted into its issue's room (document_rooms): its own ref_key is the
 // old owner's address, which this build's search reads none of (R17 of the issue-tree spec).
 //
@@ -28,17 +32,18 @@ func NodeSearchOwnerSQL(alias string) string {
 // node's document again and no row moves. A tree is never narrowed here: its nodes are blocks of
 // the documents of its fragments, which only the reader's own test of the document decides.
 func NodeSearchOwnersSQL(docs string) string {
-	return `select owner.id, owner.ref_key, owner.kind from artifacts owner
-		where (owner.kind = 'tree' or owner.kind = 'doc' and ` + docs + `)
+	return `select owner.id, owner.ref_key, ` + model.ArtifactKindSQL("owner") + ` as kind from artifacts owner
+		where (` + model.IssueTreeSQL("owner") + ` or owner.kind = 'doc' and ` + docs + `)
 		  and not exists (select 1 from document_rooms moved where moved.artifact_id = owner.id)`
 }
 
-// NodeSearchDocumentSQL is the document of node_search row alias whose owner is the artifacts row
-// owner (NodeSearchOwnersSQL), as SQL text answering a uuid: for a node of an issue room, the
+// NodeSearchDocumentSQL is the document of node_search row alias whose owner is the row owner of
+// NodeSearchOwnersSQL, whose kind is tree for an issue's tree, as SQL text answering a uuid: for a
+// node of an issue room, the
 // document whose fragment of the room holds the block (graphstore.RoomBlockRowSQL), and the tree
 // itself for a block of the room's own fragment; for any other owner, the owner. issue_room_blocks
 // keys a row only by a tree artifact (migration 20261117045607_issue_tree_rooms: one row per
-// document_blocks row of an artifact of kind tree; its writers, refs' queueRoomBlocks and
+// document_blocks row of an issue's tree artifact; its writers, refs' queueRoomBlocks and
 // planRoomTypedBlocks, both key by the room's tree), so for an owner of another kind
 // RoomBlockRowSQL answers null and the owner is the document, which the case answers without the
 // probe and without the block_id_key digest the probe computes for every node it reads.

@@ -923,18 +923,31 @@ func decisionsQueryDocument(artifact string) string {
 		decisionsQueryName + `')`
 }
 
+// issueTreeName is the name an issue's tree artifact is created under (docs' IssueTreeName, which
+// this package cannot import).
+const issueTreeName = "tree"
+
+// issueTreeDocument is true of the artifacts row aliased artifact while it is taken to be an
+// issue's tree artifact. The rule is model.IssueTreeSQL's - a row of kind file that an issue_trees
+// row marks - but the sizing reads no table this branch creates, as decisionsQueryDocument says.
+// So it reads the row's kind and its name, which its create gives it and no write moves, and a
+// file of an issue a person named so is counted too.
+func issueTreeDocument(artifact string) string {
+	return `(` + artifact + `.issue_key is not null and ` + artifact + `.kind = 'file' and ` + artifact + `.name = '` +
+		issueTreeName + `')`
+}
+
 // issueRoomOwn is true of the artifacts row aliased artifact while it is one of the two documents
-// an issue's create makes for the issue's room - its tree, the one artifact of kind tree, or its
-// decisions query (decisionsQueryDocument) - of an issue created inside the window. The term
+// an issue's create makes for the issue's room - its tree (issueTreeDocument) or its decisions
+// query (decisionsQueryDocument) - of an issue created inside the window. The term
 // issue_room counts each such issue's tree and decisions query by the issue's own created_at: the
 // two nodes with their visibility, state, project and part_of the issue, and their first versions.
 // So the terms artifact, document_part_of, version and query_version leave those rows to it, and
 // each of their tuples is counted by one term. A room an issue created before the window converts
 // into inside it is no issue created in the window, so issue_room counts none of it, and those
-// terms count it. It reads the artifact's kind and not issue_trees, which the sizing cannot read,
-// as decisionsQueryDocument says.
+// terms count it.
 func issueRoomOwn(artifact string) string {
-	return `((` + artifact + `.kind = 'tree' or ` + decisionsQueryDocument(artifact) + `)
+	return `((` + issueTreeDocument(artifact) + ` or ` + decisionsQueryDocument(artifact) + `)
 		and exists (select 1 from issues room_issue where room_issue.key = ` + artifact + `.issue_key
 		            and room_issue.created_at > ` + sizingWindow + `))`
 }
