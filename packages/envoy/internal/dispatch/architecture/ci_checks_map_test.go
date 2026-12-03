@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -521,5 +522,54 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 	}
 	if rows3 := ciChecksMapRows(t, database); len(rows3) != 1 {
 		t.Fatalf("rows after failed blob read = %d, want 1", len(rows3))
+	}
+}
+
+// dispatchListingCommit is the commit of cybermonklabs/legion whose .dispatch listing
+// testdata/dispatch-tree.json holds, captured with
+// `gh api 'repos/cybermonklabs/legion/git/trees/9414e66675b8aed9ce7e3dd48e8b834ba04db6bd:.dispatch'`:
+// the first commit of INFRA-7388's branch that holds .dispatch/ci-checks.yaml.
+const dispatchListingCommit = "9414e66675b8aed9ce7e3dd48e8b834ba04db6bd"
+
+// GitHub's own listing of .dispatch, served as GitHub answered it, passes the importer's keep rule
+// (isDispatchEntry) with the architecture subtree, whose id is the id of that commit's
+// .dispatch/architecture tree (`git rev-parse <commit>:.dispatch/architecture`, the id
+// last_tree_sha holds), and the file with its blob id and size. So the first listing of a sync
+// names what the importer compares with the stored tree and the stored map's blob.
+func TestGitHubsDispatchListingNamesTheArchitectureSubtreeAndTheMap(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile("testdata/dispatch-tree.json")
+	if err != nil {
+		t.Fatalf("read the captured listing: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		if ref := r.PathValue("ref"); r.PathValue("owner") != "cybermonklabs" || r.PathValue("repo") != "legion" || ref != dispatchListingCommit+":"+dispatchDir {
+			t.Errorf("tree read %s/%s %q, want cybermonklabs/legion %s:%s", r.PathValue("owner"), r.PathValue("repo"), ref, dispatchListingCommit, dispatchDir)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	})
+	client := newGitHubClient(t, mux)
+	listing, err := client.Dir(context.Background(), "ghs_test", "cybermonklabs", "legion", dispatchListingCommit, dispatchDir, isDispatchEntry)
+	if err != nil {
+		t.Fatalf("list .dispatch: %v", err)
+	}
+	type entry struct {
+		name, sha string
+		size      int64
+	}
+	var got []entry
+	for _, file := range listing.Files {
+		got = append(got, entry{name: file.Name, sha: file.SHA, size: file.Size})
+	}
+	want := []entry{
+		{name: archSubdirName, sha: "b9cd6903a520339d15d2da9ebd32067d3ff943fd"},
+		{name: cichecks.FileName, sha: "f374666f63ddb42c107ab04f42ece6f328d37ad0", size: 132},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the .dispatch listing kept %+v, want %+v", got, want)
 	}
 }
