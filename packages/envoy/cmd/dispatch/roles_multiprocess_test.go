@@ -907,14 +907,14 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	const project = "SPLIT"
 	a.createProject(t, project, "Split serving")
 	issue, artifact := a.createIssueIn(t, project, "Before the kill", "Before either edit")
-	one := a.openEditor(t, artifact, "Before either edit")
-	two := b.openEditor(t, artifact, "Before either edit")
+	one := openRoleEditor(t, a, "A", artifact, "Before either edit\n")
+	two := openRoleEditor(t, b, "B", artifact, "Before either edit\n")
 	replaceText(t, one, "Before either edit", "A edited")
-	if err := two.AwaitText(t, markdown, "A edited"); err != nil {
+	if err := two.WaitForText(markdown, "A edited\n", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	replaceText(t, two, "A edited", "B edited")
-	if err := one.AwaitText(t, markdown, "B edited"); err != nil {
+	if err := one.WaitForText(markdown, "B edited\n", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1090,12 +1090,12 @@ var workerTakeovers = []workerTakeover{
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
-		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where artifact_id = ` + takeoverNoticeDoc + ` and type = 'artifact.human_edited')`},
+		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
-	{name: cireconcile.Lease, doneSQL: `select exists (select from pull_request_heads where number = 7 and head_sha = '` + ciReconcileHeadSHA + `' and ci_read_sha = head_sha)`},
+	{name: cireconcile.Lease},
 	{name: cireconcile.VerifyLease},
 	{name: "merge-window-reconcile", unitTest: "TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
@@ -1213,7 +1213,10 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return countLease(c, leaseRan, row.name) > 0
 				})
-				if row.name == cireconcile.VerifyLease {
+				switch row.name {
+				case cireconcile.Lease:
+					awaitCIReconcileHeadRecord(t, rig.ci, cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
+				case cireconcile.VerifyLease:
 					testwait.Eventually(t, "C to answer the first verify request", func() bool { return rig.verified(firstRevision) })
 				}
 			}
@@ -1234,6 +1237,10 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	waitFrozen(t, c, 5*time.Second)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
+	}
+	ciKey := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	if err := rig.ci.Purge(ciKey); err != nil {
+		t.Fatalf("purge C's CI reconcile record before SIGKILL: %v", err)
 	}
 	fail := webhook.Record(githubapptest.Attempt{GUID: "takeover-redelivery", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
@@ -1261,6 +1268,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
 		}
 	}
+	if _, err := rig.ci.Get(ciKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("ci-reconcile record %s was not absent before SIGKILL: %v", ciKey, err)
+	}
 	if rig.verified(revision) || len(webhook.Requests()) != 0 {
 		t.Fatal("the verify or redelivery work was already done before SIGKILL")
 	}
@@ -1271,6 +1281,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	rig.requireHoldsAfterKill(d, killed)
 	d.waitHealthy(t)
 	roleProcessID(t, d)
+	dInstance := roleRegistryInstance(t, database, d)
 	// The boot's unleased issue-ask repair never finds a closing event. Make the
 	// closer visible only once D is serving, so only the periodic pass can repair it.
 	rig.appendClose()
@@ -1295,6 +1306,11 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.unitTest != "":
 				requireMergeWindowOff(t, d)
 				return
+			case row.name == cireconcile.Lease:
+				awaitCIReconcileHeadRecord(t, rig.ci, ciKey)
+				testwait.Eventually(t, "D to record a completed CI reconcile pass", func() bool {
+					return rig.sqlBool(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete' and heads >= 1)`, dInstance)
+				})
 			case row.name == "webhook-redelivery":
 				testwait.Eventually(t, "D to request exactly the failed delivery", func() bool {
 					return slices.Equal(webhook.Requests(), []int64{fail.ID})
@@ -1482,6 +1498,10 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 			t.Fatalf("created %s, want %s", key, want)
 		}
 	}
+	// Create the ask through the API while TAKE-3 is open so it carries its ask.created event;
+	// stageOwedWork closes TAKE-3 while C is frozen, and appendClose appends issue.closed once D serves.
+	a.call(t, http.MethodPost, "/api/v1/issues/TAKE-3/asks",
+		`{"question":"What did the closer decide?","options":[{"label":"Keep"},{"label":"Drop"}]}`, http.StatusCreated)
 	seedMergedPullRequestSettings(t, r.database)
 	seedCIReconcileHead(t, r.database)
 	now := time.Now().UTC()
@@ -1546,7 +1566,7 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	for _, statement := range []string{
 		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 			values ('TAKE', 'acme/arch', 'main', true, 77, '{"kind":"user","id":"alice"}')`,
-		`update pull_request_heads set ci_read_sha = null where number = 7 and head_sha = '` + ciReconcileHeadSHA + `'`,
+		// ci-reconcile's pending work is purged from the CI KV bucket while C is frozen.
 		`update delivery_settings set last_reconcile_at = null, last_error = null`,
 		`insert into comments (issue_key, author, body) values ('TAKE-1', '{"kind":"user","id":"alice"}', 'zqxpl')`,
 		`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1'`,
@@ -1560,7 +1580,6 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 			on conflict (artifact_id) do update set version = null, store_owed_at = now()`,
 		`insert into refs_forms_owed (kind, id) values ('artifact', ` + takeoverFormsDoc + `)
 			on conflict (kind, id) do update set enqueued_at = now()`,
-		`insert into asks (issue_key, author, question) values ('TAKE-3', '{"kind":"session","id":"takeover-asker"}', 'What did the closer decide?')`,
 		`update issues set status = 'done', closed_at = now(), updated_at = now() where key = 'TAKE-3'`,
 		`insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 			values ('alice', 'takeover-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`,
@@ -1660,8 +1679,9 @@ func (r *workerTakeoverRig) appendClose() {
 
 func (r *workerTakeoverRig) requestVerify() uint64 {
 	r.t.Helper()
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
-	value := fmt.Sprintf(`{"kind":"verify","owner":%q,"repo":%q,"number":"7","sha":%q,"generation":1}`,
+	// Use PR #8 so ci-verify writes a distinct KV key from ci-reconcile's PR #7.
+	key := cistore.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
+	value := fmt.Sprintf(`{"kind":"verify","owner":%q,"repo":%q,"number":"8","sha":%q,"generation":1}`,
 		ciReconcileOwner, ciReconcileName, ciReconcileHeadSHA)
 	revision, err := r.ci.Put("verify."+key, []byte(value))
 	if err != nil {
@@ -1672,7 +1692,7 @@ func (r *workerTakeoverRig) requestVerify() uint64 {
 
 func (r *workerTakeoverRig) verified(revision uint64) bool {
 	r.t.Helper()
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	key := cistore.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
 	entry, err := r.ci.Get(key)
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
 		return false
@@ -2713,13 +2733,12 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("append the unstamped ask on A: %v", err)
 	}
-	unstamped := markdown(editorA)
-	if !strings.Contains(unstamped, question) || strings.Contains(unstamped, ":::ask{#") {
-		t.Fatalf("A's editor rendered %q after appending the unstamped ask", unstamped)
+	if !peerHasUnstampedAsk(editorA, question) {
+		t.Fatalf("A's editor did not hold the unstamped ask after appending it")
 	}
-	if err := editorB.WaitForText(markdown, unstamped, 10*time.Second); err != nil {
-		t.Fatalf("B's editor did not see the unstamped ask before settlement: %v", err)
-	}
+	waitUntil(t, 10*time.Second, "B's editor to see the unstamped ask before settlement", func() bool {
+		return peerHasUnstampedAsk(editorB, question)
+	})
 	ctx, stop := context.WithTimeout(testwait.Context(t), 20*time.Second)
 	defer stop()
 	waitUntil(t, 5*time.Second, "A's browser append to be durable before C resumes the settlement", func() bool {
@@ -2777,6 +2796,37 @@ func openRoleEditor(t *testing.T, p *dispatchProcess, name, artifact, want strin
 		t.Fatalf("the editor on %s did not receive its initial text: %v", name, err)
 	}
 	return peer
+}
+
+func peerHasUnstampedAsk(peer *docstest.Peer, question string) bool {
+	fragment := peer.Doc.GetXmlFragment("prosemirror")
+	var tree *pmdoc.Node
+	peer.Doc.Transact(func(txn *crdt.Transaction) {
+		tree, _ = pmdoc.ReadInTransaction(txn, fragment)
+	}, nil)
+	if tree == nil {
+		return false
+	}
+	var found bool
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type != "ask" {
+			return true
+		}
+		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+			return true
+		}
+		var text strings.Builder
+		pmdoc.Walk(node, func(child *pmdoc.Node) bool {
+			text.WriteString(child.Text)
+			return true
+		})
+		if strings.Contains(text.String(), question) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 func requireRoleRoomAnswers(t *testing.T, ctx context.Context, observer *pgx.Conn, artifact, aID, bID, cID string) {
