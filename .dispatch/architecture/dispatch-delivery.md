@@ -15,6 +15,7 @@ A deploy made before the merge cannot hold the merge commit, so the bound change
 `CommitHolds` answers from `commit_holds` first, else from `githubapp.Client.CommitOnBranch`, which reads page 2 of GitHub's compare with one commit and decodes only `status`.
 An unknown answer (a rate limit, an unreadable repository, a 5xx) leaves the pull request listed for the next pass and skips the later pull requests of its repository for the rest of the pass, so a repository GitHub does not answer for costs one call a pass.
 Every reader of a pull request's deploy (the timeline's pull requests and deploy runs, `Deploys.ShippedBy`, the measures, the SQL waiting line and `RecordDeployedEvents`) joins the stored row (`pullRequestShipJoin`), and none decides by time.
+The pull requests merged before a window that its deploys shipped (`Deploys.Earlier`, which `Deploys.ShippedBy` reads beside the window's own) are read from those deploys' rows of `pull_request_deploys` (`pull_request_deploys_deploy`), however long before the window they merged.
 A repository that has a row in `deploys` is tracked (`ComputeDeployedStatus`), and its pull request with no row waits.
 
 A deploy write (`RecordDeploy` from the deploy routes, `RecordProductionDeploys` from the intake and the reconcile) takes the advisory lock of its repository and program alone, inserts the row and commits; it takes no issue-owner lock.

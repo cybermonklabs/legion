@@ -9,7 +9,8 @@ import (
 
 // TestEachDaysReadAnswersWhatItsWindowsReadAnswers checks R2 of dispatch://INFRA-6225:
 // the day and history reads keep the window reads' answers and refuse an overfull day
-// without partial rows.
+// without partial rows. Each pull request's deploy is stored as a linear history stores it
+// (attributeLinearHistory), so a day's earlier pull requests (Deploys.Earlier) hold rows to compare.
 func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -19,6 +20,7 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 	names := production.JudgedJobNames()
 	days := []time.Time{base.AddDate(0, 0, 2), base.AddDate(0, 0, 3), base.AddDate(0, 0, 4)}
 	seedWindowHistory(t, ctx, pool, rand.New(rand.NewPCG(0, 2916)), base)
+	attributeLinearHistory(t, ctx, pool, waitingRepo, production)
 	if _, err := pool.Exec(ctx, `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at,
 			started_at, completed_at, created_at, url, head_branch, event, conclusion)
@@ -84,6 +86,7 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 			if len(got.Deploys) != len(days) || len(got.Refused) != len(days) {
 				t.Fatalf("ReadDaysDeploys returned %d deploy lists and %d refusals for %d days", len(got.Deploys), len(got.Refused), len(days))
 			}
+			earlier := 0
 			for i, day := range days {
 				to := day.AddDate(0, 0, 1)
 				want, err := ReadDeploys(ctx, pool, settings, day, to)
@@ -93,6 +96,7 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				if got.Refused[i] != nil || !reflect.DeepEqual(got.Deploys[i], want) {
 					t.Errorf("%s: deploys = %+v, refusal = %+v, want the window's deploys %+v and no refusal", day, got.Deploys[i], got.Refused[i], want)
 				}
+				earlier += len(want.Earlier)
 				merged, err := ListPullRequestsInWindow(ctx, pool, day, to)
 				if err != nil {
 					t.Fatalf("%s: ListPullRequestsInWindow: %v", day, err)
@@ -100,6 +104,9 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				if gotShipped, wantShipped := shippedIDs(got.Deploys[i].ShippedBy(merged)), shippedIDs(want.ShippedBy(merged)); !reflect.DeepEqual(gotShipped, wantShipped) {
 					t.Errorf("%s: the day's deploys ship %v, want %v", day, gotShipped, wantShipped)
 				}
+			}
+			if earlier == 0 {
+				t.Fatal("no day's deploys shipped a pull request merged before the day, so no day's earlier pull requests were compared")
 			}
 		}},
 		{"ReadDaysDeploys with applies", func(t *testing.T) {

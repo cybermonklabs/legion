@@ -55,8 +55,9 @@ type Run struct {
 	StartedAt         time.Time
 	Conclusion        *delivery.DeliveryRunConclusion
 	ReachedProduction bool // the production job concluded success (delivery.ProductionApplies found it)
-	// ShippedPRs is every population PR attributed to this run's deploy, whenever it merged and
-	// before facets (delivery.Deploys.ShippedBy).
+	// ShippedPRs is every population PR whose stored deploy (delivery's pull_request_deploys) is
+	// this run's, whenever it merged and before facets: the window's, and those merged before it,
+	// which are read from the run's deploy (delivery.Deploys.ShippedBy, Deploys.Earlier).
 	ShippedPRs int
 }
 

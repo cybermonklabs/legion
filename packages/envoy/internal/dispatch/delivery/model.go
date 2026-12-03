@@ -238,7 +238,7 @@ type DeliveryRun struct {
 }
 
 // Created is when GitHub created the run, which bounds the runs a window reads (windowApplyRunsCreated,
-// latestShipBefore). A row the reconcile's created_at backfill has not reached (CreatedAt nil:
+// firstShipCompletion). A row the reconcile's created_at backfill has not reached (CreatedAt nil:
 // stored before the column, and older than the backfill's 28 days or not filled yet) reads
 // StartedAt instead, which equals the creation time except on a re-run, whose start is the
 // re-run's. runCreatedAt (store.go) is the same rule in SQL.

@@ -403,7 +403,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 		// run on main GitHub created from `from` up to the bound delivery.MergedRows.ApplyRuns
 		// names (no bound for a window ending at the present) and, for the measures, the
 		// window's deploys with the deploy repository's pull requests merged before the window
-		// that they can ship (delivery.Deploys.Earlier).
+		// whose stored deploy is one of them (delivery.Deploys.Earlier).
 		// The measures judge a run by its production jobs alone
 		// (delivery.Production.JudgedJobNames says why that judges every run as its every job
 		// would); the timeline lists each deploy run it shows with its failed jobs and the job

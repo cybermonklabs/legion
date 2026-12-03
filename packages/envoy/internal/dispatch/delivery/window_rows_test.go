@@ -255,7 +255,6 @@ func (h windowTruth) check(t *testing.T, label string, settings DeliverySettings
 // that costs less, with no fault in the statement. That the answers are what a read of every run
 // answers is TestAWindowsReadAnswersWhatItsTwoReadsAnswer's; that the planner reads a table the
 // size of production's by an index, with nothing switched off, is
-// TestTheLatestShipBeforeReadStartsAtItsMomentWhateverThePlan's for the one read it plans and
 // TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale's for the run-jobs reads.
 func TestTheWindowsRunsReadIsBoundedThroughItsIndexes(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
@@ -446,81 +445,157 @@ func seedAYearOfDeployRuns(t *testing.T, ctx context.Context, pool *store.Pool) 
 	}
 }
 
-// TestTheEarlierPullRequestsAreTheDeployRepositorysAloneBeforeTheRowCap: the pull requests merged
-// before a window that its deploys can ship (Deploys.Earlier) are the deploy repository's, chosen in
-// SQL before the row cap (listRepoPullRequestsInWindow), since a deploy ships no pull request of
-// another repository. Before the first successful deploy of the deploy repository
-// that read runs from the beginning of time, so every pull request of another repository merged
-// since stood ahead of the deploy repository's newest in the cap's oldest-first order. Here a
-// deploy of the window ships the one pull request of the deploy repository merged an hour before
-// it, behind one more pull request of another repository than the cap holds, all merged earlier.
-// The control is the same read with the repository left out of the predicate (ListPullRequestsInWindow
-// over the same span): the cap takes the other repository's pull requests alone and leaves out the
-// one the deploy ships. The window's own pull requests, which the routes' population is, keep
-// every repository's.
-func TestTheEarlierPullRequestsAreTheDeployRepositorysAloneBeforeTheRowCap(t *testing.T) {
+// TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipped: the pull requests
+// merged before a window that its deploys shipped (Deploys.Earlier) are the deploy repository's
+// whose stored deploy (pull_request_deploys) is the deploy of one of the window's runs, and no
+// other. The window holds one deploy, run 2; run 1 succeeded two days before it. Of the deploy
+// repository's pull requests merged before the window, #1, merged after run 1 was created, is
+// stored as run 2's; #2 as run 1's; #3 has no stored deploy, so it still waits. A pull request of
+// another repository merged before the window is stored as run 2's too, which the attribution step
+// never stores (a deploy ships its own repository's pull requests alone, deployCandidatesQuery):
+// the read is the deploy repository's alone. #4 merged in the window and is stored as run 2's.
+// Earlier is #1 alone, with run 2's deploy, and run 2 ships #4 and #1; a read of the deploy
+// repository's pull requests merged since run 1 was created, the rule Earlier was read by before,
+// held #3 as well. The window's read (ReadWindowRows), its own read (ReadDeploys) and the read of
+// its day (ReadDaysDeploys) answer the same.
+func TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipped(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	from := time.Date(2024, 5, 10, 0, 0, 0, 0, time.UTC)
 	to := from.Add(24 * time.Hour)
 	settings := DeliverySettings{DeployRepo: waitingRepo, ProductionJobNames: []string{waitingJob}, ProductionApplyStepName: new(waitingStep)}
-	runs := []waitingRun{{
-		id: 1, branch: "main", head: from.Add(30 * time.Minute), created: new(from.Add(time.Hour)),
-		started: from.Add(time.Hour), done: from.Add(2 * time.Hour), result: DeliveryJobConclusionSuccess,
-	}}
-	shipped := waitingPR{waitingRepo, 1, from.Add(-time.Hour)}
-	elsewhere := waitingPR{"acme/other", 2, from.Add(time.Hour)}
-	seedWaitingHistory(t, ctx, pool, runs, []waitingPR{shipped, elsewhere})
-	seedPullRequestsASecondApart(t, ctx, pool, "acme/other", 1000, maxPullRequestsPerWindow+1, from.Add(-40*time.Hour))
+	runs := []waitingRun{
+		{id: 1, branch: "main", head: from.Add(-49 * time.Hour), created: new(from.Add(-48 * time.Hour)),
+			started: from.Add(-48 * time.Hour), done: from.Add(-47 * time.Hour), result: DeliveryJobConclusionSuccess},
+		{id: 2, branch: "main", head: from.Add(30 * time.Minute), created: new(from.Add(time.Hour)),
+			started: from.Add(time.Hour), done: from.Add(2 * time.Hour), result: DeliveryJobConclusionSuccess},
+	}
+	seedWaitingHistory(t, ctx, pool, runs, []waitingPR{
+		{waitingRepo, 1, from.Add(-30 * time.Hour)},
+		{waitingRepo, 2, from.Add(-72 * time.Hour)},
+		{waitingRepo, 3, from.Add(-20 * time.Hour)},
+		{waitingRepo, 4, from.Add(30 * time.Minute)},
+		{"acme/other", 1, from.Add(-10 * time.Hour)},
+	})
 	attributeLinearHistory(t, ctx, pool, waitingRepo, settings.Production())
-
-	control, err := ListPullRequestsInWindow(ctx, pool, time.Time{}, from)
-	if err != nil {
-		t.Fatalf("ListPullRequestsInWindow: %v", err)
+	if _, err := pool.Exec(ctx, `delete from pull_request_deploys where repo = lower($1) and number = 3`, waitingRepo); err != nil {
+		t.Fatalf("leave %s#3 waiting: %v", waitingRepo, err)
 	}
-	if len(control) != maxPullRequestsPerWindow {
-		t.Fatalf("the control read answers %d pull requests, want the cap's %d: the fixture does not reach the cap", len(control), maxPullRequestsPerWindow)
-	}
-	for _, pr := range control {
-		if pr.Repo == waitingRepo {
-			t.Fatalf("the control read holds %s#%d, which the cap should have left out behind %d older pull requests of another repository", pr.Repo, pr.Number, maxPullRequestsPerWindow)
-		}
-	}
+	attributeToRun(t, ctx, pool, "acme/other", 1, 2)
 
 	merged, deploys, err := ReadWindowRows(ctx, pool, settings, from, to, false, true)
 	if err != nil {
 		t.Fatalf("ReadWindowRows: %v", err)
 	}
-	if len(deploys.Applies) != 1 || deploys.Applies[0].RunID != 1 {
-		t.Fatalf("the window's deploys = %+v, want run 1 alone", deploys.Applies)
+	if len(deploys.Applies) != 1 || deploys.Applies[0].RunID != 2 {
+		t.Fatalf("the window's deploys = %+v, want run 2 alone", deploys.Applies)
 	}
-	if earlier := deploys.Earlier; len(earlier) != 1 || earlier[0].Repo != waitingRepo || earlier[0].Number != 1 {
-		t.Fatalf("the earlier pull requests number %d, want %s#1 alone: another repository's pull requests must not stand in them or fill their cap", len(earlier), waitingRepo)
+	if earlier := deploys.Earlier; len(earlier) != 1 || earlier[0].Repo != waitingRepo || earlier[0].Number != 1 ||
+		earlier[0].Deploy == nil || earlier[0].Deploy.RunID == nil || *earlier[0].Deploy.RunID != 2 {
+		t.Fatalf("the earlier pull requests are %v, want %s#1 alone, with run 2's deploy: none another deploy shipped, none still waiting and none of another repository",
+			pullRequestIDs(earlier), waitingRepo)
 	}
-	if got, want := shippedIDs(deploys.ShippedBy(merged.PullRequests)), map[int64][]string{1: {waitingRepo + "#1"}}; !reflect.DeepEqual(got, want) {
+	if got, want := shippedIDs(deploys.ShippedBy(merged.PullRequests)), map[int64][]string{2: {waitingRepo + "#4", waitingRepo + "#1"}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the deploys ship %v, want %v", got, want)
 	}
-	if got := merged.PullRequests; len(got) != 1 || got[0].Repo != "acme/other" || got[0].Number != 2 {
-		t.Fatalf("the window's pull requests number %d, want acme/other#2 alone: the window keeps every repository's", len(got))
+	own, err := ReadDeploys(ctx, pool, settings, from, to)
+	if err != nil {
+		t.Fatalf("ReadDeploys: %v", err)
+	}
+	if !reflect.DeepEqual(own, deploys) {
+		t.Fatalf("ReadDeploys answers %+v, want the window's read's %+v", own, deploys)
+	}
+	day, err := ReadDaysDeploys(ctx, pool, settings, []time.Time{from}, true)
+	if err != nil {
+		t.Fatalf("ReadDaysDeploys: %v", err)
+	}
+	if day.Refused[0] != nil || !reflect.DeepEqual(day.Deploys[0], deploys) {
+		t.Fatalf("ReadDaysDeploys answers %+v, refused %v, want the window's read's %+v", day.Deploys[0], day.Refused[0], deploys)
 	}
 }
 
+// TestAPullRequestMergedLongBeforeAWindowIsInItsEarlierWhenItsDeployIsThere: a pull request whose
+// stored deploy is a deploy of the window is among the window's earlier pull requests
+// (Deploys.Earlier), and among those the deploy ships (ShippedBy), however long before the window
+// it merged. Run 1 succeeded a day before the window and does not hold #1, merged two days before
+// run 1 was created; run 2, started in the window, is its deploy, as the attribution step stores it
+// where the commit of run 1 does not hold the merge and the commit of run 2 does (a main whose
+// history is not linear, or whose deploy runs were not created in push order). Earlier was read
+// before from the latest creation among the deploy runs that succeeded before the window's first
+// deploy completed, run 1's, so it left #1 out, and run 2 counted as a deploy that shipped no pull
+// request (the deploy-frequency measure's with_prs). The window's read (ReadWindowRows), its own
+// read (ReadDeploys) and the read of its day (ReadDaysDeploys) each answer #1 with run 2.
+func TestAPullRequestMergedLongBeforeAWindowIsInItsEarlierWhenItsDeployIsThere(t *testing.T) {
+	pool, ctx := deliveryTestPool(t)
+	from := time.Date(2024, 5, 10, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+	settings := DeliverySettings{DeployRepo: waitingRepo, ProductionJobNames: []string{waitingJob}, ProductionApplyStepName: new(waitingStep)}
+	runs := []waitingRun{
+		{id: 1, branch: "main", head: from.Add(-25 * time.Hour), created: new(from.Add(-24 * time.Hour)),
+			started: from.Add(-24 * time.Hour), done: from.Add(-23 * time.Hour), result: DeliveryJobConclusionSuccess},
+		{id: 2, branch: "main", head: from.Add(30 * time.Minute), created: new(from.Add(time.Hour)),
+			started: from.Add(time.Hour), done: from.Add(2 * time.Hour), result: DeliveryJobConclusionSuccess},
+	}
+	seedWaitingHistory(t, ctx, pool, runs, []waitingPR{{waitingRepo, 1, from.Add(-72 * time.Hour)}})
+	attributeLinearHistory(t, ctx, pool, waitingRepo, settings.Production())
+	attributeToRun(t, ctx, pool, waitingRepo, 1, 2)
+
+	shipsOne := func(t *testing.T, read string, deploys Deploys, window []DeliveryPullRequest) {
+		t.Helper()
+		if len(deploys.Applies) != 1 || deploys.Applies[0].RunID != 2 {
+			t.Fatalf("%s: the window's deploys = %+v, want run 2 alone", read, deploys.Applies)
+		}
+		if earlier := deploys.Earlier; len(earlier) != 1 || earlier[0].Number != 1 || earlier[0].Deploy == nil ||
+			earlier[0].Deploy.RunID == nil || *earlier[0].Deploy.RunID != 2 {
+			t.Fatalf("%s: the earlier pull requests are %v, want %s#1, merged before run 1 was created, with run 2's deploy",
+				read, pullRequestIDs(earlier), waitingRepo)
+		}
+		if got, want := shippedIDs(deploys.ShippedBy(window)), map[int64][]string{2: {waitingRepo + "#1"}}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: the deploys ship %v, want %v", read, got, want)
+		}
+	}
+	merged, window, err := ReadWindowRows(ctx, pool, settings, from, to, false, true)
+	if err != nil {
+		t.Fatalf("ReadWindowRows: %v", err)
+	}
+	if len(merged.PullRequests) != 0 {
+		t.Fatalf("the window's pull requests are %v, want none", pullRequestIDs(merged.PullRequests))
+	}
+	shipsOne(t, "ReadWindowRows", window, merged.PullRequests)
+	own, err := ReadDeploys(ctx, pool, settings, from, to)
+	if err != nil {
+		t.Fatalf("ReadDeploys: %v", err)
+	}
+	shipsOne(t, "ReadDeploys", own, nil)
+	day, err := ReadDaysDeploys(ctx, pool, settings, []time.Time{from}, false)
+	if err != nil {
+		t.Fatalf("ReadDaysDeploys: %v", err)
+	}
+	if day.Refused[0] != nil {
+		t.Fatalf("ReadDaysDeploys refused the day: %s", day.Refused[0])
+	}
+	shipsOne(t, "ReadDaysDeploys", day.Deploys[0], nil)
+}
+
 // TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow: the read of several days' deploys
-// (ReadDaysDeploys) reads the deploy repository's pull requests merged before each day that the
-// day's deploys can ship (Deploys.Earlier), every day's in one statement, and bounds each day's at
-// maxPullRequestsPerWindow, the bound of one window's read, whatever the other days hold. Each of
-// two days holds a deploy. The first day's is the repository's first to succeed, so its earlier
-// window runs from the beginning of time; the second day's runs from the first deploy's creation
-// and holds one pull request, merged after that deploy. A pull request of another repository
-// merged before the first day is in neither. At the bound, the first day's earlier rows are every
-// one of its pull requests, oldest merge first, and its deploy ships them all, the newest
-// included; the second day's are its one, which its deploy ships. One pull request more before the
-// first day is past the bound, and the first day alone is refused: no row of its deploys answered
-// and its refusal naming that window and the bound, while the second day is answered as before,
-// although its window leaves all but one of its share unused. A limit the windows shared, twice
-// the bound here, answered the first day one pull request more than a window's read holds, and
-// with more still kept the oldest of both days' together, leaving out the newest, which the
-// deploys ship (dispatch://INFRA-2916); and a refusal of the whole read failed the second day with
-// the first (dispatch://INFRA-2916/comment/0d936c90-6b07-4049-bca2-7b08ea901db3).
+// (ReadDaysDeploys) reads, for each day, the deploy repository's pull requests merged before it
+// whose stored deploy is one of the day's deploys (Deploys.Earlier), whenever they merged, every
+// day's in one statement, and bounds each day's at maxPullRequestsPerWindow, the bound of one
+// window's read, whatever the other days hold. Each of two days holds a deploy, runs 1 and 2. Run 1
+// is the repository's first to succeed and is stored as the deploy of the bound's count of pull
+// requests merged before the first day. Run 2 is stored as the deploy of #1, merged on the first
+// day after run 1 was created, and of #2, merged before every one of run 1's, which run 1 does not
+// hold. A pull request of another repository merged before the first day is in neither. At the
+// bound, the first day's earlier rows are every one of run 1's, oldest merge first, and its deploy
+// ships them all, the newest included; the second day's are #2 and #1, which its deploy ships, and
+// none of run 1's, though they merged before it too. One pull request more stored as run 1's is
+// past the bound, and the first day alone is refused: no row of its deploys answered, its apply
+// runs not taken, and its refusal naming the pull requests its deploys shipped, merged before it,
+// and the bound, while the second day is answered as before, although it leaves all but two of its
+// share unused. A limit the days shared, twice the bound here, answered the first day one pull
+// request more than a window's read holds, and with more still kept the oldest of both days'
+// together, leaving out the newest, which the deploys ship (dispatch://INFRA-2916); and a refusal
+// of the whole read failed the second day with the first
+// (dispatch://INFRA-2916/comment/0d936c90-6b07-4049-bca2-7b08ea901db3).
 func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	days := []time.Time{time.Date(2024, 5, 10, 0, 0, 0, 0, time.UTC), time.Date(2024, 5, 11, 0, 0, 0, 0, time.UTC)}
@@ -532,21 +607,27 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 			started: day.Add(time.Hour), done: day.Add(2 * time.Hour), result: DeliveryJobConclusionSuccess,
 		})
 	}
-	seedWaitingHistory(t, ctx, pool, runs, []waitingPR{{waitingRepo, 1, days[0].Add(3 * time.Hour)}, {"acme/other", 1, days[0].Add(-time.Hour)}})
+	seedWaitingHistory(t, ctx, pool, runs, []waitingPR{
+		{waitingRepo, 1, days[0].Add(3 * time.Hour)},
+		{waitingRepo, 2, days[0].Add(-50 * time.Hour)},
+		{"acme/other", 1, days[0].Add(-time.Hour)},
+	})
 	seedPullRequestsASecondApart(t, ctx, pool, waitingRepo, 1000, maxPullRequestsPerWindow, days[0].Add(-40*time.Hour))
 	attributeLinearHistory(t, ctx, pool, waitingRepo, settings.Production())
+	attributeToRun(t, ctx, pool, waitingRepo, 2, 2)
 	firstWindow := fmt.Sprintf("[%s, %s)", time.Time{}.Format(time.RFC3339Nano), days[0].Format(time.RFC3339Nano))
 
 	read, err := ReadDaysDeploys(ctx, pool, settings, days, true)
 	if err != nil {
-		t.Fatalf("ReadDaysDeploys with %d pull requests, the bound, in the first day's earlier window %s: %v", maxPullRequestsPerWindow, firstWindow, err)
+		t.Fatalf("ReadDaysDeploys with %d pull requests, the bound, shipped by the first day's deploy: %v", maxPullRequestsPerWindow, err)
 	}
 	first, second := read.Deploys[0].Earlier, read.Deploys[1].Earlier
 	if len(first) != maxPullRequestsPerWindow || first[0].Number != 1001 || first[len(first)-1].Number != 1000+maxPullRequestsPerWindow {
-		t.Fatalf("the first day's earlier pull requests number %d, want %s#1001 to #%d, every one of its window's, oldest merge first", len(first), waitingRepo, 1000+maxPullRequestsPerWindow)
+		t.Fatalf("the first day's earlier pull requests number %d, want %s#1001 to #%d, every one its deploy shipped, oldest merge first", len(first), waitingRepo, 1000+maxPullRequestsPerWindow)
 	}
-	if len(second) != 1 || second[0].Repo != waitingRepo || second[0].Number != 1 {
-		t.Fatalf("the second day's earlier pull requests number %d, want %s#1 alone", len(second), waitingRepo)
+	wantSecond := []string{waitingRepo + "#2", waitingRepo + "#1"}
+	if got := pullRequestIDs(second); !slices.Equal(got, wantSecond) {
+		t.Fatalf("the second day's earlier pull requests are %v, want %v: those its deploy shipped, whenever they merged, and none the first day's shipped", got, wantSecond)
 	}
 	shipped := func(day int) map[int64][]string {
 		if _, err := read.Applies.Since(days[day]); err != nil {
@@ -558,39 +639,66 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 	if got := shipped(0); len(got) != 1 || len(got[1]) != maxPullRequestsPerWindow || got[1][len(got[1])-1] != newest {
 		t.Fatalf("the first day's deploy ships %d of its earlier pull requests, want run 1 to ship all %d, %s the last", len(got[1]), maxPullRequestsPerWindow, newest)
 	}
-	if got, want := shipped(1), map[int64][]string{2: {waitingRepo + "#1"}}; !reflect.DeepEqual(got, want) {
+	if got, want := shipped(1), map[int64][]string{2: wantSecond}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the second day's deploys ship %v, want %v", got, want)
 	}
 
 	seedPullRequestsASecondApart(t, ctx, pool, waitingRepo, 1000+maxPullRequestsPerWindow, 1, days[0].Add(-2*time.Second))
-	attributeLinearHistory(t, ctx, pool, waitingRepo, settings.Production())
+	attributeToRun(t, ctx, pool, waitingRepo, 1000+maxPullRequestsPerWindow+1, 1)
 	read, err = ReadDaysDeploys(ctx, pool, settings, days, true)
 	if err != nil {
-		t.Fatalf("ReadDaysDeploys with %d pull requests in the first day's earlier window %s, past the bound of %d: %v, want the first day refused and the second answered",
-			maxPullRequestsPerWindow+1, firstWindow, maxPullRequestsPerWindow, err)
+		t.Fatalf("ReadDaysDeploys with %d pull requests shipped by the first day's deploy, past the bound of %d: %v, want the first day refused and the second answered",
+			maxPullRequestsPerWindow+1, maxPullRequestsPerWindow, err)
 	}
 	refused := read.Refused[0]
 	if refused == nil {
-		t.Fatalf("ReadDaysDeploys answered %d earlier pull requests of the first day and refused none: its window %s holds %d, past the bound of %d, and the share the second day's window leaves unused is not the first's",
-			len(read.Deploys[0].Earlier), firstWindow, maxPullRequestsPerWindow+1, maxPullRequestsPerWindow)
+		t.Fatalf("ReadDaysDeploys answered %d earlier pull requests of the first day and refused none: its deploy shipped %d merged before it, past the bound of %d, and the share the second day leaves unused is not the first's",
+			len(read.Deploys[0].Earlier), maxPullRequestsPerWindow+1, maxPullRequestsPerWindow)
 	}
 	if !refused.From.Equal(time.Time{}) || !refused.To.Equal(days[0]) || refused.Repo != waitingRepo || refused.Bound != maxPullRequestsPerWindow ||
-		!strings.Contains(refused.String(), firstWindow) || !strings.Contains(refused.String(), strconv.Itoa(maxPullRequestsPerWindow)) {
-		t.Fatalf("ReadDaysDeploys refused the first day as %q, want the window of its earlier rows %s of %s and the bound %d", refused, firstWindow, waitingRepo, maxPullRequestsPerWindow)
+		refused.Rows != RefusedEarlierPullRequests || !strings.Contains(refused.String(), firstWindow) ||
+		!strings.Contains(refused.String(), strconv.Itoa(maxPullRequestsPerWindow)) || !strings.Contains(refused.String(), "shipped") {
+		t.Fatalf("ReadDaysDeploys refused the first day as %q, want the pull requests of %s its deploys shipped, merged in %s, and the bound %d", refused, waitingRepo, firstWindow, maxPullRequestsPerWindow)
 	}
 	if !reflect.DeepEqual(read.Deploys[0], Deploys{}) {
 		t.Fatalf("ReadDaysDeploys answered %d deploy runs and %d earlier pull requests of the refused first day, want none", len(read.Deploys[0].Started.Runs), len(read.Deploys[0].Earlier))
 	}
+	if _, err := read.Applies.Since(days[0]); err == nil {
+		t.Fatal("the refused first day's apply runs can be taken, want them refused with the day")
+	}
 	if read.Refused[1] != nil {
 		t.Fatalf("ReadDaysDeploys refused the second day too (%s), want it answered as before", read.Refused[1])
 	}
-	if second := read.Deploys[1].Earlier; len(second) != 1 || second[0].Repo != waitingRepo || second[0].Number != 1 {
-		t.Fatalf("beside the first day's refusal, the second day's earlier pull requests number %d, want %s#1 alone", len(second), waitingRepo)
+	if got := pullRequestIDs(read.Deploys[1].Earlier); !slices.Equal(got, wantSecond) {
+		t.Fatalf("beside the first day's refusal, the second day's earlier pull requests are %v, want %v", got, wantSecond)
 	}
-	if got, want := shipped(1), map[int64][]string{2: {waitingRepo + "#1"}}; !reflect.DeepEqual(got, want) {
+	if got, want := shipped(1), map[int64][]string{2: wantSecond}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("beside the first day's refusal, the second day's deploys ship %v, want %v", got, want)
 	}
 	t.Logf("past the bound: %s", refused)
+}
+
+// attributeToRun stores the deploy the timeline recorded of run (attributeLinearHistory records it)
+// as the deploy of repo#number in pull_request_deploys, in place of any stored before: the answer
+// the attribution step stores where that deploy's commit is the first to hold the merge, which a
+// history with no commits to compare cannot show.
+func attributeToRun(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, run int64) {
+	t.Helper()
+	tag, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+		select lower($1), $2, $3, id from deploys where source = 'delivery_run' and run_id = $4
+		on conflict (repo, number) do update set deploy_id = excluded.deploy_id`, repo, number, fmt.Sprintf("%040x", number), run)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("attribute %s#%d to the deploy of run %d: %d rows, %v", repo, number, run, tag.RowsAffected(), err)
+	}
+}
+
+// pullRequestIDs is the id of each of prs, in order.
+func pullRequestIDs(prs []DeliveryPullRequest) []string {
+	ids := make([]string, len(prs))
+	for i, pr := range prs {
+		ids[i] = pr.Repo + "#" + strconv.Itoa(pr.Number)
+	}
+	return ids
 }
 
 // seedPullRequestsASecondApart writes count merged pull requests of repo in one statement, numbered
@@ -614,7 +722,7 @@ func seedPullRequestsASecondApart(t *testing.T, ctx context.Context, pool *store
 
 // seedWindowHistory replaces the stored runs, their jobs and the pull requests with a generated
 // history of two weeks from base (TestAWindowsReadAnswersWhatItsTwoReadsAnswer says what it holds).
-// Each job completes after its run was created, as GitHub's do (latestShipBefore), and each
+// Each job completes after its run was created, as GitHub's do (firstShipCompletion), and each
 // production job at its own instant, since the SQL and the Go rule may break a tie apart only by
 // a run id that no answer shows.
 func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, random *rand.Rand, base time.Time) {

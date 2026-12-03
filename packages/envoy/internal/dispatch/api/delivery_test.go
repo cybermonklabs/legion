@@ -179,8 +179,8 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	}
 
 	// repo= facet narrows prs[] to the other repository alone, while the one deploy run still names
-	// the PR it shipped: a run's prs[] is every window PR it shipped first, whatever the facets, as
-	// the prototype sizes a deploy by every PR it shipped.
+	// the PR it shipped: a run's prs[] is every window PR attributed to its deploy, whatever the
+	// facets, as the prototype sizes a deploy by every PR it shipped.
 	otherOnly := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to+"&repo=acme/other", nil, "alice")
 	var otherBody delivery.DeliveryTimelineResponse
 	if err := json.Unmarshal(otherOnly.Body.Bytes(), &otherBody); err != nil {

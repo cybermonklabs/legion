@@ -495,39 +495,6 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 			limit 1`
 }
 
-// latestShipBefore is the SQL of the latest creation (runCreatedAt) among the deploy runs on main
-// whose production job succeeded (shippingJobs) before at. A run's job completes after the run is
-// created, so every such run was created before at too, which the statement says: the read of
-// delivery_runs_kind_created newest first starts at at rather than at the newest run, whose jobs
-// every later run would make it probe. It bounds the pull requests a window's deploys read
-// (deploysOf), and decides no deploy. repo, jobNames and applyStep are shippingJobs', and at the
-// placeholder of the moment. ReadLatestShipBefore embeds it.
-func latestShipBefore(repo, jobNames, applyStep, at string) string {
-	return `select ` + runCreatedAt + `
-			` + shippingJobs(repo, jobNames, applyStep) + `
-				and j.completed_at < ` + at + ` and ` + runCreatedAt + ` < ` + at + `
-			order by ` + runCreatedAt + ` desc
-			limit 1`
-}
-
-// ReadLatestShipBefore is latestShipBefore's creation for deployRepo and production, the zero time
-// when no deploy succeeded before at. Every pull request merged before it had shipped by at, so no
-// deploy completing at or after at ships one: it is the earliest merge the shipped set of such a
-// deploy reaches back to (ReadDeploys reads a window's shipped sets from it, and the day rows of
-// cybermonklabs/legion#3976 ask it whether a deploy can have been the first of its repository to
-// complete).
-func ReadLatestShipBefore(ctx context.Context, q Querier, deployRepo string, production Production, at time.Time) (time.Time, error) {
-	var created time.Time
-	err := q.QueryRow(ctx, latestShipBefore("$1", "$2", "$3", "$4"), deployRepo, production.JobNames, production.ApplyStep, at).Scan(&created)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, nil
-	}
-	if err != nil {
-		return time.Time{}, err
-	}
-	return created.UTC(), nil
-}
-
 // DeletePullRequest removes a stored row: a provisional row written from an envelope alone
 // (population author and repository already passed, but the task-label check needs the
 // completing fetch's labels) turns out, once completed, to be a task PR after all. Deleting
@@ -1356,21 +1323,6 @@ func ListPullRequestsInWindow(ctx context.Context, q Querier, from, to time.Time
 		order by merged_at, (repo || '#' || number) collate "C"
 		limit $3
 	`, from, to, maxPullRequestsPerWindow)
-	return scanPullRequests(rows, err)
-}
-
-// listRepoPullRequestsInWindow lists every population pull request of repo merged in [from, to),
-// in ListPullRequestsInWindow's order and with its deploy, up to maxPullRequestsPerWindow:
-// deploysOf's read of Deploys.Earlier, narrowed to the deploy repository so pull requests of other
-// repositories neither enter Earlier nor consume its row limit before a repository's first deploy.
-func listRepoPullRequestsInWindow(ctx context.Context, q Querier, repo string, from, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
-		where repo = $1 and merged_at >= $2 and merged_at < $3
-		order by merged_at, (repo || '#' || number) collate "C"
-		limit $4
-	`, repo, from, to, maxPullRequestsPerWindow)
 	return scanPullRequests(rows, err)
 }
 

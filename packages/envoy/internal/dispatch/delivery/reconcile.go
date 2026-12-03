@@ -287,8 +287,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The runs backfills log and resume their own failures and never reach record(): a rate limit
 	// one meets must not hold last_reconcile_at or set last_error while every regular step
 	// succeeded. Each walks at most backfillWindowsPerPass hours a pass. The created_at backfill
-	// reads deploy runs alone, since only the reads of deploy runs (a window's apply runs and
-	// ReadLatestShipBefore) read a run's creation.
+	// reads deploy runs alone, since only the reads of deploy runs (a window's apply runs and their
+	// bound, firstShipCompletion) read a run's creation.
 	r.backfillRuns(ctx, backfillStep(DeliveryRunKindDeploy), owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now)
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
 		r.backfillRuns(ctx, backfillStep(DeliveryRunKindPRChecks), owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now)

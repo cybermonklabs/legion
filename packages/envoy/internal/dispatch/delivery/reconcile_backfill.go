@@ -26,7 +26,7 @@ func backfillStep(kind DeliveryRunKind) string {
 // createdAtBackfillStep names the deploy runs' created_at backfill progress: a step of its own, so
 // a database whose backfill/runs/deploy finished before created_at was stored walks the window
 // again. Only deploy runs need it, since only the reads of deploy runs (a window's apply runs and
-// ReadLatestShipBefore) read a run's creation.
+// their bound, firstShipCompletion) read a run's creation.
 const createdAtBackfillStep = "backfill/created_at/" + string(DeliveryRunKindDeploy)
 
 // backfillRuns re-lists the last BackfillWindow of kind's runs once under step, so every stored
