@@ -12,8 +12,8 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const makeDirectory = temporaryDirectories("claude-envoy-socket-owner")
 
-/** The hang guard of the two rows that start a process, the package test script's own
- *  `--timeout`, so a run of this file alone has it too: the live row starts a Bun process, which
+/** The hang guard of the two rows that start a process, which each of them passes to its `test`,
+ *  so a run of this file alone has it too: the live row starts a Bun process, which
  *  scans every process on the machine, and the read-order row runs `mkfifo`. At loads of 500 to
  *  700 the live row passed Bun's default 5 s in 5 of 300 runs, each a correct run that had not
  *  finished. Each makes at most one small stand-in, so the hook that removes stand-ins after it

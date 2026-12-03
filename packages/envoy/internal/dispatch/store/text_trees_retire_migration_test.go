@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	beforeTextTreesRetire    = 20261201082432
+	beforeTextTreesRetire    = 20261202061244
 	textTreeDoneAtVersion    = 20261202100000
 	textTreesRetireVersion   = 20261202100001
 	textTreesDropVersion     = 20261202100002

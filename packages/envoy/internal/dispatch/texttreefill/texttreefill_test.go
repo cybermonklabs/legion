@@ -40,7 +40,7 @@ func fillPool(t *testing.T, database *store.Store) *store.Pool {
 	return fill
 }
 
-const beforeTextTreeRule = 20261201082432
+const beforeTextTreeRule = 20261202061244
 
 // openBeforeRule gives the test the schema of the release before this rule.
 func openBeforeRule(t *testing.T) *store.Store {
