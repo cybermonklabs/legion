@@ -51,8 +51,9 @@ const (
 
 // TestTheBrokerGivesLegionStatusToTheDaemonAlone: the broker grants the OAuth scope legion-status
 // to one kind of token alone. An account entry mints it when the entry names a project and fixes
-// the session legion-daemon:<that project>, as a Legion daemon's entry does. Dispatch lets a token
-// that holds the scope write a Legion issue's status, so no other token may hold it. Each row
+// the session legion-daemon:<that project>, as a Legion daemon's entry does. Dispatch reads the
+// scope as the proof of the daemon's own token for its step records, its plans and its role-holder
+// publications, so no other token may hold it. Each row
 // below is one other entry or trade. Some carry a daemon's session name, and some fix a daemon's
 // name for another project or for no project. Each of them mints a token that holds no scope. The
 // read entry's token holds read alone, and so does the daemon's own token when its trade asks for
