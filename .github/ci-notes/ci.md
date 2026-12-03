@@ -3029,7 +3029,8 @@ for its new half, and a new job takes none either. test and tooling-checks call 
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+dispatch-memory and dispatch-lock-order call ci-job-dispatch-memory.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
 ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
@@ -3884,6 +3885,25 @@ race build cannot run at all or at full size", and the xid window tests, whose g
 plain build judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
 bound and the auth service's storm, alone", on a runner nothing else loads.
 
+## The lock-order job records what the concurrent write tests take
+
+dispatch-lock-order runs `.github/scripts/dispatch-lock-order.sh`
+(dispatch://INFRA-7303/spec#b-r-order): the Dispatch server's concurrent write tests, every
+top-level test of each file its `LOCK_ORDER_TESTS` names, by name, one go test for each package,
+with `DISPATCH_LOCK_ORDER_RECORD` set, so the advisory-lock registry writes what each take held
+(packages/envoy/internal/dispatch/store/advisorystore/recorder.go); then the lock-order tests of
+that package over the records, with `DISPATCH_LOCK_ORDER_PACKAGES` naming each test binary that
+must have written one. The order tests fail on a cycle of the graph that the registry's
+`KnownCycles` does not hold, on a listed cycle no record shows, and on an edge that runs against
+the published `Order`; a failed run uploads the records as `lock-order-records`. The script is
+the one list of the tests: a file it names that is gone or holds no test fails the step, so no
+list beside it can drift. The tests are the API's, events', the store's and prioritystore's, the
+packages a pull request to the Dispatch server changes, and the job compiles four test binaries
+and runs some ninety tests, so it runs on the pull request rather than being held back for the
+queue. It shares ci-job-dispatch-memory.yaml with dispatch-memory
+(.github/ci-notes/ci.md#two-jobs-that-call-one-file) and restores go-envoy-test, as that job does
+(.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test).
+
 ## The real-process memory tests, and why they are a job of their own
 
 The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
@@ -3999,7 +4019,7 @@ outside the module cache on its directory.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
-dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the
+dispatch-memory, dispatch-lock-order and dispatch-multiprocess restore go-envoy-test and save nothing, as the
 two-builds jobs and envoy-go-claim-model do; envoy-go-race and envoy-go-race-api restored it too
 until go-envoy-race, which holds the same modules, the ceiling program's objects and their race
 objects, took its place for them (.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Until they did, they
