@@ -406,10 +406,10 @@ func TestMemoryGuardAfterAGiveUpEndsTheAgentWhereNoCommandGrewAndNotAnAgentUnder
 
 // The second choice goes before the third: where what the guard may end holds less than the floor
 // at the step, a command that grew by 1% of the limit since the give-up is ended before a role's
-// agent that grew by the floor since the stay's base scan, since R7 ends the agent only where no
-// process it may end grew by the step. The tester's agent grew by the floor, 400 MiB, and the
-// command pid 301 by 60 MiB: the guard ends pid 301 by the rule of what grew since the give-up, and
-// not the agent, which costs its role's turn.
+// agent that grew by the floor since the stay's base scan, since after a give-up the guard ends an
+// agent only where no process it may end grew by the step. The tester's agent grew by the floor,
+// 400 MiB, and the command pid 301 by 60 MiB: the guard ends pid 301 by the rule of what grew
+// since the give-up, and not the agent, which costs its role's turn.
 func TestMemoryGuardAfterAGiveUpEndsTheCommandThatGrewOnePercentBeforeAGrownAgent(t *testing.T) {
 	pod := newFakePod(t)
 	pod.setLimit(strconv.FormatUint(stepLimit, 10))
