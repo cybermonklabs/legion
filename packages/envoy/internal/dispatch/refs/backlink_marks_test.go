@@ -1285,13 +1285,22 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 }
 
 // TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges keeps autovacuum on,
-// with a floor of 10,000 dead rows for vacuum and 10,000 changes for analyze, and either
-// no vacuum for inserts alone or a floor of 10,000 inserts. A migration that drops these
-// settings could make every connection plan each mark function's insert again after frequent
-// vacuum or analyze runs, which would show up only as timing noise in c-page.
+// with a floor of 10,000 dead rows for vacuum and 10,000 changes for analyze, either no vacuum
+// for inserts alone or a floor of 10,000 inserts, and either no cap on the vacuum threshold or a
+// cap of at least 10,000. Postgres accepts only 0 to 100 for a scale factor, so with every scale
+// factor at least 0 the thresholds alone hold the floors. A migration that drops these settings
+// could make every connection plan each mark function's insert again after frequent vacuum or
+// analyze runs, which would show up only as timing noise in c-page.
 func TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	settings := []string{
+		"autovacuum_enabled",
+		"autovacuum_vacuum_threshold",
+		"autovacuum_vacuum_max_threshold",
+		"autovacuum_vacuum_insert_threshold",
+		"autovacuum_analyze_threshold",
+	}
 	rows, err := database.Pool.Query(context.Background(), `
 		select setting.name,
 			case when setting.name = 'autovacuum_enabled'
@@ -1303,41 +1312,29 @@ func TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges(t *testin
 				else 'server'
 			end
 		from pg_catalog.pg_class c
-		cross join (values
-			('autovacuum_enabled'),
-			('autovacuum_vacuum_threshold'),
-			('autovacuum_vacuum_scale_factor'),
-			('autovacuum_vacuum_insert_threshold'),
-			('autovacuum_vacuum_insert_scale_factor'),
-			('autovacuum_analyze_threshold'),
-			('autovacuum_analyze_scale_factor')
-		) as setting(name)
+		cross join pg_catalog.unnest($1::text[]) as setting(name)
 		left join lateral pg_catalog.pg_options_to_table(c.reloptions) o on o.option_name = setting.name
-		where c.oid = 'public.backlink_marks'::pg_catalog.regclass`)
+		where c.oid = 'public.backlink_marks'::pg_catalog.regclass`, settings)
 	if err != nil {
 		t.Fatalf("read backlink_marks autovacuum settings: %v", err)
 	}
-	defer rows.Close()
-	read := 0
-	for rows.Next() {
-		read++
-		var name, value, source string
-		if err := rows.Scan(&name, &value, &source); err != nil {
-			t.Fatalf("scan a backlink_marks autovacuum setting: %v", err)
-		}
+	unread := slices.Clone(settings)
+	var name, value, source string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &value, &source}, func() error {
+		unread = slices.DeleteFunc(unread, func(setting string) bool { return setting == name })
 		var want string
 		if name == "autovacuum_enabled" {
 			if value != "true" {
 				want = "true"
 			}
 		} else {
-			number, err := strconv.ParseFloat(value, 64)
+			number, err := strconv.Atoi(value)
 			if err != nil {
-				t.Fatalf("backlink_marks: read %s = %q from the %s as a number: %v", name, value, source, err)
+				return fmt.Errorf("backlink_marks: read %s = %q from the %s as an integer: %w", name, value, source, err)
 			}
 			switch {
-			case name == "autovacuum_vacuum_scale_factor" && number < 0:
-				want = "at least 0"
+			case name == "autovacuum_vacuum_max_threshold" && number != -1 && number < 10_000:
+				want = "-1 (no cap) or at least 10,000"
 			case name == "autovacuum_vacuum_insert_threshold" && number != -1 && number < 10_000:
 				want = "-1 (off) or at least 10,000"
 			case (name == "autovacuum_vacuum_threshold" || name == "autovacuum_analyze_threshold") && number < 10_000:
@@ -1347,12 +1344,12 @@ func TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges(t *testin
 		if want != "" {
 			t.Errorf("backlink_marks: %s = %s from the %s, want %s", name, value, source, want)
 		}
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	}); err != nil {
 		t.Fatalf("read backlink_marks autovacuum settings: %v", err)
 	}
-	if read != 7 {
-		t.Fatalf("read %d of backlink_marks' 7 autovacuum settings, so the bounds were not all held", read)
+	if len(unread) > 0 {
+		t.Fatalf("the query returned no row for backlink_marks' %s, so their bounds were not held", strings.Join(unread, ", "))
 	}
 }
 

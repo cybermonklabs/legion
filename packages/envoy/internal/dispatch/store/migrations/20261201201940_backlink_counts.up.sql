@@ -39,10 +39,11 @@
 -- issues either, since the count of an issue a write removed is deleted by the worker that counts
 -- it.
 --
--- The raw marks' autovacuum settings are search_coverage_deltas' (20261124011834): the workers
+-- The raw marks' vacuum settings are search_coverage_deltas' (20261124011834): the workers
 -- delete each mark once every definition took it, so the table's dead rows grow while its live
 -- rows stay near zero, and with autovacuum_vacuum_scale_factor = 0 it is vacuumed after every
--- 10,000 dead rows, whatever its size.
+-- 10,000 dead rows, whatever its size. Its analyze and insert settings are its own (the comment
+-- on the table).
 --
 -- The marks. The count reads 14 relations through its nine arms and the three SQL functions it
 -- calls (block_ref_listed, block_pointer_targets, user_threads_login, which reads none), and no
@@ -162,8 +163,9 @@ create table public.backlink_count_definitions (
 );
 
 -- This table is a queue. Each vacuum or analyze makes every connection plan each mark
--- function's insert again. Autovacuum vacuums the queue only after 10,000 dead rows,
--- analyzes it only after 10,000 changes, and never vacuums it for inserts alone.
+-- function's insert again. Beside the header's vacuum floor, autovacuum analyzes the queue only
+-- after 10,000 changes and never vacuums it for inserts alone, and the server's cap on the vacuum
+-- threshold, autovacuum_vacuum_max_threshold (100,000,000 by default), stays above that floor.
 -- TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges holds these bounds.
 create table public.backlink_marks (
   id bigint generated always as identity primary key,
