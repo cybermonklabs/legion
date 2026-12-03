@@ -17,8 +17,7 @@ func ruleWith(name string, change func(*SlotRule)) SlotRule {
 	return rule
 }
 
-// beforeP0 is MainRule with no issue started outside the cap (StartsNow off), the rule the daemon
-// admitted under before R10.
+// beforeP0 is MainRule with no issue started outside the cap (StartsNow off).
 func beforeP0() SlotRule {
 	return ruleWith("before-p0", func(rule *SlotRule) { rule.StartsNow = false })
 }
@@ -26,8 +25,7 @@ func beforeP0() SlotRule {
 // An issue starts outside the cap only under a rule whose field says so (StartsNow), and only by
 // its own Dispatch priority: a P0 root's child with no priority of its own takes P0 for its place
 // in the line (PriorityOf) and still starts under the cap, and so does an issue at P1 or with no
-// priority. A rule that names none is the daemon's own, whose field is on since
-// cybermonklabs/legion#5488.
+// priority. A rule that names none is the daemon's own, whose field is on.
 func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) {
 	root := withPriority(linePartIssue("ACME-1", "ACME-1", "in_progress", phase.Implementing, "a"), P0)
 	child := linePartIssue("ACME-2", "ACME-1", "todo", phase.Admitted, "b")
@@ -58,9 +56,9 @@ func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) 
 // those: under a rule that starts a P0 outside the cap, a holder whose own priority is P0 is a P0
 // holder, and a holder below P0, a P0 root's child with none of its own among them, is the cap's.
 // A slot whose issue the project's records do not hold is counted nowhere, as HoldersOf, the one
-// count of the holders, counts it (cybermonklabs/legion#5488). Under a rule that starts no P0
-// outside the cap, every holder is the cap's. Counting the project's holders one by one
-// (SlotHolders.Add) gives what the count of the slots gives.
+// count of the holders, counts it. Under a rule that starts no P0 outside the cap, every holder is
+// the cap's. Counting the project's holders one by one (SlotHolders.Add) gives what the count of
+// the slots gives.
 func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
 	root := withPriority(linePartIssue("ACME-1", "ACME-1", "in_progress", phase.Implementing, "a"), P0)
 	child := linePartIssue("ACME-2", "ACME-1", "in_progress", phase.Implementing, "b")

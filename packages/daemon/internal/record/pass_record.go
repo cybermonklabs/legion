@@ -1,7 +1,8 @@
 package record
 
 // The record of an admission pass that moves a slot: one structured log line per pass that gives
-// out or takes back at least one slot (admit's promoteHolds), written once the pass's fact
+// out or takes back at least one slot (admit's promoteHolds, and admit's releaseTreeSlots for the
+// slots a re-admitted root's tree gives back during a pause), written once the pass's fact
 // commits, naming the slots in use after the pass, the cap, each slot given out, each slot taken
 // back and each candidate of the line the pass passed over. The types below are the line's three
 // lists, each element a JSON object whose fields are named issue, kind, reason and place.
@@ -54,6 +55,10 @@ const (
 	// TakenTreeLingers is the release of an issue whose tree's root lingers after its close
 	// (NeedsSlot, admit's releaseSlots).
 	TakenTreeLingers SlotTakenReason = "tree_lingers"
+	// TakenRootReadmitted is the release of every slot of a tree whose own root is admitted again
+	// while its project is paused, so that the tree does not come back holding the slots of its
+	// generation before (admit's releaseTreeSlots).
+	TakenRootReadmitted SlotTakenReason = "root_readmitted"
 )
 
 // SlotPassedReason is why the promotion passed over a candidate, the word SlotPassed carries.
@@ -79,4 +84,7 @@ const (
 	// PassedTick is a candidate below P0 that a tick's pass leaves for an event's or a signal's
 	// deadline: admission by signals starts nothing below P0 at the tick (SlotRule.SignalsLet).
 	PassedTick SlotPassedReason = "tick"
+	// PassedP0Bound is a P0 candidate that starts outside the cap and that the P0 bound holds,
+	// because the P0 holders have reached it (admit's capHold, P0BoundRefusalLine).
+	PassedP0Bound SlotPassedReason = "p0_bound"
 )

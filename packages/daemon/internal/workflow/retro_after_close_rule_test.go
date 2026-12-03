@@ -6,10 +6,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The close of an issue whose run started and had no retro owes the run its retro and starts it,
-// as the daemon does since cybermonklabs/legion#5630 (assertRetroOwed): a child whose run started,
-// closed by its owning architect's done or by a person's, and a root after its first phase closed
-// by a person's done.
+// The close of an issue whose run started and had no retro owes the run its retro and starts it
+// (assertRetroOwed): a child whose run started, closed by its owning architect's done or by a
+// person's, and a root after its first phase closed by a person's done.
 func TestACloseOfARunThatStartedOwesItsRetro(t *testing.T) {
 	t.Parallel()
 	closes := []struct {

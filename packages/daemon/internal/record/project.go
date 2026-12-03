@@ -994,9 +994,9 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 // rule set on them (LineFacts.Rule, rule.OrMain()), so every judgement made over them — the
 // release, the line, the waits, the held words — reads the one rule its reader was given rather
 // than one of its own choosing. It is how each reader of the slot rule that reads its own facts
-// sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), and the state
-// projection with the one it was handed (projection.Inputs.SlotRule), which for the daemon is its
-// own.
+// sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), the engine with
+// its own (workflow's suspendedPhaseOwners), and the state projection with the one it was handed
+// (projection.Inputs.SlotRule), which for the daemon is its own.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
 ) (LineFacts, error) {
@@ -1572,7 +1572,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// Every drop site reports what it left behind through one ladder, built over the facts the
 	// line itself is judged on, so that the word an issue reads here and the word the assembly
 	// reads for an issue no site saw are read from one set of facts (HeldList).
-	heldFacts := HeldFacts{ByKey: byKey, Live: live, Chain: chain, Facts: facts, Unopened: unopened}
+	heldFacts := HeldFacts{ByKey: byKey, Live: live, Chain: chain, Facts: facts}
 	var heldRows []HeldIssue
 	hold := func(issue Issue) {
 		reason, heldBy := HeldReasonOf(issue, heldFacts)
@@ -1716,7 +1716,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// of them over the pass's own facts. Each hold it reads is a skip that reports its row
 		// here.
 		_, waitingAsRoot := queuedKeys[issue.Key]
-		if !firstPhaseStartsNow(issue, waitingAsRoot, heldFacts) {
+		if !firstPhaseStartsNow(issue, waitingAsRoot, unopened, heldFacts) {
 			hold(issue)
 			continue
 		}
@@ -1810,8 +1810,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 // that builds the waiting line (line, as Waiting builds them over its issues): every hold of the
 // line's starting part, read in Waiting's order. queued says whether issue is a root that waits
 // for its tree to be opened (QueuedRoot over its tree's lifecycle and its own gate), which its
-// promotion starts and not this branch. It is the one statement of those holds: Waiting reads it
-// of each issue it may offer a first phase.
+// promotion starts and not this branch. unopened is Waiting's set of the queued roots whose
+// promotion has still to open their tree (AwaitsPromotion), by key. It is the one statement of
+// those holds: Waiting reads it of each issue it may offer a first phase.
 //
 // The issue must stand where its first phase can start — at admitted, waiting on no person and
 // in the workflow by its status — and its tree must run: its root recorded among the pass's
@@ -1821,10 +1822,10 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 // tree's design gate must stand open.
 //
 // A member of a tree whose root waits for its promotion takes no first phase before that
-// promotion opens the tree (HeldFacts.Unopened). Such a root's gate is shut, and the gate's own
+// promotion opens the tree (unopened). Such a root's gate is shut, and the gate's own
 // hold holds the member, but in two cases: a re-admitted root whose tree has no lifecycle open
 // under the workflow, whose gate says nothing until its promotion (ran), and a root another tree
-// handed over with an open gate (cybermonklabs/legion#5303). A root whose label a person took off
+// handed over with an open gate. A root whose label a person took off
 // while its re-admission still owes its members their return takes no first phase of its own
 // either: nothing hands its tree to the daemon, so the admission pass brings no member back
 // (MembersReturnOwed), and a first phase would start its work ahead of them. A marked root that
@@ -1853,7 +1854,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 // it there; the architect is told why when it enters. The chain is walked over the records above
 // the pass's own as well (HeldFacts.Chain), so that a parent already done does not hide the
 // merging issue above it.
-func firstPhaseStartsNow(issue Issue, queued bool, line HeldFacts) bool {
+func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{}, line HeldFacts) bool {
 	if issue.Phase != phase.Admitted || issue.AwaitingPerson() || OutOfWorkflow(issue.Status) || queued {
 		return false
 	}
@@ -1861,7 +1862,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, line HeldFacts) bool {
 	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
 		return false
 	}
-	if _, unopened := line.Unopened[issue.Tree]; unopened || (issue.MembersOwed && !issue.HandedOver) {
+	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
 	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {

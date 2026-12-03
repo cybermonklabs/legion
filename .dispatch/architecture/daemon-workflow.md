@@ -18,7 +18,8 @@ A run that takes no plan from an architect walks the project's default steps (`d
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
 The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line, the start of a P0 issue outside the cap and the mode of admission by signals.
-Every reader takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
+Each reader inside the admission pass, the engine and the projection takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
+Two readers outside them read `record.MainRule`, the daemon's own rule: `blockers.WaitedOn`, the controller tick's choice of what it reads again, and the API's `restartedIssue` (`record.KeepsSlot`).
 The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
 It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.
 It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
@@ -176,7 +177,7 @@ A step that `versions` does not name is a version that the record does not know,
 A confirmed delivery's copy of the news its prompt carried (`pending_task_deliveries.carried_news`) is a credit, not a write to the row: every reader reads the told rows through `design_news_told_in`, which adds each standing credit, and a credit counts only in the run it was rendered in (`design_news_current`).
 The write that records `carried_ran`, once the turn's result says the turn ran, folds the credit into the row (`store.settleDesignNews`).
 A take-back or a retirement writes nothing to the told rows: the delivery written without its copy, or deleted, ends its credit.
-`Engine.enter` writes a member's baseline at its first working entry (`record.Store.BaselineTold`), so a delivery retired before its turn ran leaves its news owed.
+`Engine.enter` writes the record of a member's step's agent at its working entry (`record.Store.BaselineAgentTold`), so a delivery retired before its turn ran leaves its news owed.
 A member is owed news of a step only when all of these are true:
 
 - The tree is gated on the step.

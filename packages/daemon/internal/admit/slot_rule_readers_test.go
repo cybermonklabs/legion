@@ -236,8 +236,8 @@ func statusIn(stands phase.Phase) string {
 //     TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart covers those two passes.
 //     A rule that keeps a slot in retro by phase alone can also keep it through the hold.
 //
-// The return of a re-admitted tree's members (cybermonklabs/legion#5303) adds or changes readers
-// beside the rule that read none of its choices, so none of them is a row:
+// The return of a re-admitted tree's members adds or changes readers beside the rule that read
+// none of its choices, so none of them is a row:
 //
 //   - record.Waiting's hold of the members of a tree whose root waits for the promotion that opens
 //     it (record.AwaitsPromotion, read once for the line and its starting part's holds), and
@@ -261,20 +261,19 @@ func statusIn(stands phase.Phase) string {
 //
 // The order of the line (record.SlotRule.Order) is read by record.Waiting's sort of the returned
 // part: oldest first under the daemon's own, and by the board's rank under LineReturnedByRank. A
-// row. The band by priority (cybermonklabs/legion#5365) is no choice of the rule: the line bands
-// every entry by the priority that places it.
+// row. The band by priority is no choice of the rule: the line bands every entry by the priority
+// that places it.
 //
-// R10's start outside the cap (record.SlotRule.StartsNow) is read through one seam in record
-// (record.SlotRule.StartsOutsideCap and record.SlotRule.CapCounted, over record.HoldersOf), by four
-// readers, each with rows under main, which starts a P0 outside the cap since
-// cybermonklabs/legion#5488, and under before-p0, record.MainRule with that choice alone
-// changed (beforeP0Rule): admit's capLets, in the promotion and in lineCanMove, which lets a P0
-// entry through under the P0 bound and no other through but under the cap; promoteHolds, whose
-// count of the holders leaves a P0 holder out of the cap's and whose line of each start and
-// refusal names it; lineCanMove, whose count of the holders is the promotion's; and slotFree,
-// which counts neither a P0 holder nor a P0 candidate against the cap. The intake's decode,
-// admit's record of each observation and the engine's write of a fact carry the priority to the
-// record and read no rule. No row.
+// The start of a P0 issue outside the cap (record.SlotRule.StartsNow) is read through one seam in
+// record (record.SlotRule.StartsOutsideCap and record.SlotRule.CapCounted, over
+// record.HoldersOf), by four readers, each with rows under main, which starts a P0 outside the
+// cap, and under before-p0, record.MainRule with that choice alone changed (beforeP0Rule): admit's
+// capLets, in the promotion and in lineCanMove, which lets a P0 entry through under the P0 bound
+// and no other through but under the cap; promoteHolds, whose count of the holders leaves a P0
+// holder out of the cap's and whose line of each start and refusal names it; lineCanMove, whose
+// count of the holders is the promotion's; and slotFree, which counts neither a P0 holder nor a P0
+// candidate against the cap. The intake's decode, admit's record of each observation and the
+// engine's write of a fact carry the priority to the record and read no rule. No row.
 func slotRuleReaders() []slotRuleReader {
 	var rows []slotRuleReader
 	for _, stands := range phase.All {
@@ -933,14 +932,14 @@ func prioritizedAdmission(t *testing.T, cap int, rule record.SlotRule, prioritie
 }
 
 // beforeP0Rule is record.MainRule with no issue started outside the cap (StartsNow off), the rule
-// the daemon admitted under before R10, which the rows of R10's start read their choice under.
+// the rows of the start outside the cap read their choice under.
 func beforeP0Rule() record.SlotRule {
 	return ruleWith("before-p0", func(rule *record.SlotRule) { rule.StartsNow = false })
 }
 
-// p0LinesWord is the lines of R10's starts a pass logged to logged as JSON (P0StartLine,
-// P0BoundRefusalLine), each once, in the order they were written, with what each names: the issue,
-// the P0 holders, the other holders, the cap and the bound.
+// p0LinesWord is the lines of the starts outside the cap a pass logged to logged as JSON
+// (P0StartLine, P0BoundRefusalLine), each once, in the order they were written, with what each
+// names: the issue, the P0 holders, the other holders, the cap and the bound.
 func p0LinesWord(t *testing.T, logged *bytes.Buffer) string {
 	t.Helper()
 	var said []string

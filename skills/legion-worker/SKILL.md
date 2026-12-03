@@ -10,7 +10,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 ## Every phase
 
 1. Read the issue, then your task, then each earlier phase's handoff (`dispatch handoff-read --issue <issue> --phase <plan|implement|test|review>`).
-   Your architect's decisions for you come in your task, and in a reply in the thread of the plan task they concern, which its message links.
+   Your architect's decisions for you come in your task and in what its message links: a reply in the plan task's thread, else a comment on the issue.
    Read no list for your work, even one naming you.
    A record beats your memory.
 
@@ -117,7 +117,7 @@ and the production check after the close.
 - Builds, tests, tools or a database in the pod:
   `skill://legion-worker/references/tools.md`; before you unpack or install what the image lacks: `skill://legion-worker/references/withheld-capability.md`.
 
-- gh's variables, a credential, a comment with the broker's implement App token, a resource that looks unreachable: `skill://legion-worker/references/gh-and-credentials.md`.
+- gh's variables, a credential, a comment on a pull request in another repository, a resource that looks unreachable: `skill://legion-worker/references/gh-and-credentials.md`.
 
 - Reading CI, many pull requests or a repository's files, and a subagent's task that reads GitHub: `skill://legion-worker/references/github-reads.md`.
 

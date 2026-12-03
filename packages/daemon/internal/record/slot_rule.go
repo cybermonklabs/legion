@@ -14,10 +14,12 @@ import (
 // (MainRule), and a test runs the daemon's own admission pass under another value it builds, so
 // it shows that each reader takes its choice from the rule it was given.
 //
-// Every reader of the rule takes it from the pass, the engine or the projection it was given to
-// (workflow.Config.SlotRule, which the admission pass reads through its engine, LineFacts.Rule):
-// no reader reads a rule of its own choosing, and no rule is held in a package variable a reader
-// could change, so two passes under two rules can run at once in one process.
+// Every reader of the rule inside the admission pass, the engine and the projection takes it from
+// the pass, the engine or the projection it was given to (workflow.Config.SlotRule, which the
+// admission pass reads through its engine, LineFacts.Rule), and no rule is held in a package
+// variable a reader could change, so two passes under two rules can run at once in one process.
+// Two readers outside them read MainRule, the daemon's own rule: blockers.WaitedOn, the
+// controller tick's choice of what it reads again, and the API's restartedIssue (KeepsSlot).
 type SlotRule struct {
 	// Name is the rule's name, which a test's failure names it by. The zero value's empty name is
 	// the daemon's own rule (OrMain).
@@ -39,21 +41,19 @@ type SlotRule struct {
 	// Order is the order of the waiting line (Waiting) within each priority's band.
 	Order LineOrder
 	// StartsNow says whether an issue that admission reads as P0 (Issue.StartsNow) starts outside
-	// the cap, R10 of #4771's spec, as the daemon starts one since cybermonklabs/legion#5488: the
-	// cap counts only the holders below P0, so the pass that would start such an issue but for the
-	// cap starts it, whatever the number of slots in use, while fewer P0 issues than the P0 bound in
-	// force hold a slot, or always where none is in force; and every other hold on a start holds it
-	// as before. Every reader reads it through StartsOutsideCap and CapCounted (p0_start.go). It is
-	// on in MainRule; under a rule where it is off a P0 issue waits for a slot of the cap as any
-	// issue does and the cap counts every holder, as the daemon admitted before R10.
+	// the cap: the cap counts only the holders below P0, so the pass that would start such an
+	// issue but for the cap starts it, whatever the number of slots in use, while fewer P0 issues
+	// than the P0 bound in force hold a slot, or always where none is in force; and every other
+	// hold on a start holds it all the same. Every reader reads it through StartsOutsideCap and
+	// CapCounted (p0_start.go). It is on in MainRule; under a rule where it is off a P0 issue
+	// waits for a slot of the cap as any issue does and the cap counts every holder.
 	StartsNow bool
-	// Signals is the mode in which a pass under the rule admits below P0 by signals, as the
-	// tool's spec R11 gives it (signals.Ceiling: the cap becomes a ceiling, and a start needs
-	// each signal that has a limit under it; signals.Backoff: an allowance replaces the
-	// ceiling), read through SignalsLet by admit's capLets. The pass reads the signals from the
-	// snapshot its caller supplied (admit's UseSignals); with none, or one that is off, the
-	// pass admits under the cap as the daemon's own rule does. signals.Off, the daemon's own, names
-	// no mode, so the pass takes the snapshot's, which no caller supplies in the daemon until it is
+	// Signals is the mode in which a pass under the rule admits below P0 by signals
+	// (signals.Ceiling: the cap becomes a ceiling, and a start needs each signal that has a limit
+	// under it), read through SignalsLet by admit's capLets. The pass reads the signals from the
+	// snapshot its caller supplied (admit's UseSignals); with none, or one that is off, the pass
+	// admits under the cap as the daemon's own rule does. signals.Off, the daemon's own, names no
+	// mode, so the pass takes the snapshot's, which no caller supplies in the daemon until it is
 	// turned on.
 	Signals signals.Mode
 }
@@ -76,11 +76,10 @@ const (
 // retro and merging the issue keeps a slot only with a live binding of the effective review
 // approval of its head (BindsPastReview); a parent in awaiting_children keeps none; a link wait
 // gives the slot back at the pass that finds it, except in accepting, retro and merging; the line
-// stands by priority first (cybermonklabs/legion#5365) and, within one priority, work that came
-// back goes first, oldest first, then the line by rank; a P0 issue starts outside the cap, under
-// the P0 bound in force (StartsNow, R10, which cybermonklabs/legion#5488 brought), and every other
-// start takes a slot of the cap; and below P0 the pass admits by signals only once its caller
-// supplies a snapshot that names a mode (Signals).
+// stands by priority first and, within one priority, work that came back goes first, oldest
+// first, then the line by rank; a P0 issue starts outside the cap, under the P0 bound in force
+// (StartsNow), and every other start takes a slot of the cap; and below P0 the pass admits by
+// signals only once its caller supplies a snapshot that names a mode (Signals).
 var MainRule = SlotRule{
 	Name: "main",
 	KeepsSlotIn: []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing, phase.Testing,

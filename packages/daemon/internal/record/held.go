@@ -172,12 +172,6 @@ type HeldFacts struct {
 	// rows and the moment the pass read the record (LineFacts.Now), which the tree_closed word
 	// reads a root's linger against.
 	Facts LineFacts
-	// Unopened is the queued roots whose promotion has still to open their tree (AwaitsPromotion),
-	// by key: Waiting's unopened set, which the starting part's hold of those trees' members reads
-	// (firstPhaseStartsNow). The ladder reads none of it, and HeldList leaves it empty: its word
-	// for those members reads the same roots with no slot term wherever their gate is open
-	// (reopensAtPromotion).
-	Unopened map[string]struct{}
 }
 
 // treeRoot is the record of an issue's tree root as the ladder reads it: the pass's own records
