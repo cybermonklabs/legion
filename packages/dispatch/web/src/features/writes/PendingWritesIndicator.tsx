@@ -79,7 +79,7 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
 function shown(rows: readonly Write[]): readonly Write[] {
   return rows.filter(
     (row) =>
-      (row.presentation === "indicator" || row.presentation === "refusal") &&
+      (row.presentation === "indicator" || row.presentation === "once-refused") &&
       seenNow(row) &&
       row.status !== "made" &&
       !(row.status === "refused" && row.claimed)
@@ -249,7 +249,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * change (`writeRetries`), such as a place the board gave up. A refusal a surface claims stays
  * with that surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A
  * write still within its deadline is only counted, since there is nothing to do about it yet. A
- * write shown here only once refused (`refusal`), the mark of a place the board gave up, is
+ * write shown here only once refused (`once-refused`), the mark of a place the board gave up, is
  * neither named nor counted before then: it waits behind its change and sends nothing, and a line
  * for it would say a move of the board waits to send.
  */

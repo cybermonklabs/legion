@@ -2230,7 +2230,7 @@ test("a reload takes up a write of a kind that sends nothing on its own at any a
           kind: sendsNothing.name,
           label: "CORE-1 moved on the board",
           login: "alice",
-          presentation: "refusal",
+          presentation: "once-refused",
           pressedAt,
           request: null,
           sent: false,

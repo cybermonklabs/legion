@@ -1226,7 +1226,7 @@ test("a sign-out names a write shown only once refused once it is refused, and n
   const writes = writesOf(client);
   for (const [label, presentation] of [
     ["CORE-1 set to done", "indicator"],
-    ["CORE-1 moved on the board", "refusal"],
+    ["CORE-1 moved on the board", "once-refused"],
   ] as const) {
     void writes
       .run({

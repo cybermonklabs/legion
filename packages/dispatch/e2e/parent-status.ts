@@ -421,7 +421,7 @@ export async function boardDropLeftOut<Watched>(
  *  before it knows: the mark of the place a board drop gave up (`board-place`, board-place.ts),
  *  and `board-drop-change`, the kind of its own the branch kept a drop's chosen status change as
  *  until that change was a plain write again. Such a build knows the mark's presentation
- *  (`refusal`, write-storage.ts's `PRESENTATIONS`) no better, and drops it for that as it loads;
+ *  (`once-refused`, write-storage.ts's `PRESENTATIONS`) no better, and drops it for that as it loads;
  *  the rename stands for both, since either drops the mark alone. */
 const KINDS_AN_OLDER_BUILD_DOES_NOT_KNOW: readonly string[] = ["board-place", "board-drop-change"];
 

@@ -1064,7 +1064,7 @@ interface TakenUpAfterReload {
 }
 
 /**
- * The steps the three rows below share, which differ in what the reader does with the question
+ * The steps the four rows below share, which differ in what the reader does with the question
  * once its chosen change is out (`atReload`), in the reload (`reload`) and in what the row then
  * proves (`check`). Seeds the tree `name`, holds the parent's chosen change at the route
  * (`holdChosenChange`) and opens the board without its lanes; drags the parent's card from In
@@ -1432,7 +1432,7 @@ test("parent-status-choice: a drop whose question closed while its chosen change
 
 // The mark of a drop's given-up place (`boardPlaceWrite`, board-place.ts) is made as the question
 // closes while the chosen change is out, and waits behind that change on the card's line, sending
-// nothing: the shell's Pending changes shows it only once it is refused (`refusal`,
+// nothing: the shell's Pending changes shows it only once it is refused (`once-refused`,
 // write-storage.ts), so while the change is out it counts the change alone and names no move of
 // the card, which would say that a place of the drop is about to be written. Here the reader drops
 // a parent's card into Backlog on the flat board, chooses Move them with it and presses Escape
@@ -1507,53 +1507,37 @@ test("parent-status-choice: while a drop's chosen change is out after its questi
 test("parent-status-choice: a drop's chosen change taken up more than five minutes after its question closed, and refused as interrupted, is said as not kept with no Retry on the mark", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const tree = await seedTree("Not kept aged");
-  const parent = tree.parent.key;
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    await holdChosenChange(page, parent);
-    await openBoard(page, false);
-    const card = page
-      .getByRole("region", { name: "In progress", exact: true })
-      .getByRole("article", { name: `${parent} ${tree.parent.title}` });
-    await dropIntoBacklogLeftOut(
-      page,
-      parent,
-      card,
-      page.getByRole("region", { name: "Backlog", exact: true })
-    );
-
+  await landTakenUpAfterReload(
+    browser,
+    "Not kept aged",
+    "closed",
     // Six minutes, past the five a reload makes a write again on its own within.
-    await reloadAsIfPressedEarlier(page, KEPT_SEND_RESUME_MS + 60_000);
-    await expect(card).toBeVisible();
-    const label = `${parent} set to ${statusText("backlog")}`;
-    const changeLine = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
-    await expect(
-      changeLine,
-      "the chosen change was not taken up refused as interrupted"
-    ).toContainText(`Not saved: ${label} — this page was closed before Dispatch confirmed it.`);
-    await expect(changeLine.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    (page) => reloadAsIfPressedEarlier(page, KEPT_SEND_RESUME_MS + 60_000),
+    async ({ page, parent }) => {
+      const label = `${parent} set to ${statusText("backlog")}`;
+      const changeLine = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
+      await expect(
+        changeLine,
+        "the chosen change was not taken up refused as interrupted"
+      ).toContainText(`Not saved: ${label} — this page was closed before Dispatch confirmed it.`);
+      await expect(changeLine.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
 
-    const notKept = pendingWrites(page)
-      .getByRole("listitem")
-      .filter({ hasText: `${parent} moved on the board` });
-    await expect(
-      notKept,
-      "the mark taken up more than five minutes after its question closed did not say the place was not kept"
-    ).toContainText(
-      `Not saved: ${parent} moved on the board — ${placeNotKeptMessage(parent, "not landed")}`
-    );
-    await expect(notKept.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    await expect(
-      notKept.getByRole("button", { exact: true, name: "Retry" }),
-      "the mark offered a Retry that cannot place the card"
-    ).toHaveCount(0);
-  } finally {
-    await context.close();
-  }
+      const notKept = pendingWrites(page)
+        .getByRole("listitem")
+        .filter({ hasText: `${parent} moved on the board` });
+      await expect(
+        notKept,
+        "the mark taken up more than five minutes after its question closed did not say the place was not kept"
+      ).toContainText(
+        `Not saved: ${parent} moved on the board — ${placeNotKeptMessage(parent, "not landed")}`
+      );
+      await expect(notKept.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+      await expect(
+        notKept.getByRole("button", { exact: true, name: "Retry" }),
+        "the mark offered a Retry that cannot place the card"
+      ).toHaveCount(0);
+    }
+  );
 });
 
 // A drop's chosen change waits behind an earlier write of its card on the card's line when the

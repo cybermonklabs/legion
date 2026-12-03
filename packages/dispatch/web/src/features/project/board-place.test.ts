@@ -440,7 +440,7 @@ async function reloadWhileOut(
     { change: changeKept?.key, key: card },
     `issue:${card}`,
     { status: "queued" },
-    "refusal",
+    "once-refused",
   ]);
   expect(await drop.ended).toEqual(writing);
   between();
@@ -536,6 +536,53 @@ test("after a reload the mark behind a change Dispatch refuses says the place wa
         [chosenChange, chosenChange]
       );
     } finally {
+      reloaded.drop.leave();
+    }
+  });
+});
+
+// After a reload, another tab's sign-out of the same person holds the person's writes while the
+// chosen change is out (`Writes.holdFor`): Dispatch refuses the change, the mark hears the refusal
+// (`Writes.onOutcome`), and the hold delays the mark's turn, so the reader can Retry the change
+// first, which puts it back in the card's line behind the mark. When that sign-out ends and the
+// hold lifts (`Writes.release`), the mark's turn comes: the store no longer holds the change
+// refused - it waits behind the mark - and the mark heard it was refused, not that it landed
+// before the reload, so the mark says nothing, as it says nothing on the page that made the
+// change.
+test("after a reload a mark whose refused change is retried while a hold delays its turn says nothing", async () => {
+  await onFakeClock(async () => {
+    const change = Promise.withResolvers<StatusChangeAnswer>();
+    const reloaded = await reloadWhileOut(change.promise);
+    const writes = writesOf(reloaded.client);
+    try {
+      act(() => writes.holdFor("alice"));
+      await act(async () => {
+        change.reject(fixtureRefusal("browser-only"));
+        await settle();
+      });
+      expect(held(reloaded.client), "the hold did not delay the mark's turn").toEqual([
+        ["write", "refused"],
+        ["board-place", "queued"],
+      ]);
+
+      const refused = writes.rows().find((write) => write.key === reloaded.change);
+      act(() => writes.retry(refused?.id ?? 0));
+      await act(async () => {
+        writes.release("alice");
+        await settle();
+      });
+      const rows = writes.rows();
+      expect(
+        rows.filter((write) => write.kind === boardPlaceWrite.name),
+        "the mark stayed in the store after its refused change was retried before its turn"
+      ).toEqual([]);
+      expect(
+        rows.map(refusalOf).filter((words) => words !== undefined),
+        "the mark said the change landed though it was refused and retried"
+      ).toEqual([]);
+      expect(held(reloaded.client)).toEqual([["write", "sending"]]);
+    } finally {
+      writes.clear();
       reloaded.drop.leave();
     }
   });

@@ -10,10 +10,12 @@ import type { Write } from "./write-store";
 // read them without importing it.
 
 /** Whether the reader sees `row` now, wherever it shows (`Write.presentation`): never a quiet one
- *  (a read mark), and one shown only once refused (`refusal`: a board's not-kept mark) only once it
- *  is, so nothing of it is named, counted or asked about while it waits its turn or is out. */
+ *  (a read mark), and one shown only once refused (`once-refused`: a board's not-kept mark) only once
+ *  it is, so nothing of it is named, counted or asked about while it waits its turn or is out. */
 export function seenNow(row: Write): boolean {
-  return row.presentation === "refusal" ? row.status === "refused" : row.presentation !== "quiet";
+  return row.presentation === "once-refused"
+    ? row.status === "refused"
+    : row.presentation !== "quiet";
 }
 
 /** Whether `row` waits its turn behind an earlier write to its target and was never sent. */

@@ -22,7 +22,7 @@ import {
  * and says the place was not kept once the change has landed, or once it did not land and the
  * store keeps it for a Retry, since nothing else would say it once that Retry lands; else it says
  * nothing. Nothing of it shows while it waits: the shell's Pending changes names it only once it
- * is refused (`refusal`, write-storage.ts's `PRESENTATIONS`). A build of the page that knows
+ * is refused (`once-refused`, write-storage.ts's `PRESENTATIONS`). A build of the page that knows
  * neither the kind nor that presentation drops the mark alone on a reload (`Writes.resume`,
  * `WriteStorage.load`): only its words, nothing of what the reader chose. A kind is registered as
  * its module is evaluated, and the project page that draws the board is loaded lazily
@@ -76,7 +76,7 @@ const keptPlace = shape.record({
 }) satisfies Shape<GivenUpPlace>;
 
 /** What the mark of `place` comes to at its turn, once it is known what became of the drop's
- *  chosen change (`change`): it landed (`"landed"`), the store holds it where it did not land
+ *  chosen change (`became`): it landed (`"landed"`), the store holds it where it did not land
  *  (`heldUnlanded`), or neither (`undefined`: the board said its refusal while it was drawn and
  *  the store let it go, or the reader discarded it unsent). Where it landed, the mark is refused in
  *  the board's words: the card stands where Dispatch holds it, and no place of the drop went out.
@@ -92,11 +92,11 @@ function sayPlace(
   client: QueryClient,
   place: GivenUpPlace,
   login: string | undefined,
-  change: "landed" | Write | undefined
+  became: "landed" | Write | undefined
 ): Promise<null> {
   if (signedInLogin(client) !== login) return Promise.resolve(null);
-  if (change === "landed") return Promise.reject(new PlaceNotKept(place.key, "landed"));
-  if (change !== undefined && writeRetries(change)) {
+  if (became === "landed") return Promise.reject(new PlaceNotKept(place.key, "landed"));
+  if (became !== undefined && writeRetries(became)) {
     return Promise.reject(new PlaceNotKept(place.key, "not landed"));
   }
   return Promise.resolve(null);
@@ -119,8 +119,8 @@ function heldUnlanded(client: QueryClient, change: string): Write | undefined {
 
 /** How each mark a reload took up stops listening for what becomes of its change
  *  (`boardPlaceWrite.resume`), by the mark's record, which the store hands its kind's `resume`
- *  and `undone` alike (`Write.detail`): at the mark's turn, or as the store lets the mark go
- *  before it. */
+ *  and `undone` alike (`Write.detail`): at the mark's turn, as the store lets the mark go before
+ *  it, or, for one taken up already refused, as the reader discards it or the store drops it. */
 const listening = new WeakMap<GivenUpPlace, () => void>();
 
 /** The mark of the place a board drop gave up (`markGivenUpPlace`): one attempt, at its turn on
@@ -132,17 +132,17 @@ const listening = new WeakMap<GivenUpPlace, () => void>();
  *  has gone with the reload, so the mark listens from its take-up for what the store tells of the
  *  change (`Writes.onOutcome`), and decides at its turn by the last word: landed, it says the
  *  change landed; discarded, the reader dropped the change unsent, and it says nothing; refused,
- *  or no word at all, it reads whether the store holds the change refused or stopped
- *  (`heldUnlanded`), where one it does not hold landed before the reload. */
+ *  it reads whether the store still holds the change refused or stopped (`heldUnlanded`); no word
+ *  at all, the same, where a change it does not hold landed before the reload. */
 export const boardPlaceWrite = defineWriteKind<GivenUpPlace>({
   kept: keptPlace,
   // A mark that ends with nothing said wrote nothing, so nothing is read again.
   landed: () => {},
   name: "board-place",
   resume: (place, _request, client) => {
-    let became: WriteOutcome["kind"] | undefined;
+    let heard: WriteOutcome["kind"] | undefined;
     const unlisten = writesOf(client).onOutcome((outcome) => {
-      if (outcome.write.pressedKey === place.change) became = outcome.kind;
+      if (outcome.write.pressedKey === place.change) heard = outcome.kind;
     });
     const stop = () => {
       unlisten();
@@ -151,9 +151,14 @@ export const boardPlaceWrite = defineWriteKind<GivenUpPlace>({
     listening.set(place, stop);
     return ({ login }) => {
       stop();
-      if (became === "landed") return sayPlace(client, place, login, "landed");
-      if (became === "discarded") return sayPlace(client, place, login, undefined);
-      return sayPlace(client, place, login, heldUnlanded(client, place.change) ?? "landed");
+      if (heard === "landed") return sayPlace(client, place, login, "landed");
+      if (heard === "discarded") return sayPlace(client, place, login, undefined);
+      return sayPlace(
+        client,
+        place,
+        login,
+        heldUnlanded(client, place.change) ?? (heard === "refused" ? undefined : "landed")
+      );
     };
   },
   resumesAtAnyAge: true,
@@ -173,7 +178,7 @@ export const boardPlaceWrite = defineWriteKind<GivenUpPlace>({
  * (`WriteStorage.keep`), so the page's own unload loses nothing of it. It goes on the card's line
  * (`issue:<KEY>`), the line the change goes on, so its turn comes once the change is no longer
  * being tried: landed, refused, or stopped. Until it is refused nothing of it shows: the shell's
- * Pending changes names it only then (`refusal`). `landed` settles with whether the change
+ * Pending changes names it only then (`once-refused`). `landed` settles with whether the change
  * landed, as the page that made the change reads it (`ChosenLanding`): a change refused while the
  * board is drawn is the board's to say, so the store lets it go at once and keeps no word of it
  * to read; one refused or stopped once the board has gone stays in the store, which the mark
@@ -194,7 +199,7 @@ export function markGivenUpPlace(
     kind: boardPlaceWrite,
     label: movedOnTheBoard(place.key),
     method: "PATCH",
-    presentation: "refusal",
+    presentation: "once-refused",
     target: `issue:${place.key}`,
     write: ({ login }) =>
       landed.then((did) =>

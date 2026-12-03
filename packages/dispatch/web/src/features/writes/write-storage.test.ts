@@ -327,18 +327,18 @@ test("a write shown only once refused is kept and never raises the leave prompt"
     status: "refused",
   } as const;
   try {
-    page.keep(kept("mark", { presentation: "refusal", state: { status: "queued" } }));
+    page.keep(kept("mark", { presentation: "once-refused", state: { status: "queued" } }));
     const waiting = { asks: asks(), unconfirmed: page.holdsUnconfirmed() };
-    page.keep(kept("mark", { presentation: "refusal", state: { status: "sending" } }));
+    page.keep(kept("mark", { presentation: "once-refused", state: { status: "sending" } }));
     const out = { asks: asks(), unconfirmed: page.holdsUnconfirmed() };
-    page.keep(kept("mark", { presentation: "refusal", state: refused }));
+    page.keep(kept("mark", { presentation: "once-refused", state: refused }));
     expect({ out, refused: asks(), waiting }).toEqual({
       out: { asks: false, unconfirmed: false },
       refused: false,
       waiting: { asks: false, unconfirmed: false },
     });
     expect(tab.page().load("alice")).toEqual([
-      kept("mark", { presentation: "refusal", state: refused }),
+      kept("mark", { presentation: "once-refused", state: refused }),
     ]);
   } finally {
     tab.close();

@@ -884,7 +884,7 @@ test("a write waiting its turn reads Waiting to send and can be discarded", asyn
   }
 });
 
-// A write the shell shows only once it is refused (`refusal`: the mark of a place a board drop
+// A write the shell shows only once it is refused (`once-refused`: the mark of a place a board drop
 // gave up) is neither named nor counted while it waits its turn or while it is out: no line says
 // it waits to send, nothing offers to discard it, and no status counts it. Once refused it reads
 // Not saved, with why and Discard, as any refusal does.
@@ -898,7 +898,7 @@ test("a write shown only once refused is neither named nor counted until it is r
   try {
     const press = (
       label: string,
-      presentation: "indicator" | "refusal",
+      presentation: "indicator" | "once-refused",
       answer: () => Promise<unknown>
     ) =>
       act(() => {
@@ -914,7 +914,7 @@ test("a write shown only once refused is neither named nor counted until it is r
           .catch(() => undefined);
       });
     press("CORE-1 set to backlog", "indicator", () => ahead.promise);
-    press("CORE-1 moved on the board", "refusal", () => behind.promise);
+    press("CORE-1 moved on the board", "once-refused", () => behind.promise);
     await settle();
     const indicator = screen.getByTestId("pending-writes");
     expect(within(indicator).getByRole("status").textContent).toBe("Saving 1 change…");

@@ -51,18 +51,18 @@ export function resumesOnItsOwn(pressedAt: number, now = Date.now()): boolean {
 }
 
 /** Where a write shows: a composer's own held state (`composer`), the shell's pending-writes
- *  indicator (`indicator`), that indicator only once the write is refused (`refusal`: a board's
+ *  indicator (`indicator`), that indicator only once the write is refused (`once-refused`: a board's
  *  not-kept mark, which waits its turn behind its change and says nothing before its refusal says
  *  the place was not kept, so nothing of it is named, counted or asked about until then), or
  *  nowhere at all (`quiet`: a read mark, tried and kept like any write, and let go unconfirmed five
  *  minutes after its press).
  *
- *  `refusal` is a member a release older than this one cannot read, and the format's version
+ *  `once-refused` is a member a release older than this one cannot read, and the format's version
  *  stands still for it, as it does for a refusal the page made itself (`KeptRefusal`): such a
  *  release drops an entry of it as the page loads, as it drops a write whose kind it does not
  *  know (`Writes.resume`). The one write kept so, a board's not-kept mark, sends nothing, so
  *  nothing is lost with it but its words. */
-export const PRESENTATIONS = ["composer", "indicator", "refusal", "quiet"] as const;
+export const PRESENTATIONS = ["composer", "indicator", "once-refused", "quiet"] as const;
 
 export type Presentation = (typeof PRESENTATIONS)[number];
 
@@ -283,7 +283,7 @@ export class WriteStorage {
   readonly #storage: Storage | undefined;
   readonly #unload: EventTarget;
   /** The keys of the writes still out - queued, sending, late or stopping - that the reader sees:
-   *  a quiet one (a read mark) is never shown, and one shown only once refused (`refusal`) is not
+   *  a quiet one (a read mark) is never shown, and one shown only once refused (`once-refused`) is not
    *  shown while it is out, so leaving never asks for either. */
   readonly #unconfirmed = new Set<string>();
   #retired = false;
@@ -304,7 +304,7 @@ export class WriteStorage {
     return (
       write.state.status === "refused" ||
       write.presentation === "quiet" ||
-      write.presentation === "refusal"
+      write.presentation === "once-refused"
     );
   }
 
