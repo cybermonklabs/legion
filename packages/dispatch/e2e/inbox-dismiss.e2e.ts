@@ -43,13 +43,12 @@ import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 /**
- * The Inbox's **Dismiss** (INFRA-450, A12): a thread stays in the Inbox, read or not, until the
- * reader dismisses it, as an email stays in its inbox until it is archived. Reading a thread only
- * changes how its row is drawn (`e2e/inbox-read-state.e2e.ts`), and so does **Mark all read**
- * (`e2e/inbox-mark-all.e2e.ts`); **Dismiss** is what takes a row out, by its own control, by the
- * key `e`, and over a selection from the bulk bar. The **Dismissed** view lists what was taken
- * out and **Move to Inbox** puts it back; a reply somebody else writes brings a dismissed thread
- * back unread, and the reader's own reply leaves it where it is.
+ * The Inbox's **Dismiss** (INFRA-450, A12): reading a thread changes how its row is drawn
+ * (`e2e/inbox-read-state.e2e.ts`), and so does **Mark all read** (`e2e/inbox-mark-all.e2e.ts`).
+ * The reader's own answer or reply dismisses its thread. **Dismiss** also takes a row out, by
+ * its own control, by the selection bar or by `e`. **Show: Dismissed** lists the threads that
+ * moved out and **Move to Inbox** puts them back. A reply somebody else writes brings a
+ * dismissed thread back unread; the reader's own reply to a dismissed thread leaves it there.
  *
  * A press that names its rows carries what the page drew in each of them (`seen_replies`) - a
  * Reply row's own version, an Agent row's newest session reply and the ids it drew as unread -
@@ -178,7 +177,7 @@ async function seenReplies(): Promise<Record<string, InboxDismissSeen>> {
 }
 
 // ---------------------------------------------------------------------------
-// A thread stays until it is dismissed.
+// Reading alone leaves a thread in the Inbox.
 // ---------------------------------------------------------------------------
 
 test("a Reply thread and an Agent thread read in the pane stay in the list after a reload", async ({
@@ -284,12 +283,9 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
   }
 });
 
-// Below 1280 px the page lists short rows and reads the row a reader opens in place of the list
-// (INFRA-5200): the mark stays the short row's own checkbox, and the thread's reply box and its
-// Dismiss are the reading view's.
-// SLOW(>=2s): three rows seeded, then a mark, a thread opened, a reply and a dismiss read back
-// from the server.
-test("on a phone a thread is marked from its short row, and replied to and dismissed from the reading view its row opens @phone @phone-only", async ({
+// On a phone the short row owns the mark, and the reading view owns the reply box and Dismiss.
+// SLOW(>=2s): three rows seeded, then a mark, a reply and a separate Dismiss read back from the server.
+test("on a phone a row is marked from its short row, a thread's reply takes it out and another's Dismiss in the reading view its row opens @phone @phone-only", async ({
   browser,
 }) => {
   const seeded = await seedInbox();
@@ -299,12 +295,13 @@ test("on a phone a thread is marked from its short row, and replied to and dismi
     await holdReadMarks(page);
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
+    const askRow = page.locator(`[data-inbox-row="${seeded.ask}"]`);
     const replyRow = page.locator(`[data-inbox-row="${replyRowId(seeded.reply)}"]`);
     const agentRow = page.locator(`[data-inbox-row="${agentRowId(seeded.agent)}"]`);
     await expect(rows).toHaveCount(3);
 
     // The mark is the row's own: it opens nothing.
-    await agentRow.getByRole("checkbox").click();
+    await askRow.getByRole("checkbox").click();
     await expect(page.getByRole("group", { name: "Selected rows" })).toContainText("1 selected");
     await expect(readingView(page)).toHaveCount(0);
 
@@ -320,17 +317,28 @@ test("on a phone a thread is marked from its short row, and replied to and dismi
       "Two hours from tonight, then."
     );
     expect(written.reply_to).toBe(seeded.reply);
+    await expect.poll(async () => dismissedThreads()).toBe(1);
+    await expect(replyRow).toHaveCount(0);
+    await expect(readingView(page)).toBeVisible();
+    await expect(readingView(page)).not.toHaveAttribute(
+      "data-inbox-reading-row",
+      replyRowId(seeded.reply)
+    );
+    await expect(page.locator("[data-inbox-row-left]")).toBeEmpty();
+
+    await selectRow(page, agentRowId(seeded.agent));
     const sent = nextDismiss(page);
     await (await headControls(page))
-      .locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`)
+      .locator(`[data-inbox-dismiss="${agentRowId(seeded.agent)}"]`)
       .click();
-    expect((await sent).postDataJSON()).toMatchObject({ threads: [replyRowId(seeded.reply)] });
-    await expect.poll(async () => dismissedThreads()).toBe(1);
+    expect((await sent).postDataJSON()).toMatchObject({ threads: [agentRowId(seeded.agent)] });
+    await expect.poll(async () => dismissedThreads()).toBe(2);
 
     await backToList(page);
     await expect(replyRow).toHaveCount(0);
-    await expect(rows).toHaveCount(2);
-    await expect(agentRow.getByRole("checkbox")).toBeChecked();
+    await expect(agentRow).toHaveCount(0);
+    await expect(rows).toHaveCount(1);
+    await expect(askRow.getByRole("checkbox")).toBeChecked();
     await assertPageFits(page);
   } finally {
     await alice.close();

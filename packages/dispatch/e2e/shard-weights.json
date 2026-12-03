@@ -86,6 +86,7 @@
       "handoffs.e2e.ts": 1.86,
       "heavy-streamed-turn.e2e.ts": 6.6,
       "held-sends.e2e.ts": 2.59,
+      "inbox-answer-dismisses.e2e.ts": 11.66,
       "inbox-approval-message.e2e.ts": 2.27,
       "inbox-cli.e2e.ts": 6.12,
       "inbox-decline.e2e.ts": 3.48,
@@ -3691,7 +3692,7 @@
     }
   },
   "source": {
-    "command": "bun e2e/tools/shard-weights.ts --main 17 --run 46031710251; Dismissed timing and window weights from merged report 45249938146 (the timing row is assigned to chromium-alone)",
+    "command": "bun e2e/tools/shard-weights.ts --main 17 --run 46031710251; Dismissed timing and window weights from merged report 45249938146 (the timing row is assigned to chromium-alone); inbox-answer-dismisses.e2e.ts file weight from #4932 at 8c8c98bd, from merged reports 45536754874 and 45934891825",
     "read": "2026-11-28T03:37:06.111Z",
     "runs": [
       {
@@ -3765,6 +3766,14 @@
       {
         "commit": "20bf3e89d8a3f38281dbf9721864fafb8a14b19a",
         "run": 46031710251
+      },
+      {
+        "commit": "fb6d951b140f485739d0132f7872e9a51ec99540",
+        "run": 45536754874
+      },
+      {
+        "commit": "6b425c2acfc763be11dafe4d8cd592f2ae731c9d",
+        "run": 45934891825
       }
     ]
   }
