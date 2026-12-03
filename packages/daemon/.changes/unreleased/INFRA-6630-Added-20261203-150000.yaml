@@ -10,7 +10,8 @@ body: |-
     role, and a restart of the daemon keeps that: the report stands in `claims.silent_reported_at`
     (migration `20261203120000`). Before this, a child architect that started no turn for more than
     a day reported nothing, and its notices waited on it. A rollback to the release before deletes
-    the unsent `child-architect-silent` rows first; the migration's header carries the statements.
+    the unsent `child-architect-silent` rows first; "Rolling back the release that reports a silent
+    child architect" in `docs/kubernetes.md` holds every statement it runs, in order.
 time: 2026-12-03T15:00:00Z
 custom:
     Issue: INFRA-6630

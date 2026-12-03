@@ -2,8 +2,10 @@
 
 Read this when a wake reaches you.
 A wake about an issue reaches its own architect while it holds its role, else the nearest one above that does.
-A `child-status` or `child-closed`, and a `worker-died` or `worker-stalled` about a child's own architect, reach the architect above the child. A root architect's own stall takes the same two finding asks as a child's own architect's (`worker-stalled`).
-Your prompt or its row describes each notice. When a wake leaves an issue in `accepting` waiting on no child, run its last round.
+A `child-status` or `child-closed`, and a `worker-died`, a `worker-stalled` or a `child-architect-silent` about a child's own architect, reach the architect above the child.
+A root architect's own stall takes the same two finding asks as a child's own architect's (`worker-stalled`).
+Your prompt or its row describes each notice.
+When a wake leaves an issue in `accepting` waiting on no child, run its last round.
 "Section N" is that section of `skill://legion-architect`.
 Where a row says to ask a person, a child's own architect asks the architect above it.
 
@@ -30,6 +32,7 @@ Where a row says to ask a person, a child's own architect asks the architect abo
 | `child-not-recorded` | Set the child's repository (`dispatch issue-update --repo owner/name`) and release it again. A missing named App is a `dispatch ask` on the child's issue; release the child once it is installed. |
 | `worker-died` | A phase worker: the issue is held; `retry_or_escalate` with `retry` for an agent or transient failure (its `reason` says what changed), `escalate` for an environmental one or a prompt too large for its pod. A child's own architect: the child is yours until it runs again; read its record and handoffs, and tell the role working its phase to send questions to you. Where `reason` says it failed at its acceptance, which only it is told: "A failing owner" in wake-routing-steps.md. A finished role: nothing is held; read its handoff. |
 | `worker-stalled` | The daemon relaunched or queued the turn, retries its relaunch, let a suspension already waiting for the claim run instead, or failed the claim. Judge from the reason whether the work needs your decision. A stop the runtime did not confirm, or one worker that stalls again and again, is a finding: open its ask yourself. |
+| `child-architect-silent` | A child's own architect claim started no turn for `worker_silence_minutes` after the daemon owed it a notice, a role message or a task. Until it starts a turn, the child's notices come to you: act on them yourself. When that agent still takes no turn, ask the controller for a compact or a fresh session ("An agent of your tree that needs an action" in operations.md). |
 | `worker-silent` | The daemon already sent the work again; start nothing. Where a suspension holds the agent, ask its holder to resume it ("An agent of your tree that needs an action" in operations.md). |
 | `session-lost`, `session-forgotten` | Yours alone: the worker's session is gone and a fresh agent runs the role. Bring it up to date as "A lost session" in wake-routing-steps.md says. |
 | `provider-errors` | "An agent of your tree that needs an action" in operations.md. |

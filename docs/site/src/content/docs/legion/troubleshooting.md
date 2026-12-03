@@ -1411,6 +1411,12 @@ The report counts for the process the claim runs now and for no other.
 A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is prompted at the silence bound like any other, and it earns no `worker-background-stalled` notice.
 That is why the daemon clears a worker's report when it launches the worker again, and why a worker on the Claude Code backend is repaired at all: that session reports at the end of a turn alone, and a worker nothing prompts has no turn to end.
 
+A child issue's own architect is read by the same sweep in more states: released, queued, launching, relaunching, or failing its launches with fewer than six provider errors in a row.
+When such a claim starts no turn for `worker_silence_minutes` after the daemon owes it a notice, a role message or a task, the daemon writes one `child-architect-silent` notice to the architect above the child, or to the project's controller where no architect above the child holds its role, and sends the claim nothing.
+Until the claim starts a turn, the daemon sends the child's notices to the architect above it, as it does for a claim that does not hold its role.
+The report stands in the daemon's store (`claims.silent_reported_at`), so a restart of the daemon keeps it, and the claim's next turn ends it.
+A working claim, a claim that an operator or the controller suspended, a claim of an issue that left the workflow, and a tree root's architect get no such report.
+
 ## An acceptance waits and its architect says nothing
 
 The issue stands in `accepting`, and its architect writes nothing on it.
