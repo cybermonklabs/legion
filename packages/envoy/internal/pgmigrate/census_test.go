@@ -770,10 +770,14 @@ func TestCensusKeepsTheSmallestNameForTwoForeignKeyTouches(t *testing.T) {
 	t.Parallel()
 	original := TouchedTable{Name: "original", Through: "first", identity: "original"}
 	renamed := TouchedTable{Name: "alias", Through: "second", identity: "original", renamed: true}
-	for _, pair := range [][2]TouchedTable{{original, renamed}, {renamed, original}} {
-		got := mergeCensusTouches([]TouchedTable{pair[0]}, []TouchedTable{pair[1]})
-		if !slices.Equal(got, []TouchedTable{renamed}) {
-			t.Errorf("merge of %s then %s = %+v, want %+v", pair[0].Name, pair[1].Name, got, renamed)
+	olderName := TouchedTable{Name: "a_old", Through: "first", identity: "x"}
+	newerName := TouchedTable{Name: "z_new", Through: "second", identity: "x", renamed: true}
+	for _, byName := range [][2]TouchedTable{{renamed, original}, {olderName, newerName}} {
+		for _, order := range [][2]TouchedTable{byName, {byName[1], byName[0]}} {
+			got := mergeCensusTouches([]TouchedTable{order[0]}, []TouchedTable{order[1]})
+			if want := byName[0]; !slices.Equal(got, []TouchedTable{want}) {
+				t.Errorf("merge of %s then %s = %+v, want %+v", order[0].Name, order[1].Name, got, want)
+			}
 		}
 	}
 }
