@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -130,6 +131,7 @@ var eventWriters = map[string]eventWriter{
 	"issue.created":                             {"api/issue_create.go", `"issue.created"`},
 	"issue.deployed":                            {"delivery/deployed.go", `"issue.deployed"`},
 	"issue.pull_request_attribution_changed":    {"delivery/pull_request_heads.go", `"issue.pull_request_attribution_changed"`},
+	"issue.pull_request_closed":                 {"prclose/records.go", "Type: PullRequestClosedEventType"},
 	"issue.released":                            {"api/issue_claim.go", `"issue.released"`},
 	"issue.role_holders_changed":                {"api/issue_role_holders.go", `"issue.role_holders_changed"`},
 	"issue.updated":                             {"api/issue_patch.go", `"issue.updated"`},
@@ -224,6 +226,7 @@ var eventBytesBounds = map[string]int64{
 	"issue.created":                             2524,
 	"issue.deployed":                            1116,
 	"issue.pull_request_attribution_changed":    1244,
+	"issue.pull_request_closed":                 1308,
 	"issue.released":                            1884,
 	"issue.role_holders_changed":                1884,
 	"issue.updated":                             2524,
@@ -868,6 +871,15 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 		return eventsPayload{source: source, owner: eventsOnIssue, actor: delivery.DeployedEventActor, payload: eventsPayloadOf(t, source, delivery.IssueDeployedEventPayload{
 			Repo: "acme/widgets", Number: 7, RunID: 19283746501, CompletedAt: eventsFixtureTime,
 		})}
+	},
+	"issue.pull_request_closed": func(t *testing.T, f *eventsFixture) eventsPayload {
+		// The close records its event as a system actor of its own (prclose/records.go).
+		source := "prclose/records.go, recordClose"
+		return eventsPayload{source: source, owner: eventsOnIssue, actor: model.Actor{Kind: "system", ID: "pull-request-close"},
+			payload: eventsPayloadOf(t, source, prclose.IssuePullRequestClosedEventPayload{
+				Repo: "acme/widgets", Number: 7, URL: "https://github.com/acme/widgets/pull/7", Rule: "done", Status: "done",
+				Since: eventsFixtureTime, CommentID: 2513004417, CommentURL: "https://github.com/acme/widgets/pull/7#issuecomment-2513004417",
+			})}
 	},
 	"priority.updated": func(t *testing.T, f *eventsFixture) eventsPayload {
 		source := "api/priorities.go, priorityEvent"
