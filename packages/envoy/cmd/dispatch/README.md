@@ -3531,6 +3531,30 @@ With it, a batch of 10,000 new block mentions writes 7.2 WAL records a tuple aga
 `TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex` holds the in read of a node of every kind the graph resolves, as `refs.Edges` sends it and for a document as `refs.ReferencedBy` sends it too, to an Index Only Scan of this index by `to_kind` and `to_id` that fetches no row from the table and that no sort stands over before the arm picks, under custom and generic plans, and `graphstore`'s `TestEveryCurrentStoreReadRunsThroughTheTupleIndexes` admits the index by its name and its migration and fails where `CurrentIn` or `AsOfIn` reads it (dispatch://INFRA-7284).
 Its census answers `0` (`select 0;`): an ordinary, non-unique index refuses and rewrites no row.
 
+Migration `20261203003800_refs_to_block_range` builds `refs_to_block_range` on `refs (to_kind, to_id collate "C") where to_kind in ('block', 'comment_block', 'message_block', 'ask_block')`, the links of `refs` into blocks keyed by the block's node id in byte order, `concurrently` and recovered from a failed build as `20261117100010` is; its `.down.sql` drops it `concurrently`.
+The references read's in statement (`refs`' `linksInQuery`, which `refs.Closure` sends behind `GET /api/v1/issues/{key}/references` and its `/api/v2` form) reads the links into the blocks of each of the issue's own documents and items by the range of their node ids, from `<ref_key>#` up to `<ref_key>$` for a document and from `<item kind>/<uuid>#` up to `<item kind>/<uuid>$` for an item, written `collate "C"`, where it read them before by the list of every block id, one probe of the index of targets for each block (dispatch://INFRA-7284, the architect's decision D22).
+Production's database collation, `en_US.UTF8`, orders text ignoring punctuation, so those ids are a range only in byte order, and an index serves a range only in its own column's collation.
+`refs_to` (`refs (to_kind, to_id)`, `0001`) is in the database's collation, so no index of `refs` served the range, and it stays: an equality in the database's collation, which every other read of `refs` by its target makes, cannot read a `"C"` index.
+The predicate is the block kinds of `to_kind`, the only kinds the range reads, which the statement writes as literals beside the range, so the planner proves it under custom and generic plans.
+`refs`' `TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex` holds each range read of the in statement to this index and to its four siblings below, by `to_kind` and both bounds of the range, under custom and generic plans.
+Its census answers `0` (`select 0;`): an ordinary, non-unique index refuses and rewrites no row.
+
+Migration `20261203003801_block_refs_to_block_range` builds `block_refs_to_block_range` on `block_refs (to_kind, to_id collate "C") where to_kind in ('block', 'comment_block', 'message_block', 'ask_block')`, the sibling of `refs_to_block_range` for the links a document's block holds, `concurrently` and recovered from a failed build as `20261117100010` is; its `.down.sql` drops it `concurrently`.
+`block_refs_to_source` (`block_refs (to_kind, to_id, ((artifact_id)::text))`, `20261120222732`) is in the database's collation and stays, as `refs_to` does.
+Its census answers `0` (`select 0;`) for the same reason.
+
+Migration `20261203003802_ask_block_refs_to_block_range` builds `ask_block_refs_to_block_range` on `ask_block_refs (to_kind, to_id collate "C") where to_kind in ('block', 'comment_block', 'message_block', 'ask_block')`, the sibling of `refs_to_block_range` for the links an ask's part holds, `concurrently` and recovered from a failed build as `20261117100010` is; its `.down.sql` drops it `concurrently`.
+`ask_block_refs_to` (`ask_block_refs (to_kind, to_id, (ask_id::text))`, `20261101143211`) is in the database's collation and stays, as `refs_to` does.
+Its census answers `0` (`select 0;`) for the same reason.
+
+Migration `20261203003803_comment_block_refs_to_block_range` builds `comment_block_refs_to_block_range` on `comment_block_refs (to_kind, to_id collate "C") where to_kind in ('block', 'comment_block', 'message_block', 'ask_block')`, the sibling of `refs_to_block_range` for the links a comment's block holds, `concurrently` and recovered from a failed build as `20261117100010` is; its `.down.sql` drops it `concurrently`.
+`comment_block_refs_to` (`comment_block_refs (to_kind, to_id, (comment_id::text))`, `0142`) is in the database's collation and stays, as `refs_to` does.
+Its census answers `0` (`select 0;`) for the same reason.
+
+Migration `20261203003804_message_block_refs_to_block_range` builds `message_block_refs_to_block_range` on `message_block_refs (to_kind, to_id collate "C") where to_kind in ('block', 'comment_block', 'message_block', 'ask_block')`, the sibling of `refs_to_block_range` for the links a message's block holds, `concurrently` and recovered from a failed build as `20261117100010` is; its `.down.sql` drops it `concurrently`.
+`message_block_refs_to` (`message_block_refs (to_kind, to_id, (message_id::text))`, `0142`) is in the database's collation and stays, as `refs_to` does.
+Its census answers `0` (`select 0;`) for the same reason.
+
 Migration `20261117100015_events_session_titles` creates `events_session_title`, the function and the constraint trigger `after insert on events`, `deferrable initially deferred`, that writes each titled event of a session actor into `20261117100008`'s table under `on conflict (session_id) do update … where excluded.titled_at > session_titles.titled_at`.
 So the newest titled event keeps the title, and an event that carries no title takes none away.
 Every event of one transaction has the transaction's start as its `created_at`, and of two titled events of one session in one transaction the one inserted first keeps the title, which is the order the read it replaces took.

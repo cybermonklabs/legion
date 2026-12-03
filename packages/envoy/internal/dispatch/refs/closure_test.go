@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -273,6 +274,112 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 		t.Errorf("the closure reads refs whole:\n%s", plan)
 	}
 }
+
+// The in statement of the read (linksInQuery) reads the links into the blocks of the issue's own
+// documents and items by a range of their node ids, one range for each document or item, through
+// each link table's index of the links into blocks by node id in byte order (blockRangeIndexes,
+// migrations 20261203003800 to 20261203003804), under each plan-cache mode
+// (explaintest.PlanCacheModes). Over the one-hop fixture (newOneHopFixture), whose every link
+// table holds oneHopMinimumRows rows or more and whose sources outside the issue link into the
+// blocks of its documents, of its ask, of its comment and of its message, the statement Closure
+// sends, explained as the planner plans it with no setting of its own
+// (explaintest.ExplainBuffered), holds a range read of each of the five link tables: a scan of
+// it whose conditions read the bounds of ranges, low and high. Every such scan is an index scan of
+// that table's index whose Index Cond names to_kind, the index's first key column, and both bounds
+// of to_id, `to_id >= <low>` and `to_id < <high>`. Each of the indexes keys to_id, its second
+// column, in "C" (pg_index.indcollation), the one collation whose order makes the ids of a
+// document's or an item's blocks a range, and an index serves a range only in its own column's
+// collation, so the index read is the "C" range.
+//
+// Negative controls: with the range written in the database's collation, `r.to_id >= g.low and
+// r.to_id < g.high`, each range read reads the table's index of targets with to_kind and both
+// bounds in its Index Cond, refs refs_to and block_refs block_refs_to_source by an Index Scan and
+// the three tables of items' block links ask_block_refs_to, comment_block_refs_to and
+// message_block_refs_to by a Bitmap Heap Scan, under each mode, so the test fails naming each of
+// the five reads and the index it reads. With the five indexes dropped after the read and before
+// its plans are read, each range read reads the table's index of targets by a Bitmap Heap Scan by
+// to_kind alone, with the bounds left in its Filter, under each mode, and the test fails naming
+// each; with refs_to_block_range alone dropped, it fails naming the read of refs alone.
+func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T) {
+	t.Parallel()
+	fixture := newOneHopFixture(t)
+	ctx := context.Background()
+	recorder := &statementRecorder{Queryer: fixture.database.Pool}
+	if _, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{}); err != nil {
+		t.Fatalf("read the references of %s: %v", fixture.issue, err)
+	}
+	if len(recorder.statements) < 2 || recorder.statements[1].sql != ClosureTag+linksInQuery() {
+		t.Fatalf("Closure sent %d statements, and not the in statement second", len(recorder.statements))
+	}
+	in := explaintest.Statement{SQL: recorder.statements[1].sql, Args: recorder.statements[1].args}
+	keys := explaintest.NewIndexKeys(fixture.database.Pool)
+	for _, table := range linkTables {
+		var key, collation string
+		if err := fixture.database.Pool.QueryRow(ctx, `
+			select pg_get_indexdef(c.oid, 2, true), coalesce((select l.collname from pg_collation l where l.oid = i.indcollation[1]), '')
+			from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = $1`,
+			blockRangeIndexes[table]).Scan(&key, &collation); err != nil {
+			t.Fatalf("read the second key column of %s: %v", blockRangeIndexes[table], err)
+		}
+		if key != "to_id" || collation != "C" {
+			t.Errorf("%s keys %s in collation %q as its second column, not to_id in \"C\"", blockRangeIndexes[table], key, collation)
+		}
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainBuffered(t, ctx, fixture.database.Pool, in, mode, "json")
+		read := map[string]int{}
+		var astray []string
+		nodes := explaintest.Nodes(t, plan)
+		children := explaintest.Children(nodes)
+		for at, node := range nodes {
+			if !slices.Contains(linkTables, node.Relation) ||
+				!rangeLow.MatchString(node.IndexCond+" "+node.Filter+" "+node.RecheckCond) {
+				continue
+			}
+			read[node.Relation]++
+			// A bitmap heap scan reads its index through the Bitmap Index Scan directly under it;
+			// a BitmapOr or a BitmapAnd there reads more than one index, which no range needs.
+			name, index, cond := node.String(), node.Index, node.IndexCond
+			for _, child := range children[at] {
+				if node.Type == "Bitmap Heap Scan" && nodes[child].Type == "Bitmap Index Scan" {
+					name, index, cond = name+" through "+nodes[child].String(), nodes[child].Index, nodes[child].IndexCond
+				}
+			}
+			if index == blockRangeIndexes[node.Relation] && explaintest.CondNamesFirstKey(cond, keys.FirstKey(t, index)) &&
+				rangeLow.MatchString(cond) && rangeHigh.MatchString(cond) {
+				continue
+			}
+			astray = append(astray, fmt.Sprintf("  %s, Index Cond `%s`, Filter `%s`", name, cond, node.Filter))
+		}
+		t.Logf("under %s, the in statement reads a range of block node ids %v times of each link table", mode, read)
+		for _, table := range linkTables {
+			if read[table] == 0 {
+				t.Errorf("under %s, the in statement reads no range of block node ids from %s", mode, table)
+			}
+		}
+		if len(astray) > 0 {
+			t.Errorf("under %s, the in statement reads a range of block node ids otherwise than by to_kind and the range through the table's index of the links into blocks:\n%s",
+				mode, strings.Join(astray, "\n"))
+		}
+	}
+}
+
+// blockRangeIndexes is each link table's index of the links into blocks by to_kind and to_id in
+// "C" (migrations 20261203003800 to 20261203003804), which the in statement reads each range of
+// the node ids of a document's or an item's blocks through. rangeLow and rangeHigh match a
+// condition on to_id at each bound of such a range, as a plan writes it: the statement reads the
+// bounds from ranges, aliased g, which the plan names g, g_1 and on.
+var (
+	blockRangeIndexes = map[string]string{
+		"refs":               "refs_to_block_range",
+		"block_refs":         "block_refs_to_block_range",
+		"ask_block_refs":     "ask_block_refs_to_block_range",
+		"comment_block_refs": "comment_block_refs_to_block_range",
+		"message_block_refs": "message_block_refs_to_block_range",
+	}
+	rangeLow  = regexp.MustCompile(`\bto_id\)?(?:::text)? >= g(?:_\d+)?\.low\b`)
+	rangeHigh = regexp.MustCompile(`\bto_id\)?(?:::text)? < g(?:_\d+)?\.high\b`)
+)
 
 // head is the statement's first line of SQL after any leading comment, which names it in a log.
 func (s recordedStatement) head() string {

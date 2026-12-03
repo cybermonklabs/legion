@@ -26,25 +26,24 @@ import (
 // TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks (seedLinkedInto), its plan,
 // read by EXPLAIN (ANALYZE, BUFFERS), holds a join node of join type Anti whose condition names
 // the own relation's columns, x.kind and x.id, and no node whose filter holds
-// `ROW(...) <> ALL ((InitPlan n).col1)`: a test of each link row against an array of the own
-// nodes.
+// `ROW(...) <> ALL ((InitPlan n).col1)`: a test of each row against an array of the own nodes.
 //
-// That test costs link rows × own nodes: Postgres does not hash an array an InitPlan reads, so it
-// compares each link row with the own nodes in turn, here each of 10,000 link rows with the 2,042
-// rows of targets. A bound on the read's time alone cannot fail on a fast machine, as the times
-// oneRowPerNode's comment gives show; the plan shows which form the statement takes on any
-// machine.
+// That test costs rows × own nodes: Postgres does not hash an array an InitPlan reads, so it
+// compares each row with the own nodes in turn, here each of the 500 rows the statement groups its
+// 10,000 links into, one for each source and kind, with the 2,042 rows of targets, and each of the
+// 10,000 link rows themselves before the statement grouped its links. A bound on the read's time
+// alone cannot fail on a fast machine, as the times oneRowPerNode's comment gives show; the plan
+// shows which form the statement takes on any machine.
 //
 // The statement is the one the server builds and binds (referencesInStatement), explained as the
 // planner plans it for the server, with no setting of its own (explaintest.ExplainBuffered). Both
 // plans are printed in text form.
 //
 // Negative control: with the array put back in oneRowPerNode,
-// `not (row(f.node_kind, f.node_id) = any(array(...)))` over the in statement's list,
-// `select row(t.kind, t.id) from targets t`, the plan holds no anti-join, and the Subquery Scan of
-// each of the links' five arms filters by
-// `ROW(r_n.node_kind, r_n.node_id) <> ALL ((InitPlan n).col1)` under each mode, so the test fails
-// naming that filter.
+// `not (row(f.node_kind, f.node_id) = any(array(select row(x.kind, x.id) from targets x)))` in the
+// in statement, the plan holds no anti-join, and the Nested Loop that names the source of each
+// grouped row filters by `ROW("*SELECT* 1".from_kind, CASE ... END) <> ALL ((InitPlan n).col1)`
+// under each mode, so the test fails naming that filter.
 func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

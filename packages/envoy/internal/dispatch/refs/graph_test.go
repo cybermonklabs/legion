@@ -1255,8 +1255,15 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 }
 
 // requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
-// the B-tree on (to_kind, to_id, ((artifact_id)::text)), and no other index of block_refs starts
-// with to_kind, so block_refs keeps one index of targets.
+// the B-tree on (to_kind, to_id, ((artifact_id)::text)), block_refs' one index of targets, which the
+// edge read and every equality read of block_refs by its target read. The one other index of
+// block_refs that starts with to_kind it admits is block_refs_to_block_range, by its name and its
+// exact definition, the B-tree on (to_kind, to_id COLLATE "C") partial on the block kinds of
+// to_kind: the range index of the closure's in statement (linksInQuery, migration 20261203003801,
+// dispatch://INFRA-7284's decision D22), which reads the links into the blocks of each of the
+// issue's own documents and items by a range of their node ids in "C", and which an equality in
+// the database's collation cannot read. Any other index of block_refs that starts with to_kind is
+// refused.
 func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -1275,10 +1282,17 @@ func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 	found := false
 	for _, index := range definitions {
 		name, definition := index[0], index[1]
-		if name == "block_refs_to_source" {
+		switch name {
+		case "block_refs_to_source":
 			found = true
 			if !strings.HasSuffix(definition, ".block_refs USING btree (to_kind, to_id, ((artifact_id)::text))") {
 				t.Errorf("block_refs_to_source is %q; want the B-tree on (to_kind, to_id, ((artifact_id)::text))", definition)
+			}
+			continue
+		case "block_refs_to_block_range":
+			if !strings.HasSuffix(definition, `.block_refs USING btree (to_kind, to_id COLLATE "C") WHERE `+
+				`(to_kind = ANY (ARRAY['block'::text, 'comment_block'::text, 'message_block'::text, 'ask_block'::text]))`) {
+				t.Errorf("block_refs_to_block_range is %q; want the B-tree on (to_kind, to_id COLLATE \"C\") where to_kind is a block kind", definition)
 			}
 			continue
 		}

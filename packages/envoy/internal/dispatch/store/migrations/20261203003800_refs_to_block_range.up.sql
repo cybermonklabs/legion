@@ -1,0 +1,42 @@
+-- pgmigrate:non-transactional
+-- 20261203003800_refs_to_block_range.up.sql
+--
+-- The index of the links into blocks by a range of their node ids, in byte order, for the
+-- references read's in statement (dispatch://INFRA-7284, the architect's decision D22, stage 1).
+-- That statement (refs' linksInQuery, behind GET /api/v1/issues/{key}/references and its /api/v2
+-- form) reads the links into the blocks of each of the issue's own documents, and of each of its
+-- own asks, comments and messages, by the range of their node ids, one range for each document
+-- or item: a document's block's node id is its ref_key, '#' and its block id, and an item's
+-- block's is its kind, '/', its uuid, '#' and its block id, and neither a ref_key nor a kind or a
+-- uuid holds a '#', so the ids of one document's or item's blocks are exactly those from
+-- `<prefix>#` up to `<prefix>$`, not including it, in byte order. It read them before by the list
+-- of every block id (`to_id = any(...)`), one probe of the index of targets for each block: on a
+-- copy of production for an issue with 200 own documents, about 5,761 own targets, those probes
+-- of the five link tables took about 115-125 ms of the statement's 190 ms.
+--
+-- The range is written `collate "C"`, since production's database collation is en_US.UTF8, whose
+-- order ignores punctuation, so the ids of one document's blocks are no range of it; and an index
+-- serves a range only in its own column's collation. refs_to (0001), `refs (to_kind, to_id)`, is
+-- in the database's collation, so no index of refs served the range; refs_to stays, since an
+-- equality in the database's collation, which every other read of refs by its target makes,
+-- cannot read a `"C"` index. The key is refs_to's own, to_kind and then to_id, with to_id in
+-- `"C"`, and the predicate is the block kinds of to_kind, the only kinds the range reads, so the
+-- index holds no row of a link into any other node. The statement writes that list of kinds as
+-- literals beside the range (refs' blockNodeKinds), so the planner proves the predicate from the
+-- statement's text under a generic plan too.
+--
+-- A node id holds its document's ref_key, which nothing bounds but artifacts_ref_key_key's own
+-- B-tree entry (0121), so a link into a block whose node id passes the 2704 bytes a B-tree entry
+-- holds cannot be written to this index; refs_to keys the same to_id, so no such link can be
+-- written today either.
+--
+-- It is built `concurrently`, outside the runner's transaction, because refs is written by every
+-- write that states a reference, and a table past the census limit takes a new index only this
+-- way (store/README.md, "A table past the census limit still takes a new index"). A plain build
+-- holds SHARE on it for one read of the table, which blocks every one of those writes until it
+-- ends. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on,
+-- at the cost of two passes over the table and a wait for the transactions already open. A failed
+-- build leaves an INVALID index of this name on refs, which the runner drops with
+-- DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+create index concurrently if not exists refs_to_block_range on refs (to_kind, to_id collate "C")
+    where to_kind in ('block', 'comment_block', 'message_block', 'ask_block');
