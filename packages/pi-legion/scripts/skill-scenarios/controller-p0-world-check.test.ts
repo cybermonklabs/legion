@@ -191,7 +191,7 @@ describe("settings FIFO", () => {
 // dispatch://LINUX-2246/comment/2c0c475f-24f7-4072-9825-ccb4eee3b01e: a failing settings check
 // names its source by role, and prints no home directory, no path from the password file and no
 // line or value of a settings file.
-describe("T47: a failing settings check prints no home and no settings text", () => {
+describe("T47: a failing world check prints no home, client path or settings text", () => {
   const limit = fileRowLimit(RIG_STEP, SCRIPT_RUN);
   function settingsFailure(where: "pane" | "passwd", plant: (file: string) => void) {
     const run = freshDir();
@@ -240,6 +240,43 @@ describe("T47: a failing settings check prints no home and no settings text", ()
     "for %s, names the pane HOME and the password-file home as different sources",
     (_, plant) => {
       expect(settingsFailure("pane", plant)).not.toBe(settingsFailure("passwd", plant));
+    },
+    limit
+  );
+
+  // dispatch://LINUX-2246/comment/76a04aff-3ed4-41b5-b917-e82d751b589c: a second client on PATH
+  // is named by role and its place in PATH, never by the path, which can lie under the pane HOME.
+  test(
+    "for a second client under the pane HOME on PATH, prints neither the home nor the path",
+    () => {
+      const run = freshDir();
+      const made = (name: string) => {
+        const dir = path.join(run, name);
+        mkdirSync(dir, { recursive: true });
+        return dir;
+      };
+      const shim = made("shim");
+      writeFileSync(path.join(shim, "agent-secrets"), "#!/bin/sh\n", { mode: 0o700 });
+      const fixed = made("fixed");
+      made("cwd");
+      const paneHome = made(fixtureSecret("panehome"));
+      const passwdHome = made(fixtureSecret("pwhome"));
+      const homeBin = made(path.join(path.basename(paneHome), "bin"));
+      const other = path.join(homeBin, "agent-secrets");
+      writeFileSync(other, "#!/bin/sh\n", { mode: 0o700 });
+      const pane = path.join(run, "pane.env");
+      writeFileSync(pane, `HOME=${paneHome}\nPATH=${shim}:${homeBin}\n`, { mode: 0o600 });
+      const result = spawnWithin(
+        { ...SCRIPT_RUN, part: "controller-p0-world-check.ts" },
+        [process.execPath, "--no-env-file", script, pane, shim, fixed, passwdHome],
+        { cwd: run, env: { ...bunCacheOff } }
+      );
+      const output = result.stdout.toString() + result.stderr.toString();
+      expect(result.exitCode).toBe(1);
+      expect(output.trim()).not.toBe("");
+      for (const planted of [paneHome, path.basename(paneHome), homeBin, other]) {
+        expect(output).not.toContain(planted);
+      }
     },
     limit
   );
