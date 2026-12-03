@@ -336,7 +336,7 @@ func stubGolangciGo(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	stub := `#!/bin/sh
-[ "$GOWORK" = off ] && [ -z "$GOFLAGS" ] && [ "$GOBIN" = "$PWD" ] || exit 1
+[ "$GOWORK" = off ] && [ -z "$GOFLAGS" ] && [ "$(cd "$GOBIN" && pwd -P)" = "$(pwd -P)" ] || exit 1
 case "$*" in
 	'env GOVERSION') printf '%s\n' '` + golangciTestGoVersion + `' ;;
 	'install ` + golangciPackage + `@` + GolangciVersion + `') printf 'installed' > "$GOBIN/golangci-lint" ;;
