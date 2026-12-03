@@ -360,6 +360,16 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
+	// The role's queued rows and its one phases row are each task's where claims go by task
+	// (claimsByTask): of them, the ready weighs only its own task's. A queued start of another
+	// task's step covers nothing of this one (runOfTask), and an entry the row names for another
+	// task's step (record.PhaseRow.StepTask, StepPlace, against the step's TaskScope.StepKey) is
+	// owed to that step's agent, not to this one. A plan of one task, a run with no plan rows and an
+	// issue whose key names no claim read them whole, as the base.
+	byTask := claimsByTask(stored) && recordsSteps(issue)
+	if byTask {
+		run = runOfTask(run, step.Task)
+	}
 	// A claim holding only the daemon's own delivery of a relaunch's record, or only a task of news
 	// alone, holds no work (above), and nor does one holding only the task of a production check
 	// look that no longer holds (heldLookEnded).
@@ -377,10 +387,15 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	row := workers.row(role)
+	owed := OwedEntry(run, *root, row.Entry)
+	if byTask {
+		task, place := scope.StepKey()
+		owed = owed && row.StepTask == task && row.StepPlace == place
+	}
 	// The owed entry's work is sent from row, the ready's read of the rows, which names the
 	// reviewer's round too where the row stores no task and writes the resume task's reports of
 	// the steps before from that read (sendOwedEntry).
-	if OwedEntry(run, *root, row.Entry) {
+	if owed {
 		if err := e.sendOwedEntry(ctx, tx, scope, role, row, &workers, startMarks{}); err != nil {
 			return err
 		}

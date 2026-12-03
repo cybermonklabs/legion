@@ -422,21 +422,31 @@ func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 // names implementer-2, whose completion came last; neither claim holds a task. The ready of a's
 // agent implementer, whose task did not complete last, is given a's resume task under its own
 // claim, and the ready of b's agent implementer-2 is given b's under implementer-2: one start each,
-// of its own task's step.
+// of its own task's step. Two more cases give a's agent's ready the same one resume start: where
+// the row stands on entry 3, raised for b's step, which is no entry owed to a's agent, and where a
+// start of b's step under implementer-2 is still queued, which covers nothing of a's step.
 //
-// The fault it catches is a ready read against the claim the role's phases row names (its
-// control: the base's comparison of the ready's claim with that row's, stepWorkers.of, in
+// The fault it catches is a ready read against the role's whole record rather than its own task's
+// (its controls: the base's comparison of the ready's claim with the row's, stepWorkers.of, in
 // readyWorks and readyStepOf, under which the ready of implementer starts nothing and the ready of
-// implementer-2 is given a's step, the first open step of the role).
+// implementer-2 is given a's step; the base's owed entry read from the row alone, under which a's
+// agent is sent b's entry 3; and the base's queued rows read by role alone, runOfTask left out,
+// under which b's queued start covers a's ready and nothing starts).
 func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		agent claim.Agent
 		task  string
+		// entry is the entry the implementer's row stands on, raised for b's step; queued says a
+		// start of b's step under implementer-2 is still queued.
+		entry  int64
+		queued bool
 	}{
 		{name: "the ready of a's agent, whose task did not complete last", agent: "implementer", task: "a"},
 		{name: "the ready of b's agent, whose completion the row names", agent: "implementer-2", task: "b"},
+		{name: "the ready of a's agent, behind an entry raised for b's step", agent: "implementer", task: "a", entry: 3},
+		{name: "the ready of a's agent, beside a queued start of b's agent", agent: "implementer", task: "a", queued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -448,21 +458,27 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "implementer-2"),
-				StepTask: "b", StepPlace: 1})
+				StepTask: "b", StepPlace: 1, Entry: tc.entry, EntryTask: "Do b."})
 			seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer")
 			seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer-2")
+			if tc.queued {
+				seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+					Claim: agentClaim(t, root.Key, "implementer-2"), PlanTask: "b", Generation: root.Generation, Phase: phase.Implementing, Task: "Do b."})
+			}
 			named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleImplementer, agentClaim(t, root.Key, tc.agent))
 			if err != nil {
 				t.Fatalf("the claim of %s as a ready names it: %v", tc.agent, err)
 			}
+			mark := lastOutboxID(t, pool)
 
 			mustTake(t, "the ready of "+string(tc.agent), applyFacts(t, pool, engine)("ready-"+string(tc.agent),
 				intake.ClaimReady{Issue: root.Key, Role: claim.RoleImplementer, Claim: named, Launch: 2}))
 
-			starts := superviseRowsOf(t, pool, root.Key, "start")
+			starts := startsSince(t, pool, root.Key, mark)
 			if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].PlanTask != tc.task || !starts[0].ResumeTask ||
-				startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, tc.agent) {
-				t.Fatalf("the ready of %s queued the starts %+v, want one resume start of task %s's step under %s's claim", tc.agent, starts, tc.task, tc.agent)
+				starts[0].Entry != 0 || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, tc.agent) {
+				t.Fatalf("the ready of %s queued the starts %+v, want one resume start of task %s's step under %s's claim, at no entry",
+					tc.agent, starts, tc.task, tc.agent)
 			}
 		})
 	}

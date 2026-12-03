@@ -118,6 +118,24 @@ func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 	return false
 }
 
+// runOfTask is run, a role's run, with the queued starts of every other task's step left out: a
+// start of a step names the plan task whose step it starts (record.SuperviseRequest.PlanTask), and
+// one that names another task than task covers nothing of task's step. The ready of one task's
+// agent in a plan of several tasks reads its run so (readyWorkerTask), since record.RoleRuns reads
+// a role's queued rows by issue, role and generation alone. A start that names no plan task, and
+// every other row, stays.
+func runOfTask(run record.RoleRun, task string) record.RoleRun {
+	queued := make([]record.QueuedSupervise, 0, len(run.Queued))
+	for _, row := range run.Queued {
+		if row.Request.Op == "start" && row.Request.PlanTask != "" && row.Request.PlanTask != task {
+			continue
+		}
+		queued = append(queued, row)
+	}
+	run.Queued = queued
+	return run
+}
+
 // startActs is whether queued is a start for current with an id above stop, the newest stop that
 // still acts (actingStop), which is a start that will reach the claim. queuedStartActs and
 // ArchitectRelaunchOf both read it, so they count the same starts. A start queued for news alone
