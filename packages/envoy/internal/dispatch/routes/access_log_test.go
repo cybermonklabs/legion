@@ -1,16 +1,23 @@
 package routes
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // logBuffer is a log sink the router's goroutines may write while the test reads it.
@@ -164,5 +171,118 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 	}
 	if strings.Contains(lines[0], "198.51.100.8") {
 		t.Errorf("the refused request's line %q names the entry its X-Forwarded-For wrote", lines[0])
+	}
+}
+
+// routerCharge is one charge a router's ledger made, as accesslog.Shares.OnChargeForTest hands it
+// on.
+type routerCharge struct {
+	kind, key    string
+	milliseconds int64
+}
+
+// TestEveryLineTheRouterWritesIsCharged is the inventory of the places that write an access-log
+// line behind routes.New: an API route of the table, the document socket's upgrade, the live
+// socket, each /auth route, the GitHub proxy, the dev sign-in, an unmatched path, a path under an
+// ended /api/v1 and a request refused for its X-Forwarded-For. Each writes one line and charges it
+// once, on the ledger the router was built with (AppContextOptions.Shares), to the caller R4
+// orders, keyed as the line names it: a signed-in person by the login, and a request whose
+// credential names no caller by the line's address, which behind a trusted proxy is the client its
+// X-Forwarded-For names. The charge is the line's own db_ms.
+func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
+	// captureAccessLog).
+	const person = "sami@d.example"
+	trustLoopback := func(options *AppContextOptions) {
+		options.TrustedProxyRanges = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	}
+	asPerson := func(method, target string) func(*testing.T) *http.Request {
+		return func(*testing.T) *http.Request {
+			request := httptest.NewRequest(method, target, nil)
+			request.Header.Set("X-Dispatch-User", person)
+			return request
+		}
+	}
+	anonymous := func(method, target string) func(*testing.T) *http.Request {
+		return func(*testing.T) *http.Request { return httptest.NewRequest(method, target, nil) }
+	}
+	for _, row := range []struct {
+		name string
+		// configure changes the router's options from newTestRouterWith's, nil for none.
+		configure func(*AppContextOptions)
+		request   func(*testing.T) *http.Request
+		// route is the route the one line names, and kind and key the charge's.
+		route, kind, key string
+	}{
+		{"an API route", nil, asPerson(http.MethodGet, "http://dispatch.test/api/v1/whoami"), "/api/v1/whoami", "person", person},
+		{"the document socket's upgrade", nil, anonymous(http.MethodGet, "http://dispatch.test/ws/doc/room-1"), "/ws/doc/{room}", "address", "192.0.2.1"},
+		{"the live socket", nil, asPerson(http.MethodGet, "http://dispatch.test/ws/live"), accesslog.LiveSocketRoute, "person", person},
+		{"/auth/start", nil, anonymous(http.MethodGet, "http://dispatch.test/auth/start"), "/auth/start", "address", "192.0.2.1"},
+		{"/auth/callback", nil, anonymous(http.MethodGet, "http://dispatch.test/auth/callback?code=c&state=s"), "/auth/callback", "address", "192.0.2.1"},
+		{"/auth/logout", nil, anonymous(http.MethodPost, "http://dispatch.test/auth/logout"), "/auth/logout", "address", "192.0.2.1"},
+		{"/auth/whoami", nil, asPerson(http.MethodGet, "http://dispatch.test/auth/whoami"), "/auth/whoami", "person", person},
+		{"the GitHub proxy", nil, asPerson(http.MethodGet, "http://dispatch.test/api/github/rest/repos/acme/web/pulls/1"), "/api/github/rest/", "person", person},
+		{"the dev sign-in", func(options *AppContextOptions) {
+			sessions := &memorySessionStore{generations: map[string]int64{}}
+			options.Sessions = sessions
+			options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
+			options.ServerURL = devSignInOrigin
+			options.DevSignIn = true
+		}, func(t *testing.T) *http.Request {
+			return devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login="+url.QueryEscape(person))
+		}, "/auth/_dev/signin", "address", "127.0.0.1"},
+		{"an unmatched path", nil, asPerson(http.MethodGet, "http://dispatch.test/api/v1/does-not-exist"), unmatchedRoute, "address", "192.0.2.1"},
+		{"a path under an ended /api/v1", func(options *AppContextOptions) {
+			options.APIV1End = time.Now().Add(-time.Hour)
+		}, asPerson(http.MethodGet, "http://dispatch.test/api/v1/schema/blocks"), "/api/v1/schema/blocks", "address", "192.0.2.1"},
+		{"a request refused for its X-Forwarded-For", trustLoopback, func(*testing.T) *http.Request {
+			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
+			request.RemoteAddr = "127.0.0.1:40000"
+			request.Header.Set("X-Forwarded-For", "198.51.100.8")
+			return request
+		}, accesslog.RefusedRoute, "address", "127.0.0.1"},
+		{"a request through a trusted proxy, by the client it names", trustLoopback, func(*testing.T) *http.Request {
+			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
+			request.RemoteAddr = "127.0.0.1:40000"
+			request.Header.Set("X-Forwarded-For", "198.51.100.8, 10.0.0.1")
+			return request
+		}, "/auth/whoami", "address", "198.51.100.8"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			shares := accesslog.NewShares(metrics.New(), clock.Real())
+			var mu sync.Mutex
+			var charges []routerCharge
+			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
+				mu.Lock()
+				defer mu.Unlock()
+				charges = append(charges, routerCharge{kind, key, milliseconds})
+			})
+			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+				if row.configure != nil {
+					row.configure(options)
+				}
+				options.Shares = shares
+			})
+			logged := captureAccessLog(t)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, row.request(t))
+			lines := accesslogtest.Lines(logged.String())
+			if len(lines) != 1 || !strings.Contains(lines[0], " route="+row.route+" ") {
+				t.Fatalf("the request (answered %d) wrote the access-log lines\n%s\nwant one with route=%s", response.Code, strings.Join(lines, "\n"), row.route)
+			}
+			caller := " address=" + row.key + " "
+			if row.kind == "person" {
+				caller = " caller_kind=user caller=" + row.key + " "
+			}
+			if !strings.Contains(lines[0], caller) {
+				t.Fatalf("the line %q does not name %q, the key the row charges", lines[0], strings.TrimSpace(caller))
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			want := []routerCharge{{row.kind, row.key, accesslogtest.Timings(t, lines[0])[0]}}
+			if fmt.Sprint(charges) != fmt.Sprint(want) {
+				t.Fatalf("the request (answered %d) charged %+v, want %+v; its line: %s", response.Code, charges, want, lines[0])
+			}
+		})
 	}
 }

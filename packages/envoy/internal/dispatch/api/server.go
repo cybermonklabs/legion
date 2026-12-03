@@ -265,6 +265,10 @@ type Deps struct {
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
+	// every access line this package writes charges: the table's routes (routeHandler), the
+	// document socket and the live socket. Nil charges nothing, as this package's tests run.
+	Shares *accesslog.Shares
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
 	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
@@ -434,6 +438,8 @@ type DepsInput struct {
 	OutboxPublishes bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
+	Shares *accesslog.Shares
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
 	// Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
@@ -548,6 +554,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerRosterUncached: input.ListenerRosterUncached,
 		OutboxPublishes:        input.OutboxPublishes,
 		Metrics:                input.Metrics,
+		Shares:                 input.Shares,
 		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
 		BuildCommit:            input.BuildCommit,
@@ -1271,7 +1278,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
 		const pattern = "/ws/doc/{room}"
 		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock(), s.deps.Shares))
 	}
 	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1432,7 +1439,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// one clock.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
-	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
+	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Shares)
 	if route.Version == apiV1 {
 		// Outermost of the writers, so the Link it sets when the status is written follows every
 		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
@@ -1463,7 +1470,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Shares)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check

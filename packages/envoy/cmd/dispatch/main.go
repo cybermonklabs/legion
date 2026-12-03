@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -840,6 +841,11 @@ func main() {
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
 	built.Metrics = met
+	// The process's one ledger of each caller's database time: every access line the router and
+	// the API write charges its db_ms to the request's caller, counted by caller kind on met, and
+	// its share loop (shares.Run, below) logs each caller above a tenth of each minute.
+	shares := accesslog.NewShares(met, clock.Real())
+	built.Shares = shares
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
@@ -1652,15 +1658,26 @@ func main() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
-	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
-	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
-	// os.Exit, so every exit here goes through this.
+	// The share loop logs, at each UTC minute boundary, a line for each caller that held more than
+	// a tenth of the database time this process charged in the minute that ended
+	// (accesslog.Shares.Run). It sends no statement and holds nothing; once ctx is cancelled it
+	// returns at once and logs nothing more. Every way out from here waits for it (waitShares).
+	sharesStopped := make(chan struct{})
+	go func() {
+		defer close(sharesStopped)
+		shares.Run(ctx)
+	}()
+	waitShares := func() { <-sharesStopped }
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
+	// and its share loop and will not serve: it cancels ctx, waits for all four to stop, which
+	// releases the intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run
+	// on an os.Exit, so every exit here goes through this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitShares()
 		os.Exit(1)
 	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
@@ -1753,6 +1770,7 @@ func main() {
 			waitIntakes()
 			waitFill()
 			waitCounts()
+			waitShares()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
 		}
@@ -1775,12 +1793,13 @@ func main() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool.
+	// statement in flight rolls back through the pool, and the share loop.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitShares()
 	}
 	httpDrain := httpDrainBeforeDocuments
 	if boot.HTTPDrain > 0 {

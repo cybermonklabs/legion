@@ -8,7 +8,9 @@
 // much of that time went to the database, to waits for a pooled connection and to reads of the
 // listener's session list (Timing). The Host is how an operator sees which of the server's
 // addresses each caller still uses before one is retired. A request refused before any route read
-// it writes the same line (Refused).
+// it writes the same line (Refused). Each line's db_ms is charged to the request's caller on the
+// server's ledger (Shares), which counts it by caller kind on /metrics and logs, once a minute,
+// each caller that held more than a tenth of the database time the process charged.
 //
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
@@ -103,13 +105,8 @@ type recorder struct {
 	http.ResponseWriter
 	// mu guards caller and search fields, which can be recorded from another goroutine, and read
 	// there too (Caller), while the handler is still writing.
-	mu   sync.Mutex
-	kind string
-	id   string
-	// credential is the owner or subject a bearer's credential proved, kept when the bearer then
-	// names a session (which is text the caller wrote), so the line still says whose credential
-	// acted. Empty when the caller is that credential itself, a person, or the shared token.
-	credential string
+	mu     sync.Mutex
+	caller callerFacts
 	// Search fields record the request hash, the primary statement and any fallback.
 	searchKey      string
 	searchShape    string
@@ -124,6 +121,18 @@ type recorder struct {
 	closedByClient bool
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
+}
+
+// callerFacts is what the authentication layer noted of a request's caller (Note), held in one
+// place: write reads it once, for the line's caller_kind, caller and credential, and for the key
+// the request's database time is charged to (chargeKey).
+type callerFacts struct {
+	kind string
+	id   string
+	// credential is the owner or subject a bearer's credential proved, kept when the bearer then
+	// names a session (which is text the caller wrote), so the line still says whose credential
+	// acted. Empty when the caller is that credential itself, a person, or the shared token.
+	credential string
 }
 
 // Timing is what a request's line counts of the time the request spent waiting on others, so an
@@ -242,50 +251,52 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // ids their paths carry. A handler that panics (an artifact download whose store fails mid-stream
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
 // passes on to net/http. The time the line records is read on the real clock (HandlerOn). The
-// line's address is the caller's as Dispatch keys it (auth.ForwardedAddress).
-func Handler(route string, next http.Handler) http.Handler {
-	return HandlerOn(route, next, nil)
+// line's address is the caller's as Dispatch keys it (auth.ForwardedAddress). The line's db_ms is
+// charged to the request's caller on shares (Shares), nil charging nothing.
+func Handler(route string, next http.Handler, shares *Shares) http.Handler {
+	return HandlerOn(route, next, nil, shares)
 }
 
 // HandlerOn is Handler timing each request on clk, nil being clock.Real(): a server that times
 // work of its own inside the request on a clock a test drives (api's Deps.Clock, which the answers
 // read's sessionanswers.Latency shares in a test) times the request's line on that clock too, so
 // the line and that work read one clock.
-func HandlerOn(route string, next http.Handler, clk clock.Clock) http.Handler {
+func HandlerOn(route string, next http.Handler, clk clock.Clock, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveLogged(w, r, route, auth.ForwardedAddress, next, clk)
+		serveLogged(w, r, route, auth.ForwardedAddress, next, clk, shares)
 	})
 }
 
 // HandlerFunc is Handler for a handler function, which is how every Dispatch route is written.
-func HandlerFunc(route string, next http.HandlerFunc) http.HandlerFunc {
-	return HandlerFuncOn(route, next, nil)
+func HandlerFunc(route string, next http.HandlerFunc, shares *Shares) http.HandlerFunc {
+	return HandlerFuncOn(route, next, nil, shares)
 }
 
 // HandlerFuncOn is HandlerOn for a handler function.
-func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock) http.HandlerFunc {
-	handler := HandlerOn(route, next, clk)
+func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, shares *Shares) http.HandlerFunc {
+	handler := HandlerOn(route, next, clk, shares)
 	return handler.ServeHTTP
 }
 
 // Refused answers r with refuse, written before any route of the server read r, and logs the
-// request as Handler logs a route's, so the line holds the same fields: the middleware around the
-// router refuses there a request from a trusted proxy whose X-Forwarded-For that proxy could not
-// have written, and no route's Handler ever sees it. Its route is RefusedRoute, and its address is
-// the connection's own: the header that would name another is the one refused.
-func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
-	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real())
+// request as Handler logs a route's, so the line holds the same fields and its db_ms is charged on
+// shares as a route's is: the middleware around the router refuses there a request from a trusted
+// proxy whose X-Forwarded-For that proxy could not have written, and no route's Handler ever sees
+// it. Its route is RefusedRoute, and its address is the connection's own: the header that would
+// name another is the one refused.
+func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
+	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), shares)
 }
 
 // serveLogged serves r with next through a recorder the authentication layer names the caller on
 // (Note), and writes the request's line under route once next returns or panics, with the address
-// address reads from r and the time next took on clk.
-func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock) {
+// address reads from r and the time next took on clk, charging its database time on shares.
+func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, shares *Shares) {
 	start := clk.Now()
-	rec := &recorder{ResponseWriter: w, kind: KindAnonymous, request: r.Context()}
+	rec := &recorder{ResponseWriter: w, caller: callerFacts{kind: KindAnonymous}, request: r.Context()}
 	completed := false
-	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed) }()
+	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed, shares) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	completed = true
 }
@@ -304,15 +315,16 @@ func Note(ctx context.Context, kind, id string) {
 		return
 	}
 	rec.mu.Lock()
+	caller := &rec.caller
 	switch {
-	case kind == KindSession && rec.kind == KindSharedToken:
-		rec.credential = KindSharedToken
-	case kind == KindSession && (rec.kind == KindToken || rec.kind == KindService || rec.kind == KindBrokerToken):
-		rec.credential = rec.kind + ":" + rec.id
+	case kind == KindSession && caller.kind == KindSharedToken:
+		caller.credential = KindSharedToken
+	case kind == KindSession && (caller.kind == KindToken || caller.kind == KindService || caller.kind == KindBrokerToken):
+		caller.credential = caller.kind + ":" + caller.id
 	case kind != KindSession:
-		rec.credential = ""
+		caller.credential = ""
 	}
-	rec.kind, rec.id = kind, id
+	caller.kind, caller.id = kind, id
 	rec.mu.Unlock()
 }
 
@@ -329,7 +341,7 @@ func Caller(ctx context.Context) (kind, id string) {
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	return rec.kind, rec.id
+	return rec.caller.kind, rec.caller.id
 }
 
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
@@ -447,9 +459,12 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
+// write writes the request's line, the one place a line is written, and charges the line's db_ms
+// to the request's caller on shares (Shares), once, before the line goes out: a reader that has
+// seen the line finds its charge on the counter.
+func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool, shares *Shares) {
 	rec.mu.Lock()
-	kind, id, credential := rec.kind, rec.id, rec.credential
+	caller := rec.caller
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	rec.mu.Unlock()
 	status := rec.status
@@ -465,6 +480,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 			status = http.StatusInternalServerError
 		}
 	}
+	// The database time cut to milliseconds once: the line writes it and the request's caller is
+	// charged it, so a caller's share lines sum the very numbers its access lines carry.
+	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	// The four timings come right after bytes and before every field a line may leave out, on
 	// every line: a production look reads status, elapsed_ms and bytes as one run of adjacent
 	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
@@ -473,8 +491,8 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		"method", Clip(r.Method),
 		"route", route,
 		"path", Clip(r.URL.EscapedPath()),
-		"caller_kind", kind,
-		"caller", Clip(id),
+		"caller_kind", caller.kind,
+		"caller", Clip(caller.id),
 		"host", Clip(r.Host),
 		"address", Clip(address),
 		"peer", peerAddress(r),
@@ -482,13 +500,13 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		"status", status,
 		"elapsed_ms", elapsed.Milliseconds(),
 		"bytes", rec.written,
-		"db_ms", time.Duration(rec.timing.database.Load()).Milliseconds(),
+		"db_ms", database,
 		"db_calls", rec.timing.statements.Load(),
 		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 	}
-	if credential != "" {
-		attrs = append(attrs, "credential", credential)
+	if caller.credential != "" {
+		attrs = append(attrs, "credential", caller.credential)
 	}
 	if searchKey != "" {
 		attrs = append(attrs, "search_key", searchKey)
@@ -505,6 +523,8 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if aborted {
 		attrs = append(attrs, "aborted", true)
 	}
+	kind, key := caller.chargeKey(address)
+	shares.charge(kind, key, database)
 	slog.Info(Message, attrs...)
 }
 

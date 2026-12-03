@@ -401,7 +401,7 @@ func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
 		proxyREST(w, r, client, cache)
-	})
+	}, nil)
 }
 
 // accessLine is the one access-log line logged holds.
