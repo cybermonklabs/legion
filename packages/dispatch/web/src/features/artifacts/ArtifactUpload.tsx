@@ -336,13 +336,11 @@ export function useDraftUpload<Draft = void>(
   // Each file is one write under a key of its own, its refusal shown here beside the draft, and
   // its file kept across a reload with it.
   const upload = useKeyedWrite<
-    { file: File; owner: ArtifactOwner; result: UploadResult },
+    { result: UploadResult },
     { base: UploadBase; draft: Draft; file: File; owner: ArtifactOwner; filePicker: boolean }
   >({
     method: "POST",
     write: async ({ base, file, owner, filePicker }, bounds) => ({
-      file,
-      owner,
       result: await uploadFile(owner, file, { base, filePicker }, bounds),
     }),
     file: ({ file }) => file,
@@ -379,26 +377,26 @@ export function useDraftUpload<Draft = void>(
     files: FileList | null,
     owner: ArtifactOwner,
     draft: Draft,
-    filePicker: boolean,
-    event?: { preventDefault(): void }
+    source: "file-picker" | ClipboardEvent<HTMLElement> | DragEvent<HTMLElement>
   ) => {
     if (files === null || files.length === 0) {
       return;
     }
-    event?.preventDefault();
+    const filePicker = source === "file-picker";
+    if (!filePicker) source.preventDefault();
     upload.forgetUnanswered();
     // The files are taken here: a clipboard event's own list is good for this task alone.
     void send([...files], owner, draft, filePicker);
   };
   return {
-    drop: (event, owner, draft) => receive(event.dataTransfer.files, owner, draft, false, event),
+    drop: (event, owner, draft) => receive(event.dataTransfer.files, owner, draft, event),
     error: upload.error,
     isError: upload.isError,
     isPending: upload.isPending,
     madeUnanswered:
       upload.unanswered === undefined ? null : upload.unanswered.variables.file.name || "the file",
     method: upload.method,
-    paste: (event, owner, draft) => receive(event.clipboardData.files, owner, draft, false, event),
+    paste: (event, owner, draft) => receive(event.clipboardData.files, owner, draft, event),
     pending,
     refusedDraft: upload.variables?.draft,
     retry: () => {
@@ -425,7 +423,7 @@ export function useDraftUpload<Draft = void>(
     },
     selectFiles: (event, owner, draft) => {
       const input = event.currentTarget;
-      receive(input.files, owner, draft, true);
+      receive(input.files, owner, draft, "file-picker");
       input.value = "";
     },
   };

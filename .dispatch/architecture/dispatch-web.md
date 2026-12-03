@@ -50,15 +50,18 @@ Where Dispatch refuses an upload's version token as stale or missing, or the pag
 A file chosen with **Attach file** in `AgentThread` enters `useDraftUpload` in `ArtifactUpload.tsx`, the same path as paste and drop.
 The upload names the displayed session as the artifact owner and appends the returned reference to that session's draft.
 Only a chooser selection for a session adds the multipart field `upload_source=file-picker`.
-`useDraftUpload` keeps the marker with the file, owner and draft for both retry paths.
+`useDraftUpload` copies the selected files before it resets the chooser.
+It keeps the chooser marker with the file, owner and draft for both retry paths.
 PNG, JPEG, GIF, and WebP use Markdown image references pinned to their uploaded versions. Other files use plain references.
 The composer blocks Send while an upload is pending. Retry uses the same rules as for a pasted or dropped file.
 
-`AgentThread` shows a text preview for unresolved `ask` calls with a recognizable form in their `html` argument.
-It reads the first `<form>` when present. A fragment without `<form>` must still have a named field and readable text.
-It reads the question, context and labels from a detached HTML template and renders them as escaped text.
-It does not insert the parsed nodes, load images, activate links or styles, or display control values in the preview.
-The original arguments and any result remain in the normal tool disclosure, which also handles malformed, truncated and completed calls.
+`AgentThread` reads an unresolved `ask` call's `html` only after its assistant message stops streaming.
+It reads the first `<form>` from an inert HTML template, or the whole fragment when no `<form>` is present.
+It requires a supported named field and readable text. It accepts form markup that the browser repairs.
+The preview renders escaped text. It includes image alt text inside labels without loading the images.
+For fields without an HTML label, it reads `aria-label` first and then `title`.
+It does not insert the parsed nodes, activate links or styles, or display control values.
+The normal tool disclosure still shows the arguments and any result for malformed, truncated and completed calls.
 
 `AgentConversationPage` marks the live composer press with `Dispatch-Message-Source: live-view`.
 `useSessionSends` keeps that source on the held request across retries and reloads.

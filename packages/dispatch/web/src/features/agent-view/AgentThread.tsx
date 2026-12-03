@@ -76,10 +76,13 @@ const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify
  *  session's output and a viewer is usually reading the prose around it. */
 const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
   const [expanded, setExpanded] = useState(false);
-  const pendingAsk = toolName === "ask" && result === undefined;
+  const previewAsk = useAuiState(
+    (state) =>
+      toolName === "ask" && result === undefined && state.message.status?.type !== "running"
+  );
   const question = useMemo(
-    () => (pendingAsk ? readNativeQuestion(argsText) : undefined),
-    [pendingAsk, argsText]
+    () => (previewAsk ? readNativeQuestion(argsText) : undefined),
+    [previewAsk, argsText]
   );
   const failed = isError === true;
   const output = typeof result === "string" ? result : result === undefined ? "" : String(result);

@@ -9,7 +9,12 @@ function questionFields(question: string): string {
   return `
     <p>Both plans can roll back. Compare cost &amp; time.</p>
     <fieldset><legend>${question}</legend>
-      <label><input type="radio" name="plan" value="plan_a">Canary &amp; monitor</label><label><input type="radio" name="plan" value="plan_b">Staged rollout</label>
+      <label><input type="radio" name="plan" value="plan_a" aria-label="Ignored wrapping fallback">Canary &amp; monitor</label>
+      <label><input type="radio" name="plan" value="plan_b"><img src="/native-preview.png" alt="Staged &lt;rollout&gt;"></label>
+      <input type="radio" name="plan" value="plan_c" aria-label="Parallel &amp; check" title="Ignored title fallback">
+      <input type="radio" name="plan" value="plan_d" title="Blue &amp; green">
+      <input type="radio" id="manual-plan" name="plan" value="plan_e" aria-label="Ignored associated fallback">
+      <label for="manual-plan">Manual rollout</label>
     </fieldset>
     <label>Review window<select name="review"><option value="window_0">Same day</option><option value="window_1">Next morning</option></select></label>
     <input type="hidden" name="key" value="terminal_only_value">
@@ -60,6 +65,10 @@ test("native questions appear before disclosure and take a chat reply @pr", asyn
     },
     "replay"
   );
+  let imageRequests = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/native-preview.png") imageRequests += 1;
+  });
   await page.goto(`/agents/${sessionId}/live`);
 
   const view = frontLiveView(page);
@@ -72,7 +81,10 @@ test("native questions appear before disclosure and take a chat reply @pr", asyn
       "Both plans can roll back. Compare cost & time.",
       question,
       "Canary & monitor",
-      "Staged rollout",
+      "Staged <rollout>",
+      "Parallel & check",
+      "Blue & green",
+      "Manual rollout",
       "Review window",
       "Same day",
       "Next morning",
@@ -125,19 +137,36 @@ test("native questions appear before disclosure and take a chat reply @pr", asyn
   await disclosure.click();
   await expect(replayed.getByTestId("agent-tool-result")).toHaveText("Ask interrupted by message");
 
-  // A live snapshot may contain valid JSON before its HTML form is complete.
+  // Both streaming snapshots already contain enough text and fields to form a preview.
   const liveQuestion = "Which rollout plan should we use?";
-  const complete = `<form>${questionFields(liveQuestion)}</form>`;
-  const partial = JSON.stringify({ html: complete.replace("</form>", "") }, null, 2);
-  await publishAgentStreamFrame(sessionId, toolFrame(5, "streamed", partial, true));
-  const streamed = view.locator('[data-message-id="streamed"]').getByTestId("agent-tool-call");
-  await expect(streamed.getByRole("button")).toHaveAttribute("aria-expanded", "false");
-  await expect(pending).toHaveCount(0);
+  const openForm = `<form>${questionFields(liveQuestion)}`;
+  const snapshots = [
+    {
+      id: "streamed-fragment",
+      partial: `<fieldset><legend>${liveQuestion}</legend><label><input name="plan">Release plan</label>`,
+      settled: questionFields(liveQuestion),
+    },
+    { id: "streamed-form", partial: `${openForm}<!-- </form> -->`, settled: openForm },
+  ];
+  for (const [index, { id, partial, settled }] of snapshots.entries()) {
+    const seq = 5 + index * 2;
+    const message = view.locator(`[data-message-id="${id}"]`);
+    const tool = message.getByTestId("agent-tool-call");
+    const preview = tool.getByTestId("agent-native-question");
+    const button = tool.getByRole("button");
+    await publishAgentStreamFrame(
+      sessionId,
+      toolFrame(seq, id, JSON.stringify({ html: partial }), true)
+    );
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(preview).toHaveCount(0);
 
-  await publishAgentStreamFrame(
-    sessionId,
-    toolFrame(6, "streamed", JSON.stringify({ html: complete }, null, 2))
-  );
-  await expect(streamed.getByTestId("agent-native-question").getByText(liveQuestion)).toBeVisible();
-  await expect(streamed.getByRole("button")).toHaveAttribute("aria-expanded", "false");
+    await publishAgentStreamFrame(
+      sessionId,
+      toolFrame(seq + 1, id, JSON.stringify({ html: settled }))
+    );
+    await expect(preview.getByText(liveQuestion)).toBeVisible();
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+  }
+  expect(imageRequests).toBe(0);
 });
