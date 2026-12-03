@@ -1009,9 +1009,10 @@ func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 }
 
 // IssueStanding is the issue key as a read of its pod gives it (pods.StepStanding):
-// standing where s says, with its running steps read from s's plan rows (pods.RunningColumn) as
-// the issue's own read reads them (RunningOf). It holds nothing else of the issue, which such a
-// read does not carry.
+// standing where s says, with its running steps read from s's plan rows (pods.RunningColumn) by
+// the rule of the issue's own read (RunningOf). It holds nothing else of the issue, which such a
+// read does not carry: with no hold reason, a parent held for its children reads its merge row as
+// the merger's, where the issue's own read gives it its retro.
 func IssueStanding(key string, s pods.StepStanding) Issue {
 	issue := Issue{Key: key, Phase: s.Phase}
 	if s.HeldFrom != "" {

@@ -302,10 +302,11 @@ func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 
 // StepStanding is where an issue stands for its steps as a read of its pod gives it (IdleView,
 // store.PodKeepOf): its phase, the phase its hold is from ("" where it is not held), and the read
-// of its running steps (RunningColumn), as the issue's own record reads them with the issue:
-// Planned says the issue's run has plan rows, and Running holds one row for each task of them
-// whose step runs. record.IssueStanding reads the issue from it, and record.RunningOf the steps,
-// the issue's open steps among them, whose roles at step no phase names.
+// of its running steps (RunningColumn): Planned says the issue's run has plan rows, and Running
+// holds one row for each task of them whose step runs. record.IssueStanding reads the issue from
+// it, and record.RunningOf the steps, the issue's open steps among them, whose roles at step no
+// phase names. The read carries no hold reason, so the steps of a held parent read its merge row
+// as the merger's, where the issue's own read gives a parent held for its children its retro.
 type StepStanding struct {
 	Phase    phase.Phase
 	HeldFrom phase.Phase
