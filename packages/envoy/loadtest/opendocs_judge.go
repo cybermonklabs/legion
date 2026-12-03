@@ -75,8 +75,8 @@ const (
 //
 // State is fail exactly where the clause's line says FAIL (for open_docs.memory.<process>, where it
 // names the process; for open_docs.documents.*, where it names that measure's miss: a reading
-// below 95%, or an absent reading), not_judged where the clause has nothing to judge, and pass
-// elsewhere.
+// below 95%, or an absent reading, and both where the window holds no reading or the target is
+// below 1), not_judged where the clause has nothing to judge, and pass elsewhere.
 type openDocsJudgeMeasure struct {
 	ID         string   `json:"id"`
 	Value      *float64 `json:"value"`
@@ -729,14 +729,11 @@ func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 	if readings == 0 {
 		return openDocsJudgeClauseOf("documents", "no documents reading in the measured window "+strings.TrimPrefix(window, "from "), true, m, a)
 	}
-	n := int(in.to.Sub(last.at) / cadence)
-	// A day's readings run from its -from to one cadence before its -to (open-docs-day), so a window
-	// that ends at the day's own end, one cadence after the series' last reading, wants none there.
-	if dayEnd := in.docs[len(in.docs)-1].at.Add(cadence); n > 0 && in.kind == openDocsKindDay &&
-		in.to.Equal(dayEnd) && last.at.Add(time.Duration(n)*cadence).Equal(in.to) {
-		n--
-	}
-	if n > 0 {
+	// A day's readings run from its -from to one cadence before its -to (open-docs-day, whose span
+	// is a whole number of cadences), so a window that ends at the day's own end, one cadence after
+	// the series' last reading, wants none there.
+	dayEnd := in.kind == openDocsKindDay && in.to.Equal(in.docs[len(in.docs)-1].at.Add(cadence))
+	if n := int(in.to.Sub(last.at) / cadence); n > 0 && !dayEnd {
 		note(last.at.Add(cadence), n)
 	}
 	m.Value = new(float64(low.n) / float64(in.target))

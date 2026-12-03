@@ -1863,7 +1863,7 @@ then the files it wrote. Its Google calls use the default credentials of the mac
 | `-out` | (required) | The directory `series.json` and `peak.json` are written in. |
 | `-project` | (none) | The GCP project id. Required to read Cloud Logging without `-view`, and to read Cloud Monitoring (without `-memory`). |
 | `-reading-link` | (none) | The reading document's link, which the reading file records as `reading`. |
-| `-to` | (required) | The day's end, RFC 3339, after `-from`. |
+| `-to` | (required) | The day's end, RFC 3339, after `-from` by a whole number of 15 s cadences: the day's readings run each 15 s from `-from` to one cadence before `-to`, and any other span is refused. |
 | `-token-file` | (none) | A file holding Dispatch's bearer, for the size reads. It is never printed. |
 | `-view` | (none) | A whole Cloud Logging view name, `projects/<p>/locations/global/buckets/<b>/views/<v>`, read in place of the project. |
 
@@ -2000,8 +2000,9 @@ and counts the process's other misses.
    A reading is absent before the window's first reading when that comes one cadence or more after
    from, between two readings more than one cadence apart, and after the window's last reading when
    to is one cadence or more after it, as in the series of a drive that a signal ends inside its
-   window. A day's readings run from its `-from` to one cadence before its `-to` (`open-docs-day`),
-   so a window that ends at the day's own end wants no reading there. A FAIL names the first absent time, `<count> documents at <t>: no reading`, and counts
+   window. A day's readings run from its `-from` to one cadence before its `-to` (`open-docs-day`,
+   which refuses a span that is not a whole number of 15 s cadences), so a window that ends at the
+   day's own end wants no reading there. A FAIL names the first absent time, `<count> documents at <t>: no reading`, and counts
    the other absent readings; then it names the first reading below 95% and counts the others
    below, so a window that has both names both, the absent reading first. A window with no reading
    fails as such.
@@ -2072,9 +2073,10 @@ M × the reading's documents in `LGD` (the seed's smallest project), a second sn
 check, then, on the worker's pod, `loadgen open-docs-series` over the drive's own window and
 `loadgen open-docs-judge` against the target M × 35. A drive exit status other than 0 is a
 `step-failed.json` reason, kind `open_docs`, and so is a drive that recorded no exit status within
-its hold and needed the SIGTERM fallback. It needs `cluster.sh seed` first, and it exits with the
-judge's status once every file is written: 0 on a pass, 1 on a miss; a SIGTERM that cut the hold
-short fails the judge too, since the window then lacks its last readings. Before it touches the
+its wait (`wait_s`, until 360 s before the Job's deadline) and needed the SIGTERM fallback. It needs
+`cluster.sh seed` first, and it exits with the judge's status once every file is written: 0 on a
+pass, 1 on a miss; a SIGTERM that ends the hold one cadence (15 s) or more before the window's end
+fails the judge too, since the window then lacks a reading. Before it touches the
 copy it refuses an M that is not a whole number from 1 to 100, a `--warmup` that is not 0 or a whole
 number of s, m or h, a `--duration` that is not a whole number of them, an `--updates-per-minute`
 not above 0, a step directory that exists, and a pod whose metadata server names no GCP project.

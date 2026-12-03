@@ -618,3 +618,30 @@ func TestOpenDocsDayWritesAMemoryExtractItReadsBack(t *testing.T) {
 		t.Fatalf("processes mismatch after -memory-out / -memory round-trip:\nrun1: %s\nrun2: %s", b1, b2)
 	}
 }
+
+// TestOpenDocsDayRefusesASpanOfPartOfACadence: a day's readings run each 15 s from -from to one
+// cadence before -to, which the judge takes for the day's end, so open-docs-day refuses, before it
+// reads anything, a span from -from to -to that is not a whole number of 15 s cadences, naming the
+// span; a span of whole cadences is not refused for its length.
+func TestOpenDocsDayRefusesASpanOfPartOfACadence(t *testing.T) {
+	for _, c := range []struct {
+		to, span string
+	}{
+		{"2026-11-30T05:00:10Z", "1h0m10s"},
+		{"2026-11-30T04:00:00.5Z", "500ms"},
+	} {
+		err := openDocsDayRunWith(context.Background(), []string{
+			"-from", "2026-11-30T04:00:00Z", "-to", c.to, "-lines", filepath.Join(t.TempDir(), "absent.jsonl"), "-out", t.TempDir(),
+		}, openDocsDayDeps{stdout: &bytes.Buffer{}})
+		if err == nil || !strings.Contains(err.Error(), " is "+c.span+", which is not a whole number of the 15s cadence") {
+			t.Errorf("-to %s: error %v, want a refusal naming the span %s and the 15s cadence", c.to, err, c.span)
+		}
+	}
+	// A whole number of cadences passes the span's check and goes on to read -lines, which is absent.
+	err := openDocsDayRunWith(context.Background(), []string{
+		"-from", "2026-11-30T04:00:00Z", "-to", "2026-11-30T05:00:15Z", "-lines", filepath.Join(t.TempDir(), "absent.jsonl"), "-out", t.TempDir(),
+	}, openDocsDayDeps{stdout: &bytes.Buffer{}})
+	if err == nil || strings.Contains(err.Error(), "cadence") {
+		t.Errorf("-to 05:00:15: error %v, want the read of the absent -lines file to fail, not the span", err)
+	}
+}

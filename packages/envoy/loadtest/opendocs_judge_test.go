@@ -925,7 +925,8 @@ func TestOpenDocsJudgeFlagsOverrideTheSeries(t *testing.T) {
 // open-docs-judge.json its verdict and one measure for each clause, one for each process's memory,
 // each {id, value, unit, limit, comparison, state}, whose state is fail exactly where the clause's
 // line says FAIL (for memory, where it names the process; for documents, where it names that
-// measure's miss), not_judged for a drive's clause of a day, and pass elsewhere.
+// measure's miss, and both where the window holds no reading or the target is below 1), not_judged
+// for a drive's clause of a day, and pass elsewhere.
 func TestOpenDocsJudgeWritesItsMeasures(t *testing.T) {
 	failing := openDocsJudgeTestRunSeries("dispatch-pod-a", "dispatch-pod-b")
 	openDocsJudgeTestReading(t, &failing, 1, 60).WorkingSet = new(int64(8_500_000_000))

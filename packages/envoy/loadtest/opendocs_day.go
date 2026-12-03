@@ -80,6 +80,12 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	if !to.After(from) {
 		return fmt.Errorf("-to (%s) must be after -from (%s)", to.Format(time.RFC3339), from.Format(time.RFC3339))
 	}
+	// The day's readings run each cadence from -from to one cadence before -to, so a span of whole
+	// cadences ends one cadence after the last reading, where the judge takes the day's end to be.
+	if span := to.Sub(from); span%openDocsDayDocCadence != 0 {
+		return fmt.Errorf("the span from -from (%s) to -to (%s) is %s, which is not a whole number of the %s cadence of the day's readings",
+			from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), span, openDocsDayDocCadence)
+	}
 	if *closeMargin < 0 {
 		return fmt.Errorf("-close-margin must be non-negative")
 	}

@@ -507,8 +507,14 @@ func TestOpenDocsDriveOpensTheMultipleOfEachRow(t *testing.T) {
 		if rep.MixFile != "open-docs-2026-11-30.json (embedded)" || rep.MixSHA256 != hex.EncodeToString(sum[:]) {
 			t.Errorf("mix_file %q, mix_sha256 %s; want the embedded open-docs-2026-11-30.json, sha256 %x", rep.MixFile, rep.MixSHA256, sum)
 		}
-		if len(rep.Documents) != 35 || len(rep.Sockets) != 49 {
-			t.Errorf("the drive held %d documents with %d sockets, want the reading's 35 and 49", len(rep.Documents), len(rep.Sockets))
+		// The sockets each document is given, not the connections made, which a 200 ms hold need not
+		// finish.
+		sockets := 0
+		for _, doc := range rep.Documents {
+			sockets += doc.Sockets
+		}
+		if len(rep.Documents) != 35 || sockets != 49 {
+			t.Errorf("the drive was given %d documents with %d sockets, want the reading's 35 and 49", len(rep.Documents), sockets)
 		}
 	})
 	t.Run("multiple 2 of a 3-row mix", func(t *testing.T) {
