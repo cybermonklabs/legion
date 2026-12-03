@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"log/slog"
+	"strconv"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -26,10 +29,9 @@ import (
 // session.
 //
 // A viewer that cannot keep up ends its subscription (behind) rather than losing a frame. The relay
-// never parses a frame, so it cannot tell a superseded snapshot from a tool result or the settled
-// frame of an earlier message, and dropping the wrong one leaves a tool call reading "running…"
-// until the page reloads. Ending costs the page a subscribe, and the subscribe rebuilds from the
-// session's own replay, which is exactly the state that was lost.
+// reads only the timing fields and kind, so it cannot tell a superseded snapshot from the settled
+// frame of an earlier message. Dropping the wrong one leaves a tool call reading "running…" until
+// the page reloads. Ending costs the page a subscribe, which rebuilds from the session's own replay.
 
 // The events an agent frame names: whether anyone answers on the session's control subject, the
 // history the session can still replay, and one frame it published.
@@ -121,11 +123,17 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			slog.Warn("dispatch: skipped agent frames that are not JSON", "skipped", skipped)
 		}
 	}()
-	// send writes data, which the socket carries as JSON it never parses, as sub's agent frame named
-	// event. A session's bytes that are not JSON could not be carried at all (the writer would close
-	// the socket), so they are skipped and counted. It is false once the subscription has ended.
+	clk := s.clock()
+	var wire agentFrameWire
+	// A session's bytes that are not JSON would close the socket, so they are skipped and counted.
+	// Stamp live output before it enters the socket's send queue. False means the subscription ended.
 	send := func(event string, data []byte) bool {
-		if !json.Valid(data) {
+		if event == agentEventFrame {
+			data, _, _ = wire.stamp(data, clk)
+		} else if !json.Valid(data) {
+			data = nil
+		}
+		if data == nil {
 			skipped++
 			return true
 		}
@@ -186,7 +194,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	}
 	// The re-arm runs every agentStreamWatchInterval on the server's clock, so the session hears
 	// from this viewer.
-	rearm := clock.NewTicker(s.clock(), agentStreamWatchInterval, false)
+	rearm := clock.NewTicker(clk, agentStreamWatchInterval, false)
 	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
@@ -243,4 +251,127 @@ func (s *server) endAgentAfterFailure(ctx context.Context, stream liveStreamer, 
 // responder verdict Dispatch writes (responderEvent).
 func liveAgentFrame(sub, event string, data []byte) LiveAgentFrame {
 	return LiveAgentFrame{Type: "agent", Sub: sub, Event: event, Data: data}
+}
+
+// agentFrameWire reuses a decoder for one subscription. The decoder reads directly from
+// a bytes.Buffer over the frame; it does not decode or copy the output and unknown fields.
+type agentFrameWire struct {
+	reader  bytes.Buffer
+	decoder jsontext.Decoder
+}
+
+// stamp returns the JSON to send (nil for invalid JSON), the publish-to-relay time in
+// milliseconds, and whether that time was measured. Zero is a valid measurement.
+func (w *agentFrameWire) stamp(data []byte, clk clock.Clock) ([]byte, int64, bool) {
+	w.reader = *bytes.NewBuffer(data)
+	d := &w.decoder
+	d.Reset(&w.reader, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	defer func() {
+		// A subscription may go idle after a frame. Do not keep its bytes in the decoder.
+		w.reader = bytes.Buffer{}
+		d.Reset(&w.reader)
+	}()
+	if d.PeekKind() != '{' {
+		if json.Valid(data) {
+			return data, 0, false
+		}
+		return nil, 0, false
+	}
+	if _, err := d.ReadToken(); err != nil {
+		return nil, 0, false
+	}
+	opening := int(d.InputOffset())
+	const maxEpochMillis = 1<<53 - 1 // largest integer that JavaScript can represent exactly
+	var output, hasPublishedAt bool
+	publishedAt := int64(-1)
+	type span struct{ start, end int }
+	var relayFields []span
+	for d.PeekKind() == '"' {
+		start := int(d.InputOffset())
+		key, err := d.ReadToken()
+		if err != nil {
+			return nil, 0, false
+		}
+		name := key.String()
+		if name == "kind" && d.PeekKind() == '"' {
+			kind, err := d.ReadToken()
+			if err != nil {
+				return nil, 0, false
+			}
+			switch kind.String() {
+			case "message", "tool-result":
+				output = true
+			default:
+				output = false
+			}
+			continue
+		}
+		value, err := d.ReadValue()
+		if err != nil {
+			return nil, 0, false
+		}
+		switch name {
+		case "kind":
+			output = false
+		case "publishedAt":
+			if !hasPublishedAt && len(value) <= 16 {
+				if at, err := strconv.ParseInt(string(value), 10, 64); err == nil && at >= 0 && at <= maxEpochMillis {
+					publishedAt = at
+				}
+			} else {
+				publishedAt = -1
+			}
+			hasPublishedAt = true
+		case "relayedAt":
+			// The sender cannot supply Dispatch's time. Join adjacent members into one cut.
+			end := int(d.InputOffset())
+			if last := len(relayFields) - 1; last >= 0 && relayFields[last].end == start {
+				relayFields[last].end = end
+			} else {
+				relayFields = append(relayFields, span{start, end})
+			}
+		}
+	}
+	if token, err := d.ReadToken(); err != nil || token.Kind() != '}' {
+		return nil, 0, false
+	}
+	closing := int(d.InputOffset()) - 1
+	if len(bytes.Trim(data[closing+1:], " \t\r\n")) != 0 {
+		return nil, 0, false
+	}
+	if !output {
+		return data, 0, false
+	}
+
+	relayedAt := int64(-1)
+	if publishedAt >= 0 {
+		if now := clk.Now().UnixMilli(); now >= publishedAt && now <= maxEpochMillis {
+			relayedAt = now
+		}
+	}
+	if relayedAt < 0 && len(relayFields) == 0 {
+		return data, 0, false
+	}
+	capacity := len(data)
+	const relayMember = `,"relayedAt":`
+	if relayedAt >= 0 {
+		capacity += len(relayMember) + 16 // the stamp has at most 16 decimal digits
+	}
+	stamped := make([]byte, 0, capacity)
+	copied := 0
+	for _, field := range relayFields {
+		stamped = append(stamped, data[copied:field.start]...)
+		copied = field.end
+		if field.start == opening {
+			// The removed prefix had no leading comma, so cut the one before the next member.
+			copied += bytes.IndexByte(data[copied:closing], ',') + 1
+		}
+	}
+	stamped = append(stamped, data[copied:closing]...)
+	if relayedAt < 0 {
+		return append(stamped, data[closing:]...), 0, false
+	}
+	stamped = append(stamped, relayMember...)
+	stamped = strconv.AppendInt(stamped, relayedAt, 10)
+	return append(stamped, data[closing:]...), relayedAt - publishedAt, true
 }
