@@ -197,9 +197,10 @@ revision:
   Every setting an update changes is then written back to the family's create (the filters, max
   batch, headers only, ack wait and the others; `bus.CorrectedConfig`), in place, before anything is
   delivered. A read of the candidate that fails is returned as itself, not as a refusal.
-- **Create** (no current): the start is the record's `start`, else the family's first-create
-  rule, and for a session key with no record no later than the cutover boundary B. The call
-  reserves the operation and the start in one conditional write, creates the candidate once, then
+- **Create** (no current): the start is the record's `start`, or the caller's own start
+  (`CreateRequest.Lower`) when that is lower, else the family's first-create rule, and for a
+  session key with no record no later than the cutover boundary B. The call reserves the
+  operation and the start in one conditional write, creates the candidate once, then
   publishes it. `Config.NativeFirstCreate` keeps a family's native first create (the daemon's
   deliver policy new, and the listener's own durable's, as its fixed-mode create) for a logical
   name that never existed. The listener's durable saves the sequence after the stream's last at
@@ -218,14 +219,20 @@ revision:
 - **A missing current:** a record whose current the server no longer holds is created again at its
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its
   saved start. With neither, the call is refused (`ErrNoSafeStart`). It never searches the
-  server's other consumers and never uses a first-create rule, except under
-  `Config.NativeMissingCurrent`: there `Ensure` creates it by the family's first-create rule when
-  that rule answers a native start, and saves the start it answers, as a first create does. The
+  server's other consumers and never uses a first-create rule, except in two cases. An `Ensure`
+  given the caller's own start (`CreateRequest.Lower`) creates it at the start by sequence the
+  family's first-create rule answers for that start, as the family's fixed-mode create starts a
+  missing consumer at the caller's start, and saves that start, so a create lost before its
+  publish is made again at it: a session that registers with a resume point on the stream's
+  identity comes back at the sequence after that point, lowered to its resume record's floor plus
+  one when that is lower, whether that is above or below the start the record proves. Under
+  `Config.NativeMissingCurrent`, `Ensure` creates it by the family's first-create rule when that
+  rule answers a native start, and saves the start it answers, as a first create does. The
   listener's own durable sets it, so a durable the server removed (an outside delete, its 7-day
   inactivity removal, a hub move) is created again at deliver policy new, as its fixed-mode create
   is, with the sequence after the stream's last at the reservation saved; a create lost before its
   publish is made again by start sequence at that start. `Select` with a create, and every other
-  family, the sessions among them, keep the start the record proves.
+  `Ensure` (a session's with no resume point among them), keep the start the record proves.
 - **Ambiguous answers:** an unanswered create is checked with an info: present means adopt (as
   above), missing means retire. No name is sent to the server's create twice.
 - **A bounded record:** each retirement of a candidate (Step 0's, in a call that creates or in one

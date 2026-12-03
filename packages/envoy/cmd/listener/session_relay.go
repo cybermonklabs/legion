@@ -1164,10 +1164,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 
 // recordLastFloor writes, in the fresh mode, the floor of the consumer a restart kept as the
 // session's last floor in its selection record (bus.SessionConsumers.RecordLastFloor), at each
-// run of the relay: a current the server later removes is then created again after that floor
-// rather than at the start it was created at. A consumer the restart created has delivered nothing,
-// and its record's start is its floor already. A write that fails is logged and changes nothing
-// else: the record's start still stands.
+// run of the relay: a current the server later removes is then created again after that floor,
+// rather than at the start it was created at, by a registration that brings no resume point (one
+// that brings one comes back after its resume point). A consumer the restart created has
+// delivered nothing, and its record's start is its floor already. A write that fails is logged
+// and changes nothing else: the record's start still stands.
 func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, start bus.SessionConsumerStart) {
 	if start.Created || start.StartSeq == 0 {
 		return
