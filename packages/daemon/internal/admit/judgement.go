@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -14,12 +15,9 @@ import (
 // passRead is one read of what an admission pass judges (readPass): the project's live records,
 // every project's slots and the line facts over those records, beside the transaction it was taken
 // in and how many rows that transaction had written to the tables a judgement reads once the read
-// finished (record.Store.JudgedWrites), with counted false where Postgres kept no such count. The
-// count is taken right after readPass marks the roots, whose one write — marking roots that hold
-// their own gate (MarkHoldsGate) — changes no judgement (Chains.HoldsOwnGate answers the same for a
-// root marked or not), so the pass's own mark sits in the count's baseline while any later write in
-// the transaction, by any code, makes a later count differ; and a count is the transaction's own, so
-// a read of another transaction never stands in this one.
+// finished (record.Store.JudgedWrites). The count includes deferred returns
+// and gate marks made by readPass. A later write in the transaction changes
+// the count. A read in another transaction cannot stand in this one.
 type passRead struct {
 	tx      pgx.Tx
 	writes  int64
@@ -42,11 +40,8 @@ type lineJudgement struct {
 	dropped     []record.HeldIssue
 }
 
-// readPass is what every pass reads its records through: the pass's shared reads (readShared),
-// then the mark of every issue in Legion's work they find a root as holding its own gate, then the
-// transaction's count of the rows a judgement reads (record.Store.JudgedWrites), taken after the
-// mark, so the pass's end can tell whether that read still stands (finalJudgement) without the
-// pass's own root mark (MarkHoldsGate) making the judgement look stale.
+// readPass resumes deferred child returns and then marks roots that hold their own gates.
+// It records the write count after both, so finalJudgement can detect writes after this read.
 func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	issues, slots, facts, err := a.readShared(ctx, tx)
 	if err != nil {
@@ -57,7 +52,7 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	for {
 		resumed := false
 		for _, issue := range issues {
-			if issue.Parent == nil || issue.StatusOwner != 0 || !record.OutOfWorkflow(issue.Status) ||
+			if issue.Phase == phase.Done || issue.Parent == nil || issue.StatusOwner != 0 || !record.OutOfWorkflow(issue.Status) ||
 				!record.InWorkStatus(issue.DispatchStatus) || !facts.Chains.Chain(issue.Key).Known() ||
 				facts.Chains.PendingAncestorStop(issue.Key) {
 				continue
@@ -82,34 +77,25 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 			return passRead{}, err
 		}
 	}
-	// Every recorded issue in Legion's work that the pass finds a root holds its own gate from now
-	// on, and keeps it once it gets a parent in Legion's work (R15 of dispatch://INFRA-3320,
-	// record.Chains.HoldsOwnGate). An issue out of Legion's work is marked nothing, though nothing
-	// above it may be in work either: the mark outlives the stop, so a member stopped with its root
-	// would come back beneath that root holding a gate it never held as a root. One statement marks
-	// every root the read finds unmarked, and none is sent when there is none.
+	// A root in Legion's work keeps its gate if it later gets a parent in work.
+	// A root exposed by a pending unlink receives a provisional mark until the unlink settles.
+	// An issue out of work receives neither mark.
 	var roots []string
 	var provisional map[int64][]string
 	for _, issue := range issues {
-		if !issue.HoldsGate && record.InLegionsWork(issue) && facts.Chains.IsRoot(issue.Key) && !facts.Chains.PendingAncestorStop(issue.Key) {
-			var owner int64
-			links := facts.Chains.Chain(issue.Key).Links
-			for _, ancestor := range links {
-				if parent, ok := facts.Chains.Record(ancestor); ok && parent.StatusUnlink && record.InWorkStatus(parent.DispatchStatus) {
-					owner = parent.StatusOwner
-					break
-				}
+		if issue.HoldsGate || !record.InLegionsWork(issue) || !facts.Chains.IsRoot(issue.Key) || facts.Chains.PendingAncestorStop(issue.Key) {
+			continue
+		}
+		links := facts.Chains.Chain(issue.Key).Links
+		if owner := provisionalGateOwner(facts.Chains, links); owner != 0 {
+			if provisional == nil {
+				provisional = make(map[int64][]string)
 			}
-			if owner != 0 {
-				if provisional == nil {
-					provisional = make(map[int64][]string)
-				}
-				provisional[owner] = append(provisional[owner], issue.Key)
-			} else if len(links) == 0 || issue.StatusOwner == 0 || record.InWorkStatus(issue.DispatchStatus) {
-				// A member's unconfirmed return can outlive a person's stop of
-				// its parent. That window does not make the member a root.
-				roots = append(roots, issue.Key)
-			}
+			provisional[owner] = append(provisional[owner], issue.Key)
+		} else if len(links) == 0 || issue.StatusOwner == 0 || record.InWorkStatus(issue.DispatchStatus) {
+			// A member's unconfirmed return can outlive a person's stop of
+			// its parent. That window does not make the member a root.
+			roots = append(roots, issue.Key)
 		}
 	}
 	if len(roots) > 0 {
@@ -127,6 +113,16 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 		return passRead{}, err
 	}
 	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, facts: facts}, nil
+}
+
+// provisionalGateOwner returns the first live unlink that exposed a root, or zero.
+func provisionalGateOwner(chains *record.Chains, links []string) int64 {
+	for _, ancestor := range links {
+		if parent, ok := chains.Record(ancestor); ok && parent.StatusUnlink && record.InWorkStatus(parent.DispatchStatus) {
+			return parent.StatusOwner
+		}
+	}
+	return 0
 }
 
 // judged records, as this pass's last judgement, the judgement of the line JudgeLine answered over

@@ -127,8 +127,9 @@ const words = Bun.argv.slice(2);
 const firstOption = words.findIndex((word) => word.startsWith("--"));
 const positional = firstOption < 0 ? words : words.slice(0, firstOption);
 if (positional.length < 8 || positional.length > 9) refuse(USAGE);
-const [portArg, logFile, bootTokenFile, project, issue, role, repository, defaultBranch] =
+const [portArg, logFile, bootTokenFile, projectArg, issue, role, repository, defaultBranch] =
   positional;
+const project = projectArg ?? refuse(USAGE);
 /** The ninth word: the phase of a role that works none, absent for one that works a phase. */
 const phaseArg: string | undefined = positional[8];
 const options: {

@@ -3776,12 +3776,7 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 // and names that row the owner of the count (record.Store.SetStatusOwner): only that row's
 // answer, refusal or drop takes the count back (ruling b3757738 of dispatch://INFRA-4730).
 func (a *Admission) enqueueCountedStatus(ctx context.Context, tx pgx.Tx, issue string, write record.StatusWrite, now time.Time) error {
-	write.TracksCount = true
-	row, err := record.NewFencedRow(ctx, tx, a.store, issue, write, now)
-	if err != nil {
-		return err
-	}
-	id, err := a.store.EnqueueID(ctx, tx, row)
+	id, err := record.EnqueueCountedStatus(ctx, tx, a.store, issue, write, now)
 	if err != nil {
 		return err
 	}

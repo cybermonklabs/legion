@@ -15,8 +15,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// statusCall applies drops and their undos before judging the call. The fact's other writes
-// (including its processed mark) are outside this savepoint.
+// statusCall judges a caller's status changes against the Dispatch copy and the
+// daemon's counted statuses. It checks the caller's reading and ownership, the
+// parent rule, and which other issues an option moves, before counting the new writes.
+//
+// A stop first drops the older status rows on its issue. prepareCallDrops undoes
+// their counts unless the new option moves the same member again. If judgment
+// refuses the call, the savepoint rolls back these drops, undos, and notices.
+// The fact's processed mark is outside the savepoint.
+//
+// The call queues writes in request order and counts each before its echo.
+// Each row names its moved issues and the run and phase entry it writes at.
+// A caller's sequence fences the Dispatch write. After holds the ID of any
+// parent write this one must follow, and Controller directs its refusal notice.
 func (e *Engine) statusCall(ctx context.Context, tx pgx.Tx, call intake.StatusCall) (intake.Result, error) {
 	var result intake.Result
 	refused := errors.New("status call refused")
@@ -34,18 +45,22 @@ func (e *Engine) statusCall(ctx context.Context, tx pgx.Tx, call intake.StatusCa
 	return result, err
 }
 
+// planAndCountCall prepares the drops, judges all requests, and counts and queues accepted writes.
 func (e *Engine) planAndCountCall(ctx context.Context, tx pgx.Tx, call intake.StatusCall) (intake.Result, error) {
 	keys := make([]string, len(call.Issues))
 	for i, issue := range call.Issues {
 		keys[i] = issue.Key
 	}
-	carried, parents, err := e.prepareCallDrops(ctx, tx, call, keys)
+	drops, err := e.prepareCallDrops(ctx, tx, call, keys)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	chains, err := record.ReadChains(ctx, tx, e.store, e.cfg.Project, keys)
-	if err != nil {
-		return intake.Result{}, err
+	chains := drops.chains
+	if chains == nil {
+		chains, err = record.ReadChains(ctx, tx, e.store, e.cfg.Project, keys)
+		if err != nil {
+			return intake.Result{}, err
+		}
 	}
 	shown, err := copySeqs(ctx, tx, e.store, keys)
 	if err != nil {
@@ -58,11 +73,11 @@ func (e *Engine) planAndCountCall(ctx context.Context, tx pgx.Tx, call intake.St
 		if err != nil || refusal != nil {
 			return intake.Result{Refusal: refusal}, err
 		}
-		if carry := carried[issue.Key]; len(carry) != 0 {
+		if carry := drops.carried[issue.Key]; len(carry) != 0 {
 			write.moved = append(write.moved, carry...)
 			sortDeepestFirst(chains, issue.Key, write.moved)
 		}
-		for _, parent := range parents[issue.Key] {
+		for _, parent := range drops.parents[issue.Key] {
 			if record.InWorkStatus(callStatus(chains, parent)) {
 				continue
 			}
@@ -100,28 +115,46 @@ func (e *Engine) planAndCountCall(ctx context.Context, tx pgx.Tx, call intake.St
 // for none; and each other issue the daemon records that the write's option moves, in the order
 // Dispatch writes them.
 type callWrite struct {
-	issue    intake.StatusCallIssue
-	status   string
+	// issue is the caller's request for this issue.
+	issue intake.StatusCallIssue
+	// status is the status to write, empty when no status write is needed.
+	status string
+	// observed is the status the Dispatch copy shows before the write.
 	observed string
-	record   *record.Issue
-	newRun   bool
-	follows  string
-	moved    []movedWrite
+	// record is the daemon's issue record, or nil for an unrecorded issue.
+	record *record.Issue
+	// newRun reports whether rerun_child opens a new run.
+	newRun bool
+	// follows names the parent whose write must run before this one.
+	follows string
+	// moved lists other issues this write counts in Dispatch's write order.
+	moved []movedWrite
 }
 
-// prepareCallDrops executes the real drop and undo. An include that stops the same
-// members again transfers the counts without restarting those members.
-func (e *Engine) prepareCallDrops(ctx context.Context, tx pgx.Tx, call intake.StatusCall, keys []string) (map[string][]movedWrite, map[string][]string, error) {
-	carried, parents := map[string][]movedWrite{}, map[string][]string{}
+// callDrops holds the counts the new call can keep and the ancestors losing counts.
+type callDrops struct {
+	// carried lists members whose status count the stopping request will take over.
+	carried map[string][]movedWrite
+	// parents lists ancestors whose status the drop might restore.
+	parents map[string][]string
+	// chains holds the pre-drop read for reuse if nothing was dropped.
+	chains *record.Chains
+}
+
+// prepareCallDrops drops earlier status rows before a stopping call is judged.
+// It returns the pre-drop chain read only when no drop changed the records.
+func (e *Engine) prepareCallDrops(ctx context.Context, tx pgx.Tx, call intake.StatusCall, keys []string) (callDrops, error) {
+	var drops callDrops
 	if call.Op != intake.SetStatusCall || !slices.ContainsFunc(call.Issues, func(issue intake.StatusCallIssue) bool {
 		return record.OutOfWorkflow(issue.Status)
 	}) {
-		return carried, parents, nil
+		return drops, nil
 	}
 	before, err := record.ReadChains(ctx, tx, e.store, e.cfg.Project, keys)
 	if err != nil {
-		return nil, nil, err
+		return callDrops{}, err
 	}
+	drops = callDrops{carried: map[string][]movedWrite{}, parents: map[string][]string{}, chains: before}
 	for _, request := range call.Issues {
 		issue, recorded := before.Record(request.Key)
 		if !recorded || !record.OutOfWorkflow(request.Status) {
@@ -129,40 +162,51 @@ func (e *Engine) prepareCallDrops(ctx context.Context, tx pgx.Tx, call intake.St
 		}
 		dropped, err := e.store.DropStatusWrites(ctx, tx, request.Key)
 		if err != nil {
-			return nil, nil, err
+			return callDrops{}, err
 		}
-		keep := map[string]bool{}
-		for _, row := range slices.Backward(dropped) {
-			if err := e.tellDroppedStatusCall(ctx, tx, request.Key, row, "A later status call replaced it."); err != nil {
-				return nil, nil, err
-			}
-			if issue.StatusOwner == row.Row && !record.OutOfWorkflow(issue.Status) {
-				if _, err := e.undoRefusedStatus(ctx, tx, issue, row.Status, row.Row); err != nil {
-					return nil, nil, err
-				}
-			}
-			for _, moved := range row.Moved {
-				member, ok := before.Record(moved.Issue)
-				if !ok || !ownsStatusCount(member, moved.Status, droppedCountOwner(row)) {
-					continue
-				}
-				if request.Children == intake.IncludeArgument && record.OutOfWorkflow(moved.Status) &&
-					!keep[member.Key] && record.InWorkStatus(member.DispatchStatus) && slices.Contains(before.Chain(member.Key).Links, request.Key) {
-					keep[member.Key] = true
-					carried[request.Key] = append(carried[request.Key], movedWrite{
-						record: member, status: request.Status, counted: member.Status == request.Status,
-					})
-				}
-				if slices.Contains(before.Chain(request.Key).Links, member.Key) {
-					parents[request.Key] = append(parents[request.Key], member.Key)
-				}
-			}
+		if len(dropped) == 0 {
+			continue
 		}
-		if err := e.undoDropped(ctx, tx, request.Key, dropped, keep); err != nil {
-			return nil, nil, err
+		drops.chains = nil
+		if err := e.prepareIssueCallDrops(ctx, tx, request, issue, before, dropped, &drops); err != nil {
+			return callDrops{}, err
 		}
 	}
-	return carried, parents, nil
+	return drops, nil
+}
+
+// prepareIssueCallDrops settles one stopping request's drops and saves the counts it can reuse.
+func (e *Engine) prepareIssueCallDrops(ctx context.Context, tx pgx.Tx, request intake.StatusCallIssue, issue record.Issue,
+	before *record.Chains, dropped []record.DroppedStatusWrite, drops *callDrops,
+) error {
+	keep := map[string]bool{}
+	for _, row := range slices.Backward(dropped) {
+		if err := e.tellDroppedStatusCall(ctx, tx, request.Key, row, "A later status call replaced it."); err != nil {
+			return err
+		}
+		if issue.StatusOwner == row.Row && !record.OutOfWorkflow(issue.Status) {
+			if _, err := e.undoRefusedStatus(ctx, tx, issue, row.Status, row.Row); err != nil {
+				return err
+			}
+		}
+		for _, moved := range row.Moved {
+			member, ok := before.Record(moved.Issue)
+			if !ok || !ownsStatusCount(member, moved.Status, droppedCountOwner(row)) {
+				continue
+			}
+			if request.Children == intake.IncludeArgument && record.OutOfWorkflow(moved.Status) &&
+				!keep[member.Key] && record.InWorkStatus(member.DispatchStatus) && slices.Contains(before.Chain(member.Key).Links, request.Key) {
+				keep[member.Key] = true
+				drops.carried[request.Key] = append(drops.carried[request.Key], movedWrite{
+					record: member, status: request.Status, counted: member.Status == request.Status,
+				})
+			}
+			if slices.Contains(before.Chain(request.Key).Links, member.Key) {
+				drops.parents[request.Key] = append(drops.parents[request.Key], member.Key)
+			}
+		}
+	}
+	return e.undoDropped(ctx, tx, request.Key, dropped, keep)
 }
 
 // movedWrite is one issue a status call's option moves (callWrite.moved): the daemon's record of
@@ -170,8 +214,11 @@ func (e *Engine) prepareCallDrops(ctx context.Context, tx pgx.Tx, call intake.St
 // the record holds that status already, counted by a status row of the call's issue that the
 // call's own stop dropped (prepareCallDrops), so the call only transfers ownership.
 type movedWrite struct {
-	record  record.Issue
-	status  string
+	// record is the issue as the call read it before counting the option.
+	record record.Issue
+	// status is what the option writes on the issue.
+	status string
+	// counted reports that the prior row already counted this same status.
 	counted bool
 }
 
@@ -425,6 +472,11 @@ func movedAbove(chains *record.Chains, links []string) []movedWrite {
 // already, which is recorded from Dispatch's view of it where the daemon does not record it yet
 // (recordChildUnderParentAtWork), as its todo event would record it: a child the same call writes
 // under it is recorded after it, since the call is in its wave order.
+//
+// A stop counts before enqueueing, so its leave cannot drop its own new row.
+// A return queues first, ahead of the phase writes it causes. After both actions,
+// the row takes ownership of the status on its issue and each issue its option
+// moved, including counts that prepareCallDrops preserved.
 func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.StatusCall, write callWrite, rows map[string]int64) error {
 	key := write.issue.Key
 	if write.status == "" {
@@ -440,7 +492,6 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.Stat
 	stop := record.OutOfWorkflow(write.status)
 	payload := record.OrdinaryStatusWrite(write.status, write.observed, "")
 	payload.IncludeChildren = write.issue.Children == intake.IncludeArgument
-	payload.TracksCount = true
 	payload.UnlinkChildren = write.issue.Children == intake.UnlinkArgument
 	payload.IncludeParent = write.issue.Parent == intake.IncludeArgument
 	payload.Controller = call.Op == intake.SetStatusCall
@@ -456,11 +507,7 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.Stat
 		payload.Moved = &moved
 	}
 	queue := func() error {
-		row, err := queuedRow(ctx, tx, e.store, key, payload, e.now())
-		if err != nil {
-			return err
-		}
-		id, err := e.store.EnqueueID(ctx, tx, row)
+		id, err := record.EnqueueCountedStatus(ctx, tx, e.store, key, payload, e.now())
 		rows[key] = id
 		return err
 	}
@@ -479,10 +526,15 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.Stat
 			return err
 		}
 	}
-	for _, moved := range write.moved {
-		if err := e.store.SetStatusOwner(ctx, tx, moved.record.Key, rows[key], false); err != nil {
-			return err
-		}
+	movedKeys := make([]string, len(write.moved))
+	for i, moved := range write.moved {
+		movedKeys[i] = moved.record.Key
+	}
+	if err := e.store.SetStatusOwners(ctx, tx, movedKeys, rows[key]); err != nil {
+		return err
+	}
+	if write.record == nil && write.issue.View == nil {
+		return nil
 	}
 	return e.store.SetStatusOwner(ctx, tx, key, rows[key], payload.UnlinkChildren)
 }

@@ -1,15 +1,18 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // refusedRoot is LEGION-208 walking the plan `implementer tester`, in implementing at step 1 with
@@ -163,5 +166,86 @@ func TestARefusedReturnLeavesWork(t *testing.T) {
 	}
 	if got := rolesOf(t, pool, root.Key, "suspend")[suspends:]; !slices.Contains(got, claim.RoleImplementer) || !slices.Contains(got, claim.RoleArchitect) {
 		t.Fatalf("the claims suspended after the refusal = %v, want each of them, the implementer's and the architect's among them", got)
+	}
+}
+
+// TestAnUnsentReturnLeavesWork checks that taking back a late return stops its
+// task and suspends its claims without restoring the run the row was queued at.
+func TestAnUnsentReturnLeavesWork(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := refusedRoot(t, pool, engine)
+	apply := applyFacts(t, pool, engine)
+	personsBacklog(t, pool, engine, apply, root.Key)
+	if result := apply("todo", setStatus(root.Key, "todo")); result.Refusal != nil {
+		t.Fatalf("the controller's todo was refused: %+v", result.Refusal)
+	}
+	row := refusalOf(t, pool, root.Key, "todo").Row
+	before := issueOf(t, pool, engine, root.Key)
+	suspends := len(superviseRowsOf(t, pool, root.Key, "suspend"))
+	apply("unsent", intake.MovedSettled{Issue: root.Key, Row: row, Unsent: true})
+	left := issueOf(t, pool, engine, root.Key)
+	if left.Status != "backlog" || left.StatusOwner != 0 || left.Phase != before.Phase ||
+		left.Generation != before.Generation || left.Returns != before.Returns {
+		t.Fatalf("the unsent return changed the run or kept the count: %+v", left)
+	}
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped {
+		t.Fatalf("the task after the unsent return is %s, want stopped", task.State)
+	}
+	if got := rolesOf(t, pool, root.Key, "suspend")[suspends:]; !slices.Contains(got, claim.RoleImplementer) || !slices.Contains(got, claim.RoleArchitect) {
+		t.Fatalf("claims suspended after the unsent return = %v, want implementer and architect", got)
+	}
+}
+
+// statusUndoWrites records the order of issue writes that succeeded in the store.
+type statusUndoWrites struct {
+	record.Store
+	// keys lists the issues as PutIssue wrote them.
+	keys []string
+}
+
+// PutIssue writes to the real store and records the key after a successful write.
+func (s *statusUndoWrites) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
+		return err
+	}
+	s.keys = append(s.keys, issue.Key)
+	return nil
+}
+
+// TestAnUnsentRowUnwindsMovedCountsInReverseOrder checks undo order independently of
+// crossing the workflow boundary. Only same-side statuses change in this test.
+func TestAnUnsentRowUnwindsMovedCountsInReverseOrder(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Planning)
+	first, second := "LEGION-209", "LEGION-210"
+	for _, key := range []string{root.Key, first, second} {
+		issue := root
+		issue.Key, issue.Title, issue.DispatchStatus = key, key, "testing"
+		seedIssue(t, pool, issue)
+	}
+	writes := &statusUndoWrites{Store: engine.store}
+	engine.store = writes
+	err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		write := record.OrdinaryStatusWrite("in_progress", "testing", "")
+		write.IncludeChildren = true
+		write.Moved = &[]record.MovedStatus{{Issue: first, Status: "in_progress"}, {Issue: second, Status: "in_progress"}}
+		row, err := record.EnqueueCountedStatus(ctx, tx, writes, root.Key, write, engine.now())
+		if err != nil {
+			return err
+		}
+		if err := writes.SetStatusOwners(ctx, tx, []string{root.Key, first, second}, row); err != nil {
+			return err
+		}
+		return engine.undoUnsentRow(ctx, tx, root.Key, row)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{root.Key, second, first}; !slices.Equal(writes.keys, want) {
+		t.Fatalf("unsent rollback wrote %v, want reverse movement order %v", writes.keys, want)
 	}
 }

@@ -1,5 +1,12 @@
 package record
 
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
 // A Dispatch status write is the one outbox payload whose retry is judged differently for each
 // thing a write can be for, so what it is for is a value of its own (StatusRowKind), stored in
 // the row and set by one constructor per kind. They live here rather than beside the other
@@ -66,7 +73,9 @@ type StatusWrite struct {
 	Kind           StatusRowKind `json:"kind"`
 	Status         string        `json:"status"`
 	ObservedStatus string        `json:"observedStatus"`
-	// TracksCount separates rows that set ownership from rows already queued at upgrade.
+	// TracksCount marks a row that owns the status counts it makes before sending.
+	// Legacy rows and rows that count nothing omit it, including closes, person
+	// handovers, and reassertions of a status the record already holds.
 	TracksCount bool `json:"tracksCount,omitempty"`
 	// Reason is posted as a message on the issue before the runner writes the status, so it is on
 	// the issue before the status lands: a done write's reason, and the reason of a workflow move
@@ -157,13 +166,12 @@ type StatusWrite struct {
 	// issue: parentRuleRefused, statusRefused). At any other permanent refusal, the settle
 	// takes back a counting write's own issue's count too, with or without moved issues
 	// (CountsStatus). It restores the status Dispatch shows before taking back the moved
-	// issues' counts (workflow's undoRefusedRow). At every other end the row's issue keeps
-	// its count. A later move that takes the row's issue out of the workflow drops the row with
-	// every other status write of the issue (Store.DropStatusWrites), and the drop takes back in its
-	// own transaction each count the row put on them, since a dropped row writes none of them
-	// (workflow's dropStatusWrites), but where the move is a write of the daemon's own whose option
-	// moves the same issue again: that write keeps the count and names the issue itself (workflow's
-	// applyCallWrite). Nil for a write that moves no recorded issue but its own. It is a pointer
+	// issues' counts (workflow's undoRefusedRow). A late, unsent row instead gives
+	// back only the counts it still owns, without restoring an old run or entry.
+	// A move out of work drops queued status writes (Store.DropStatusWrites) and
+	// undoes their counts. prepareCallDrops keeps a count when the new option
+	// moves the same issue again, and applyCallWrite assigns it the new owner.
+	// Nil for a write that moves no recorded issue but its own. It is a pointer
 	// so that a StatusWrite stays a comparable value, as the readers that look one up among the
 	// queued rows take it (slices.Contains). Only a write with an option names any, and the way
 	// back of migration 20261122154645 deletes such a row before a rollback.
@@ -181,13 +189,31 @@ type MovedStatus struct {
 // DroppedStatusWrite is a status write Store.DropStatusWrites deleted. It names the issues its
 // option moved (StatusWrite.Moved) and whether the row tracked ownership of those counts.
 type DroppedStatusWrite struct {
-	Row         int64
-	Status      string
+	// Row is the ID of the removed outbox row.
+	Row int64
+	// Status is the status the row intended to send.
+	Status string
+	// TracksCount reports whether the row recorded ownership of its counts.
 	TracksCount bool
-	Unlink      bool
-	Call        string
-	Controller  bool
-	Moved       []MovedStatus
+	// Unlink reports whether the row requested that Dispatch unlink the children.
+	Unlink bool
+	// Call names the caller's operation, or is empty for a workflow write.
+	Call string
+	// Controller directs a caller notice to the controller rather than the architect.
+	Controller bool
+	// Moved lists the other issues the row's option counted in write order.
+	Moved []MovedStatus
+}
+
+// EnqueueCountedStatus queues a fenced status write that will own a count.
+// The caller assigns ownership after writing the counted status.
+func EnqueueCountedStatus(ctx context.Context, tx pgx.Tx, store Store, key string, write StatusWrite, at time.Time) (int64, error) {
+	write.TracksCount = true
+	row, err := NewFencedRow(ctx, tx, store, key, write, at)
+	if err != nil {
+		return 0, err
+	}
+	return store.EnqueueID(ctx, tx, row)
 }
 
 // CountsStatus says whether the row counts a status when queued on a recorded issue (R16).

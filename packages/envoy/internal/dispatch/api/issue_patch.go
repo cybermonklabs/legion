@@ -172,11 +172,14 @@ type issueWriteCallStep struct {
 }
 
 // issueWriteFence holds the sequence the plan read for a step's issue, or the expected_sequence
-// the caller sent for the named issue. The call shares one set of its committed event IDs
-// across both checks. A takeover starts that set with the IDs saved in its recovery point.
+// the caller sent for the named issue. The write locks the named issue alongside the step's own
+// issue when checking the caller's sequence. Both fences share the set of events committed by
+// this call, including those saved in its recovery point by an earlier attempt.
 type issueWriteFence struct {
+	// sequence is the last sequence accepted by the plan or supplied by the caller.
 	sequence int64
-	own      map[int64]bool
+	// own is the set of event IDs committed by the call and allowed past sequence.
+	own map[int64]bool
 }
 
 // refuseForeignEvents checks the events on key after the fenced sequence. The caller holds
@@ -197,12 +200,6 @@ func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, tx pgx.Tx
 		}
 	}
 	return nil
-}
-
-// errIssueChanged is the 409 ISSUE_CHANGED of a write whose expected_sequence is no longer the
-// issue's last event.
-func errIssueChanged() error {
-	return errorf(apicode.IssueChanged, "issue changed since the hand-over read")
 }
 
 // issueWriteResult is what writeIssue wrote.
@@ -543,10 +540,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
-		if call.step == nil {
-			return issueWriteResult{}, errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
-		}
-		return issueWriteResult{}, errIssueChanged()
+		return issueWriteResult{}, errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
 	}
 	// A step of a status change decides here, from the issue as it reads it under its own lock,
 	// whether it writes at all. A step that leaves the issue as it stands rolls back.

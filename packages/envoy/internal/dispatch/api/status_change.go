@@ -120,21 +120,28 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 // as this shape too (addChangedToRefusals), but the router's cookie-origin 403, which no layer of
 // the route answers.
 type statusChangeRefusal struct {
-	Code     string              `json:"code"`
-	Error    string              `json:"error"`
-	Changed  []statusChangeEntry `json:"changed"`
-	IssueKey string              `json:"issue_key,omitempty"`
+	// Code identifies the refusal.
+	Code string `json:"code"`
+	// Error explains the refusal.
+	Error string `json:"error"`
+	// Changed holds the entries that committed before the refusal.
+	Changed []statusChangeEntry `json:"changed"`
+	// IssueKey identifies the issue whose fence a newer event crossed, if any.
+	IssueKey string `json:"issue_key,omitempty"`
 }
 
-// The status-change route adds a key to its existing ISSUE_CHANGED refusal. Plain PATCH
-// keeps its existing error body.
+// statusChangeIssueChanged adds the affected issue key to a status-change fence refusal.
+// Plain PATCH keeps its existing error body.
 type statusChangeIssueChanged struct {
 	*apiError
+	// key identifies the issue whose step fence did not stand.
 	key string
 }
 
+// Unwrap returns the ISSUE_CHANGED error for handlers that read the API code.
 func (err *statusChangeIssueChanged) Unwrap() error { return err.apiError }
 
+// errStatusChangeIssueChanged reports a crossed status-change fence on key.
 func errStatusChangeIssueChanged(key string) error {
 	return &statusChangeIssueChanged{
 		apiError: errorf(apicode.IssueChanged, "issue changed since the hand-over read"),
@@ -248,9 +255,12 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 // which a dry run answers.
 type statusChangeStep struct {
 	issueWriteStep
-	option       string
-	lastSeq      int
-	disconnected bool // A saved step whose issue is no longer in the cascade.
+	// option identifies the move this step executes, or is empty for the named issue.
+	option string
+	// lastSeq is the issue's sequence as the plan originally read it.
+	lastSeq int
+	// disconnected marks a saved step whose issue is no longer in the cascade.
+	disconnected bool
 }
 
 // statusChangePlan is a status change as its planning transaction read it under its owner locks:
@@ -320,20 +330,34 @@ func readStatusChange(ctx context.Context, q queryer, key string, change statusC
 	return read, nil
 }
 
+// makeStatusChangeStep builds one planned or recovered step with the write for its option.
+func makeStatusChangeStep(key, option, before string, parent *string, target *string) statusChangeStep {
+	step := statusChangeStep{option: option, issueWriteStep: issueWriteStep{
+		key: key, statusBefore: before, parentBefore: parent,
+	}}
+	switch option {
+	case optionIncludeParent:
+		inProgress := "in_progress"
+		step.statusAfter = &inProgress
+	case optionUnlinkChildren:
+		step.reparent = true
+	default:
+		step.statusAfter = target
+	}
+	return step
+}
+
 // steps is the plan's steps over read, in the order they run. Each option acts whenever the call
 // passes it, whether or not the rule needs it.
 func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 	var steps []statusChangeStep
 	if change.includeParent {
-		inProgress := "in_progress"
 		for index := len(read.ancestors) - 1; index >= 0; index-- {
 			ancestor := read.ancestors[index]
 			if statusGroup(ancestor.status) == groupInWork {
 				continue
 			}
-			steps = append(steps, statusChangeStep{option: optionIncludeParent, issueWriteStep: issueWriteStep{
-				key: ancestor.key, statusBefore: ancestor.status, statusAfter: &inProgress, parentBefore: ancestor.parent,
-			}})
+			steps = append(steps, makeStatusChangeStep(ancestor.key, optionIncludeParent, ancestor.status, ancestor.parent, &change.status))
 		}
 	}
 	named := read.named.key
@@ -342,9 +366,7 @@ func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 			if child.Depth != 1 || statusGroup(child.Status) == groupDone {
 				continue
 			}
-			steps = append(steps, statusChangeStep{option: optionUnlinkChildren, issueWriteStep: issueWriteStep{
-				key: child.Key, statusBefore: child.Status, parentBefore: &named, reparent: true,
-			}})
+			steps = append(steps, makeStatusChangeStep(child.Key, optionUnlinkChildren, child.Status, &named, &change.status))
 		}
 	}
 	var moved []statusChangeStep
@@ -354,9 +376,7 @@ func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 				continue
 			}
 			parent := descendant.Parent
-			moved = append(moved, statusChangeStep{option: optionIncludeChildren, issueWriteStep: issueWriteStep{
-				key: descendant.Key, statusBefore: descendant.Status, statusAfter: &change.status, parentBefore: &parent,
-			}})
+			moved = append(moved, makeStatusChangeStep(descendant.Key, optionIncludeChildren, descendant.Status, &parent, &change.status))
 		}
 	}
 	intoWork := statusGroup(change.status) == groupInWork
@@ -369,9 +389,7 @@ func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 		slices.SortStableFunc(moved, func(a, b statusChangeStep) int { return cmp.Compare(depths[b.key], depths[a.key]) })
 		steps = append(steps, moved...)
 	}
-	steps = append(steps, statusChangeStep{issueWriteStep: issueWriteStep{
-		key: named, statusBefore: read.named.status, statusAfter: &change.status, parentBefore: read.named.parent,
-	}})
+	steps = append(steps, makeStatusChangeStep(named, "", read.named.status, read.named.parent, &change.status))
 	if intoWork {
 		steps = append(steps, moved...)
 	}
@@ -469,10 +487,11 @@ func (s *server) planStatusChange(
 // An attempt that resumes a call from resumed, its recovery point, decides the fence by event ids
 // rather than by the PATCH's equality, which the earlier attempt's own events moved: an event on
 // the named issue after expected_sequence that the point does not hold is 409 ISSUE_CHANGED, as
-// the uninterrupted call would have answered at its next step. It plans every step of the call
-// whose entry the point does not hold, since a step counts as made only when the point holds its
-// entry, and runs no closed-issue gate on the named issue when the point holds its entry: the
-// call's own close closed it.
+// the uninterrupted call would have answered at its next step. If the point has a saved plan,
+// remainingSteps uses its original order and sequences and omits committed steps. The closed-issue
+// gate must not preempt that recovery: the point and the step fences decide what remains to write.
+// An older point with no saved plan plans from the new read, skipping the closed-issue gate if
+// the point already contains the named issue's close.
 func (s *server) planStatusChangeUnderLocks(
 	ctx context.Context, key string, change statusChange, writer issueWriter, read statusChangeRead, resumed *statusChangeRecovery,
 ) (statusChangePlan, *statusChangeRead, error) {

@@ -757,14 +757,10 @@ func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload re
 	return issue, true, r.callWriteRefused(ctx, row, payload, rule, answer)
 }
 
-// readingOvertaken says whether a status move by someone other than the daemon overtook row's
-// caller's reading (callFence), the issue as Dispatch shows it now: a caller's sequence above the
-// issue's last_seq is no sequence of the issue, and otherwise an event after it that is not the
-// daemon's own (intake.StatusChange.DaemonActor) and moved the status (intake.StatusChange.Changed:
-// an issue.closed, or an issue.updated whose changed holds status) overtook the reading. Any other
-// event after it, a person's comment, reparent, rename, label change, message or document among
-// them, overtakes nothing: a write made inside the route had landed before it, and the write does
-// not write over it.
+// readingOvertaken reports that a caller's sequence is ahead of the issue or that
+// a later status write overtook it. That write may be a person's or a different
+// caller's recorded write (rememberCallWrites), but not a phase status set by
+// the workflow. Comments, labels, and other edits that leave status alone do not count.
 func (r *outbox) readingOvertaken(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if issue.LastSeq < payload.ObservedSeq {
 		return true, nil
@@ -772,9 +768,9 @@ func (r *outbox) readingOvertaken(ctx context.Context, row record.OutboxRow, pay
 	if r.pool != nil && row.ID != 0 {
 		var overtaken bool
 		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1
-				and split_part(event_id, ':', 1)::bigint > $2 and split_part(event_id, ':', 2)::bigint <> $3)`,
-				callWriteSource(row.Issue), payload.ObservedSeq, row.ID).Scan(&overtaken)
+			var err error
+			overtaken, err = r.records.StatusCallWriteAfter(ctx, tx, row.Issue, payload.ObservedSeq, row.ID)
+			return err
 		})
 		if err != nil || overtaken {
 			return overtaken, err
@@ -1017,6 +1013,8 @@ func (r *outbox) applyOwnWrite(ctx context.Context, row record.OutboxRow, payloa
 	return r.applyOwnStatus(ctx, row, payload, written, true)
 }
 
+// applyOwnStatus confirms a successful status answer without counting it again.
+// A changed caller's answer also records the sequence it wrote.
 func (r *outbox) applyOwnStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, written dispatch.Issue, changed bool) error {
 	if r.pool == nil || written.Key == "" {
 		return nil
@@ -1038,9 +1036,7 @@ func (r *outbox) applyOwnStatus(ctx context.Context, row record.OutboxRow, paylo
 	return nil
 }
 
-func callWriteSource(issue string) string { return "status-call-write:" + issue }
-
-// Remember which caller wrote each Dispatch sequence before releasing the row's lane.
+// rememberCallWrites records which caller wrote each Dispatch sequence before releasing the lane.
 // A request that completed after its row was dropped does not fence the call that dropped it.
 func (r *outbox) rememberCallWrites(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, entries []dispatch.StatusChangeEntry) error {
 	if r.pool == nil || row.ID == 0 || !payload.CallFenced() || len(entries) == 0 {
@@ -1058,8 +1054,7 @@ func (r *outbox) rememberCallWrites(ctx context.Context, row record.OutboxRow, p
 			if entry.Issue == nil || payload.UnlinkChildren && entry.Key != row.Issue {
 				continue
 			}
-			if _, err := r.records.MarkProcessed(ctx, tx, callWriteSource(entry.Key),
-				fmt.Sprintf("%d:%d", entry.Issue.LastSeq, row.ID)); err != nil {
+			if err := r.records.RecordStatusCallWrite(ctx, tx, entry.Key, entry.Issue.LastSeq, row.ID); err != nil {
 				return err
 			}
 		}
@@ -1535,8 +1530,11 @@ func crossesWorkflow(payload record.StatusWrite, shown string) bool {
 	return shown != "" && record.OutOfWorkflow(payload.Status) != record.OutOfWorkflow(shown)
 }
 
-// statusSendAllowed checks the lease and count again after waits and Dispatch reads.
-// This cannot withdraw a request once Dispatch has received it.
+// statusSendAllowed checks the lease and count after waits and Dispatch reads.
+// A dropped row sends nothing (ruling b3757738, rule 1). A newer caller replaces
+// an older caller, but a newer workflow phase status alone does not. Tests can
+// use an unqueued row (ID zero), which still checks for a counted stop when fenced.
+// This cannot withdraw a request that Dispatch already received.
 func (r *outbox) statusSendAllowed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
 	if r.pool == nil || row.ID == 0 && !payload.CallFenced() {
 		return true, nil
@@ -1552,26 +1550,28 @@ func (r *outbox) statusSendAllowed(ctx context.Context, row record.OutboxRow, pa
 			if err != nil || !allowed {
 				return err
 			}
+			if !payload.TracksCount {
+				return nil
+			}
 		}
-		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		status, owner, found, err := r.records.StatusForSend(ctx, tx, row.Issue)
 		if err != nil {
 			return err
 		}
 		switch {
-		case issue == nil:
+		case !found:
 			allowed = true
 		case row.ID == 0:
 			// An unqueued status request may not replace an already-counted newer stop.
-			allowed = issue.Status == payload.Status || issue.Status != read.Status || !record.OutOfWorkflow(issue.Status)
-		case payload.TracksCount && issue.StatusOwner > row.ID:
+			allowed = status == payload.Status || status != read.Status || !record.OutOfWorkflow(status)
+		case owner > row.ID:
 			allowed = false
 			if payload.CallFenced() {
 				// A later workflow write may change the phase status without replacing
 				// the caller's decision. A newer caller's row does replace it.
-				if err := tx.QueryRow(ctx, `select not exists (select 1 from outbox
-					where id = $1 and coalesce(payload->>'call', '') <> '')`, issue.StatusOwner).Scan(&allowed); err != nil {
-					return err
-				}
+				hasCall, err := r.records.OutboxRowHasCall(ctx, tx, owner)
+				allowed = err == nil && !hasCall
+				return err
 			}
 		}
 		return nil

@@ -15,9 +15,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The executor half of the parent_include ordering in admit.TestStatusCallOrderings:
-// an ordinary write still owns a count after its entry changed without changing the
-// counted status. Dispatch meanwhile shows another status. Neither fence sends it.
+// TestLateUnsentStatusWithoutStore settles nothing when the runner has no store.
+func TestLateUnsentStatusWithoutStore(t *testing.T) {
+	t.Parallel()
+	runner := outbox{}
+	if err := runner.settleMoved(t.Context(), record.OutboxRow{}, record.StatusWrite{}, errLateStatusWrite); err != nil {
+		t.Fatalf("settling a late row without a store: %v", err)
+	}
+}
+
+// TestLateUnsentStatusTakesBackItsCountWithoutRestoringTheEntry checks both send fences.
+// Dispatch shows another status, but the late row still owns the counted status.
+// Settling does not send the write or restore the entry it was queued at.
 func TestLateUnsentStatusTakesBackItsCountWithoutRestoringTheEntry(t *testing.T) {
 	t.Parallel()
 	for _, when := range []string{"before-read", "after-read"} {

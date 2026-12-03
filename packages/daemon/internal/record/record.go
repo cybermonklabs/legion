@@ -3025,6 +3025,16 @@ type Store interface {
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
+	// RecordStatusCallWrite remembers which queued caller wrote a Dispatch sequence.
+	RecordStatusCallWrite(ctx context.Context, tx pgx.Tx, key string, seq, row int64) error
+	// StatusCallWriteAfter reports whether another caller wrote a status after sequence.
+	StatusCallWriteAfter(ctx context.Context, tx pgx.Tx, key string, sequence, exceptRow int64) (bool, error)
+	// StatusForSend reads the record's status and its owner, without loading the rest of the issue.
+	StatusForSend(ctx context.Context, tx pgx.Tx, key string) (status string, owner int64, found bool, err error)
+	// OutboxRowHasCall reports whether an outbox row still exists and names a caller's operation.
+	OutboxRowHasCall(ctx context.Context, tx pgx.Tx, row int64) (bool, error)
+	// ProvisionalGateProject finds the project of an issue with a provisional gate mark.
+	ProvisionalGateProject(ctx context.Context, tx pgx.Tx, key string) (project string, found bool, err error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
@@ -3100,9 +3110,16 @@ type Store interface {
 	// MarkHoldsGate gives each recorded key a permanent gate mark, including one whose
 	// previous mark was provisional. It writes nothing for a key already marked permanently.
 	MarkHoldsGate(ctx context.Context, tx pgx.Tx, keys []string) error
+	// MarkProvisionalGates marks newly exposed roots. A nonzero owner ties their marks to a queued unlink.
 	MarkProvisionalGates(ctx context.Context, tx pgx.Tx, keys []string, owner int64) error
+	// SettleGateMarks confirms or removes all provisional marks owned by the row.
 	SettleGateMarks(ctx context.Context, tx pgx.Tx, owner int64, kept bool) error
+	// SetStatusOwner records the outbox row that owns the issue's status. Zero clears ownership.
 	SetStatusOwner(ctx context.Context, tx pgx.Tx, key string, owner int64, unlink bool) error
+	// SetStatusOwners records an option row as the owner of each issue it moved.
+	SetStatusOwners(ctx context.Context, tx pgx.Tx, keys []string, owner int64) error
+	// ClearStatusOwnersFromDrop clears the issue's owner only if one of rows owned it.
+	ClearStatusOwnersFromDrop(ctx context.Context, tx pgx.Tx, key string, rows []int64) error
 	// UnfilledIssues is every record of the Dispatch project key project written before the record
 	// carried its repository, by key; FillIssueRepository fills one such record, once.
 	UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)

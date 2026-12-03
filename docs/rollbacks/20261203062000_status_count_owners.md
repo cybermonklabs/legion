@@ -1,9 +1,11 @@
 20261203062000_status_count_owners adds `issues.status_owner`, `issues.status_unlink`, and `issues.gate_mark_owner` to track which status write owns a counted status or a provisional gate mark.
+The partial index `issues_gate_mark_owner` covers only issues with a provisional gate mark.
 The phase-entry rollback block changes none of these columns.
 Run the project's SQL in [Rolling back the release that stores no tree](../kubernetes.md#rolling-back-the-release-that-stores-no-tree).
 It clears the project's status owners and provisional gate marks and removes `tracksCount` from pending status writes.
 It keeps permanent gate marks.
-The columns and migration version stay in place.
+The columns, index, and migration version stay in place.
+The index has no entry for an issue whose provisional mark the rollback clears.
 The earlier daemon does not read or write these columns; its inserts take the defaults.
 On roll-forward, the daemon tracks ownership of new writes.
 

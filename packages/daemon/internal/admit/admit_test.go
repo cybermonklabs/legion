@@ -5,6 +5,7 @@ package admit
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -44,6 +45,40 @@ func countedStatus(status, observed string) record.StatusWrite {
 	write := record.OrdinaryStatusWrite(status, observed, "")
 	write.TracksCount = true
 	return write
+}
+
+// TestReadPassDoesNotResumeADoneChild keeps a finished issue closed when its
+// slot outlives the close and Dispatch still reports a work status.
+func TestReadPassDoesNotResumeADoneChild(t *testing.T) {
+	pool := migratedPool(t)
+	a := quiet(t, 2)
+	const root, child = "LEGION-801", "LEGION-802"
+	seedSlotted(t, pool, root, "A")
+	seedSlottedInPhase(t, pool, testProject, child, "B", phase.Done, func(issue *record.Issue) {
+		parent := root
+		issue.Parent = &parent
+		issue.Status, issue.DispatchStatus = "done", "in_progress"
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		pass, err := a.readPass(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, issue := range pass.issues {
+			if issue.Key != child {
+				continue
+			}
+			if issue.Phase != phase.Done || issue.Returns != 0 || issue.Status != "done" {
+				return fmt.Errorf("readPass resumed a done child: phase=%s returns=%d status=%s", issue.Phase, issue.Returns, issue.Status)
+			}
+			return nil
+		}
+		return fmt.Errorf("the done child did not appear in the pass despite its slot")
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {

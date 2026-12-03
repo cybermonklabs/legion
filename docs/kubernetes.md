@@ -4775,9 +4775,10 @@ For a rollback past the release that added the slots reading, also follow [Rolli
 Its migration `20261122154644_issue_holds_gate` adds `issues.holds_gate`, set on every record whose key is its stored tree.
 Its migration `20261122154645_issue_facts` adds seven columns of `issues` (`retained_until`, `carried_generation`, `carried_gate`, `pending_close`, `seen_seq`, `held_session_writes` and `returns`), six of `claims` (`launch_tree`, `issue_epoch`, `holds_gate`, `launch_owner`, `published_since` and `unpublished_since`) and three of `outbox` (`attempt_number`, `attempt_body` and `returns`), the insert trigger `outbox_returns`, the tables `issue_lifecycles` and `tree_conversions`, and the four functions the design news reads through over the Dispatch chain (`design_news_counts`, `design_news_credits_under`, `design_news_openings_under` and `design_news_told_of`), which the release before does not call.
 `20261203062000_status_count_owners` adds `issues.status_owner`, `issues.status_unlink` and `issues.gate_mark_owner`.
-They let the daemon take back only the status or gate mark a refused row still owns.
+Its partial index `issues_gate_mark_owner` contains only issues with a provisional gate mark.
+The columns let the daemon take back only the status or gate mark a refused row still owns.
 The rollback clears those fields for the project and removes its provisional gate marks.
-It leaves permanent gate marks, the columns and the migration version in place.
+It leaves permanent gate marks, the columns, the index and the migration version in place.
 `issues.returns` counts the issue's returns to Legion's work, and `outbox.returns` is the count the row's issue stood at when the row was queued, which the trigger gives every row at its insert: an effect that acts at its phase entry and whose count is below its issue's was queued before a return, and does nothing where it commits (dispatch://INFRA-3320 R20).
 Main's `20261203030347_outbox_kinds` puts the earlier releases' kinds in `outbox_kinds`, including `task_branch` and excluding `merge_holds_changed`; `20261203033814_retention_end` inserts only `retention_end`.
 Its migration `20261129055642_idle_release_declines_work_key` adds `idle_release_declines.work_key` at its default `''`, so a decline's repeated-notice check compares the unpushed commits other than the working-copy commit rather than the working-copy commit's id.
@@ -4806,7 +4807,7 @@ An earlier daemon reads this much of the release:
   An earlier release knows none of the three options, and written without its option the write would break Dispatch's parent rule (dispatch://INFRA-3320 R24).
 
 - **The new keys of existing payloads.**
-  An earlier release decodes an outbox payload strictly (`DisallowUnknownFields` in `record/outbox.go`), so a row that carries a key this release adds is refused at every attempt: the run and the phase entry each effect names, the pod a stop, a cleanup, a save or a release names, the architect a notice names, the row a status write waits for, the controller that asked for it, the status call and the caller a status write names (`call`, `caller`) and the Dispatch status its record held when it was queued, and the parts of a reparent seed beside the parent, the tree and the words the earlier release requires of it.
+  An earlier release decodes an outbox payload strictly (`DisallowUnknownFields` in `record/outbox.go`), so a row that carries a key this release adds is refused at every attempt: the run and the phase entry each effect names, the pod a stop, a cleanup, a save or a release names, the architect a notice names, the row a status write waits for, the controller that asked for it, the status call and the caller a status write names (`call`, `caller`), `tracksCount`, the Dispatch status its record held when it was queued, and the parts of a reparent seed beside the parent, the tree and the words the earlier release requires of it.
 
 - **A root the first boot's conversion made of a hand-over that had landed.**
   Its record carries `carried_generation` and stores another issue's key as its tree, and an earlier release re-admits only a record whose key is its tree, so the step gives it what that release's own re-admission and promotion would have written.

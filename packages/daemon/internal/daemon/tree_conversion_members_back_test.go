@@ -22,7 +22,23 @@ import (
 // one that stores no tree, does not carry, as `comm` reads the up.sql files of this tree against
 // those of main's tip (whose newest is 20261203030347). A store migrated with every migration but
 // these is the store main leaves.
-var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261129055642, 20261203033814}
+var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261129055642, 20261203033814, 20261203062000}
+
+// TestReleaseBeforeDoesNotTrackStatusOwners checks the pre-release schema, not
+// just the migration list that constructs it.
+func TestReleaseBeforeDoesNotTrackStatusOwners(t *testing.T) {
+	t.Parallel()
+	st, _ := storeWithholding(t, "before_status_owners", releaseBeforeMigrations...)
+	var column bool
+	if err := st.Pool().QueryRow(t.Context(), `select exists (
+		select from information_schema.columns where table_schema = 'public' and table_name = 'issues' and column_name = 'status_owner'
+	)`).Scan(&column); err != nil {
+		t.Fatal(err)
+	}
+	if column {
+		t.Fatal("the schema from before the release already records status owners")
+	}
+}
 
 // oldestReleaseNewest is the newest migration that legion-v22.16.2, the oldest release a project's
 // daemon runs before the upgrade, holds: 20261119003157_conflict_reads_and_merge_forward, the last

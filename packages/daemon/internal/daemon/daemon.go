@@ -4358,7 +4358,7 @@ func (s projectRecords) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, i
 // the outbox's finish of a status row wakes them (wakeWaitingChildren): a held row takes no lease
 // and its lane exits with nothing due, so nothing else would wake it before the sweep. The issues
 // are read in the drop's own transaction, after the drop, and only where there is a lane to wake.
-// It answers the dropped rows that name issues their option moves, as the store's drop does.
+// It returns every dropped status row in queue order, as the store does.
 func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]record.DroppedStatusWrite, error) {
 	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
 		return nil, nil

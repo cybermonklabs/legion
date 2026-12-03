@@ -45,7 +45,7 @@ func movedOf(t *testing.T, pool *pgxpool.Pool, issue string) [][]record.MovedSta
 // queues the root's write naming it (record.StatusWrite.Moved). The second's own stop drops that
 // write, which never reached Dispatch, so Dispatch still shows LEGION-209 in work and the second
 // write's children include moves it: the second write keeps the child's count and names it
-// (applyCallWrite, carriedMoved). Taken back instead, the child would come back into Legion's work,
+// (prepareCallDrops, applyCallWrite). Taken back instead, the child would come back into Legion's work,
 // its claims and its task started again, under a root the record holds out of work (the
 // architect's ruling (m): no member in work under a root counted out of it), until the second
 // write's echoes stopped it once more.

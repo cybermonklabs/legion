@@ -14,24 +14,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// statusOrderCase describes the two caller requests and the intervening person's move.
 type statusOrderCase struct {
-	name          string
-	first, second intake.StatusCallIssue
-	person        string
+	// name labels this set of schedules.
+	name string
+	// first is the request whose send races its drop.
+	first intake.StatusCallIssue
+	// second is the later request.
+	second intake.StatusCallIssue
+	// person is the issue the person's stop and return move.
+	person string
 }
 
+// statusOrderEvent identifies one event in a schedule.
 type statusOrderEvent string
 
 const (
-	orderCall       statusOrderEvent = "call"
-	orderSend       statusOrderEvent = "send"
-	orderDrop       statusOrderEvent = "drop"
-	orderOption     statusOrderEvent = "old-option-step"
-	orderAnswer     statusOrderEvent = "answer"
-	orderLater      statusOrderEvent = "later-steps"
-	orderPerson     statusOrderEvent = "person-stop-return"
-	orderDaemon     statusOrderEvent = "daemon-move"
-	allStatusOrders                  = "LEGION_ALL_STATUS_ORDERINGS"
+	orderCall   statusOrderEvent = "call"
+	orderSend   statusOrderEvent = "send"
+	orderDrop   statusOrderEvent = "drop"
+	orderOption statusOrderEvent = "old-option-step"
+	orderAnswer statusOrderEvent = "answer"
+	orderLater  statusOrderEvent = "later-steps"
+	orderPerson statusOrderEvent = "person-stop-return"
+	orderDaemon statusOrderEvent = "daemon-move"
+	// allStatusOrders requests every legal schedule instead of a deterministic sample.
+	allStatusOrders = "LEGION_ALL_STATUS_ORDERINGS"
 )
 
 // TestStatusCallOrderings runs the linear extensions of the causal order, not wall-clock races.
@@ -67,6 +75,7 @@ func TestStatusCallOrderings(t *testing.T) {
 	}
 }
 
+// statusOrders lists every legal schedule, including an option step when option is true.
 func statusOrders(option bool) [][]string {
 	events := []statusOrderEvent{orderCall, orderSend, orderDrop, orderLater, orderAnswer, orderPerson, orderDaemon}
 	after := map[statusOrderEvent]statusOrderEvent{
@@ -97,8 +106,8 @@ func statusOrders(option bool) [][]string {
 	return orders
 }
 
-// Pick a deterministic witness for each event's earliest and latest possible position, and
-// explicitly keep races that require a particular pair of events to cross.
+// sampleStatusOrders keeps witnesses for each event's earliest and latest
+// positions, and for races that require a particular pair of events to cross.
 func sampleStatusOrders(orders [][]string) [][]string {
 	first, last := map[string]int{}, map[string]int{}
 	for i, order := range orders {
@@ -138,35 +147,62 @@ func sampleStatusOrders(orders [][]string) [][]string {
 	return sample
 }
 
+// orderIssue is the simulated Dispatch status, parent, and sequence of an issue.
 type orderIssue struct {
-	status, parent string
-	seq, humanSeq  int64
+	// status is the issue's current Dispatch status.
+	status string
+	// parent is the issue's current Dispatch parent, empty when detached.
+	parent string
+	// seq counts all events.
+	seq int64
+	// humanSeq is the sequence of the latest status change by a person.
+	humanSeq int64
 }
 
+// orderStep is one simulated Dispatch status write or unlink on key.
 type orderStep struct {
-	key, status string
-	unlink      bool
+	// key is the issue this step writes.
+	key string
+	// status is the intended status of a step that does not unlink.
+	status string
+	// unlink reports whether the step detaches the issue.
+	unlink bool
 }
 
+// orderRequest holds a caller's queued row, original step plan, and observed result.
 type orderRequest struct {
-	key      string
-	row      ansRow
-	plan     map[string]orderIssue
-	steps    []orderStep
-	refusal  string
-	written  bool
-	rejected bool // synchronous refusal of the caller's set_status
-	dropped  bool
+	// key is the issue the caller named.
+	key string
+	// row is the queued request, or zero if none was queued.
+	row ansRow
+	// plan is the simulated Dispatch state when the request started.
+	plan map[string]orderIssue
+	// steps is the request's original step order.
+	steps []orderStep
+	// refusal is the simulated refusal or the reason the request was never sent.
+	refusal string
+	// written reports whether Dispatch committed any step.
+	written bool
+	// rejected reports whether admission refused the request synchronously.
+	rejected bool
+	// dropped reports whether the daemon dropped the row before it finished.
+	dropped bool
+	// finished reports whether the row's answer was applied.
 	finished bool
 }
 
+// statusOrderRig runs one schedule against real admission and a simulated Dispatch.
 type statusOrderRig struct {
 	*ownerRig
+	// dispatch holds the current simulated Dispatch state.
 	dispatch map[string]orderIssue
+	// rootRuns tracks roots whose tasks must be stopped when they leave work.
 	rootRuns map[string]bool
-	lastRow  int64
+	// lastRow is the last outbox row checked for a start.
+	lastRow int64
 }
 
+// runStatusOrder applies each event and checks the invariants during and after delivery.
 func runStatusOrder(t *testing.T, tc statusOrderCase, answer string, order []string) {
 	t.Helper()
 	rig := seedOwnerTree(t, func(tree map[string]*record.Issue) {
@@ -241,6 +277,7 @@ func runStatusOrder(t *testing.T, tc statusOrderCase, answer string, order []str
 	r.checkFinal(first, second)
 }
 
+// call applies the caller's status request at the simulated sequence and finds its queued row.
 func (r *statusOrderRig) call(id string, request intake.StatusCallIssue) orderRequest {
 	r.t.Helper()
 	request.Seq = r.dispatch[request.Key].seq
@@ -254,11 +291,13 @@ func (r *statusOrderRig) call(id string, request intake.StatusCallIssue) orderRe
 	return out
 }
 
+// queued reports whether the request's row still exists.
 func (r *statusOrderRig) queued(req *orderRequest) bool {
 	r.t.Helper()
 	return req.row.id != 0 && slices.ContainsFunc(ansStatusRows(r.t, r.ownerRig, req.key), func(row ansRow) bool { return row.id == req.row.id })
 }
 
+// send captures the step plan from the simulated Dispatch when the row can start.
 func (r *statusOrderRig) send(req *orderRequest) {
 	r.t.Helper()
 	if !r.queued(req) {
@@ -297,6 +336,7 @@ func (r *statusOrderRig) send(req *orderRequest) {
 	req.steps = append(req.steps, orderStep{key: req.key, status: write.Status})
 }
 
+// namedStep runs the named issue's final step or records its refusal.
 func (r *statusOrderRig) namedStep(req *orderRequest, answer string) {
 	r.t.Helper()
 	if len(req.steps) == 0 || req.refusal != "" {
@@ -346,6 +386,7 @@ func (r *statusOrderRig) step(req *orderRequest, step orderStep) {
 	})
 }
 
+// permits checks whether a simulated status move satisfies the parent rule.
 func (r *statusOrderRig) permits(key, status string) bool {
 	if record.InWorkStatus(status) {
 		parent := r.dispatch[key].parent
@@ -354,6 +395,7 @@ func (r *statusOrderRig) permits(key, status string) bool {
 	return r.dispatch[ownerChild].parent != key || !record.InWorkStatus(r.dispatch[ownerChild].status)
 }
 
+// person applies a person's move when it changes the status and satisfies the parent rule.
 func (r *statusOrderRig) person(key, status string) {
 	r.t.Helper()
 	v := r.dispatch[key]
@@ -365,6 +407,7 @@ func (r *statusOrderRig) person(key, status string) {
 	r.dispatch[key] = v
 }
 
+// answer applies the simulated response, settles the counts, and finishes the row.
 func (r *statusOrderRig) answer(req *orderRequest) {
 	r.t.Helper()
 	if req.plan == nil {
@@ -407,8 +450,7 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 	r.finish(req.key, row)
 }
 
-// Finish only the answered row. The ownerRig's bulk delivery helper would delete the newer
-// caller's still-pending row, which is precisely what these schedules are testing.
+// finish removes only the answered row. A bulk finish would delete a newer caller's pending row.
 func (r *statusOrderRig) finish(key string, id int64) {
 	r.t.Helper()
 	rows := ansStatusRows(r.t, r.ownerRig, key)
@@ -419,8 +461,7 @@ func (r *statusOrderRig) finish(key string, id int64) {
 	}
 }
 
-// Returns can queue ordinary phase writes. Deliver them too, without turning any outstanding
-// caller row into a successful response or manufacturing a notice for it.
+// drain delivers ordinary phase writes without synthesizing a caller's response or notice.
 func (r *statusOrderRig) drain() {
 	r.t.Helper()
 	for range 16 {
@@ -455,6 +496,7 @@ func (r *statusOrderRig) drain() {
 	r.t.Fatal("daemon phase writes did not drain")
 }
 
+// checkPass checks each newly queued child start against the recorded and simulated ancestor.
 func (r *statusOrderRig) checkPass(event string) {
 	r.t.Helper()
 	for _, row := range irrRowsAfter(r.t, r.ownerRig, r.lastRow) {
@@ -477,6 +519,7 @@ func (r *statusOrderRig) checkPass(event string) {
 	}
 }
 
+// checkFinal checks status convergence, released ownership, and exactly the expected caller notices.
 func (r *statusOrderRig) checkFinal(first, second orderRequest) {
 	r.t.Helper()
 	for _, req := range []*orderRequest{&first, &second} {

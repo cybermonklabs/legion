@@ -673,12 +673,92 @@ func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root stri
 	return nil
 }
 
-// SetStatusOwner records the owner after the transaction has written the counted status.
-func (s *Postgres) SetStatusOwner(ctx context.Context, tx pgx.Tx, key string, owner int64, unlink bool) error {
-	_, err := tx.Exec(ctx, `update issues set status_owner = nullif($2::bigint, 0), status_unlink = $3 where key = $1`, key, owner, unlink)
+// callWriteSource identifies the receipts for caller status writes on key.
+func callWriteSource(key string) string { return "status-call-write:" + key }
+
+// RecordStatusCallWrite remembers that a caller's row wrote seq on key.
+func (s *Postgres) RecordStatusCallWrite(ctx context.Context, tx pgx.Tx, key string, seq, row int64) error {
+	_, err := s.MarkProcessed(ctx, tx, callWriteSource(key), fmt.Sprintf("%d:%d", seq, row))
 	return err
 }
 
+// StatusCallWriteAfter reports whether another row wrote a status after sequence.
+func (s *Postgres) StatusCallWriteAfter(ctx context.Context, tx pgx.Tx, key string, sequence, exceptRow int64) (bool, error) {
+	var overtaken bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1
+		and split_part(event_id, ':', 1)::bigint > $2 and split_part(event_id, ':', 2)::bigint <> $3)`,
+		callWriteSource(key), sequence, exceptRow).Scan(&overtaken)
+	return overtaken, err
+}
+
+// StatusForSend reads only the status and its owner that the send check uses.
+func (s *Postgres) StatusForSend(ctx context.Context, tx pgx.Tx, key string) (status string, owner int64, found bool, err error) {
+	err = tx.QueryRow(ctx, `select status, coalesce(status_owner, 0) from issues where key = $1`, key).Scan(&status, &owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, fmt.Errorf("read issue %s: %w", key, err)
+	}
+	return status, owner, true, nil
+}
+
+// OutboxRowHasCall reports whether the row exists and carries a status call.
+func (s *Postgres) OutboxRowHasCall(ctx context.Context, tx pgx.Tx, row int64) (bool, error) {
+	var hasCall bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where id = $1 and coalesce(payload->>'call', '') <> '')`, row).Scan(&hasCall)
+	return hasCall, err
+}
+
+// ProvisionalGateProject reads the project only for a record holding a provisional gate mark.
+func (s *Postgres) ProvisionalGateProject(ctx context.Context, tx pgx.Tx, key string) (string, bool, error) {
+	var project string
+	err := tx.QueryRow(ctx, `select project from issues where key = $1 and gate_mark_owner is not null`, key).Scan(&project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read issue %s: %w", key, err)
+	}
+	return project, true, nil
+}
+
+// SetStatusOwner records the owner after the counted status is written. Zero clears it.
+func (s *Postgres) SetStatusOwner(ctx context.Context, tx pgx.Tx, key string, owner int64, unlink bool) error {
+	return s.setStatusOwners(ctx, tx, []string{key}, owner, unlink)
+}
+
+// SetStatusOwners assigns the same row to each recorded issue moved by its option.
+func (s *Postgres) SetStatusOwners(ctx context.Context, tx pgx.Tx, keys []string, owner int64) error {
+	return s.setStatusOwners(ctx, tx, keys, owner, false)
+}
+
+// setStatusOwners records status ownership and marks the records for admission.
+func (s *Postgres) setStatusOwners(ctx context.Context, tx pgx.Tx, keys []string, owner int64, unlink bool) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `update issues set status_owner = nullif($2::bigint, 0), status_unlink = $3
+		where key = any($1) and (status_owner is distinct from nullif($2::bigint, 0) or status_unlink is distinct from $3)`, keys, owner, unlink)
+	if err != nil {
+		return fmt.Errorf("set status owner %d on %v: %w", owner, keys, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// ClearStatusOwnersFromDrop clears the owner if it is one of the dropped rows.
+func (s *Postgres) ClearStatusOwnersFromDrop(ctx context.Context, tx pgx.Tx, key string, rows []int64) error {
+	tag, err := tx.Exec(ctx, `update issues set status_owner = null, status_unlink = false
+		where key = $1 and status_owner = any($2)`, key, rows)
+	if err != nil {
+		return fmt.Errorf("clear a dropped status owner on %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// MarkHoldsGate marks the recorded issues as permanent gate holders.
 func (s *Postgres) MarkHoldsGate(ctx context.Context, tx pgx.Tx, keys []string) error {
 	return s.MarkProvisionalGates(ctx, tx, keys, 0)
 }
@@ -698,6 +778,7 @@ func (s *Postgres) MarkProvisionalGates(ctx context.Context, tx pgx.Tx, keys []s
 	return nil
 }
 
+// SettleGateMarks keeps or removes the marks that depended on owner and clears their owner.
 func (s *Postgres) SettleGateMarks(ctx context.Context, tx pgx.Tx, owner int64, kept bool) error {
 	if owner == 0 {
 		return nil

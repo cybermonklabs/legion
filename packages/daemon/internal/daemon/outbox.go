@@ -1228,56 +1228,38 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 // errLateStatusWrite is an executor result, not a Dispatch refusal or retry.
 var errLateStatusWrite = errors.New("status write's run or entry changed before send")
 
-// settleMoved settles the counts a status row made: those of the issues its option moved (Moved),
-// and its own issue's count on a permanent refusal. It runs when a row writes, finishes without
-// writing because it is late (outlived), superseded (statusMoved, rereadWanted), or outlived at its
-// write (readStands), or when Dispatch refuses the write under its parent rule (parentRuleRefused)
-// or for good (permanentRefusal). A run whose error retries the row settles nothing. That includes
-// the router's 404 of a Dispatch with no status-change route, which execute makes a wait
-// (waitsForTheRoute). The record counted each moved issue's status when the row was queued
-// (workflow's countCallWrite), and that count stands only where Dispatch moved the issue, so each
-// is read from Dispatch (movedToUndo), whatever the row's own answer said: the route can commit
-// some of its steps before a refusal or an ISSUE_CHANGED ends an attempt, and a landed write
-// leaves alone an issue that left the subtree since the call. Each that Dispatch shows on the
-// other side of the edge of the workflow from the counted status is undone (intake.MovedSettled,
-// workflow's movedSettled), under an id of the row's own, so a run that settles again after a lost
-// finish changes nothing more. A row that a move out of the workflow dropped while it ran
-// (record.Store.DropStatusWrites) settles the same way at its end: the drop took back each count
-// in its own transaction (workflow's dropStatusWrites), so this changes nothing of an issue the
-// drop undid; a write the row had not sent by then is refused once the record holds the move
-// (readStands).
+// settleMoved settles the counts owned by a status row when the run does not need a retry.
+// An outbox with no store settles nothing. A late row that never sent its request gives back
+// only the counts it still owns (MovedSettled.Unsent). It makes no Dispatch read and does
+// not restore the run or phase entry at which the row was queued.
 //
-// The row's own issue keeps the count the record put on it at every end but a refusal for good
-// of its status (statusWritesOf): where Dispatch moved it, or where the record has moved it
-// since; so a write whose option names no recorded issue settles nothing at any other end. At that
-// refusal the same fact takes back the row's own issue's count too, to the status Dispatch
-// shows of it, before the issues its option moves (intake.MovedSettled.Kept false, workflow's
-// undoRefusedRow), whatever the copy named when the row was queued, so no pass reads one of them
-// in work under another still counted out of work. That fact is applied even where the write names
-// no moved issue or each stands where its count put it, and before the row finishes, since it
-// reads the row's status and fence from the row. The fact also tells the caller or architect of
-// the refusal (statusRefusalTold, before the other handlers) if the row still holds its lease and
-// fence. Undoing a write into work drops the issue's status rows, including this row (workflow's
-// dropStatusWrites), so the finish may find nothing to finish (finishRefused). A run again after
-// a lost finish applies nothing more.
+// At other ends, it reads each issue the option moved (movedToUndo), including after a
+// refusal: Dispatch may have committed some steps before it refused the next one. It takes
+// back counts on issues that Dispatch still shows on the opposite side of the workflow
+// boundary. Any step that commits after the read has its own Dispatch event.
 //
-// A refusal under Dispatch's parent rule has settled them already, in the one fact that took back
-// the row's own issue (parentRuleRefused, whose id parentRuleFactID names): where that fact is
-// applied, nothing is read and err is answered as it is. At every other end a read that fails is
-// the run's error in place of err, so the row runs again and settles again, and that run is
-// harmless: a late or superseded row ends the same way again without a write; a landed write's
-// attempt stays open, so the row sends the same key and body and Dispatch answers from what the
-// key stored, changing nothing; and a refusal for good is refused again. A run again after a
-// refusal for good whose settle committed and whose finish was lost finds the record taken back
-// where the settle took it, and ends without a write (readStands), the architect told already.
-// An outbox with no store settles nothing.
+// A permanent refusal of the status also settles the named issue before the moved issues,
+// even when the row has no option. The fact reads the row's status and fence before the row
+// finishes, and tells the caller or architect while its lease and fence are current
+// (statusRefusalTold). The leave may drop the row, so finishRefused can find it gone.
+// A parent-rule refusal already settled both sets of counts in its own fact and needs no read.
+//
+// If a settle read fails, the row retries. A sent attempt reuses its saved key and body.
+// The settle's fact ID prevents a second undo if the settle committed but the row did not
+// finish. The records a drop already settled do not change again (DropStatusWrites).
 func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write record.StatusWrite, err error) error {
+	if r.pool == nil {
+		if errors.Is(err, errLateStatusWrite) {
+			return nil
+		}
+		return err
+	}
 	if errors.Is(err, errLateStatusWrite) {
 		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Unsent: true}
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", movedSettledFactID(row), fact, r.handlers...)
 		return err
 	}
-	if r.pool == nil || err != nil && (!permanentRefusal(row, err) || write.HasOption() && dispatch.NoRoute(err)) {
+	if err != nil && (!permanentRefusal(row, err) || write.HasOption() && dispatch.NoRoute(err)) {
 		return err
 	}
 	kept := err == nil || statusWritesOf(err).status

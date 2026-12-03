@@ -266,7 +266,7 @@ func OnCommit(ctx context.Context, fn func()) {
 	scope.hooks = append(scope.hooks, fn)
 }
 
-// WithSavepoint rolls back the write and its registered hooks if write returns an error.
+// WithSavepoint rolls back the write and discards its registered hooks and settles on error.
 // It does not end the enclosing transaction.
 func WithSavepoint(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 	scope := scopeOf(ctx)

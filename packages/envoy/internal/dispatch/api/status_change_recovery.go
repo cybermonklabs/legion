@@ -58,9 +58,12 @@ type statusChangeRecovery struct {
 	Changed []statusChangeEntry `json:"changed"`
 	// Events is the ids of every event the steps appended on the issue the call names, which the
 	// fence of a resumed attempt counts as the call's own.
-	Events     []int64                `json:"events"`
-	StepEvents []int64                `json:"step_events,omitempty"`
-	Plan       []statusChangePlanRead `json:"plan,omitempty"`
+	Events []int64 `json:"events"`
+	// StepEvents is the IDs of committed events on issues other than the step's own and the named issue.
+	// A resumed attempt treats them as its own when it checks a fence.
+	StepEvents []int64 `json:"step_events,omitempty"`
+	// Plan is the original step order and sequences. Nil means the recovery point has no saved plan.
+	Plan []statusChangePlanRead `json:"plan,omitempty"`
 	// Withdrawn is the ids of the asks that the close of the issue the call names withdrew, which
 	// that close's ask sweep takes.
 	Withdrawn []string `json:"withdrawn"`
@@ -106,15 +109,20 @@ func (point *statusChangeRecovery) ownEventIDs() map[int64]bool {
 // statusChangePlanRead is all a takeover needs to run one planned step. The request body
 // supplies its target status, and writeIssue reads the current issue under lock as usual.
 type statusChangePlanRead struct {
-	Key     string `json:"key"`
-	Option  string `json:"option,omitempty"`
-	LastSeq int    `json:"last_seq"`
+	// Key identifies the issue the step writes.
+	Key string `json:"key"`
+	// Option identifies the step's option, or is empty for the named issue.
+	Option string `json:"option,omitempty"`
+	// LastSeq is the issue's sequence as the original plan read it.
+	LastSeq int `json:"last_seq"`
 }
 
+// hasPlan reports whether the original request saved a plan before writing its steps.
 func (point *statusChangeRecovery) hasPlan() bool {
 	return point != nil && point.Plan != nil
 }
 
+// encodeStatusChangePlan encodes the order, options, and sequence fences for takeover.
 func encodeStatusChangePlan(steps []statusChangeStep) (json.RawMessage, error) {
 	plan := make([]statusChangePlanRead, 0, len(steps))
 	for _, step := range steps {
@@ -157,21 +165,13 @@ func (point *statusChangeRecovery) remainingSteps(
 		leftOut = read.leftOut(hidden)
 	}
 	steps := make([]statusChangeStep, 0, len(point.Plan))
-	inProgress := "in_progress"
 	for _, saved := range point.Plan {
 		if done[saved.Key] || leftOut[saved.Key] || (hidden != nil && hidden(saved.Key)) {
 			continue
 		}
-		step := statusChangeStep{
-			option: saved.Option, lastSeq: saved.LastSeq, disconnected: !inCascade[saved.Key],
-			issueWriteStep: issueWriteStep{key: saved.Key, statusAfter: &change.status},
-		}
-		switch saved.Option {
-		case optionIncludeParent:
-			step.statusAfter = &inProgress
-		case optionUnlinkChildren:
-			step.reparent = true
-		}
+		step := makeStatusChangeStep(saved.Key, saved.Option, "", nil, &change.status)
+		step.lastSeq = saved.LastSeq
+		step.disconnected = !inCascade[saved.Key]
 		steps = append(steps, step)
 	}
 	return steps, nil

@@ -5,7 +5,8 @@ body: |-
   step: it fences each queued row of the release before with its issue's run and entry, carries a
   lingering or handed-over run, its design gate and its retention onto the issue, marks each claim
   whose issue holds its own gate, so an operator's claim on a root is its tree's root, and tells
-  each root that stands under a parent at work once. Migration `20261122154645_issue_facts` adds
+  each root that stands under a parent at work once.
+  Migration `20261122154645_issue_facts` adds
   `issue_lifecycles`, `tree_conversions`, the issue's `retained_until`, `carried_generation`,
   `carried_gate`, `pending_close`, `seen_seq`, `held_session_writes` and `returns` (the count of its
   returns to Legion's work, a part of each queued effect's fence), the claim's
@@ -15,14 +16,19 @@ body: |-
   `attempt_number`, `attempt_body` and `returns` (the count its issue stood at when the row was
   queued, which the insert trigger `outbox_returns` writes), and the design-news reads keyed by
   an issue's gate root on the Dispatch chain.
-  `20261203033814_retention_end` inserts `retention_end` into `outbox_kinds`. Its way back
+  `20261203033814_retention_end` inserts `retention_end` into `outbox_kinds`.
+  Its way back
   deletes its queued rows, the kind and the version row so a roll forward inserts it again.
-  `20261122154644_issue_holds_gate` adds `issues.holds_gate`. The old tree columns stay written,
+  `20261122154644_issue_holds_gate` adds `issues.holds_gate`.
+  The old tree columns stay written,
   so the release before can run again: `docs/kubernetes.md`, "Rolling back the release that stores
   no tree", gives the step a rollback runs first.
+  `20261203062000_status_count_owners` records which queued status write owns a counted status or a provisional gate mark.
+  Its partial index covers only issues with a provisional gate mark.
   When a queued status call counts an ancestor out of work without unlinking its
   children, a person's return of a child is recorded without starting it or
-  assigning it its own gate. If the ancestor comes back into work, admission
+  assigning it its own gate.
+  If the ancestor comes back into work, admission
   resumes the child at the status Dispatch showed.
   A move out of work that drops a queued caller's status write tells the caller
   that the daemon will not send another attempt.

@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall fences a
+// later caller only when the preceding write still held its lease at the reply.
 func TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

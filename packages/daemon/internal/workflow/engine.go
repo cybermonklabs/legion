@@ -593,8 +593,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	// The engine reacts to a newer status alone: an event carrying the status the record holds is
-	// an edit, which it leaves to the observation admission records (admit's recordObservation).
+	// The owning row's reply confirms its count. So does an unfenced status move
+	// by a person, or an unfenced daemon echo that matches the recorded status.
 	confirmed := fact.StatusRow != 0 && fact.StatusRow == issue.StatusOwner
 	if issue.StatusOwner != 0 && (confirmed ||
 		fact.StatusRow == 0 && (fact.StatusMove || fact.Status != issue.DispatchStatus) &&
@@ -604,12 +604,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		issue.StatusOwner, issue.StatusUnlink = 0, false
 	}
+	// A status the record already holds needs no workflow move.
 	if fact.Status == issue.Status {
 		return intake.Result{}, nil
 	}
+	// A daemon echo cannot overwrite a later count. A pending close is an exception.
 	if fact.DaemonActor && issue.StatusOwner != 0 && !(fact.Status == "done" && issue.PendingClose != nil) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
+	// A confirmed or already-counted write updates only the Dispatch view.
 	if confirmed || fact.StatusCounted {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}

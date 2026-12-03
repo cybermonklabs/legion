@@ -291,6 +291,7 @@ func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, tas
 // (record.CloseStatusWrite): the ordinary rule drops a row whose issue has left the workflow, which
 // is every close, so a close judged by it would be lost on its first ISSUE_CHANGED and leave the
 // issue open in Dispatch for good.
+// An ordinary write gives the next issue write its count owner (queueStatusCount).
 func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue *record.Issue, status, reason string) error {
 	if status == "" || issue.Status == status {
 		if reason == "" {
@@ -304,14 +305,10 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue *record.Issue, sta
 	return e.queueStatusCount(ctx, tx, issue, record.OrdinaryStatusWrite(status, issue.Status, reason))
 }
 
-// queueStatusCount gives the next write of issue's status its owner.
+// queueStatusCount queues a counted phase status and gives the next issue write its owner.
 func (e *Engine) queueStatusCount(ctx context.Context, tx pgx.Tx, issue *record.Issue, write record.StatusWrite) error {
-	write.TracksCount = true
-	row, err := queuedRow(ctx, tx, e.store, issue.Key, write, e.now())
-	if err != nil {
-		return err
-	}
-	issue.StatusOwner, err = e.store.EnqueueID(ctx, tx, row)
+	var err error
+	issue.StatusOwner, err = record.EnqueueCountedStatus(ctx, tx, e.store, issue.Key, write, e.now())
 	issue.StatusUnlink, issue.CountsStatus = false, true
 	return err
 }
@@ -1116,12 +1113,12 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// the daemon kept sending. When a send works, the worker's own claim steps move the tree
 	// through the quiet measure (record.QuietTrees), which is where a recovery is read.
 	if move == newsOfTheIssue {
-		stored, err := store.Issue(ctx, tx, issue)
+		project, provisional, err := store.ProvisionalGateProject(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		if stored != nil && stored.GateMarkOwner != 0 {
-			chains, err := record.ReadChainsOf(ctx, tx, store, stored.Project, []string{issue})
+		if provisional {
+			chains, err := record.ReadChainsOf(ctx, tx, store, project, []string{issue})
 			if err != nil {
 				return err
 			}

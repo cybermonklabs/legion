@@ -25,6 +25,42 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// TestStatusOwnerWritesCountForAdmission checks that an ownership-only update
+// marks the record as written for the current fact.
+func TestStatusOwnerWritesCountForAdmission(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	const key = "LEGION-801"
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := t.Context()
+		if err := records.PutIssue(ctx, tx, issueFixture(key)); err != nil {
+			t.Fatal(err)
+		}
+		ctx = WithIssueWrites(ctx)
+		if err := records.SetStatusOwner(ctx, tx, key, 42, true); err != nil {
+			t.Fatal(err)
+		}
+		if !RecordsWritten(ctx) {
+			t.Fatal("an ownership-only write did not mark the record for admission")
+		}
+	})
+}
+
+// TestProvisionalGateOwnerIndex checks the index that backs settlement by row ID.
+func TestProvisionalGateOwnerIndex(t *testing.T) {
+	st := migratedStore(t)
+	var indexed bool
+	if err := st.Pool().QueryRow(t.Context(), `select exists (
+		select from pg_indexes where schemaname = 'public' and tablename = 'issues'
+			and indexname = 'issues_gate_mark_owner' and indexdef like '%(gate_mark_owner) WHERE (gate_mark_owner IS NOT NULL)'
+	)`).Scan(&indexed); err != nil {
+		t.Fatal(err)
+	}
+	if !indexed {
+		t.Fatal("no partial index on provisional gate owners")
+	}
+}
+
 var _ Store = NewStore()
 
 // emptyStore is a store on an empty, unmigrated database of its own, dropped when the test ends.

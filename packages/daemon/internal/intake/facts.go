@@ -1798,7 +1798,8 @@ func (f CloseRefused) namedIssue() (string, bool) { return f.Issue, true }
 // dispatch://INFRA-3320), so the fact undoes it, on the row's issue and on each of Undo, so the
 // refusal settles the row's moved issues itself. Its one sender is the outbox's status executor.
 type StatusRefused struct {
-	Issue      string
+	Issue string
+	// Row identifies the queued write whose count the refusal can take back.
 	Row        int64
 	Code       string
 	Generation uint64
@@ -1861,17 +1862,21 @@ func (f StatusRefused) namedIssue() (string, bool) { return f.Issue, true }
 // from the row before the outbox finishes it. It undoes the counts in one transaction, so no
 // pass reads one of the issues in work under another the record still counts out of work.
 // Dispatch's refusal under its parent rule settles the counts in its own fact (StatusRefused.Undo).
+// An unsent row uses its recorded ownership instead of a fresh Dispatch read.
 type MovedSettled struct {
+	// Issue is the issue the row was queued for.
 	Issue string
-	Row   int64
-	Undo  []record.MovedStatus
+	// Row is the outbox ID that identifies the count owner.
+	Row int64
+	// Undo lists moved issues Dispatch did not move across the work status boundary.
+	Undo []record.MovedStatus
 	// Kept says the row's own issue keeps the count the record put on it: every end but a
 	// refusal for good of the row's status, where it stands at the status Dispatch moved it to
 	// (landed, or refused only the reason posted beside the status) or where the record has moved
 	// it since (superseded or late). False is that refusal, whose fact undoes the row's issue too.
 	Kept bool
 	// Unsent marks a tracked row whose fence prevented a send. Undo and Kept
-	// do not apply: take back all counts the row still owns, without moving runs.
+	// do not apply. The fact restores the statuses the row still owns, not its old run or entry.
 	Unsent bool
 }
 

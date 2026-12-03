@@ -4,8 +4,23 @@ import (
 	"context"
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 )
 
+// TestRecoveredUnlinkOnlyChangesTheParent checks the recovered step's write shape.
+func TestRecoveredUnlinkOnlyChangesTheParent(t *testing.T) {
+	point := statusChangeRecovery{Plan: []statusChangePlanRead{{Key: "TEST-2", Option: optionUnlinkChildren, LastSeq: 3}}}
+	steps, err := point.remainingSteps(t.Context(), nil, statusChangeRead{}, statusChange{status: "backlog"}, access.Credential{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 || !steps[0].reparent || steps[0].statusAfter != nil {
+		t.Fatalf("recovered unlink must carry only a parent write: %+v", steps)
+	}
+}
+
+// TestStatusChangeStepFence refuses foreign writes on a later step of a cascade.
 func TestStatusChangeStepFence(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -55,6 +70,7 @@ func TestStatusChangeStepFence(t *testing.T) {
 	}
 }
 
+// TestStatusChangeStepFenceOnTakeover keeps the original plan's fences after takeover.
 func TestStatusChangeStepFenceOnTakeover(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
