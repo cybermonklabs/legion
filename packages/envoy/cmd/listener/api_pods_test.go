@@ -262,10 +262,11 @@ func (kv racedSessionKV) Update(key string, value []byte, last uint64) (uint64, 
 }
 
 // raceSessionWrites makes every registration write of sessions lose its compare-and-set, by swapping
-// the handle its watcher hands out, as stallSessionReads does.
-func raceSessionWrites(t *testing.T, sessions *session.SessionRegistry) {
+// the handle its watcher hands out, as stallSessionReads does; delivery is as swapSessionHandle
+// takes it.
+func raceSessionWrites(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry) {
 	t.Helper()
-	swapSessionBucket(t, sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, delivery, sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return racedSessionKV{KeyValue: kv}
 	})
 }
@@ -354,7 +355,7 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	if err := observer.sessions.Put("ses_raced", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register ses_raced: %v", err)
 	}
-	raceSessionWrites(t, observer.sessions)
+	raceSessionWrites(t, observer.consumers, observer.sessions)
 	recorder := httptest.NewRecorder()
 	roleSetHandler(observer, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 		strings.NewReader(`{"session_id":"ses_raced","role":"raced"}`)))
@@ -444,7 +445,7 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		_, d := trailingListeners(t)
 		// A registration asks for the session's own consumer, so the pod serves session consumers.
 		d.consumers = setupSessionConsumers(t, d.client)
-		raceSessionWrites(t, d.sessions)
+		raceSessionWrites(t, d.consumers, d.sessions)
 		busOutage(t, post(subscribeHandler(d, "test-machine", logger), "/v1/interests/subscribe",
 			`{"session_id":"ses_raced","topics":["notifications.team.example"],"dir":"/work","delivery":{"consumer":true,"epoch":"e"}}`),
 			session.ErrWriteConflict)
@@ -460,7 +461,7 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 	})
 	t.Run("roles-set/ErrWriteConflict", func(t *testing.T) {
 		d := registered(t)
-		raceSessionWrites(t, d.sessions)
+		raceSessionWrites(t, d.consumers, d.sessions)
 		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), session.ErrWriteConflict)
 	})
 	t.Run("roles-set/ErrInterestTopicsNotMerged", func(t *testing.T) {

@@ -3,19 +3,21 @@ import { Link } from "react-router-dom";
 
 import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import {
-  linkHoverText,
-  linkText,
-  secondaryButtonCompact,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import {
+  ApprovalRequestReview,
+  requestDocumentsApproved,
+  useRequestDocuments,
+} from "./ApprovalRequestReview";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
@@ -110,7 +112,8 @@ function openPagePath(ask: InboxRow, sectionBlockId: string | undefined): string
 
 export interface ReadingPaneHeadProps {
   /** The document the column shows, once it is read; undefined for a question in no document and
-   *  while the read is out. The approval actions are this document's. */
+   *  while the read is out. The approval chip and Request changes are this document's; Approve is
+   *  the request's own (`ApprovalRequestReview`). */
   artifact: Artifact | undefined;
   ask: InboxRow;
   /** The reader's own answer or review landed. */
@@ -140,7 +143,9 @@ export interface ReadingPaneHeadProps {
  * to me" while nobody holds the issue, Snooze and Copy ref. A question in a project document
  * carries the project key and the document name, "Open page", Snooze and Copy ref — a project
  * document has no assignee and no priority, so neither control applies to it. "Open page" opens
- * the page `openPagePath` names.
+ * the page `openPagePath` names. An approval request also carries each document it covers with
+ * its version and state, and Approve while any of them waits on the reader
+ * (`ApprovalRequestReview`), then the shown document's chip with Request changes.
  *
  * With the column on, `h`, `o` and `y` look inside the column rather than inside the selected
  * row (`hand()` returns the column in `Inbox.tsx`), and the short row beside it draws no Snooze
@@ -176,20 +181,13 @@ export function ReadingPaneHead({
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  // The chip draws Approve only while the document is reviewable and not already approved; where
-  // it draws none, the head says which approval this request follows instead.
-  const approvalState = artifact?.approval?.state;
-  const approveDrawn =
-    approvalState !== undefined && approvalState !== "draft" && approvalState !== "approved";
+  // The head lists the requested documents (`ApprovalRequestReview`) and shows the earlier
+  // approval only once every one reads approved at its requested version.
+  const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
+  const allApproved = requestDocumentsApproved(requestDocuments);
 
   return (
-    <PaneHead
-      mark={
-        artifact === undefined || approval === undefined ? undefined : (
-          <ApprovalChip artifact={artifact} size="compact" />
-        )
-      }
-    >
+    <PaneHead>
       <InboxOwnerLink ask={ask} rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
@@ -238,12 +236,20 @@ export function ReadingPaneHead({
       )}
       {artifact === undefined || approval === undefined ? null : (
         <>
+          <ApprovalRequestReview
+            artifact={artifact}
+            ask={ask}
+            documents={requestDocuments}
+            onAnswered={onAnswered}
+          />
+          {/* The document's chip, with Request changes: Approve is the request's own, above. */}
           <ApprovalChip
+            approve={false}
             artifact={artifact}
             onReviewed={() => onAnswered(ask.id)}
             variant="header"
           />
-          {approveDrawn ? null : <EarlierApproval approval={approval} />}
+          {allApproved ? <EarlierApproval approval={approval} /> : null}
         </>
       )}
     </PaneHead>

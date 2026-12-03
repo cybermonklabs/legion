@@ -134,16 +134,16 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 }
 
 // Within the role's own phase the answer reads the entry the claim serves against the entry its
-// row stands on, as the completion route's entry fence reads the two (claimServes, entryFence), so
-// it never tells a claim it owes a completion that fence refuses (dispatch://INFRA-2746 R1). A
-// reviewer level with its row whose row records its completion owes nothing: its round waits for
-// a review, and the daemon sends a level claim no entry's work. The same row raised to an entry
-// the claim does not serve leaves the claim behind it, and it owes nothing there either, though
-// the row still records the completion: the route refuses a behind claim's completion
-// HANDOFF_STALE_ENTRY, and the daemon sends that entry's work itself (workflow.OwedEntry, which
-// admission, the entry sweep, a ready and the silence repair send it on). It still owes nothing
-// once that entry's task is queued to it and no turn has confirmed it, since the claim serves the
-// entry before it until a turn of the new task begins.
+// row stands on, as the completion route's entry fence reads the two (claimServes,
+// intake.EntryFence), so it never tells a claim it owes a completion that fence refuses
+// (dispatch://INFRA-2746 R1). A reviewer level with its row whose row records its completion owes
+// nothing: its round waits for a review, and the daemon sends a level claim no entry's work. The
+// same row raised to an entry the claim does not serve leaves the claim behind it, and it owes
+// nothing there either, though the row still records the completion: the route refuses a behind
+// claim's completion HANDOFF_STALE_ENTRY, and the daemon sends that entry's work itself
+// (workflow.OwedEntry, which admission, the entry sweep, a ready and the silence repair send it
+// on). It still owes nothing once that entry's task is queued to it and no turn has confirmed it,
+// since the claim serves the entry before it until a turn of the new task begins.
 func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	ctx := context.Background()
@@ -485,7 +485,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	// The reviewer's own move back to testing raises the tester's row to a second entry, marked
 	// as raised by a move back, while the tester's claim still serves the first: the work is to be
 	// done again at the same head, so the route refuses the first entry's completion whatever its
-	// commit reads (behindEntryClause), and the daemon sends the second entry's task itself.
+	// commit reads (intake.BehindEntryClause), and the daemon sends the second entry's task itself.
 	t.Run("behind the entry", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
@@ -500,7 +500,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
 		}
 		tester.owesNothing(t)
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, staleEntryCode)
+		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, intake.StaleEntryCode)
 	})
 
 	t.Run("an open entry with no completion", func(t *testing.T) {
@@ -820,6 +820,15 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 	}
 }
 
+// issueReadAt is key's record standing in p at generation as the store reads it where its run has
+// no plan rows: with the one running step of the task default at p (record.RunningOf), the step of
+// p's own role, so that role works the issue there, as on a run with plan rows of one task.
+func issueReadAt(key string, p phase.Phase, generation uint64) *record.Issue {
+	issue := record.Issue{Key: key, Phase: p, Generation: generation}
+	issue.Running = record.RunningOf(issue, false, nil)
+	return &issue
+}
+
 // The merger merges (dispatch://INFRA-714): merging is its working phase, with no wait for the
 // daemon's merge after it, so a merger whose issue stands in merging with its pull request open
 // owes that phase, and the answer names it. The merged pull request is what finishes merging
@@ -917,7 +926,7 @@ func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
 		serving := supervise.Claim{Role: claim.RoleTester, Pending: relaunch, ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: opened}}
 		done := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Done},
 			check: &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, Role: claim.RoleTester, Looks: 2, LookOpen: true}}
-		if got, want := owedBy(serving, done, "", workflow.RoleFor), (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}); got != want {
+		if got, want := owedBy(serving, done, ""), (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}); got != want {
 			t.Errorf("a tester serving a look and holding %s (confirmed %v) owes %+v, want %+v", relaunch.ID, !confirmed.IsZero(), got, want)
 		}
 		working := supervise.Claim{Role: claim.RoleTester, Pending: relaunch}
@@ -925,7 +934,7 @@ func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
 		if serving := working.ServingRun(); serving != 0 {
 			t.Fatalf("a tester holding %s (confirmed %v) serves run %d, want none: the case's own premise", relaunch.ID, !confirmed.IsZero(), serving)
 		}
-		if got := owedBy(working, inPhase, "", workflow.RoleFor); got != (OwedResponse{}) {
+		if got := owedBy(working, inPhase, ""); got != (OwedResponse{}) {
 			t.Errorf("a tester in its open phase holding %s (confirmed %v) and serving no run owes %+v, want nothing", relaunch.ID, !confirmed.IsZero(), got)
 		}
 	}
@@ -946,13 +955,13 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 		t.Fatalf("the tester's confirmed testing task serves look %d, want the look it served before, 2, kept in place", served.Look)
 	}
 	check := func(closedAt *time.Time) completionPosition {
-		return completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Testing, Generation: 2}, entry: 3,
+		return completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 2), entry: 3,
 			check: &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}}
 	}
-	if got, want := owedBy(tester, check(&closed), "", workflow.RoleFor), (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}); got != want {
+	if got, want := owedBy(tester, check(&closed), ""), (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}); got != want {
 		t.Errorf("a tester whose served look's check closed, holding a confirmed testing task in testing, owes %+v, want %+v", got, want)
 	}
-	if got, want := owedBy(tester, check(nil), "", workflow.RoleFor), (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}); got != want {
+	if got, want := owedBy(tester, check(nil), ""), (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}); got != want {
 		t.Errorf("a tester whose served look the check still holds open owes %+v, want %+v", got, want)
 	}
 }
@@ -986,17 +995,18 @@ func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	})
 }
 
-// A daemon that cannot say which role works a phase answers 500, not "nothing owed": the answer
-// says only what the record says, and an empty answer would give a guess as the record's word.
-// The reminder reads the 500 as a read that failed, which reminds no one (dispatch://INFRA-2746
-// R7); the daemon's silence sweep sends a quiet worker that owes its phase its task again.
-func TestClaimOwedIsAFailureWhereTheDaemonCannotReadWhoWorksThePhase(t *testing.T) {
+// A daemon that reads no issue record answers 500, not "nothing owed": the answer says only what
+// the record says, and an empty answer would give a guess as the record's word. The reminder reads
+// the 500 as a read that failed, which reminds no one (dispatch://INFRA-2746 R7); the daemon's
+// silence sweep sends a quiet worker that owes its phase its task again.
+func TestClaimOwedIsAFailureWhereTheDaemonReadsNoIssueRecord(t *testing.T) {
 	h := newHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	serveOwedOver(h, nil, record.NewStore())
 	recorder := askOwed(h, OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret})
 	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("owed on a daemon with no RoleFor = %d, want 500; body %s", recorder.Code, recorder.Body)
+		t.Fatalf("owed on a daemon with no Pool = %d, want 500; body %s", recorder.Code, recorder.Body)
 	}
 }
 
@@ -1028,8 +1038,8 @@ func TestClaimOwedIsAFailureWhereTheDaemonCannotReadTheIssueRecord(t *testing.T)
 // an issue in testing on run 1, which its tree root's architect owns, so the fixture the contracts
 // mirror is held to is the handler's own body.
 func TestClaimOwedResponseGolden(t *testing.T) {
-	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Testing, Generation: 1}}
-	golden(t, "owed.json", owedBy(supervise.Claim{Role: claim.RoleTester, ServingGeneration: 1}, position, "legion-legion-legion-208-architect", workflow.RoleFor))
+	position := completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 1)}
+	golden(t, "owed.json", owedBy(supervise.Claim{Role: claim.RoleTester, ServingGeneration: 1}, position, "legion-legion-legion-208-architect"))
 }
 
 // The answer names the architect that owns the claim now, the end of the owner walk the daemon's

@@ -73,6 +73,12 @@ var keyedWriteGuardAllowed = map[string]string{
 	// The suggestions a write offered, recorded after that write's own transaction committed and
 	// marked the key; a failure is only logged, and the write is never undone for it.
 	"api.server.persistSuggestions": "records what a committed write offered, after that write marked its key",
+	// The head rows of the pull requests whose links a committed issue write changed, left unread
+	// after that write's transaction committed and marked the key (api's leaveRelinkedHeadsUnread).
+	// It is idempotent, a failure is only logged, and a repeat after a crash between the commit and
+	// it answers KEY_COMMITTED without the mark, which is the stated process-death limit: the link
+	// then reaches the row at the pull request's next event.
+	"delivery.Attributor.LeaveLinkedHeadsUnread": "leaves the changed links' head rows unread after the issue write committed and marked its key; idempotent, and a failure is only logged",
 	// The display tree of a text a committed write stored, written after that write's transaction
 	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read
 	// made for itself, written after its answer (api's displayTreeReader). Both end in the one
@@ -80,7 +86,7 @@ var keyedWriteGuardAllowed = map[string]string{
 	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
 	// written costs a reader one markdown parse; a failure is only logged, and no write is
 	// undone for it.
-	"texttrees.Table.StoreTrees": "stores the reading of a text a committed write stored, idempotent and never undoing that write",
+	"texttrees.Table.StoreModeTrees": "stores the reading of a text a committed write stored, idempotent and never undoing that write",
 	// The count of this process's queued conditional edits of one document, written again as the
 	// edit leaves the queue (docs.Service.releaseConditionalEdit): bookkeeping of the queue, never
 	// the request's own work, written without the queue lock on a detached context after the edit.

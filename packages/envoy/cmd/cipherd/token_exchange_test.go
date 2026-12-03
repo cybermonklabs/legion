@@ -30,7 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -71,15 +70,21 @@ const (
 	readerPodUID  = "pod-uid-reader"
 	// exchangeRepository is the repository both workflow settings list here: releaseWorkflow on
 	// refs/heads/main, an exact BROKER_EXCHANGE_WORKFLOWS entry whose runs write project for
-	// person, and resultsWorkflow on every branch one segment below refs/heads/, the
-	// BROKER_EXCHANGE_RESULT_WORKFLOWS entry whose runs write only project's results, under
-	// resultsSession. resultsBranch is the branch a run of it was started on, at commitSHA.
+	// person, and resultsWorkflow, taken at resultsWorkflowRef, the repository's default branch,
+	// on every branch one segment below refs/heads/, the BROKER_EXCHANGE_RESULT_WORKFLOWS entry
+	// whose runs write only project's results, under resultsSession. resultsBranch is the branch a
+	// run of it was started on, at commitSHA, by resultsCaller, the workflow on that branch that
+	// calls resultsWorkflow at resultsWorkflowRef, and workflowSHA is the commit of the called file
+	// whose jobs the run ran (job_workflow_sha).
 	exchangeRepository = "example-org/example-repo"
 	releaseWorkflow    = ".github/workflows/release.yaml"
 	resultsWorkflow    = ".github/workflows/ci-results.yaml"
+	resultsWorkflowRef = "refs/heads/main"
+	resultsCaller      = ".github/workflows/ci.yaml"
 	resultsSession     = "ci-results:" + exchangeRepository + "/" + resultsWorkflow
 	resultsBranch      = "refs/heads/topic"
 	commitSHA          = "0123456789abcdef0123456789abcdef01234567"
+	workflowSHA        = "89abcdef0123456789abcdef0123456789abcdef"
 	// enrolmentAudience is what a pod's enrolment token and a listed caller's own token carry;
 	// exchangeAudience is what a token presented to the exchange must carry, and workflowAudience
 	// what a GitHub workflow run's would. A token minted for one is not spendable at another.
@@ -97,11 +102,15 @@ const (
 	firstPodUID  = "pod-uid-1"
 	secondPodUID = "pod-uid-2"
 	thirdPodUID  = "pod-uid-3"
-	// longAccessSeconds is the access-token lifetime of the run every step but the renewal drives,
-	// long enough that a token minted at its start is still live at its end; shortAccessSeconds is
-	// the few seconds the renewal run is started with, so that proof waits seconds, not minutes.
-	longAccessSeconds  = 900
-	shortAccessSeconds = 2
+	// longAccessSeconds is the access-token lifetime of every broker run here but the renewal's,
+	// long enough that a token minted at its start is still live at its end unless its row ends
+	// it in the database.
+	longAccessSeconds = 900
+	// renewalAccessSeconds is the renewal run's access-token lifetime: BROKER_ACCESS_TOKEN_SECONDS'
+	// maximum, and not its default of 900 s (internal/cipher/config), so a broker that ignores the
+	// setting stamps the default and fails the row's stamped-lifetime check at once. No token the
+	// row mints lapses on its own while the row runs.
+	renewalAccessSeconds = 3600
 	// The two fleets the Google half of this test drives, each a placeholder: pinnedFleet's
 	// account is held to one Compute Engine project and one instance-name pattern and is given a
 	// person and a project, so its machines write as that person; poolFleet's is pinned to
@@ -146,6 +155,64 @@ const (
 func fakeSecret(path, owner, value string) string {
 	return `{"name": "` + path + `", "tags": {"owner": "` +
 		owner + `", "tier": "agent"}, "value": "` + value + `"}`
+}
+
+// requireStampedLifetime fails t unless the broker stamped token, which an exchange answered with
+// answer at answered on the test's clock, with lifetime, by three bounds that hold however long the
+// exchange took. The library stamps the request's requestedAt as it starts on the request, and the
+// expiry at issue as its clock then plus the lifetime (authelia.com/provider/oauth2
+// handler/rfc8693/access_token_type_handler.go:174), before it answers. So the stored expiry is at
+// least requestedAt plus the lifetime, which fails a stamp shorter by more than the time from
+// requestedAt to issue, and at most answered plus the lifetime, since the broker runs on the test's
+// clock, which fails a stamp longer by more than the time from issue to the answer. It answers
+// expires_in after it stored the token, as the whole seconds from its clock then to that expiry
+// (access_token_type_handler.go:208 and :246-252, access_response.go:33-35), so the answer is at
+// most the lifetime. Each failure after the row is read prints the expiry's distance from
+// requestedAt.
+func requireStampedLifetime(t *testing.T, db *pgx.Conn, token string, answer map[string]any, lifetime time.Duration, answered time.Time) {
+	t.Helper()
+	_, signature, ok := strings.Cut(token, ".")
+	if !ok || signature == "" {
+		t.Fatal("cannot read the access token's request ID or stamped lifetime: the token has no signature")
+	}
+	var requestID string
+	var expiresAt, requestedAt time.Time
+	if err := db.QueryRow(t.Context(), `select request_id, expires_at, (request->>'requestedAt')::timestamptz
+		from oauth_access_tokens where signature = $1`, signature).Scan(&requestID, &expiresAt, &requestedAt); err != nil {
+		t.Fatalf("cannot read the access token's request ID or stamped lifetime: %v", err)
+	}
+	stamped := expiresAt.Sub(requestedAt)
+	if expiresAt.Before(requestedAt.Add(lifetime)) {
+		t.Fatalf("access token for request %s has stamped lifetime %s, want expiry at least %s after requestedAt", requestID, stamped, lifetime)
+	}
+	if expiresAt.After(answered.Add(lifetime)) {
+		t.Fatalf("access token for request %s has stamped lifetime %s, want expiry at most %s after the exchange answered", requestID, stamped, lifetime)
+	}
+	expiresIn, ok := answer["expires_in"].(float64)
+	if !ok {
+		t.Fatalf("exchange for request %s (stamped lifetime %s) did not answer expires_in as a JSON number", requestID, stamped)
+	}
+	if expiresIn > lifetime.Seconds() {
+		t.Fatalf("exchange for request %s (stamped lifetime %s) answered expires_in = %g seconds, want at most %g", requestID, stamped, expiresIn, lifetime.Seconds())
+	}
+}
+
+// endAccessTokens ends the access tokens that condition, with arg as its $1, names, as a lapse
+// ends them: in each row and in its stored session's access-token expiry, which introspection
+// reads, as exchangeFixture.expire in internal/cipher/oauth does. It sets each end to at, the
+// test's clock, which the broker shares and judges the stored expiry by (authelia.com/provider/oauth2
+// handler/oauth2/strategy_hmac.go:136), so the broker's next request meets an ended token at any
+// load, and a broker that keeps a grace window after an end, longer than its next request takes to
+// arrive, answers that request live and fails the row.
+func endAccessTokens(t *testing.T, conn *pgx.Conn, condition string, arg any, at time.Time) int64 {
+	t.Helper()
+	tag, err := conn.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
+		request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($2::timestamptz))
+		where `+condition, arg, at)
+	if err != nil {
+		t.Fatalf("end the stored access tokens: %v", err)
+	}
+	return tag.RowsAffected()
 }
 
 // TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt is the live proof of the exchange: the
@@ -264,49 +331,52 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	})
 
 	t.Run("a lapsed token is renewed by the same standing pod token", func(t *testing.T) {
-		// Its own broker run, on a database of its own, started with an access-token lifetime of a
-		// few seconds: the proof is that the first token lapses, not that the test waits.
+		// Its own broker run, on a database of its own, whose tokens live renewalAccessSeconds: no
+		// token it mints lapses while the row runs, so the row ends the first one in the database.
 		renewalDB := storetest.URL(t)
-		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, shortAccessSeconds)})
+		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, renewalAccessSeconds)})
 		renewalBroker.Await(t, "token exchange")
-		renewalAddr := renewalBroker.Addr
-		renewal := newLiveBroker(renewalAddr, key)
+		renewal := newLiveBroker(renewalBroker.Addr, key)
 		podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, "pod-uid-renewal")
 		renewal.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, "pod-uid-renewal"), renewalSession, registrarToken)
 
 		status, body := renewal.exchange(t, exchangeForm(podToken, renewalSession))
+		answered := time.Now()
 		first, _ := body["access_token"].(string)
 		if status != http.StatusOK || first == "" {
 			t.Fatalf("the renewing role's first exchange = %d %v, want 200 with an access token", status, body)
 		}
 
-		// The lifetime the broker stamped on the first token, read from the one row it stored
-		// an access token in: the expiry it wrote against the moment the exchange request was
-		// made (the stored request's requestedAt), both on the broker's clock. The stamp is the
-		// configured lifetime plus the milliseconds the exchange took between those two moments,
-		// so it is read to the whole second.
+		// The first token is the one row this broker stored an access token in, stamped with
+		// the lifetime the broker was started with. No sweep can take that row before this
+		// read, since it lives renewalAccessSeconds.
+		db := connectToBroker(t, renewalDB)
 		var tokens int
-		var stamped float64
-		if err := connectToBroker(t, renewalDB).QueryRow(t.Context(), `select count(*), coalesce(max(extract(epoch from expires_at - (request->>'requestedAt')::timestamptz)), 0)::float8
-			from oauth_access_tokens`).Scan(&tokens, &stamped); err != nil {
-			t.Fatalf("read the first token's stored lifetime: %v", err)
+		if err := db.QueryRow(t.Context(), `select count(*) from oauth_access_tokens`).Scan(&tokens); err != nil {
+			t.Fatalf("count the stored access tokens: %v", err)
 		}
-		if lifetime := time.Duration(stamped * float64(time.Second)); tokens != 1 || lifetime.Truncate(time.Second) != shortAccessSeconds*time.Second {
-			t.Fatalf("the broker stored %d access tokens, the first stamped to live %s from its request; want one, stamped with the %ds access-token lifetime this broker was started with", tokens, lifetime, shortAccessSeconds)
+		if tokens != 1 {
+			t.Fatalf("the broker stored %d access tokens after one exchange, want one", tokens)
+		}
+		lifetime := renewalAccessSeconds * time.Second
+		requireStampedLifetime(t, db, first, body, lifetime, answered)
+
+		// The first token ends in the database at the test's clock (endAccessTokens), so its one
+		// introspection answers inactive at once, at any load.
+		_, signature, _ := strings.Cut(first, ".")
+		if rows := endAccessTokens(t, db, "signature = $1", signature, time.Now()); rows != 1 {
+			t.Fatalf("ending the first access token updated %d rows, want one", rows)
+		}
+		status, body = renewal.introspect(t, first, apiToken)
+		if status != http.StatusOK || body["active"] != false {
+			t.Fatalf("introspection of the expired first token = %d %v, want 200 and inactive", status, body)
 		}
 
-		// The first token lapses at this broker's own access-token lifetime, which it was
-		// started with: the row waits for the introspection that says so. Each introspection
-		// spends the listed caller's address bucket, so it is asked every tenth of a second.
-		testwait.UntilPolling(t, 100*time.Millisecond, "the first access token to lapse", func() (map[string]any, bool) {
-			status, body := renewal.introspect(t, first, apiToken)
-			if status != http.StatusOK {
-				t.Fatalf("introspection of the first token = %d %v, want 200", status, body)
-			}
-			return body, body["active"] == false
-		})
-
+		// The same standing pod token is exchanged again under the renewing role's own session
+		// name, which the same principal may claim again (oauthstore.BindSession), and the new
+		// token is stamped with the same lifetime and introspects live under that session.
 		status, body = renewal.exchange(t, exchangeForm(podToken, renewalSession))
+		answered = time.Now()
 		second, _ := body["access_token"].(string)
 		if status != http.StatusOK || second == "" {
 			t.Fatalf("the second exchange of the same standing pod token = %d %v, want 200: a pod's projected token is a standing credential its kubelet refreshes, so a role renewing under its own session name presents it again and is not refused as a replay", status, body)
@@ -314,6 +384,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		if second == first {
 			t.Fatal("the renewal answered the very token that lapsed, want a token of its own")
 		}
+		requireStampedLifetime(t, db, second, body, lifetime, answered)
 		status, body = renewal.introspect(t, second, apiToken)
 		if status != http.StatusOK || body["active"] != true || body["session"] != renewalSession {
 			t.Fatalf("introspection of the renewed token = %d %v, want 200, live, under the session %s", status, body, renewalSession)
@@ -548,7 +619,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	db := connectToBroker(t, databaseURL)
 	binary := buildBroker(t)
 	key := proofKey(t)
-	oldPrincipal, movedPrincipal := exchange.AccountPrincipal(podAccount), exchange.AccountPrincipal(pairedPodAccount)
+	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 	// Each account's one pod, which its deployment's daemon registers for the name before it
 	// trades under it.
 	podUIDs := map[string]string{podAccount: "pod-uid-old", pairedPodAccount: "pod-uid-moved", listedAccount: "pod-uid-unpaired"}
@@ -651,7 +722,7 @@ func TestAPairedAccountsPodThatExchangedFirstEnrolsAndReadsItsPairsGrant(t *test
 	if status != http.StatusOK || body["access_token"] == nil {
 		t.Fatalf("the moved account's pod trading under %s = %d %v, want 200 with an access token: a paired account takes the name its pair holds", pairedSession, status, body)
 	}
-	movedPrincipal := exchange.AccountPrincipal(pairedPodAccount)
+	movedPrincipal := kubernetes.Principal(pairedPodAccount)
 	if holder, _ := sessionHolder(t, rig.db, pairedSession); holder != movedPrincipal {
 		t.Fatalf("after the trade the name %s is held by %q, want the moved account %q", pairedSession, holder, movedPrincipal)
 	}
@@ -686,7 +757,7 @@ func TestAPairIsRefusedANameAnExchangeEntryFixesThatItsPairHolds(t *testing.T) {
 
 	t.Log("--- before any exchange, the old account's pod enrols under the name the read entry fixes")
 	paired.pods.enroll(paired.launcher, "pod-uid-old", podAccount, readerSession)
-	held := exchange.AccountPrincipal(podAccount)
+	held := kubernetes.Principal(podAccount)
 	if holder, fixed := sessionHolder(t, paired.db, readerSession); holder != held || fixed {
 		t.Fatalf("after the old account's enrolment the name %s is held by %q (the configuration's hold: %t), want %q, an ordinary claim", readerSession, holder, fixed, held)
 	}
@@ -979,13 +1050,30 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 }
 
 // mintRunToken is a GitHub workflow run's token for the exchange: a run of workflowPath of
-// exchangeRepository on gitRef, run run of its workflow, carrying the claims GitHub puts in every
-// run's token, the run's commit, attempt, runner and the check run of its job among them. Each
-// call mints a fresh jti, as a run does: the exchange accepts one once.
+// exchangeRepository on gitRef whose job is written in that workflow, run run of its workflow
+// (mintCalledRunToken).
 func mintRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, workflowPath, gitRef, run string) string {
 	t.Helper()
-	now := time.Now()
 	runRef := exchangeRepository + "/" + workflowPath + "@" + gitRef
+	return mintCalledRunToken(t, github, key, runRef, runRef, gitRef, run)
+}
+
+// mintResultRunToken is the token of a run on gitRef whose job is the result entry's:
+// resultsCaller on gitRef calls resultsWorkflow at resultsWorkflowRef (mintCalledRunToken).
+func mintResultRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, gitRef, run string) string {
+	t.Helper()
+	return mintCalledRunToken(t, github, key, exchangeRepository+"/"+resultsCaller+"@"+gitRef,
+		exchangeRepository+"/"+resultsWorkflow+"@"+resultsWorkflowRef, gitRef, run)
+}
+
+// mintCalledRunToken is a GitHub workflow run's token for the exchange: a run of exchangeRepository
+// on gitRef that entered through workflowRef and whose job is written in jobRef, at its commit
+// workflowSHA, run run of its workflow, carrying the claims GitHub puts in every run's token, the
+// run's commit, attempt, runner and the check run of its job among them. Each call mints a fresh
+// jti, as a run does: the exchange accepts one once.
+func mintCalledRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, workflowRef, jobRef, gitRef, run string) string {
+	t.Helper()
+	now := time.Now()
 	return github.Mint(t, key, map[string]any{
 		"iss":                github.URL(),
 		"sub":                "repo:" + exchangeRepository + ":ref:" + gitRef,
@@ -994,8 +1082,9 @@ func mintRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, work
 		"exp":                now.Add(5 * time.Minute).Unix(),
 		"jti":                "run-" + run + "-" + strconv.FormatInt(now.UnixNano(), 10),
 		"repository":         exchangeRepository,
-		"workflow_ref":       runRef,
-		"job_workflow_ref":   runRef,
+		"workflow_ref":       workflowRef,
+		"job_workflow_ref":   jobRef,
+		"job_workflow_sha":   workflowSHA,
 		"ref":                gitRef,
 		"sha":                commitSHA,
 		"event_name":         "push",
@@ -1935,14 +2024,15 @@ func (l *liveBroker) registered(t *testing.T, podToken, session, bearer string) 
 
 // brokerCall is one request to the live broker as send makes it: the method and path, the body
 // and the content type it is sent under (empty for a request that carries neither), the bearer
-// whose Authorization header goes on when it is not empty, and the request half as the transcript
-// shows it, with every credential named rather than repeated.
+// whose Authorization header goes on when it is not empty, extra headers, and the request half
+// as the transcript shows it, with every credential named rather than repeated.
 type brokerCall struct {
 	method      string
 	path        string
 	contentType string
 	body        string
 	bearer      string
+	header      http.Header
 	shown       string
 }
 
@@ -1955,6 +2045,9 @@ func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (i
 	request, err := http.NewRequest(call.method, l.base+call.path, strings.NewReader(call.body))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for name, values := range call.header {
+		request.Header[http.CanonicalHeaderKey(name)] = slices.Clone(values)
 	}
 	if call.contentType != "" {
 		request.Header.Set("Content-Type", call.contentType)
@@ -1976,12 +2069,16 @@ func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (i
 }
 
 // post sends one form to the broker and answers the status and the JSON body it gave.
-func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string) (int, map[string]any) {
+func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
-	status, answer := l.send(t, client, brokerCall{
+	call := brokerCall{
 		method: http.MethodPost, path: path, contentType: formContentType,
 		body: form.Encode(), bearer: bearer, shown: shownForm(form),
-	})
+	}
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, client, call)
 	var body map[string]any
 	if err := json.Unmarshal(answer, &body); err != nil {
 		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
@@ -1991,7 +2088,7 @@ func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form u
 
 // postJSON sends one JSON body to the broker, with no DPoP proof, every credential in the body
 // named in the transcript rather than repeated.
-func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string) (int, map[string]any) {
+func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
 	encoded, err := json.Marshal(fields)
 	if err != nil {
@@ -2005,10 +2102,14 @@ func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, 
 		}
 		shown[name] = value
 	}
-	status, answer := l.send(t, l.plain, brokerCall{
+	call := brokerCall{
 		method: http.MethodPost, path: path, contentType: "application/json",
 		body: string(encoded), bearer: bearer, shown: fmt.Sprint(shown),
-	})
+	}
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, l.plain, call)
 	var body map[string]any
 	if err := json.Unmarshal(answer, &body); err != nil {
 		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
@@ -2021,7 +2122,7 @@ const formContentType = "application/x-www-form-urlencoded"
 
 // credentialFields are the request fields whose value is a credential; the transcript names those
 // and shows every other field in full, since a refusal's own sentence is the evidence.
-var credentialFields = map[string]bool{"subject_token": true, "token": true, "client_secret": true}
+var credentialFields = map[string]bool{"subject_token": true, "actor_token": true, "token": true, "client_secret": true}
 
 // shownForm is a request's form as the transcript shows it.
 func shownForm(form url.Values) string {

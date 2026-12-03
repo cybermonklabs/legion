@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -25,32 +26,39 @@ import (
 // a few failed restarts would cost its session 30 s at every later reconnect, which is what the
 // fragment pr2404-session-pull-reconnect.yaml and relayReconnected's comment say it does not.
 func TestASessionRelayRestartsAtOnceWhenItsPullsConnectionReconnects(t *testing.T) {
-	// Not parallel: the next message must arrive within 2 s of the reconnect it times.
-	rig, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_relay_reconnect_")
+	t.Parallel()
+	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_relay_reconnect_")
 	agent := contracts.LegacyAgentSubject(sessionID)
 
 	// Three failed restarts raise this run's retry wait: it waits relayRetryFirst, then 2 s, then
-	// 4 s, so the wait standing when the reconnect comes is 8 s.
+	// 4 s, each on the relay's fake clock, which the row moves to each wait's end, so the wait
+	// standing when the reconnect comes is 8 s.
 	failed := failCreates(t, rig, sessionID, 3)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	for range 3 {
-		awaitCreateFailure(t, failed)
+	awaitCreateFailure(t, failed)
+	retry := fake.Now()
+	for i, wait := range []time.Duration{relayRetryFirst, 2 * relayRetryFirst, 4 * relayRetryFirst} {
+		retry = retry.Add(wait)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed create", i+1), retry)
+		fake.Set(retry)
+		if i < 2 {
+			awaitCreateFailure(t, failed)
+		}
 	}
 	// The fourth restart creates the consumer at the floor it read, and the relay pulls it: the
 	// message the session was holding comes again, and the session writes it this time, so the
 	// consumer's floor covers it and the restart after the reconnect sends it no third time.
-	requireFrames(t, standIn.collect(t, 1, 30*time.Second), held)
+	requireFrames(t, standIn.receive(t, 1), held)
 	awaitAckState(t, rig.consumers, sessionID, 0, floor+1)
 
+	// The fake clock does not move from here on, so only a restart that waits out no retry
+	// backoff delivers the next message: one that waited the 8 s its earlier failures had raised,
+	// or even relayRetryFirst, would wait on the fake for good.
 	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 	}
-	reconnected := time.Now()
 	item, _ := rig.storeEvent(t, agent)
-	requireFrames(t, standIn.collect(t, 1, 30*time.Second), item)
-	if took := time.Since(reconnected); took > 2*time.Second {
-		t.Fatalf("the relay sent the session's next message %s after the reconnect, want it restarted at once rather than after the 8 s its earlier failures had raised", took.Round(time.Millisecond))
-	}
+	requireFrames(t, standIn.receive(t, 1), item)
 }
 
 // interestsUnread is the line a relay restart writes when it could not read the session's stored
@@ -139,8 +147,10 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	}
 	reconnectedAt := time.Now()
 	frame := standIn.collect(t, 1, 10*time.Second)[0]
+	// Read when collect hands the frame on, which is no earlier than its arrival, so the bound
+	// below holds a late frame no less than an arrival stamp would.
+	took := time.Since(reconnectedAt)
 	requireFrames(t, []relayedFrame{frame}, second)
-	took := frame.arrived.Sub(reconnectedAt)
 	if took > 500*time.Millisecond {
 		t.Fatalf("the session had the message stored during the cut %s after the main connection reconnected, want within 500ms:\n%s", took.Round(time.Millisecond), since())
 	}

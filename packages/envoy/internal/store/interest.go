@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -14,12 +15,24 @@ import (
 // (listenerwire.Interest, which Wire builds), and the two name the same JSON keys
 // (TestAnInterestAnswersEveryKeyTheWireDeclares). It is a type of its own rather than that one
 // because of unknown, which no answer carries.
+//
+// A row is the session's subscriptions for the session's life, not for one of its processes. A
+// session whose process ends keeps them: the interest reaper stops the row of a session gone past
+// its grace (Registry.Reap) if it has subscriptions to keep (keptTopics). The session's next
+// registration merges into the stopped row as into any other (mergeForUpsert), so a process
+// that resumes the session follows them again without naming them. The row goes when the session
+// unsubscribes the last of them or is deregistered (Registry.Remove), or when the row's last
+// write is more than StoppedInterestRetention plus InterestRefreshAge in the past. A partial
+// unsubscribe from a stopped row does not restart that clock.
 type Interest struct {
 	SessionID string   `json:"session_id"`
 	MachineID string   `json:"machine_id"`
 	Dir       string   `json:"dir"`
 	Topics    []string `json:"topics"`
 	UpdatedAt int64    `json:"updated_at"`
+	// Stopped says the row's session was gone when the interest reaper found the row past its
+	// grace (listenerwire.Interest.Stopped).
+	Stopped bool `json:"stopped,omitempty"`
 
 	// unknown holds the JSON of every key a stored interest carries that Interest does not name: a
 	// field a newer build writes, which encodeInterest writes back so a heartbeat through this build
@@ -36,7 +49,34 @@ func (item Interest) Wire() listenerwire.Interest {
 		Dir:       item.Dir,
 		Topics:    item.Topics,
 		UpdatedAt: item.UpdatedAt,
+		Stopped:   item.Stopped,
 	}
+}
+
+// keepsTopic reports whether a stopped row keeps topic (keptTopics).
+func keepsTopic(sessionID, topic string) bool {
+	return !strings.HasPrefix(topic, contracts.AgentTopicPrefix) && bus.StreamCaptures(topic) &&
+		!bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
+}
+
+// keptTopics returns, in their original order, the topics that the stream captures, that are
+// not agent subjects, and that reach no private stream subject when judged with no role. This
+// includes deployment topics for a role (ENVOY_ROLE_TOPICS) and topics a controller watches,
+// which a process registered while it held the role.
+//
+// The row drops agent subjects because every registration's filter already includes its inbox.
+// The row drops topics the stream does not capture because the stream stores nothing on them.
+// A role lane is one of these topics and goes with the role claim. The row drops topics that
+// reach a private stream subject. This includes a controller notice lane, which belongs to the
+// holder only while it holds the role.
+func keptTopics(sessionID string, topics []string) []string {
+	var kept []string
+	for _, topic := range topics {
+		if keepsTopic(sessionID, topic) {
+			kept = append(kept, topic)
+		}
+	}
+	return kept
 }
 
 func Merge(item Interest, topics []string) Interest {
@@ -169,6 +209,8 @@ type InterestPlan struct {
 	// for it (cmd/listener's recipientCounts).
 	LeftOut  []string
 	Revision uint64
+	// WasStopped reports whether the stored row this plan merged was stopped.
+	WasStopped bool
 	// read is where the row this plan was built over was read from (interestRead): readLeader for a
 	// plan PlanInterestAfterConflict made over the stream's leader, so UpsertPlanned reads the row it
 	// fences the write on the same way; readCache otherwise.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -52,7 +53,8 @@ const (
 	// floor, since the reaper's pass and the sweep's own period come on top of the horizon; one
 	// that derives nothing keeps the hour, under which the server may remove a consumer the
 	// sweep would have recorded, and such a session comes back at the first message the stream
-	// still holds on its own agent subject (create).
+	// still holds on its own agent subject, or at the stream's first sequence if its interest row
+	// was stopped (create).
 	SessionConsumerInactiveThreshold = 1 * time.Hour
 )
 
@@ -450,6 +452,17 @@ type SessionConsumerStart struct {
 // to the stream's first sequence, so no consumer is created past the stream's end, and a start
 // the record lowered or the clamp moved is logged once the create is confirmed (create).
 func (s *SessionConsumers) Ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
+	return s.ensure(ctx, sessionID, subjects, startSeq, false)
+}
+
+// EnsureAfterStop is Ensure for a registration whose stored interest row was stopped.
+// If no consumer exists and there is no pending start, caller's start or resume record for this
+// stream, it starts at the stream's first sequence so the session receives its kept topics (create).
+func (s *SessionConsumers) EnsureAfterStop(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
+	return s.ensure(ctx, sessionID, subjects, startSeq, true)
+}
+
+func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -457,11 +470,11 @@ func (s *SessionConsumers) Ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			start, callerStart := startSeq, true
+			start := consumerStart{seq: startSeq, caller: true, afterStop: wasStopped}
 			if pending, ok := s.pendingStart(name); ok {
-				start, callerStart = pending, false
+				start.seq, start.caller = pending, false
 			}
-			created, err := s.create(ctx, sessionID, name, filters, start, callerStart)
+			created, err := s.create(ctx, sessionID, name, filters, start)
 			// A consumer that appeared since the info, created by another call, is updated instead.
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
@@ -615,7 +628,7 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 	default:
 		return SessionConsumerStart{}, err
 	}
-	start, err := s.create(ctx, sessionID, name, filters, startSeq, false)
+	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq})
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -942,23 +955,34 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 	return s.info(ctx, name)
 }
 
-// consumerGrantProbe is the session whose consumer ProbeConsumerCalls reads: an id no session
-// registers under, so a server that lets the read through answers that no such consumer exists.
-const consumerGrantProbe = "envoy-consumer-grant-probe"
-
-// ProbeConsumerCalls asks the server whether the connection's NATS user may make the session
-// consumers' calls, by one CONSUMER.INFO of a consumer no session has (consumerGrantProbe): nil
-// when the server answered, found or not; its refusal under the user's grant, which wraps
-// ErrConsumerNotGranted and ErrPublishDenied; or the read's own failure. Dispatch's user and a
-// host's hold none of these calls (natsgrant.Dispatch, natsgrant.Host), so this is how a listener
-// running as either learns it from the server rather than from its own name. A takeover pass's
-// first read of a record is the same call on the previous holder's consumer
-// (Client.SessionReadFloor), so the listener asks this before it runs any pass.
+// ProbeConsumerCalls checks the session consumer grant with one CONSUMER.LIST request. The
+// server clamps the offset to the consumer count, so it need not collect any consumer details.
+// The session consumer grant gives CONSUMER.LIST and CONSUMER.INFO together
+// (natsgrant.sessionConsumerCalls), so LIST probes the INFO permission Client.SessionReadFloor needs.
+// Dispatch and host users hold none of these calls (natsgrant.Dispatch, natsgrant.Host). A
+// grant refusal wraps ErrConsumerNotGranted and ErrPublishDenied, just as a consumer read does.
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
-	if _, err := s.Info(ctx, consumerGrantProbe); err != nil && !errors.Is(err, ErrSessionConsumerNotFound) {
-		return err
+	_, err := s.listConsumerPage(ctx, math.MaxInt32)
+	return err
+}
+
+type consumerListPage struct {
+	Total     int                       `json:"total"`
+	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Error     *jetstream.APIError       `json:"error"`
+}
+
+func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {
+	var page consumerListPage
+	if err := s.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
+		Offset int `json:"offset"`
+	}{offset}, &page); err != nil {
+		return consumerListPage{}, err
 	}
-	return nil
+	if page.Error != nil {
+		return consumerListPage{}, fmt.Errorf("bus: list the consumers of %s: %w", Stream, page.Error)
+	}
+	return page, nil
 }
 
 // ListSessionConsumers reads every session consumer the stream holds, by session id, with the
@@ -968,18 +992,9 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
 	listed := map[string]*jetstream.ConsumerInfo{}
 	for offset := 0; ; {
-		var page struct {
-			Total     int                       `json:"total"`
-			Consumers []*jetstream.ConsumerInfo `json:"consumers"`
-			Error     *jetstream.APIError       `json:"error"`
-		}
-		if err := s.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
-			Offset int `json:"offset"`
-		}{offset}, &page); err != nil {
+		page, err := s.listConsumerPage(ctx, offset)
+		if err != nil {
 			return nil, err
-		}
-		if page.Error != nil {
-			return nil, fmt.Errorf("bus: list the consumers of %s: %w", Stream, page.Error)
 		}
 		for _, info := range page.Consumers {
 			if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
@@ -1307,14 +1322,33 @@ func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []s
 	return next, !same
 }
 
+// consumerStart is where create starts a session's consumer: seq, the sequence asked for (0 for
+// none); caller, whether seq is the caller's own start rather than a pending one a restart left;
+// and afterStop, whether the session's stored interest row was stopped (EnsureAfterStop).
+type consumerStart struct {
+	seq       uint64
+	caller    bool
+	afterStop bool
+}
+
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
-// sequence startSeq, which callerStart says is the caller's own start (Ensure's startSeq) rather
-// than a pending one a restart left (RestartAtFloor). A startSeq of 0 starts it at the floor the
+// sequence start.seq, which start.caller says is the caller's own start (Ensure's startSeq)
+// rather than a pending one a restart left (RestartAtFloor). A sequence of 0 starts it at the floor the
 // session's resume record holds (SessionResumeSubject) plus one; when the stream holds no record
-// of this stream's own identity, at the first sequence the stream holds on the session's own
-// agent subject in either form (firstOwnMessage); and when it holds none of those either, at the
-// sequence after the stream's last, which delivers what the stream stores from then on, as
-// DeliverNew does (Ensure).
+// of this stream's own identity, at the stream's first sequence if the session's stored interest
+// row was stopped, otherwise at the first sequence the stream holds on the session's own agent
+// subject in either form (firstOwnMessage); and when it holds none of those either, at the sequence
+// after the stream's last, which delivers what the stream stores from then on, as DeliverNew does
+// (Ensure).
+//
+// A stopped session starts at the stream's first sequence so it gets messages stored on its kept
+// topics while it was away. A resume record and a message expire at the same age, so when the
+// record expires, the stream no longer holds messages from before the session stopped. This rule
+// can hand a session messages it already acknowledged if the server's inactivity threshold removed
+// its consumer before the sweep recorded its floor and the reaper then stopped its interest row.
+// This case can occur on a deployment that does not derive its threshold above the sweep's bound
+// (SessionConsumerInactiveThreshold, InactiveThresholdFor). The cost is the same as for a clamped
+// start: the plugin's delivery ledger drops repeat frames within 72 hours and 20,000 frames.
 //
 // A caller's start above 0 reads the same record, and is lowered to its floor plus one when that
 // is lower and the record names the stream's own identity. A client's resume point only rises, so
@@ -1367,15 +1401,17 @@ func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []s
 // stored for it before it could register - a message published while its NATS connection was down,
 // or one that raced its first registration - which is what sjawhar/legion#2720's sweep delivered
 // before this release removed the sweep (dispatch://INFRA-771). A session whose consumer was
-// deleted has a resume record, so it starts at that floor and is handed nothing it had acked.
-func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, startSeq uint64, callerStart bool) (SessionConsumerStart, error) {
+// deleted and whose resume record still matches the stream starts at that floor plus one and is
+// handed nothing it had acked.
+func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (SessionConsumerStart, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	var floor uint64
 	var recorded bool
-	if startSeq == 0 || callerStart {
+	startSeq := start.seq
+	if startSeq == 0 || start.caller {
 		if floor, recorded, err = s.resumeFloor(ctx, sessionID, state.id); err != nil {
 			return SessionConsumerStart{}, err
 		}
@@ -1389,6 +1425,8 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 		}
 	case recorded:
 		startSeq = floor + 1
+	case start.afterStop:
+		startSeq = state.firstStart()
 	default:
 		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
 			return SessionConsumerStart{}, err

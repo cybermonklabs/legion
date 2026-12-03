@@ -283,6 +283,10 @@ jobs:
     if: always() && needs.build.result == 'success' && needs.build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # The deploy key lives in the release Environment, which admits runs from main alone.
+    environment:
+      name: release
+      deployment: false
     # contents: write creates the GitHub release (`release-push.sh release`, below); id-token and
     # attestations: write are for the archives' provenance attestation (id-token is the Sigstore
     # signing certificate's OIDC token). The tag push uses the deploy key, not either scope.

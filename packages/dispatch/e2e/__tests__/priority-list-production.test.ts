@@ -6,16 +6,17 @@
  *  Every row runs the script with stand-ins for each program that reaches past this host: `curl`,
  *  which answers Dispatch's /healthz, priorities and issue reads from the row's own table and
  *  records each request's User-Agent and URL; `gh`, which answers GitHub's compare with the row's
- *  status and records its arguments; `gcloud`, which answers `logging read` with the row's lines,
- *  the probe id its filter names put in each, and records its arguments; and `sleep`, which
- *  records its argument and returns at once. Each is a bash function the script's bash imports
- *  from its environment, so the script runs unchanged, calls each by the name it calls the
- *  program by, and starts no process for a request (`standIns` says why). So the script's 30 s
- *  pauses between reads of the log cost nothing, and the rows count them; the script itself holds
- *  no variable a test sets for its waits. The three-hour wait and the two-hour window are read
- *  against the host's own clock, from the FLEET_SINCE and PROBE_AT a row gives. DISPATCH_URL names
- *  a host no row reaches. What this file shares with `priorities-production.test.ts`, the stand-in
- *  `gh` among it, is `production-look-fixture.ts`'s.
+ *  status and records its arguments; `gcloud`, which answers the `logging read` of the fleet's
+ *  announcement with the row's entries and each other one with the row's lines, the probe id its
+ *  filter names put in each, and records its arguments; and `sleep`, which records its argument
+ *  and returns at once. Each is a bash function the script's bash imports from its environment, so
+ *  the script runs unchanged, calls each by the name it calls the program by, and starts no
+ *  process for a request (`standIns` says why). So the script's 30 s pauses between reads of the
+ *  log cost nothing, and the rows count them; the script itself holds no variable a test sets for
+ *  its waits. The three-hour wait and the two-hour window are read against the host's own clock,
+ *  from the time of the announcement and the FLEET_SINCE and PROBE_AT a row gives. DISPATCH_URL
+ *  names a host no row reaches. What this file shares with `priorities-production.test.ts`, the
+ *  stand-in `gh` among it, is `production-look-fixture.ts`'s.
  *
  *  A row that replays an earlier probe (PROBE_ID, PROBE_AT and PROBE_STOPPED given) has a `curl`
  *  that fails and is recorded where it runs, so the row holds that the look sent nothing.
@@ -27,17 +28,25 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
+  type Announcement,
   accessLogRead,
+  announcedMsgEscaped,
+  announcementAnswer,
+  announcementEntry,
+  announcementRead,
+  anotherSha,
   curlArguments,
   dispatchPackage,
   dispatchUrl,
   distinct,
+  entryTime,
   fleetCompare,
   fleetSha,
   gcloudCalls,
   gcloudRecord,
   gh,
   healthz,
+  logReadRefusedReason,
   lookEnv,
   mergeSha,
   type Printed,
@@ -46,6 +55,8 @@ import {
   requestLine,
   requiredInputs,
   said,
+  secondsOf,
+  stamp,
   standInFunctions,
   times,
 } from "./production-look-fixture";
@@ -93,8 +104,10 @@ interface Production {
   readonly sendsNothing?: boolean;
   /** The text `gcloud logging read` answers, a line each, `@PROBE@` standing for the probe id. */
   readonly log?: readonly string[];
-  /** How many reads of the log answer nothing before the reads that answer `log`. */
+  /** How many reads of the probe's lines answer nothing before the reads that answer `log`. */
   readonly lateReads?: number;
+  /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
+  readonly announcement?: Announcement;
 }
 
 /** The four stand-ins of a look, as its environment carries them (`standInFunctions`), and the
@@ -137,6 +150,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `local dir='${dir}' calls=0 probe='' argument='' text=''`,
     gcloudRecord(dir),
     `printf 'gcloud %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
+    ...announcementAnswer(production.announcement),
     'read -r calls 2>/dev/null <"$dir/gcloud-count" || calls=0',
     "calls=$((calls + 1))",
     `printf '%s\\n' "$calls" >"$dir/gcloud-count"`,
@@ -206,14 +220,6 @@ async function look(
     gcloud: gcloudCalls(dir),
     sleeps: recorded(dir, "sleeps"),
   };
-}
-
-/** The epoch seconds of a time as the script prints one, and the reverse. */
-function secondsOf(time: string): number {
-  return Date.parse(time) / 1000;
-}
-function stamp(seconds: number): string {
-  return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
 /** The host's clock around a look, in whole seconds: no earlier than the look's start and no later
@@ -414,87 +420,209 @@ for (const [label, production, inputs, wanted] of [
   );
 }
 
-/** The line that ends a look at a fleet that carries the merge before its three hours have run. */
+/** The line that ends a look at a fleet that carries the merge before its three hours have run:
+ *  the commit the fleet serves, the start of the three hours, the time they end, and that start
+ *  and the commit again as the next look takes them. */
 const fleetLine =
-  /^production's fleet serves ([0-9a-f]{40}), which carries the merge: read again at or after (\S+) with FLEET_SINCE=(\S+) FLEET_COMMIT=([0-9a-f]{40})$/;
-
-test(
-  "the first look at a fleet that carries the merge names FLEET_SINCE, now, and waits three hours",
-  async () => {
-    const time = clock();
-    const run = await look(directories(), "fleet-first", {});
-    const to = time.to();
-    const match = run.lines.map((line) => fleetLine.exec(line)).find((found) => found !== null);
-    const since = secondsOf(match?.[3] ?? "");
-    expect(
-      {
-        code: run.code,
-        fleet: match?.[1],
-        commit: match?.[4],
-        sinceIsNow: since >= time.from && since <= to,
-        wait: secondsOf(match?.[2] ?? "") - since,
-        reads: readsOf(run).length,
-      },
-      said(run)
-    ).toEqual({
-      code: 3,
-      fleet: fleetSha,
-      commit: fleetSha,
-      sinceIsNow: true,
-      wait: 10800,
-      reads: 0,
-    });
-  },
-  rowLimit("short")
-);
+  /^production's fleet serves ([0-9a-f]{40}), and its three hours start at (\S+): read again at or after (\S+) with FLEET_SINCE=\2 FLEET_COMMIT=\1$/;
 
 test(
   "a deploy during the wait starts it over for the new commit",
   async () => {
-    const earlier = "1234567890abcdef1234567890abcdef12345678";
     const time = clock();
     const run = await look(
       directories(),
       "fleet-deployed",
       {},
-      { FLEET_SINCE: stamp(time.from - 5 * 3600), FLEET_COMMIT: earlier }
+      { FLEET_SINCE: stamp(time.from - 5 * 3600), FLEET_COMMIT: anotherSha }
     );
     const to = time.to();
     const match = run.lines.map((line) => fleetLine.exec(line)).find((found) => found !== null);
-    const since = secondsOf(match?.[3] ?? "");
+    const since = secondsOf(match?.[2] ?? "");
     expect(
       {
         code: run.code,
-        commit: match?.[4],
+        fleet: match?.[1],
         sinceIsNow: since >= time.from && since <= to,
         reads: readsOf(run).length,
       },
       said(run)
-    ).toEqual({ code: 3, commit: fleetSha, sinceIsNow: true, reads: 0 });
+    ).toEqual({ code: 3, fleet: fleetSha, sinceIsNow: true, reads: 0 });
   },
   rowLimit("short")
 );
 
 test(
-  "a look before the three hours have run names the time they end, and the same FLEET_SINCE",
+  "a fleet whose newest announcement names its commit four hours ago has served its three hours: a first look does not wait, and goes on to the probe",
   async () => {
-    const since = stamp(Math.floor(Date.now() / 1000) - 3600);
-    const run = await look(
-      directories(),
-      "fleet-waiting",
-      {},
-      { FLEET_SINCE: since, FLEET_COMMIT: fleetSha }
-    );
-    expect({ code: run.code, lines: run.lines, reads: readsOf(run).length }, said(run)).toEqual({
-      code: 3,
-      lines: [
-        `production's fleet serves ${fleetSha}, which carries the merge: read again at or after ${stamp(secondsOf(since) + 10800)} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`,
-      ],
-      reads: 0,
+    const run = await look(directories(), "announced-settled", {
+      announcement: [announcementEntry(Math.floor(Date.now() / 1000) - 4 * 3600, fleetSha)],
+      log: fastLog,
+    });
+    expect(
+      {
+        code: run.code,
+        waited: run.lines.some((line) => fleetLine.test(line)),
+        probes: run.lines.filter((line) => probeLine.test(line)).length,
+        grepped: passingLines.map((line) => run.lines.some((printed) => line.test(printed))),
+        reads: readsOf(run).length,
+        firstLogRead: run.gcloud[0],
+      },
+      said(run)
+    ).toEqual({
+      code: 0,
+      waited: false,
+      probes: 1,
+      grepped: [true, true, true],
+      reads: 600,
+      firstLogRead: announcementRead,
     });
   },
   rowLimit("short")
 );
+
+for (const [label, inputs, nanoseconds, since] of [
+  ["on a first look", {}, 0, 0],
+  ["whatever FLEET_SINCE an earlier look named for that commit", settled(), 0, 0],
+  ["a fraction of a second counted as a whole one", {}, 328_125_677, 1],
+] as const) {
+  test(
+    `a fleet whose newest announcement names its commit an hour ago waits three hours from that time, ${label}`,
+    async () => {
+      const at = Math.floor(Date.now() / 1000) - 3600;
+      const run = await look(
+        directories(),
+        `announced-waiting-${label}`,
+        { announcement: [announcementEntry(at, fleetSha, nanoseconds)] },
+        inputs
+      );
+      expect(
+        { code: run.code, lines: run.lines, reads: readsOf(run).length, logReads: run.gcloud },
+        said(run)
+      ).toEqual({
+        code: 3,
+        lines: [
+          `production's fleet serves ${fleetSha}, and its three hours start at ${stamp(at + since)}: read again at or after ${stamp(at + since + 10800)} with FLEET_SINCE=${stamp(at + since)} FLEET_COMMIT=${fleetSha}`,
+        ],
+        reads: 0,
+        logReads: [announcementRead],
+      });
+    },
+    rowLimit("short")
+  );
+}
+
+/** What the read of the fleet's announcement answers where it does not say when the fleet began to
+ *  serve `fleetSha`. Each entry is `at`, four hours ago in every row, so a look that counted from
+ *  it would not wait. */
+const silentAnnouncements: readonly (readonly [string, (at: number) => string[]])[] = [
+  ["names another commit", (at) => [announcementEntry(at, anotherSha)]],
+  [
+    "names another commit, whose entry holds no time as Logging writes one",
+    (at) => [announcementEntry(at, anotherSha).replace(/^[^\t]*/, "yesterday")],
+  ],
+  [
+    "holds the message and the fleet's commit only inside another field's text",
+    (at) => [
+      `${entryTime(at)}\t${requestLine({
+        method: "GET",
+        route: "/api/v1/issues",
+        path: "/api/v1/issues",
+        callerKind: "shared-token",
+        caller: '""',
+        agent: `"probe ${announcedMsgEscaped} commit=${fleetSha} seq=31"`,
+        status: 200,
+        elapsed: 12,
+        bytes: 48211,
+      })}`,
+    ],
+  ],
+  ["finds no line", () => []],
+];
+
+for (const [label, entries] of silentAnnouncements) {
+  test(
+    `a look whose read of the fleet's announcement ${label} counts as before: from now on a first look, and from the FLEET_SINCE an earlier look named for the fleet's commit`,
+    async () => {
+      const time = clock();
+      const announcement = entries(time.from - 4 * 3600);
+      const first = await look(directories(), `announcement-${label}-first`, { announcement });
+      const to = time.to();
+      const match = first.lines.map((line) => fleetLine.exec(line)).find((found) => found !== null);
+      const now = secondsOf(match?.[2] ?? "");
+      expect(
+        {
+          code: first.code,
+          fleet: match?.[1],
+          sinceIsNow: now >= time.from && now <= to,
+          wait: secondsOf(match?.[3] ?? "") - now,
+          reads: readsOf(first).length,
+          logReads: first.gcloud,
+        },
+        said(first)
+      ).toEqual({
+        code: 3,
+        fleet: fleetSha,
+        sinceIsNow: true,
+        wait: 10800,
+        reads: 0,
+        logReads: [announcementRead],
+      });
+
+      const since = stamp(time.from - 3600);
+      const later = await look(
+        directories(),
+        `announcement-${label}-later`,
+        { announcement },
+        { FLEET_SINCE: since, FLEET_COMMIT: fleetSha }
+      );
+      expect(
+        {
+          code: later.code,
+          lines: later.lines,
+          reads: readsOf(later).length,
+          logReads: later.gcloud,
+        },
+        said(later)
+      ).toEqual({
+        code: 3,
+        lines: [
+          `production's fleet serves ${fleetSha}, and its three hours start at ${since}: read again at or after ${stamp(time.from + 2 * 3600)} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`,
+        ],
+        reads: 0,
+        logReads: [announcementRead],
+      });
+    },
+    rowLimit("short", "short")
+  );
+}
+
+for (const [label, announcement, reason] of [
+  ["a read of the fleet's announcement that gcloud fails", "refused", logReadRefusedReason],
+  [
+    "an announcement of the fleet's commit whose entry holds no time as Logging writes one",
+    [announcementEntry(0, fleetSha).replace(/^[^\t]*/, "yesterday")],
+    `the log entry of the fleet's announcement of ${fleetSha} holds the time yesterday`,
+  ],
+] as const) {
+  test(
+    `${label} cannot be measured, and the look reads no issue`,
+    async () => {
+      const run = await look(directories(), `announcement-${label}`, { announcement }, settled());
+      expect(
+        {
+          code: run.code,
+          reason: run.stderr.includes(reason),
+          lines: run.lines,
+          reads: readsOf(run).length,
+          logReads: run.gcloud,
+        },
+        said(run)
+      ).toEqual({ code: 2, reason: true, lines: [], reads: 0, logReads: [announcementRead] });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "a probe whose lines are all fast prints the three lines the check greps for and exits 0, and its replay sends nothing and reads the same",
@@ -545,6 +673,7 @@ test(
         ),
       ],
       logReads: [
+        announcementRead,
         accessLogRead(
           `textPayload:"user_agent=priority-list-production/${probe.id}/"`,
           `timestamp>="${probe.at}"`,
@@ -590,8 +719,8 @@ test(
     );
     // Each line: the stand-in, its process ($BASHPID) and its subshell depth ($BASH_SUBSHELL).
     // The script calls gh inside `$(...)`, one subshell down, and the other three in its own
-    // shell. A stand-in that runs as an executable, or in a subshell of its own, changes its depth
-    // or its process.
+    // shell: gcloud once for the fleet's announcement and twice for the probe's lines. A stand-in
+    // that runs as an executable, or in a subshell of its own, changes its depth or its process.
     const shells = recorded(dir, "shells").map((line) => line.split(" "));
     const calls: Record<string, number> = {};
     for (const [name, , depth] of shells) {
@@ -604,7 +733,7 @@ test(
       said(run)
     ).toEqual({
       code: 3,
-      calls: { "curl at 0": 23, "gh at 1": 1, "gcloud at 0": 2, "sleep at 0": 1 },
+      calls: { "curl at 0": 23, "gh at 1": 1, "gcloud at 0": 3, "sleep at 0": 1 },
       scriptProcesses: 1,
     });
   },
@@ -849,10 +978,10 @@ test(
           run.stderr.includes("the page of 50: the first answer of GET") &&
           run.stderr.includes("HTTP 503"),
         reads: readsOf(run),
-        logReads: run.gcloud.length,
+        logReads: run.gcloud,
       },
       said(run)
-    ).toEqual({ code: 2, reason: true, reads: ["page"], logReads: 0 });
+    ).toEqual({ code: 2, reason: true, reads: ["page"], logReads: [announcementRead] });
   },
   rowLimit("short")
 );
@@ -867,13 +996,13 @@ test(
       settled()
     );
     expect(
-      { code: run.code, last: run.lines.at(-1), reads: readsOf(run), logReads: run.gcloud.length },
+      { code: run.code, last: run.lines.at(-1), reads: readsOf(run), logReads: run.gcloud },
       said(run)
     ).toEqual({
       code: 1,
       last: "the page of 50: the first answer of GET /api/v1/issues?advances=largest-priority&limit=50 holds no issue, so its time shows nothing",
       reads: ["page"],
-      logReads: 0,
+      logReads: [announcementRead],
     });
   },
   rowLimit("short")

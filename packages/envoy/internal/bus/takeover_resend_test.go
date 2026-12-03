@@ -15,6 +15,7 @@ import (
 // finishes that record before the claimant reconnects. The claimant must still succeed, but its
 // resend must not make the finished record unfinished again.
 func TestATakeoverRecordResendCannotUndoAFinishedPass(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	sweeper, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {

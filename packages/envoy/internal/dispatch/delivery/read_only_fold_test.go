@@ -537,6 +537,10 @@ const (
 	foldDelivery foldWriter = "a delivery"
 	// foldReadThrough is a writer's read-through (StoreCommitPulls).
 	foldReadThrough foldWriter = "a writer's read-through"
+	// foldLegacyRule is no writer's write: it leaves the head's row judged by rule 0, as a row
+	// written before attribution_rule is (stampLegacyAttributionRule), since every insert writes
+	// AttributionRuleVersion.
+	foldLegacyRule foldWriter = "a row of rule 0"
 	// foldAnswered is no writer: an answer the read-only read's request learned from GitHub.
 	foldAnswered foldWriter = "an answer of the request"
 )
@@ -561,19 +565,30 @@ func (q foldQuestion) String() string {
 // TestTheReadOnlyFoldAnswersAsTheWritersPath holds the read-only form of each read of the results
 // path (resultsHeadsReads) to the writer's own path, history by history (foldHistories, plan D30).
 // A history is the writers' writes, each run through the writer's own statement on the history's
-// database, and then the answers one read-only request learned from GitHub, in the order it read
+// database, with any rule-0 step (foldLegacyRule) run through stampLegacyAttributionRule among
+// them, and then the answers one read-only request learned from GitHub, in the order it read
 // them (foldSetup). The oracle is the writer's own path (foldOracle): the request's answers stored
 // on the rows the writers left, as a writer's read-throughs store them, in a transaction rolled
 // back once the writer's read has run in it. The read-only form runs on the rows the writers left,
 // with the request's answers, and must give the oracle's answer to every question (foldQuestions).
-// The request must hold one answer for each run of equal answers (foldAnswerRuns, plan D33).
+// The request must hold at most three answers for each run of equal answers (foldAnswerRuns, plan
+// D33).
+//
+// The negative control for the histories "an answer of a merge's own second that says the merged
+// pull request is open" and "an answer of the row's own second at another head" is the read-only
+// laying without the writer's guard and read rule: headWriteApplies alone as its guard, and no
+// headReadConflict. The merged pull request then reads open at the head before its merge, and the
+// row at another head reads stamped where the writer leaves it unread. The control for "a run of
+// equal answers whose middle answer alone carries a read time" is HeadAnswers.Add replacing the
+// second answer's read time with the third's none: the request then holds two answers, and every
+// read of the merged row reads it under rule 0 where the writer's path reads AttributionRuleVersion.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
 			pool, ctx, attributor, answers := foldSetup(t, history.steps)
 			if held, runs := len(answers.columns.repo), foldAnswerRuns(history.steps); held != runs {
-				t.Errorf("the request holds %d answers, want %d, one for each run of its answers for one pull request equal in every column "+
-					"but checked_at: the writer's upserts of a run leave the row as the upsert of its last answer alone does (plan D33)", held, runs)
+				t.Errorf("the request holds %d answers, want %d, at most three for each run of its answers for one pull request equal in every "+
+					"column but checked_at (HeadAnswers.Add, plan D33)", held, runs)
 			}
 			questions := foldQuestions(t, history.steps)
 			want := foldOracle(t, ctx, pool, attributor, history.steps, questions)
@@ -628,7 +643,7 @@ func foldHistories() []foldHistory {
 		// read-only refresh stamps every read it makes) and the second carrying none (as
 		// ReadCommitPulls answers an incomplete read). An incomplete write's read time is the
 		// write's own, none included, so the writer's second upsert leaves the row unread, and the
-		// request's one answer for the run must carry no read time either.
+		// request holds both answers, the second carrying no read time either.
 		{"two incomplete answers equal but for their read times, the second carrying none", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
 			answered(timed(incomplete(head(5, sha("2"))), at(2), read(20))),
@@ -636,7 +651,8 @@ func foldHistories() []foldHistory {
 		}},
 		// A complete answer that carries no read time. ReadCommitPulls stamps every complete
 		// answer, but the statement reads a missing read time from has_checked_at, not from
-		// complete, so this answer keeps the row's read time, as the upsert's coalesce keeps it.
+		// complete, so this answer leaves the row with no read time, as the writer's upsert does:
+		// a write's read time is its own, none included (headLaidRules).
 		{"a complete answer with no read time over a stored row", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
 			answered(timed(credited(head(5, sha("2")), foldIssue), at(2), nil)),
@@ -705,6 +721,50 @@ func foldHistories() []foldHistory {
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
 			answered(timed(credited(head(5, sha("2")), foldIssue), at(2), read(20))),
 		}},
+		// A delivery stored the merge at minute 5; the request's read of the same second, answered
+		// before the merge, says open at the head before it. A merge is final: the writer refuses
+		// the answer (headWriteKeepsMerge), and the read-only laying must refuse it too.
+		{"an answer of a merge's own second that says the merged pull request is open", []foldStep{
+			delivered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(5), read(10))),
+			answered(timed(credited(head(5, sha("1")), foldIssue), at(5), read(20))),
+		}},
+		// A delivery stored pull request 5 at sha 2 at minute 5, read; the request's read of the
+		// same second names it at sha 1. The writer stores sha 1 and leaves the row unread, since
+		// the answer cannot be ordered against the row (headReadConflict); the read-only laying
+		// must leave it unread too, not read at minute 20.
+		{"an answer of the row's own second at another head", []foldStep{
+			delivered(timed(credited(head(5, sha("2")), foldIssue), at(5), read(10))),
+			answered(timed(credited(head(5, sha("1")), foldIssue), at(5), read(20))),
+		}},
+		// The same answer three times: the first leaves the row unread, the second meets the
+		// first's own facts and is read at minute 21, and the third at minute 22. The request
+		// holds the first and one answer carrying the last read time.
+		{"a run of equal answers of the row's own second at another head", []foldStep{
+			delivered(timed(credited(head(5, sha("2")), foldIssue), at(5), read(10))),
+			answered(timed(credited(head(5, sha("1")), foldIssue), at(5), read(20))),
+			answered(timed(credited(head(5, sha("1")), foldIssue), at(5), read(21))),
+			answered(timed(credited(head(5, sha("1")), foldIssue), at(5), read(22))),
+		}},
+		// A delivery stored pull request 5 open at sha 2 at minute 5, read; the request's read of
+		// the same second says it merged at that head. A merge is final, so the read is no
+		// conflict: the writer stores the merge read at minute 20 (headReadConflict), and so must
+		// the read-only laying.
+		{"an answer of the row's own second that says the open pull request merged", []foldStep{
+			delivered(timed(credited(head(5, sha("2")), foldIssue), at(5), read(10))),
+			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(5), read(20))),
+		}},
+		// A merged row a rule older than every other judged, and a run of three equal answers of it:
+		// no read time, a read time, no read time. The writer's upserts leave the row with no read
+		// time and AttributionRuleVersion, since the middle upsert carried a read time
+		// (headLaidRules). The request holds all three answers, so the read-only laying raises the
+		// rule too, which every read of a merged row shows (MergedPullRequest.AttributionRule).
+		{"a run of equal answers whose middle answer alone carries a read time", []foldStep{
+			delivered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(5), read(10))),
+			judgedByRule0(head(5, sha("2"))),
+			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), nil)),
+			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), read(20))),
+			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), nil)),
+		}},
 	}
 }
 
@@ -759,10 +819,11 @@ func manyAnswers() []foldStep {
 }
 
 // foldSetup makes one history's database, which the test owns: the fold issues (seedFoldIssues)
-// and then each writer's step, run through the writer's own statement (foldWrite). It answers the
+// and then each step that comes before the answers, a writer's step run through the writer's own
+// statement and a rule-0 step through stampLegacyAttributionRule (foldWrite). It answers the
 // pool, the test's context, the Attributor of the rename pairs the fold issues seed, and the
-// request's answers, added in the order the request read them. It fails where a writer's step
-// comes after an answer of the request.
+// request's answers, added in the order the request read them. It fails where a writer's step or
+// a rule-0 step comes after an answer of the request.
 func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, *Attributor, HeadAnswers) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -843,6 +904,11 @@ func delivered(head PullRequestHead) foldStep {
 	return foldStep{writer: foldDelivery, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: head.Repo}}
 }
 
+// judgedByRule0 is a step that leaves head's stored row judged by rule 0 (foldLegacyRule).
+func judgedByRule0(head PullRequestHead) foldStep {
+	return foldStep{writer: foldLegacyRule, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: head.Repo}}
+}
+
 // readThrough is a writer's read-through's step that stores head.
 func readThrough(head PullRequestHead) foldStep {
 	return foldStep{writer: foldReadThrough, pulls: CommitPulls{Heads: []PullRequestHead{head}, storedUnder: head.Repo}}
@@ -895,7 +961,8 @@ func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) *Attrib
 	return attributor
 }
 
-// foldWrite runs a writer's step through the writer's own statement.
+// foldWrite runs a step that comes before the answers: a writer's step through the writer's own
+// statement, and foldLegacyRule's through stampLegacyAttributionRule.
 func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldStep) {
 	t.Helper()
 	switch step.writer {
@@ -908,6 +975,10 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 	case foldReadThrough:
 		if _, err := StoreCommitPulls(ctx, pool, nil, step.pulls); err != nil {
 			t.Fatalf("%s: %v", step.writer, err)
+		}
+	case foldLegacyRule:
+		for _, head := range step.pulls.Heads {
+			stampLegacyAttributionRule(t, ctx, pool, head.Repo, head.Number)
 		}
 	default:
 		t.Fatalf("%s writes nothing", step.writer)
@@ -1001,13 +1072,19 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 	return answers
 }
 
-// foldAnswerRuns is how many answers a request that read the answers of steps holds: one for each
-// run of its answers for one pull request equal in every column of HeadAnswers but checked_at,
-// renamed_from among them. The writer's upserts of such a run leave the row as the upsert of its
-// last answer alone does, so HeadAnswers.Add lays the run on as that one answer (plan D33).
+// foldAnswerRuns is how many answers a request that read the answers of steps holds, by the rule
+// HeadAnswers.Add states: for each run of its answers for one pull request equal in every column
+// of HeadAnswers but checked_at, renamed_from among them, the first; then one answer each later
+// repeat replaces the read time of; and a third only where that second answer carries a read time
+// and a repeat carries none, after which each repeat replaces the third's (plan D33).
 func foldAnswerRuns(steps []foldStep) int {
-	runs := 0
-	last := map[string]string{}
+	type run struct {
+		answer   string
+		held     int
+		lastRead bool
+	}
+	held := 0
+	runs := map[string]run{}
 	for _, step := range steps {
 		if step.writer != foldAnswered {
 			continue
@@ -1020,13 +1097,23 @@ func foldAnswerRuns(steps []foldStep) int {
 			pull := fmt.Sprintf("%s#%d", head.Repo, head.Number)
 			answer := fmt.Sprintf("%s %s %s %s %t %s %s", head.HeadSHA, head.BaseRef, head.State,
 				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt), renamedFrom)
-			if answer != last[pull] {
-				runs++
+			current, known := runs[pull]
+			switch {
+			case !known || current.answer != answer:
+				current = run{answer: answer, held: 1}
+			case current.held == 1 || (current.held == 2 && current.lastRead && head.CheckedAt == nil):
+				current.held++
+			default:
+				current.lastRead = head.CheckedAt != nil
+				runs[pull] = current
+				continue
 			}
-			last[pull] = answer
+			current.lastRead = head.CheckedAt != nil
+			runs[pull] = current
+			held++
 		}
 	}
-	return runs
+	return held
 }
 
 // foldColumn is a column's value as text, and "-" for null.

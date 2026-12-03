@@ -89,7 +89,7 @@ var ghFormattedValues = map[string]string{
 	"ghWrapperPath: %w err":                                         "a read error of the wrapper's own path on PATH",
 	"runGhChild: %w cause":                                          "the cause of a stop: a signal or a deadline",
 	"runGhChild: %w err (2 places)":                                 "exec's error of starting LEGION_GH_PATH, a configured path",
-	"ghCallLogValue: strconv.Quote(value)":                          "the call log's fields (role, issue, a placed repository, gh's command path, a visibility), no refusal",
+	"ghCallLogValue: strconv.Quote(ghCallLogCut(value))":            "the call log's fields (role, issue, a placed repository, gh's command path, a visibility), no refusal",
 	"appendGhCallLog: %s ghCallLogValue(commandPath)":               "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s ghCallLogValue(env[\"LEGION_ISSUE\"])":     "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s ghCallLogValue(env[\"LEGION_ROLE\"])":      "the call log's field, quoted by ghCallLogValue",
@@ -107,8 +107,7 @@ var ghFormattedValues = map[string]string{
 	"ghWrapperPath: %v err":                                         "the error of resolving that path",
 	"refuseLegionGhAsRealGh: %q gh":                                 "LEGION_GH_PATH, a configured path, no argument of the call",
 	"refuseLegionGhAsRealGh: %s gh":                                 "LEGION_GH_PATH, a configured path, no argument of the call",
-	"runGh: %s ghUsage":                                             "this command's usage, a literal",
-	"runGh: %s name":                                                "the name of an environment variable",
+	"ghUnsetRefusal: %s name":                                       "the name of an environment variable",
 	"runGhChild: %s gh (3 places)":                                  "LEGION_GH_PATH, a configured path",
 }
 

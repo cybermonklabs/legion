@@ -39,8 +39,9 @@ func crowdedKey(project string) string {
 // keyed to the project's runner and not yet finished (projects), and the project of each such
 // message (keyed). messageKey counts a message up as it keys it to its project's runner, and
 // deliver counts it down as it returns for it (finished). A message the stop of a subscription
-// hands back never reaches deliver, so a take-over starts new counts at 0 (takenOver), and a
-// message keyed under the counts before is counted down in none.
+// hands back never reaches deliver, so each subscription starts new counts at 0 before the server
+// can deliver it a message (subscribing), and a message keyed under the counts before is counted
+// down in none.
 type waitingCounts struct {
 	projects map[string]int
 	keyed    map[*natsgo.Msg]string

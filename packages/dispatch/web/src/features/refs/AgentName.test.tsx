@@ -8,7 +8,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";
-import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/classes";
+import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
 import {

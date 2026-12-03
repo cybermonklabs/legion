@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -158,8 +159,8 @@ func requireLostBeforeHalfItsBound(t *testing.T, relay *testnats.UnansweredRelay
 // is confirmed and the call is waiting on its reply when the link is cut: the order a relay
 // restart met on a pod whose link died, where nats.go wakes no sync subscription and the call
 // waited the restart's whole 5 s.
-// It must not run in parallel: the call must fail within 500 ms of the reconnect it times.
 func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
+	// Not parallel: the call must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -194,20 +195,39 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	requireLostAtTheReconnect(t, "a consumer info", answers, reconnected)
 }
 
+// lostRelayedJetStream is a client's connection through relay, on the wall clock, and the
+// JetStream context a start is given on it, opened with the MaxWait the listener and Dispatch open
+// theirs with (RequestTimeout). A row of this file times a request lost with its connection against
+// that wait, which its controls answer at, so neither the client nor the context runs on a test's
+// clock (relayedJetStream's rows do).
+func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay) (*nats.Conn, nats.JetStreamContext) {
+	t.Helper()
+	client, err := Connect([]string{relay.URL()})
+	if err != nil {
+		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open JetStream through the relay: %v", err)
+	}
+	return client.Conn, js
+}
+
 // A KV read waited for through BoundedOn, the read a relay restart makes of the session's interest
 // row (store.Registry.RefreshAt), fails with ErrRequestLostWithConnection at the reconnect when
 // its connection is cut under it. nats.go sends the read on its shared response subscription and
 // fails it only at its own MaxWait (10 s), and only ForceReconnect or a close clears that
 // subscription's waiting requests, so a read sent into a socket that then died waited out its
 // caller's whole deadline.
-// It must not run in parallel: the read must fail within 500 ms of the reconnect it times.
 func TestAKeyValueReadLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
+	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	const (
 		bucket = "envoy_read_lost_with_connection"
 		key    = "ses_read_lost"
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
-	conn, js := relayedJetStream(t, relay)
+	conn, js := lostRelayedJetStream(t, relay)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -229,23 +249,101 @@ func TestAKeyValueReadLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	}
 }
 
+// heldReconnectLine is a log handler that discards every record but the client's
+// `envoy nats reconnected` line, whose Handle closes entered, once, and then waits until release is
+// closed: a write that waits on its sink, as one to a file under write-back or to a full pipe can.
+type heldReconnectLine struct {
+	entered chan struct{}
+	enter   sync.Once
+	release chan struct{}
+}
+
+func (h *heldReconnectLine) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *heldReconnectLine) Handle(_ context.Context, record slog.Record) error {
+	if record.Message != "envoy nats reconnected" {
+		return nil
+	}
+	h.enter.Do(func() { close(h.entered) })
+	<-h.release
+	return nil
+}
+
+func (h *heldReconnectLine) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *heldReconnectLine) WithGroup(string) slog.Handler { return h }
+
+// A KV read waited for through BoundedOn, lost with its connection, fails with
+// ErrRequestLostWithConnection within lostRequestAfterReconnect of the reconnect while the
+// client's `envoy nats reconnected` line is held in its logger's handler (heldReconnectLine).
+// nats.go runs the reconnect's callback on the connection's one callback goroutine, so a line
+// written there would hold the reconnect's report, and the connection watch the read waits under,
+// for as long as the write waited on its sink, and the read would fail only at its deadline. The
+// client hands the line to its connection's writer (callbackLines), which writes it on a goroutine
+// of its own.
+func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T) {
+	// Not parallel: the read must fail within 500 ms of the reconnect it times.
+	const (
+		bucket = "envoy_read_lost_under_held_line"
+		key    = "ses_read_lost_under_held_line"
+	)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
+	h := &heldReconnectLine{entered: make(chan struct{}), release: make(chan struct{})}
+	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(h)))
+	if err != nil {
+		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open JetStream through the relay: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	// Cleanups run last-registered first, so the held line is let go before the bucket's delete
+	// and the client's Close: the connection's writer writes the close's line after the held one,
+	// so a line held through the Close would keep the writer's goroutine alive past the row.
+	t.Cleanup(func() { close(h.release) })
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	if _, err := kv.Put(key, []byte("row")); err != nil {
+		t.Fatalf("write the key the row reads: %v", err)
+	}
+
+	requireLostWithTheConnection(t, relay, client.Connection(), "a KV read whose reconnect line is held", func(ctx context.Context) error {
+		_, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		return err
+	})
+
+	// The client wrote its reconnect line through this handler, which holds it until the row's
+	// cleanup, so the read failed while the line was not yet written.
+	select {
+	case <-h.entered:
+	case <-time.After(lostRequestWait):
+		t.Fatalf("the client wrote no envoy nats reconnected line within %s of the read's failure", lostRequestWait)
+	}
+}
+
 // A read through BoundedOn waits for no other client's connection. The listener's self-health
 // probe sends its role lane's subscription again whenever it finds the lane inactive, as it does
 // while the lane's connection reconnects (cmd/listener's checkRoleLane), and that send
 // (Client.ResendRefusedCore) reads the lane's connection status under the client's own lock and
 // through nats.go's connection lock, which nats.go holds through a reconnect's dial and handshake.
 // Client.CoreSubOK, which /healthz asks of the lane, and the recovery's subscriptionsHealthy read
-// that status with the client's lock released (connOpen), so neither waits under it. Finding the
-// client that owns a read's connection (clientOwning) takes each live client's lock in turn, so a
-// read that took its connection watch before its call started waited out the role lane's held
+// that status with the client's lock released (connOpen), so neither waits under it. Two things
+// keep a read off the role lane's held handshake, and either one is enough: BoundedOn takes its
+// connection watch on a goroutine of its own beside the call (boundedBeside), and finding the
+// client that owns a read's connection (clientOwning) takes no client's lock and reads each live
+// client's copy of its connection. A lookup that took each live client's lock in turn, with the
+// watch taken before the call started, would keep the read waiting out the role lane's held
 // handshake, up to its connect timeout (5 s), past its own bound: the role lane reads a claim
 // within 2 s (cmd/listener's roleHolderReadTimeout). Here another client's reconnect handshake is
 // held (testnats.HandshakeHold) and its ResendRefusedCore holds that client's lock meanwhile, and
 // the read must answer within that handshake attempt. It reads through a handle on a connection no
-// client owns, for which that search passes every live client: a handle whose own client the
-// search found first would end it before the held one on some reads and not on others.
-// It must not run in parallel: its read's watch holds liveClientsMu, the process's, up to 5 s.
+// client owns, for which the lookup reads every live client's copy, the held client's among them.
 func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) {
+	// Not parallel: its read must answer within the held handshake's attempt, a wall-clock bound.
 	const (
 		bucket = "envoy_read_beside_held_handshake"
 		key    = "ses_read_beside"
@@ -322,8 +420,8 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 // drops its request, and the cut comes once that request is out, by when the watch, which starts
 // beside the call, has read the connection's reconnect count. The reconnect takes at most a
 // quarter of the bound, and the read fails before half of it.
-// It must not run in parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 func TestARoleReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 	const role = "reviewer"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+RoleClaimBucket+".$KV."+RoleClaimBucket+"."+role)
 	client, err := Connect([]string{relay.URL()})
@@ -385,8 +483,8 @@ func TestARoleReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testi
 // GetFromLeader of a role's claim on a handle opened on the client's connection, held to
 // lostReadBound; the relay drops its request, and the cut comes once that request is out. The
 // reconnect takes at most a quarter of the bound, and the read fails before half of it.
-// It must not run in parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 func TestALeaderReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 	const (
 		role  = "reviewer"
 		claim = `{"holder_session_id":"ses_leader_read_lost"}`
@@ -454,8 +552,8 @@ func streamInfoThroughRelay(t *testing.T) (*testnats.UnansweredRelay, *Client) {
 // without the connection watch a read whose answer died with the old socket would hold the guard
 // for that whole window. The relay drops the STREAM.INFO, and the cut comes once it is out. The
 // reconnect takes at most a quarter of the read's bound, and the read fails before half of it.
-// It must not run in parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 	relay, client := streamInfoThroughRelay(t)
 	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of the takeover records", lostReadBound, func(ctx context.Context) error {
 		_, err := client.TakeoverRecords(ctx, "")
@@ -479,8 +577,8 @@ func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBou
 // it, so the publish is confirmed and the read is waiting on its reply when the link is cut, as
 // the consumer call's row does: a cut before the flush's answer would fail the read on its own
 // (nats.go closes a flush its connection drops), with no watch to show.
-// It must not run in parallel: the read must fail within 500 ms of the reconnect it times.
 func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -596,8 +694,8 @@ func (r *reconnectAfterTheWatch) cut(t *testing.T) time.Time {
 // A watch that read the connection first and took its next channel after took it once the
 // reconnect had reported its event to no channel, and waited on it for an event that had already
 // come: the request waited out its whole deadline.
-// It must not run in parallel: the request must fail within 500 ms of the reconnect it times.
 func TestARequestWhoseWatchReadTheDisconnectFailsAtTheReconnectThatFollows(t *testing.T) {
+	// Not parallel: the request must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -655,8 +753,8 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheReconnectThatFollows(t *te
 // A watch that read the connection first and took its next channel after waited on a channel the
 // reconnect had already passed by, and the pull went on waiting for a request the server had
 // dropped with the old connection.
-// It must not run in parallel: the pull must end within 500 ms of the reconnect it times.
 func TestAPullWhoseWatchReadTheDisconnectEndsAtTheReconnectThatFollows(t *testing.T) {
+	// Not parallel: the pull must end within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri})
 	if err != nil {

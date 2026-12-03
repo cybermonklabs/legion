@@ -426,7 +426,7 @@ func (r *liveRig) checkAdoptWorkingCopy() error {
 	if err := r.ensureRunning(root); err != nil {
 		return err
 	}
-	if err := r.rt.AdoptWorkingCopy(r.ctx, *root.loc, r.identity); err != nil {
+	if err := r.rt.AdoptWorkingCopy(r.ctx, *root.loc, r.identity, ""); err != nil {
 		return err
 	}
 	note("runtime", "AdoptWorkingCopy(%s, %s <%s>): nil", root.token, r.identity.Name, r.identity.Email)
@@ -1360,7 +1360,7 @@ func (r *liveRig) checkSecondOwner() error {
 	if err != nil {
 		return err
 	}
-	// The bundle holds one directory per owner account the App is installed on, which GitHub
+	// The bundle holds at most one directory per owner account the App is installed on, which GitHub
 	// decides and this run does not: the run's own two owners must be among them, and another
 	// account the App was installed on is no failure of this proof.
 	if got := strings.Fields(owners); !slices.Contains(got, own) || !slices.Contains(got, other) {
@@ -1770,7 +1770,7 @@ func (r *liveRig) checkCleanupReapsTheIssue() error {
 
 // issue-suspend-resume: the whole of INFRA-80 on an issue of its own. Its role runs, its session is
 // in the table, and the issue is then closed the way the daemon's durable close effect closes one:
-// SuspendIssue suspends the Sandbox, waits its pod out and deletes the Sandbox with the six role
+// SuspendIssue suspends the Sandbox, waits its pod out and deletes the Sandbox with the role
 // Secrets it owned. Nothing of the issue is left — the Sandbox is gone, and the pod's own disk went
 // with the pod — so the resume that follows is a launch from nothing: a new Sandbox, a new pod, and
 // that pod's own disk, under the same name, since Kubernetes derives it from the pod's, with a new

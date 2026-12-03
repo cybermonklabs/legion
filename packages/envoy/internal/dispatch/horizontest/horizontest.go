@@ -1,8 +1,11 @@
-// Package horizontest holds the wait a test makes on work that waits on the event horizon. Three
-// packages make it: internal/dispatch/api and internal/dispatch/routes, whose servers run in the
-// test's own process, and cmd/dispatch, whose server is a process the test starts. It is an
-// ordinary package rather than a _test.go file because Go cannot share test-only code across
-// packages (internal/logtest says the same).
+// Package horizontest holds a shared wait for work that waits on the event horizon. The tests in
+// internal/dispatch/api use it with servers in their own process, and those in cmd/dispatch use
+// it with servers they start as separate processes. It is an ordinary package rather than a
+// _test.go file because Go cannot share test-only code across packages.
+//
+// Tests in internal/dispatch/routes instead wait for events_start and the replay with
+// testwait.Receive over ReadFirstFrame, and for a persisted horizon with testwait.Until over
+// events.Horizon's Safe and Persisted methods. These waits use only the test binary's deadline.
 //
 // Every event write of Dispatch's database holds the event horizon back until it ends
 // (internal/dispatch/events/horizon.go, "Costs"): a test's own fixture, the server's own request
@@ -80,7 +83,7 @@ const (
 	// which cmd/dispatch's DISPATCH_TEST_HORIZON_STALL_AFTER and DISPATCH_TEST_HORIZON_WARN_EVERY
 	// set for a test process, through api.Deps' HorizonStallAfter and HorizonWarnEvery). At the
 	// production five and thirty seconds the first warning would come after Base had already
-	// failed the wait. The test servers of api and routes, and AwaitPersisted's horizon, warn at it
+	// failed the wait. The test servers of api and AwaitPersisted's horizon warn at it
 	// too, so a row's output names whoever holds the horizon while it waits, though a wait in the
 	// test's own process reads no warning.
 	StallWarning = 250 * time.Millisecond
@@ -469,8 +472,7 @@ func (w *Watch) Poll(t *testing.T, what string, every time.Duration, detail func
 }
 
 // InProcessWatch is the wait on a server of the test's own process (NewWatchInProcess, and so
-// WaitInProcess, PollInProcess and AwaitPersisted), for a wait the caller drives itself as well:
-// api's awaitHorizonRead asks it after each read whether to read again. It reads no warning, and
+// WaitInProcess, PollInProcess and AwaitPersisted). It reads no warning, and
 // silence never ends it (the package doc says why). It reads the database's oldest event writer itself, Base
 // after it began and again Extension after the newest holder a read found, but no more often than
 // every Poll, and only a holder of the test's own database past OwnHoldBound that a read found, or
@@ -582,13 +584,18 @@ func readHolder(db Querier) (Warning, bool, error) {
 
 // Dialed is a Querier that opens a connection of its own to databaseURL for each read and closes
 // it once the row is read: for a test whose Dispatch runs as a process, which holds no pool the
-// watch could read through, and whose connections the process may need.
+// watch could read through, and whose connections the process may need. Each connection carries
+// the session settings of every Dispatch connection (store.ConnConfig).
 func Dialed(databaseURL string) Querier { return dialed(databaseURL) }
 
 type dialed string
 
 func (d dialed) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	conn, err := pgx.Connect(ctx, string(d))
+	config, err := store.ConnConfig(string(d))
+	if err != nil {
+		return failedRow{err}
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return failedRow{err}
 	}

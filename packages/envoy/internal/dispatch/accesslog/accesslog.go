@@ -13,9 +13,14 @@
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
-// of one search apart from other searches and gives a reader no way back to the text. The text in
+// of one search apart from other searches and gives a reader no way back to the text. A dashboard
+// page's line carries the build the page names (web_build): its request header, or the one query
+// parameter its live socket names it in, since a browser sets no header on a websocket. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
-// proxy forwarded and the user agent - is each clipped to fieldBytes.
+// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes (Clip). A
+// search's record names the caller the line names (Caller), and keeps the same cut of the text it
+// shares with it where a database column can store that text; where it cannot, the record
+// replaces first and then cuts (searchorigin).
 package accesslog
 
 import (
@@ -33,6 +38,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -68,6 +74,11 @@ const Message = "dispatch: request"
 // (Refused), as an unmatched path's line names the router's own "unmatched".
 const RefusedRoute = "refused"
 
+// LiveSocketRoute is the route of the page's live socket (GET /ws/live), the one route whose line
+// reads the page's build off the query (pageBuild), since a browser sets no header on a websocket.
+// Package api mounts the socket under it.
+const LiveSocketRoute = "/ws/live"
+
 // fieldBytes bounds the caller-written text the line keeps (the request path and a named
 // session's id), as the previous-token log bounds the caller fields it writes
 // (auth.previousTokenCallerBytes).
@@ -90,8 +101,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards kind, id, credential, searchKey and searchShape: Note and NoteSearch may run on
-	// another goroutine than the handler's while the handler is still writing.
+	// mu guards caller and search fields, which can be recorded from another goroutine, and read
+	// there too (Caller), while the handler is still writing.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -99,12 +110,12 @@ type recorder struct {
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
 	credential string
-	// searchKey and searchShape are a search's keyed hash and the shape of the statement it chose
-	// (NoteSearch), empty on every other request.
-	searchKey   string
-	searchShape string
-	status      int
-	written     int64
+	// Search fields record the request hash, the primary statement and any fallback.
+	searchKey      string
+	searchShape    string
+	searchFallback string
+	status         int
+	written        int64
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -305,6 +316,32 @@ func Note(ctx context.Context, kind, id string) {
 	rec.mu.Unlock()
 }
 
+// Caller is whom the authentication layer noted on ctx's request (Note), as the request's line
+// names them: the kind and the id of the last noting, the id as it was noted, before the line's
+// cut (Clip). A search's record reads it, so the record of a search and the line of its request
+// name one caller. A request nothing was noted on, a context no request made and one Detached
+// masks answer KindAnonymous and "", which is what the line of a request nothing was noted on
+// names.
+func Caller(ctx context.Context) (kind, id string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return KindAnonymous, ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.kind, rec.id
+}
+
+// MarkedClosedByClient reports whether ctx's request was marked closed by its client
+// (MarkClosedByClient, which ClosedByClient calls), so its line names StatusClientClosed. A
+// search's record reads it, so the record of a search and the line of its request name one
+// status. A context no request made and one Detached masks answer false. Call it on the
+// handler's goroutine, once the handler has written its answer, as the mark is set there.
+func MarkedClosedByClient(ctx context.Context) bool {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	return rec != nil && rec.closedByClient
+}
+
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
 // one on the line. A connection that resolves its caller again on every heartbeat
 // (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
@@ -327,6 +364,28 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	}
 	rec.mu.Lock()
 	rec.searchKey, rec.searchShape = key, shape
+	rec.mu.Unlock()
+}
+
+// SearchShape returns the primary statement's shape for a diagnostic log.
+func SearchShape(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.searchShape
+}
+
+// NoteSearchFallback records a second statement without replacing the primary shape.
+func NoteSearchFallback(ctx context.Context, fallback string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.searchFallback = fallback
 	rec.mu.Unlock()
 }
 
@@ -391,7 +450,7 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape := rec.searchKey, rec.searchShape
+	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -411,15 +470,15 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
 	// them.
 	attrs := []any{
-		"method", clip(r.Method),
+		"method", Clip(r.Method),
 		"route", route,
-		"path", clip(r.URL.EscapedPath()),
+		"path", Clip(r.URL.EscapedPath()),
 		"caller_kind", kind,
-		"caller", clip(id),
-		"host", clip(r.Host),
-		"address", clip(address),
+		"caller", Clip(id),
+		"host", Clip(r.Host),
+		"address", Clip(address),
 		"peer", peerAddress(r),
-		"user_agent", clip(r.UserAgent()),
+		"user_agent", Clip(r.UserAgent()),
 		"status", status,
 		"elapsed_ms", elapsed.Milliseconds(),
 		"bytes", rec.written,
@@ -437,6 +496,12 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if searchShape != "" {
 		attrs = append(attrs, "search_shape", searchShape)
 	}
+	if searchFallback != "" {
+		attrs = append(attrs, "search_fallback", searchFallback)
+	}
+	if build := pageBuild(route, r); build != "" {
+		attrs = append(attrs, "web_build", Clip(build))
+	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)
 	}
@@ -449,11 +514,26 @@ func peerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}
-	return clip(r.RemoteAddr)
+	return Clip(r.RemoteAddr)
 }
 
-// clip cuts caller-written text to fieldBytes, dropping a rune the cut splits.
-func clip(text string) string {
+// pageBuild is the build a dashboard page names on r, served under route: its request header, else,
+// on the live socket's route alone (LiveSocketRoute), the query parameter its upgrade names it in.
+// A request that names neither, an agent's or a CLI's among them, names none, and no other route's
+// query is parsed for it.
+func pageBuild(route string, r *http.Request) string {
+	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
+		return build
+	}
+	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+}
+
+// Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's
+// cut of every field a caller wrote, exported so a store that keeps such text beside the line (a
+// search's record: its caller id and its client) keeps what the line names: byte for byte for text
+// a database column can store, and with each run of bytes that are not UTF-8, and each U+0000,
+// replaced before the cut (searchorigin).
+func Clip(text string) string {
 	if len(text) <= fieldBytes {
 		return text
 	}

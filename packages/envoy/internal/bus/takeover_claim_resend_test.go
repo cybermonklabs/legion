@@ -23,6 +23,7 @@ import (
 // record stays the subject's newest. A write that counted every refused resend wrapping
 // bus.ErrUnacknowledged as stored would answer nil here.
 func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	other, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {

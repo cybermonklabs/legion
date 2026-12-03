@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/issues/{key}/steps"),
 		Description: "The tasks of the issue's workflow and the runs of their steps, one task an item. " +
 			"The tasks of the issue's newest plan come first, in the plan's order, " +
 			"whether a step of them ran or not, with needs and planned as GET /api/v1/issues/{key}/steps describes " +
