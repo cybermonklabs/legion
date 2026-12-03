@@ -1558,6 +1558,9 @@ A run of the test binary as `legion` (`testMainEnv`) keeps the default as it is.
 `sharedTransport` is no `*http.Transport`, so code in that process that reads `http.DefaultTransport` as one after `TestMain` panics; a package variable's initializer, such as `internal/workspace`'s `bucketClient`, runs before `TestMain` and is safe.
 Another package's test that sends on `http.DefaultTransport` beside other tests' servers meets the same failure: give that client a transport of its own.
 
+Closing a test server can refuse a new connection or reset one the server already accepted, even with a transport of its own.
+`TestARetriedTradeIsLoggedAsWhatHappened` keeps the listener open and uses `http.ErrAbortHandler` after it reads each renewal request, so the trade reaches the server without receiving an HTTP response.
+
 ## A test that starts jj or git names a working directory
 
 jj searches upward from the directory it runs in for the closest `.jj` and opens that repository, and it has no ceiling option.

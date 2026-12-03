@@ -490,11 +490,11 @@ const (
 func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   map[string]any
-		down   bool
-		code   string
+		name     string
+		status   int
+		body     map[string]any
+		noAnswer bool
+		code     string
 	}{
 		{name: "a person Dispatch holds", status: 400, code: "membership_held",
 			body: map[string]any{"error": "membership_held", "error_description": heldDescription}},
@@ -510,12 +510,17 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 		// the loop trades again on its schedule until Dispatch answers.
 		{name: "a broker that cannot ask Dispatch a member kind", status: 503, body: map[string]any{"error": "temporarily_unavailable",
 			"error_description": "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."}},
-		{name: "a broker answering nothing", down: true},
+		{name: "a broker answering nothing", noAnswer: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 				if n == 0 {
 					return 200, mintedToken(1)
+				}
+				if tc.noAnswer {
+					// The stub reads the request before calling this function. End it without
+					// a response instead of racing a new connection against listener shutdown.
+					panic(http.ErrAbortHandler)
 				}
 				return tc.status, tc.body
 			})
@@ -528,18 +533,13 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 			if _, err := client.Token(ctx); err != nil {
 				t.Fatalf("the first trade: %v", err)
 			}
-			if tc.down {
-				// Close also closes the idle connections of the server's own client, so every later
-				// trade dials the closed port and is refused.
-				broker.server.Close()
-			}
 
 			inHand := client.held.Load()
 			inHand.Expiry, inHand.renewsAt = time.Now().Add(30*time.Second), time.Now()
 			if held, err := client.Token(ctx); err != nil || held.AccessToken != mintedToken(1)["access_token"] {
 				t.Fatalf("Token = %+v, %v; want the token in hand, which is still live", held, err)
 			}
-			if n := len(broker.Requests()); !tc.down && n != 2 {
+			if n := len(broker.Requests()); n != 2 {
 				t.Fatalf("the broker saw %d trades; want two, the first and Token's renewal", n)
 			}
 			loop, cancel := context.WithCancel(ctx)
