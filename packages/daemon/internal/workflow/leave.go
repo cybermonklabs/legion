@@ -29,10 +29,9 @@ import (
 // own close writes the suspension (closeCheck). A project whose `production_check` is off checks
 // nothing in production, so its merged close is like any other done. A stacked merge does not
 // delay the close: only its production check waits for the merge that carries the change to the
-// default branch (checkPathAtClose, openCheckIfMerged), and the close keeps the checking role's
-// claim for that wait as for the check. The pod goes either way, with the disk it ran on, by the
-// issue's own identity (record.IssueSuspend), unless the check keeps it. Every claim above is one
-// of Legion's own.
+// default branch (checkPathAtClose, openCheckIfMerged), and the close spares that step's worker
+// for the wait as for the check. The pod goes with the disk it ran on, by the issue's own identity
+// (record.IssueSuspend), unless the check or retro keeps it.
 //
 // A done is also where the retro of the issue's run is owed (retroAtClose): a run that started
 // and had no retro row gets its retro after the close, as a merged issue gets its check. The close
@@ -161,15 +160,17 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if status == "done" {
 		op = "issue_close"
 	}
-	// The close spares the roles that still work the issue after it: the checking role of a merged
-	// issue whose close opens a production check or records a wait for one, the agent of the retro
-	// the close starts or keeps, and the agent of a retro after an earlier close that is still open.
-	var spared []claim.Role
+	// Spare the claims whose production check or retro will keep working after the close.
+	var spared []claim.Token
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
-		spared = append(spared, e.checkRole())
+		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		if err != nil {
+			return err
+		}
+		spared = spareClaim(spared, checking)
 	}
 	if plan.kind != retroCloseNone {
-		spared = spareRole(spared, plan.agent)
+		spared = spareClaim(spared, plan.agent)
 	}
 	if spared, err = e.spareRetroAgent(ctx, tx, issue, spared); err != nil {
 		return err

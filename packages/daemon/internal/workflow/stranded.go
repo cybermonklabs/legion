@@ -131,12 +131,11 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // at its child's first phase start and, for a failed one, at each later phase start
 // (StartFirstPhase, reviveArchitect); others come from elsewhere, an operator's retry or the
 // controller's fresh_session among them. One that its own exit retired gets no worker-died, and
-// nothing reports it, this report included.
-// A tree that is not running is one whose root is out of Legion's work — closed, or moved out
-// by a person (leave) — whose claims its return to work starts
-// again, and a root that never ran, whose architect receives its first task only when the line
-// reaches it. A claim of a running tree whose issue waits for a slot is not stranded: its start is
-// already queued, held unclaimable until the issue's slot comes
+// nothing reports it, this report included. Nor does the report name another claim of the role
+// that does not work its step (worksItsRolesStep): a phase start only brings its worker back.
+// A root out of Legion's work starts its claims again on return; a root that never ran gets
+// its architect's first task when the line reaches it. A claim waiting for a slot is not stranded:
+// its start is already queued, held unclaimable until the issue's slot comes
 // (record.SuperviseRequest.NeedsSlot), and StartFor counts that queued row, so the rule below names
 // it as covered without knowing why it waits. claims are the caller's transaction snapshot, as are
 // the tree lifecycles read here; the daemon's boot logs what this returns, and the state route
@@ -170,6 +169,23 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	if err != nil {
 		return nil, err
 	}
+	// The worker of a role's step is the claim the record gives it (record.WorkerClaimOf over the
+	// phases rows of the issues whose phase workers this pass can report, read once here): only
+	// the worker is a claim a start of the phase brings back.
+	var keys []string
+	seen := make(map[string]bool, len(claims))
+	for _, c := range claims {
+		if mayStrand(c) && c.Role != claim.RoleArchitect && !seen[c.Issue] {
+			seen[c.Issue] = true
+			keys = append(keys, c.Issue)
+		}
+	}
+	var entries map[record.PhaseRole]record.PhaseEntry
+	if len(keys) > 0 {
+		if entries, err = s.PhaseEntries(ctx, tx, keys); err != nil {
+			return nil, err
+		}
+	}
 	type candidate struct {
 		claim   supervise.Claim
 		issue   record.Issue
@@ -178,7 +194,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	candidates := make([]candidate, 0, len(claims))
 	stopped := map[string]stoppedStep{}
 	for _, c := range claims {
-		if c.State != supervise.StateSuspended && c.State != supervise.StateFailed && c.State != supervise.StateRetired {
+		if !mayStrand(c) {
 			continue
 		}
 		issue, ok := recorded[c.Issue]
@@ -222,7 +238,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, gateRoot):
 		case c.Role != claim.RoleArchitect:
-			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
+			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, entries) {
 				continue
 			}
 			step, works, err := strandedStep(ctx, tx, s, issue, c.Role, stopped)
@@ -267,6 +283,21 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Role, b.Role))
 	})
 	return stranded, nil
+}
+
+// mayStrand is whether c stands in a state Stranded reports a claim in: suspended, failed or
+// retired.
+func mayStrand(c supervise.Claim) bool {
+	return c.State == supervise.StateSuspended || c.State == supervise.StateFailed || c.State == supervise.StateRetired
+}
+
+// worksItsRolesStep is whether c is the worker of its role's step on its issue, the claim the
+// record gives that step (record.WorkerClaimOf over entries): the claim the role's phases row names
+// while that row runs a step of the plan, and otherwise the role's own claim. Another claim of the
+// role works nothing a start of the phase brings back.
+func worksItsRolesStep(c supervise.Claim, entries map[record.PhaseRole]record.PhaseEntry) bool {
+	worker, err := record.WorkerClaimOf(c.Project, c.Issue, c.Role, entries)
+	return err == nil && worker == c.Token
 }
 
 // stoppedStep is the step a stop of an issue's task ended, and whether there is one, as

@@ -54,8 +54,8 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 		}
 		role = claim.RoleArchitect
 	}
-	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
-		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number))
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
+		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number), nil)
 	if err != nil || len(addressed) == 0 {
 		return err
 	}
@@ -112,24 +112,25 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 	return records.Enqueue(ctx, tx, row)
 }
 
-func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, fact intake.ClaimReady) error {
+// conflictNoticesAtLaunch tells a launch of the claim fact names the confirmed conflicts it owns
+// that no row or earlier delivery covers. For an architect, token is empty and the role's own
+// token is used; for a phase worker, claimReady supplies its step's worker.
+func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, fact intake.ClaimReady, token claim.Token, workers *stepWorkers) error {
 	if fact.Launch == 0 || !record.InLegionsWork(owner) {
 		return nil
 	}
-	project, err := claim.ProjectToken(owner.Project)
-	if err != nil {
-		return err
-	}
-	token, err := claim.NewToken(project, owner.Key, fact.Role)
-	if err != nil {
-		return err
+	if token == "" {
+		var err error
+		if token, err = stepClaim(owner, owner.Key, fact.Role); err != nil {
+			return err
+		}
 	}
 	if fact.Role != claim.RoleArchitect {
 		pr, err := e.store.PullRequestRow(ctx, tx, owner.Key)
 		if err != nil || !conflictNoticeOwed(owner, pr) {
 			return err
 		}
-		return tellConflictAgain(ctx, e.store, tx, owner, pr, token, fact.Launch, e.now())
+		return tellConflictAgain(ctx, workers.fenceStore(e.store), tx, owner, pr, token, fact.Launch, e.now())
 	}
 	// The claim can own notices about itself or other issues beneath it on the Dispatch chain.
 	// Read their pull requests together.

@@ -203,7 +203,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	if dropped != nil && hold.Ended != dropped.Role {
-		addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: issue.Key, role: dropped.Role, row: issue.Key}}, nil)
+		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: dropped.Role, row: issue.Key}}, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -332,7 +332,7 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.moveTask(ctx, tx, &moved, &w, to, record.TaskRunning); err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, moved, w, pr)
+	at, err := e.standingPart(ctx, tx, moved, w, pr, nil)
 	if err != nil {
 		return err
 	}
@@ -474,7 +474,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return false, err
 	}
-	at, err := e.standingPart(ctx, tx, issue, w, pr)
+	at, err := e.standingPart(ctx, tx, issue, w, pr, nil)
 	if err != nil {
 		return false, err
 	}
@@ -631,7 +631,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	tells := back.Phase == phase.Accepting
 	work := ""
 	if starts || tells {
-		at, err := e.standingPart(ctx, tx, back, w, pr)
+		at, err := e.standingPart(ctx, tx, back, w, pr, nil)
 		if err != nil {
 			return err
 		}

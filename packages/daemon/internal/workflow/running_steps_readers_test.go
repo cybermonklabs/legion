@@ -195,7 +195,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		twoRunningTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration)
 		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
 		seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
-		var woke []claim.Role
+		var woke []claim.Token
 		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
@@ -203,8 +203,13 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("wake on the settlement: %v", err)
 		}
-		if !slices.Equal(woke, reached) {
-			t.Fatalf("the settlement woke %v, want %v: each running step's released worker once", woke, reached)
+		// Each running step's worker is its role's own claim here: no row names another.
+		var wantWoken []claim.Token
+		for _, role := range reached {
+			wantWoken = append(wantWoken, wakeToken(t, role))
+		}
+		if !slices.Equal(woke, wantWoken) {
+			t.Fatalf("the settlement woke %v, want %v: each running step's released worker once", woke, wantWoken)
 		}
 		var started []claim.Role
 		for _, start := range wakeStarts(t, rig.pool) {
@@ -264,13 +269,15 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	})
 
 	t.Run("the idle release", func(t *testing.T) {
-		view := pods.IdleView{Issue: key, StepStanding: pods.StepStanding{Phase: stored.Phase, Planned: true,
+		// Each role's claim is its own, the claim the record gives a step whose row names none
+		// (record.WorkerClaim).
+		view := pods.IdleView{Issue: key, Project: wakeProjectToken(t), StepStanding: pods.StepStanding{Phase: stored.Phase, Planned: true,
 			Running: []pods.RunningRow{
 				{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
 				{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
 			}}, Generation: stored.Generation}
 		for _, role := range roles {
-			c := pods.IdleClaim{Role: role, ServingGeneration: stored.Generation}
+			c := pods.IdleClaim{Token: wakeTokenOf(t, key, role), Role: role, ServingGeneration: stored.Generation}
 			if got, want := idlePhaseOpen(view, IdleOpenSteps(view), c), slices.Contains(reached, role); got != want {
 				t.Errorf("the %s's claim is the worker of an open step of the idle view %t, want %t", role, got, want)
 			}
@@ -298,7 +305,7 @@ func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 	implementer := view.Claims[0]
 	liveOf := func(role claim.Role, due bool) pods.IdleClaim {
 		c := implementer
-		c.Role = role
+		c.Role, c.Token = role, wakeTokenOf(t, view.Issue, role)
 		if due {
 			c.ActivityNextReminderAt = idleNow.Add(-time.Minute)
 		}

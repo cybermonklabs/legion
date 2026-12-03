@@ -1686,9 +1686,9 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: key, role: claim.RoleArchitect, row: key})
-	addressed, err := e.addressRoles(root.Project, recipients,
+	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients,
 		e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
-			"tree", key, "step", string(step), "version", version, "open", open))
+			"tree", key, "step", string(step), "version", version, "open", open), nil)
 	if err != nil {
 		return err
 	}
@@ -1720,7 +1720,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	messages, byNews := 0, 0
 	for _, to := range addressed {
 		audience := record.AudienceHolder
-		if slot, _ := to.token.Slot(); slot == claim.Agent(claim.RoleArchitect) {
+		if to.role == claim.RoleArchitect {
 			audience = record.AudienceArchitect
 		}
 		way := openingDelivery(owed, facts.Told, to.issue, audience, to.agent, opened, step, approved)

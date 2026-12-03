@@ -259,7 +259,7 @@ func (e *Engine) ReturnMemberToWork(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return false, err
 	}
-	at, err := e.standingPart(ctx, tx, back, w, nil)
+	at, err := e.standingPart(ctx, tx, back, w, nil, nil)
 	if err != nil {
 		return false, err
 	}
@@ -543,7 +543,7 @@ func (e *Engine) carriedStartHeld(ctx context.Context, tx pgx.Tx, root record.Is
 	if err != nil {
 		return false, err
 	}
-	task, err := e.resumeTaskOn(ctx, tx, root, w)
+	task, err := e.resumeTaskOn(ctx, tx, root, w, nil)
 	if err != nil {
 		return false, err
 	}

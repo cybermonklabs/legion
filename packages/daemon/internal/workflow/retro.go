@@ -118,7 +118,9 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, err
 	}
 	role := e.retroAgentRole(issue)
-	agent, err := stepClaim(issue, issue.Key, role)
+	// The retro's agent is the claim of the worker on its role's step (record.WorkerClaim), the
+	// claim the close spares and the retro's row records, as retroHoldsRole reads it.
+	agent, err := e.workerClaim(ctx, tx, issue, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
@@ -246,7 +248,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 			return fmt.Errorf("open the retro after the close of %s run %d: settle its tree-unit experiments: %w", issue.Key, plan.run, err)
 		}
 	}
-	at, err := e.standingPart(ctx, tx, stood, w, nil)
+	at, err := e.standingPart(ctx, tx, stood, w, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -308,36 +310,39 @@ func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest
 	return text + at.owners
 }
 
-// spareRetroAgent adds to spared the role of the agent of issue's open retro after a close, where
+// spareRetroAgent adds to spared the claim of the agent of issue's open retro after a close, where
 // it has one: a done issue moved to backlog, icebox or triage, or closed again, keeps that retro's
 // agent and its pod while the retro is open.
-func (e *Engine) spareRetroAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, spared []claim.Role) ([]claim.Role, error) {
+func (e *Engine) spareRetroAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, spared []claim.Token) ([]claim.Token, error) {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {
 		return spared, err
 	}
-	return spareRole(spared, open.Agent), nil
+	return spareClaim(spared, open.Agent), nil
 }
 
-// spareRole adds the role of agent's claim token to spared, once.
-func spareRole(spared []claim.Role, agent claim.Token) []claim.Role {
-	if slot, ok := agent.Slot(); ok && !slices.Contains(spared, claim.Role(slot)) {
-		spared = append(spared, claim.Role(slot))
+// spareClaim adds agent's claim token to spared, once.
+func spareClaim(spared []claim.Token, agent claim.Token) []claim.Token {
+	if agent != "" && !slices.Contains(spared, agent) {
+		spared = append(spared, agent)
 	}
 	return spared
 }
 
-// retroHoldsRole says whether role's claim on issue is the agent of the issue's open retro after a
-// close: the close or end of another work of the same role, a production check under
-// `production_check: implementer`, then stops nothing of it, since the retro's end does
-// (finishRetroAfterClose).
+// retroHoldsRole says whether the claim a row of role on issue reaches, the claim of the worker on
+// role's step (Engine.workerClaim), is the agent of the issue's open retro after a close: the close
+// or end of another work of the same role, a production check under `production_check:
+// implementer`, then stops nothing of it, since the retro's end does (finishRetroAfterClose).
 func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {
 		return false, err
 	}
-	agent, ok := open.Agent.Slot()
-	return ok && agent == claim.Agent(role), nil
+	worker, err := e.workerClaim(ctx, tx, issue, role)
+	if err != nil {
+		return false, err
+	}
+	return worker == open.Agent, nil
 }
 
 // retroReported takes the report of a retro after a close (intake.RetroReport, which the
@@ -485,22 +490,26 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 }
 
 // stopIssueAfterRetro stops what the retro after issue's close kept of issue, once ended ended it
-// by its report or its bound. The retro's agent is done with the issue, so its claim is closed
-// (retired, its session kept), unless it is the role of the issue's open production check, whose
-// close stops it (closeCheck). The pod goes with the issue's own suspension (suspendPod), unless
-// the check is still open: its close writes the suspension. The suspension's cleanup of the
-// issue's lifecycle waits while the issue still takes the wake of a retro's finding (the daemon's
-// cleanupClosedIssue).
+// by its report or its bound. It closes the retro's agent unless that claim works the role of an
+// open production check. The check's close writes the pod suspension if the check is still open.
+// Cleanup waits while the issue still takes the wake of a retro's finding.
 func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, ended record.RunRetro) error {
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	checking := check != nil && check.Open()
+	checks := false
+	if checking {
+		worker, err := e.workerClaim(ctx, tx, issue, check.Role)
+		if err != nil {
+			return err
+		}
+		checks = worker == ended.Agent
+	}
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)
-	slot, ok := ended.Agent.Slot()
-	if role := claim.Role(slot); ok && !(checking && check.Role == role) {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: role,
+	if slot, ok := ended.Agent.Slot(); ok && !checks {
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: claim.Role(slot),
 			Generation: issue.Generation, Reason: reason}); err != nil {
 			return err
 		}

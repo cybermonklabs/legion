@@ -453,18 +453,20 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // before it composes the task, and w is the walk of its run as the caller read it, after any move
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
 // refused: no start of such a run names one, and a task that named none would read as an issue
-// with no plan rows.
+// with no plan rows. workers is the issue's phase rows where the caller already read them.
 //
-// The standing of a retro's task whose pull request pr merged (namesFindings) also reads the role
-// topic of the architect of the issue's gate root on its Dispatch chain (gateRootTopic), which that
-// task names (task). pr is the pull request the caller's task names, nil for a text that names
-// none. A record key that makes no claim token, which only a test writes, names no topic.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest) (Standing, error) {
+// When pr is merged and the retro task names findings, the topic is that of the architect of
+// the gate root on the issue's Dispatch chain. A test key that cannot name a claim has no topic.
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, workers *stepWorkers) (Standing, error) {
 	var rows []record.PhaseRow
-	var err error
 	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
-		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
-			return Standing{}, err
+		if workers != nil {
+			rows = workers.rows
+		} else {
+			var err error
+			if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
+				return Standing{}, err
+			}
 		}
 	}
 	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
