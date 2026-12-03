@@ -26,3 +26,5 @@ A failed or absent read of the CI record marks the head's checks unread.
 A failed search or rules read does not advance the repository's last complete read time.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
 It reads `pull_request_heads` without writing to it. `mergewindow` holds the readiness rule `Ready` and imports no Dispatch package.
+
+Its request writers' lock-only statements wait with no `statement_timeout` for that statement alone (`store.ExecLockWait`, `store.QueueLockWait`): a repository's deploys (`lockDeployRepository`), the session groups (`lockSessionGroups`) and the change log's lock queued ahead of a group write (`queueLockChanges`), so a holder past the role's default of 30 s fails no write (`TestTheDeliveryWritersLocksWaitPastTheRolesDefault`).

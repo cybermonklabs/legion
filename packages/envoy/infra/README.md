@@ -1644,6 +1644,48 @@ It refuses a `preStopSeconds` below 1, or one whose sum with 30 overflows, namin
 The listener's and the front door's pods keep their own, and `clusterOnly` refuses both inputs, as it refuses every input that configures Dispatch.
 With both unset the app pod renders as it did before they existed.
 
+`connectionBudget`, unset by default, renders the server's connection budget, `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on the app's `envoy-dispatch` container ("Running more than one process" in `packages/envoy/cmd/dispatch/README.md`), and checks at preview that every Dispatch process fits the database instance.
+Its fields:
+
+- `maxConnections`, at least 1: the instance's `max_connections`.
+
+- `otherDatabases`, 0 or more: the connections the instance keeps for its databases other than Dispatch's.
+
+- `roles`: each Dispatch role's budget, at least 1, the most connections all the role's processes may hold together.
+  `server`, the app Deployment's pods, is required, and is the `DISPATCH_CONNECTION_BUDGET` the app renders.
+  A role the component runs no Deployment for counts in the instance's check alone and renders nothing.
+
+- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch, the census Job and a file backfill Job.
+
+`DISPATCH_CONNECTION_PROCESSES` is the most app pods that hold connections at one time under the update rule the app Deployment renders with ([The pods](#the-pods)).
+Rolled, above one replica, that is the `replicas` new pods, the `maxSurge` pods above them, and as many old pods as the replicas still in their grace period.
+Recreated, at one replica or under `replaceUnderHold`, it is the `replicas` pods alone.
+The component refuses two accounts, each refusal naming every term, its count and its connections:
+`connectionBudget.roles` when those pods, at `dispatchConnectionsPerPod` connections each (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to), pass `roles.server`, naming the least `roles.server` that fits;
+and `connectionBudget` when every role's budget and every other process's count times its connections pass the instance's budget, `maxConnections` less `otherDatabases` less the 3 connections PostgreSQL reserves for a superuser.
+It refuses a field out of its range, and a `roles` with no `server`, naming the field.
+Unset, neither variable renders and nothing is checked, and `clusterOnly` refuses it, as it refuses every input that configures Dispatch.
+
+Production's values, from its instance as read on 2026-12-02 (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects:
+the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
+The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`, 615 in this build: raise it with that constant.
+The instance's budget is 800 less 165 less 3, 632, and the account holds 621 of it:
+
+```yaml
+connectionBudget:
+  maxConnections: 800
+  otherDatabases: 165
+  roles:
+    server: 615
+  otherProcesses:
+    - { kind: migration-lock-watch, count: 1, connections: 1 }
+    - { kind: census, count: 1, connections: 1 }
+    - { kind: backfill-files, count: 1, connections: 2 }
+    - { kind: dispatch-read, count: 1, connections: 2 }
+```
+
+The app pods then render `DISPATCH_CONNECTION_BUDGET=615` and `DISPATCH_CONNECTION_PROCESSES=5`.
+
 `natsInCluster`, `false` by default, has the app's `envoy-dispatch` and the listener's
 `envoy-listener` dial `natsUrl` themselves, at an address their own cluster resolves, rather than
 through the front door's SOCKS5 proxy. Neither container then carries `ENVOY_NATS_SOCKS5_PROXY`,

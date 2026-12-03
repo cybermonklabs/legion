@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+    Dispatch bounds its use of Postgres. `DISPATCH_CONNECTION_BUDGET` and
+    `DISPATCH_CONNECTION_PROCESSES`, set together, make the server refuse to start when that many
+    processes at `store.ConnectionsPerProcess` connections each pass the budget, naming the budget,
+    the processes, the connections of one process and their product; within it the server logs one
+    `dispatch: connection budget` line naming the four. `envoy-infra`'s `gcp:Dispatch` takes a
+    `connectionBudget` (the instance's `maxConnections`, its `otherDatabases`, each role's budget and
+    the other processes that connect), renders both settings from it, counting the app pods a roll
+    runs at once, and refuses at preview a server budget under those pods or a sum above the
+    instance, naming every term. Migration `20261202205755_role_statement_timeout` gives the
+    server's role a default `statement_timeout` of 30 s in its database, so a statement that runs
+    past it fails with SQLSTATE 57014; a migration that needs longer declares
+    `-- pgmigrate:statement-timeout <Go duration>`, and a concurrent index build runs under ten
+    minutes or its declared bound. Each statement production measured past 20 s keeps a bound of
+    its own, from 70 s to 340 s (the table in `cmd/dispatch/README.md`, "Database migrations"), and
+    a statement that only takes a lock waits with no bound. `/metrics` serves each Postgres pool's
+    `dispatch_db_pool_in_use_conns`, `dispatch_db_pool_open_conns` and `dispatch_db_pool_max_conns`,
+    and `envoy_dispatch_caller_database_seconds_total{caller_kind}`, each request's database time
+    charged to its caller's kind (`person`, `session`, `token` or `address`). Each minute the server
+    logs a `dispatch: caller share` line for each caller that held more than a tenth of its database
+    time, and a broker-issued token that proves a session now logs `caller_kind=session`.
+time: 2026-12-03T04:46:16.864594516Z
+custom:
+    Issue: INFRA-7287
