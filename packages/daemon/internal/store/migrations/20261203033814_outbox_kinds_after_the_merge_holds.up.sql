@@ -1,6 +1,6 @@
--- 20261202111609_outbox_kinds_after_the_merge_holds.up.sql — the outbox's final kind check,
--- above main's 20261202072600_task_copies (#6144). It takes that list with retention_end
--- added and merge_holds_changed omitted, which main's 20261129041016 already removed.
+-- 20261203033814_outbox_kinds_after_the_merge_holds.up.sql — the outbox's final kind check,
+-- above main's 20261202160500_branch_refusals (#6617), which writes no kind check. It takes the
+-- task copies' list with retention_end added and merge_holds_changed omitted.
 --
 -- Migrate runs every unrecorded migration in version order. A database main migrated at
 -- cef0916a has already recorded the task copies' migration and may hold a task_branch row.

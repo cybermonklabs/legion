@@ -51,10 +51,9 @@ func recordKindCheckVersion(t *testing.T, store *Store) {
 // reads its kinds from the lanes, leaves them out.
 var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish", "merge_read"}
 
-// The final outbox check admits every kind of a lane, including project_controller_publish
-// and task_branch, and the kinds in verifyingOutboxKinds, and refuses merge_holds_changed.
-// Check this on fresh databases and when upgrading databases with existing outbox rows.
-// The intervening pull requests by task migration does not change the outbox check.
+// The final outbox check admits the lane kinds and the three verifying kinds, and refuses
+// merge_holds_changed on fresh databases and upgrades, including one from before done-by-checks.
+// Neither the pull requests by task migration nor branch refusals rewrites the check.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -74,13 +73,12 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		{"a fresh database", func(migrations.Migration) bool { return false }},
 		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
 		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
-		{"a database main migrated", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
+		{"a database of every migration outside thisRelease", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !thisRelease[m.Version] && m.Version <= idleRelease
 		}},
-		{"a database before done_by_checks, merged_new_work, task_copies and the final kind check", func(m migrations.Migration) bool {
-			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion &&
-				m.Version != migrations.TaskCopies && m.Version != kindsAfterTheMergeHoldsVersion
+		{"a database with every migration below done_by_checks", func(m migrations.Migration) bool {
+			return !slices.Contains(aboveEveryOther, m.Version)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

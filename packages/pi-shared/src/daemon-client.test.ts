@@ -532,7 +532,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     ],
     // The controller's set_status names the Dispatch last_seq of the reading it was decided on
     // (entry 20261129202346 (status-writes-name-their-reading)), answers each status write it
-    // queued (entry 20261125170900 (chain)), and takes the children argument with a backlog or
+    // queued (entry 20261203040110 (chain)), and takes the children argument with a backlog or
     // icebox and the parent argument with a todo, which Dispatch's parent rule asks for.
     [
       "issueStatus",

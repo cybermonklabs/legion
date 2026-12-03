@@ -2,7 +2,7 @@ package api
 
 import "github.com/sjawhar/legion/daemon/internal/record"
 
-// 20261125170900 chain: dispatch://INFRA-4730 -- the daemon stores no tree: it reads every parent and child question
+// 20261203040110 chain: dispatch://INFRA-4730 -- the daemon stores no tree: it reads every parent and child question
 // from its copy of Dispatch's links (dispatch://INFRA-3320, R15 to R26), and three surfaces move.
 // The status calls decide over that copy and queue their writes. `POST /legion/v1/issues/status`
 // (`api.IssueStatusRequest`) takes two optional fields, the arguments Dispatch's parent rule asks
@@ -66,7 +66,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 //
 // It is the entry's id, never a contract number: entryNumber(chainContract) is the number a build
 // gives the entry, by main's merge order, and every comparison with this entry's contract reads it.
-const chainContract = 20261125170900
+const chainContract = 20261203040110
 
 func init() {
 	registerEntry(contractEntry{

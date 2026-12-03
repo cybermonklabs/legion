@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Daemon API contract entry 20261125170900 (chain). `set_status` takes `children`: `include` moves an issue's open
+  Daemon API contract entry 20261203040110 (chain). `set_status` takes `children`: `include` moves an issue's open
   children with it out of work, and `unlink` takes them from under it. `set_status` and
   `rerun_child` take `parent`: `include` moves each issue above that is not in work to
   `in_progress`. Dispatch's parent rule refuses those moves without the argument. Each status call

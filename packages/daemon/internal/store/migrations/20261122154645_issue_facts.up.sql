@@ -74,7 +74,7 @@
 -- 20261126163320, 20261126164240, 20261129041016, 20261201022639, 20261201223437 and
 -- 20261201223438 and 20261202072600 stand above this file, and this branch leaves each as main wrote it, without
 -- retention_end. The merge's 20261128030241 names the same kinds as this list, and the merge's
--- 20261202111609, which stands above every other migration that writes the kind check, names
+-- 20261203033814, which stands above every other migration that writes the kind check, names
 -- them all but merge_holds_changed, so its list is applied last on every database. None of
 -- main's rewrites refuses a row of retention_end: a
 -- database main migrated at or after one's version recorded it before this file and never applies

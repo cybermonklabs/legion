@@ -37,7 +37,7 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 		{phase.Merging, claim.RoleMerger},
 	} {
 		member := record.IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
-		holder, held := phaseHolder("legion", member)
+		holder, held := phaseHolder("legion", member, claim.Agent(tc.role))
 		if held != (tc.role != "") || held && holder.role != tc.role {
 			t.Fatalf("the holder of a member in %s = %+v (held %t), want role %q", tc.phase, holder, held, tc.role)
 		}
@@ -60,7 +60,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Testing)
 	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
-	child := toldKey{reconcileChild, record.AudienceHolder}
+	child := toldKey{reconcileChild, record.AudienceHolder, claim.Agent(claim.RoleTester)}
 
 	var holders map[toldKey]owedHolder
 	r.inTx(func(tx pgx.Tx) error {
@@ -87,7 +87,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 			return err
 		}
 		_, err = readOwedHolders(ctx, tx, r.records, newNewsClaims(root, chains),
-			[]toldKey{{unknown, record.AudienceHolder}})
+			[]toldKey{{unknown, record.AudienceHolder, claim.Agent(claim.RoleTester)}})
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "the record holds no issue "+unknown) {
@@ -116,7 +116,7 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 			if err != nil {
 				return err
 			}
-			holder, held, err = newNewsClaims(root, chains).holderOf(r.ctx, tx, r.records, accepting)
+			holder, held, err = newNewsClaims(root, chains).holderOf(r.ctx, tx, r.records, accepting, claim.Agent(claim.RoleArchitect))
 			return err
 		})
 		if !held || holder.token != own || holder.issue.Key != reconcileChild || holder.role != claim.RoleArchitect {

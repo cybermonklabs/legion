@@ -2948,7 +2948,7 @@ The roll-forward appends one pair again to each task a reviewer's row stores, so
 
 This release adds two outbox kinds, and its migration `20261114031356_merge_queue_removal` adds both names to the outbox's kind check (`outbox_kind_check`).
 That migration writes the whole list, `update_ask` among its kinds, and its version stands above the update round's `20261113082214`, so the update round's list never runs after it.
-Later rewrites of the kind check keep both names, through `20261202072600_task_copies` on main and `20261202111609_outbox_kinds_after_the_merge_holds` on this release.
+Later rewrites of the kind check keep both names, through `20261202072600_task_copies` on main and `20261203033814_outbox_kinds_after_the_merge_holds` on this release.
 A `merge_queue_read` row is the daemon's read of a pull request that GitHub reported out of the merge queue: one read, or up to five in all while the reads fail.
 A `merge_queue_removal` row is the message that tells the issue's merger of that removal.
 The migration changes no column.
@@ -3050,7 +3050,7 @@ This release adds the outbox kind `merge_holds_changed`, the notice kind `merge-
 It serves the project's controller six actions on an agent, `POST /legion/v1/claims/compact` and `POST /legion/v1/claims/fresh-session`, which it served before, and `POST /legion/v1/agents/stop`, `agents/retry`, `agents/suspend` and `agents/resume`, and it refuses every other grant, an architect's included, `403 CONTROLLER_REQUIRED` at all six (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
 Its migration `20261126110259_merge_holds_changed` adds the outbox kind to the outbox's kind check (`outbox_kind_check`), and it writes the whole list, `step_record`, `plan_record`, `conflict_confirm`, `merge_forward`, `design_changes`, `phase_ended`, `pending_basis_seed` and `reparent_seed` among its kinds, and its version stands above `20261122154643_outbox_kinds_with_the_basis_seeds`, `20261119203047_design_news`, `20261119003157_conflict_reads_and_merge_forward`, `20261117023932_outbox_kinds_with_the_plan_record` and `20261117000528_outbox_kinds_with_the_step_record`, whose lists do not name the kind, so none of those lists runs after it.
 The state events, run retros and `20261128030241_outbox_kinds_after_the_state_events` keep `merge_holds_changed`.
-`20261129041016_drop_merge_holds` removes it, and later rewrites through `20261202072600_task_copies` and `20261202111609_outbox_kinds_after_the_merge_holds` leave it out.
+`20261129041016_drop_merge_holds` removes it, and later rewrites through `20261202072600_task_copies` and `20261203033814_outbox_kinds_after_the_merge_holds` leave it out.
 On a database main migrated, `20261122154645_issue_facts` runs after main's recorded kind checks and admits their pending rows.
 Its migration `20261115060739_claim_suspended_by_controller` adds the source to the claims' check (`claims_suspended_by_check`).
 The migrations change no column.
@@ -3130,7 +3130,7 @@ An earlier release reads no such row, so the rollback needs no statement for tho
 
 This release stops a conflict from sending an issue back to `implementing`.
 Its migration `20261119003157_conflict_reads_and_merge_forward` adds two outbox kinds to the kind check (`outbox_kind_check`), keeps `phase_ended` in it, deletes every queued `phase_ended` row, and adds two nullable columns to `pull_requests`.
-Later rewrites keep both names and `phase_ended`, through `20261202072600_task_copies` on main and `20261202111609_outbox_kinds_after_the_merge_holds` on this release.
+Later rewrites keep both names and `phase_ended`, through `20261202072600_task_copies` on main and `20261203033814_outbox_kinds_after_the_merge_holds` on this release.
 The release that holds a parent's start while a child of it is open queues `phase_ended` rows again for one move of its own ([Rolling back the release that holds a parent's start while a child of it is open](#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open)).
 A `conflict_confirm` row is the second read of a head a first read found conflicting, due a minute after it, and `pull_requests.conflict_read` holds that first read.
 A `merge_forward` row is one message to one role about a conflict the daemon acted on, and `pull_requests.merge_forward` holds the ask that the implementer merge the base forward.
@@ -3219,7 +3219,7 @@ The given-up records stay as they were, and after the roll forward a replay or a
 
 This release adds one outbox kind, `role_holders_publish`, and its migration `20261116165926_role_holders_publish` adds the name to the outbox's kind check (`outbox_kind_check`).
 That migration writes the whole list, and its version stands above `20261114031356`, so the merge-queue list never runs after it.
-Later rewrites keep this name, through `20261202072600_task_copies` on main and `20261202111609_outbox_kinds_after_the_merge_holds` on this release.
+Later rewrites keep this name, through `20261202072600_task_copies` on main and `20261203033814_outbox_kinds_after_the_merge_holds` on this release.
 A `role_holders_publish` row publishes the session of each role of one issue whose claim holds it to Dispatch (`PUT /api/v1/issues/{key}/role-holders`).
 The daemon queues one at the boot ready of a claim, at each boot, and in the transaction of each claim write that changes the session that holds a role: the agent registers, the claim takes another session or forgets its own, or the claim retires, fails, or is suspended by any source but the idle release.
 A claim whose idle pod the daemon released, or that a project pause's stop suspended, keeps its role, and so does a claim launched again over the session it kept.
@@ -3317,7 +3317,7 @@ Its migration `20261126163320_state_events` adds the three state kinds to the ou
 That migration writes the whole list, `conflict_confirm`, `merge_forward`, `design_changes`, `pending_basis_seed`, `reparent_seed`, `merge_holds_changed` and `phase_ended` among its kinds, and its version stands above `20261126110259_merge_holds_changed`, the last migration before it that writes the list, so that list never runs after it.
 Later rewrites keep all three state kinds.
 The run retros add `retro_bound`, the removal of the merge holds takes out `merge_holds_changed`, controller publication adds `project_controller_publish`, done-by-checks and merged-new-work add `close_read`, `close_wait_publish` and `merge_read`, and `20261202072600_task_copies` adds `task_branch`.
-`20261128030241_outbox_kinds_after_the_state_events` and the final `20261202111609_outbox_kinds_after_the_merge_holds` also admit `retention_end`, the kind `20261122154645_issue_facts` adds ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)).
+`20261128030241_outbox_kinds_after_the_state_events` and the final `20261203033814_outbox_kinds_after_the_merge_holds` also admit `retention_end`, the kind `20261122154645_issue_facts` adds ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)).
 Dispatch's migration `20261118212431_legion_events` adds `kind` and `recorded_at` to `legion_reads`, each with a default, and `reason`, which is null on a row that names no reason.
 It also adds the index `legion_reads_project_recorded_at` and the tables `legion_event_cursors` and `legion_event_parts`.
 It adds `legion_state_intake` to `server_processes`, with the default 0: a process of this release registers 1, and a process of an earlier release does not name the column, so its row reads 0.
@@ -3441,7 +3441,7 @@ It deletes each `claim_release` row that carries `session`, and keeps each row t
 The drop of the column and the delete of the version row go together.
 The release before needs neither, since it never names the column.
 The delete of the version row makes the version that the store reports, its highest recorded row, the version of the release before again.
-The one exception is a database that the release that stores no tree migrated: its `20261128030241_outbox_kinds_after_the_state_events`, `20261129055642_idle_release_declines_work_key` and `20261202111609_outbox_kinds_after_the_merge_holds` stay recorded above this version, so the store reports `20261202111609` still, and [Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree) says how Dispatch then reads the daemon whole.
+The one exception is a database that the release that stores no tree migrated: its `20261128030241_outbox_kinds_after_the_state_events`, `20261129055642_idle_release_declines_work_key` and `20261203033814_outbox_kinds_after_the_merge_holds` stay recorded above this version, so the store reports `20261203033814` still, and [Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree) says how Dispatch then reads the daemon whole.
 At the roll-forward, the store finds no row of this version and runs the migration again, which adds the column again, null on every issue.
 
 The rollback loses two things:
@@ -3482,7 +3482,7 @@ commit;
 Where a daemon of another project stays on this release, leave the columns and the version row as they are: the release before names none of the three columns, and its inserts take their defaults.
 Then start the release before.
 A rollback from the release that stores no tree takes that release's own steps first ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)), and the steps above only to go further back.
-On a database that the release that stores no tree migrated, its `20261128030241_outbox_kinds_after_the_state_events`, `20261129055642_idle_release_declines_work_key` and `20261202111609_outbox_kinds_after_the_merge_holds` stay recorded above this version, so the store reports `20261202111609` still after the way back.
+On a database that the release that stores no tree migrated, its `20261128030241_outbox_kinds_after_the_state_events`, `20261129055642_idle_release_declines_work_key` and `20261203033814_outbox_kinds_after_the_merge_holds` stay recorded above this version, so the store reports `20261203033814` still after the way back.
 
 The rollback loses two things:
 
@@ -3528,7 +3528,7 @@ The rollback needs no statement.
 
 This release adds one outbox kind, `step_record`, the tables `step_starts` and `step_starts_rollback`, and the function `step_run_witness`; its migration `20261117000528_outbox_kinds_with_the_step_record` adds the kind's name to the outbox's kind check (`outbox_kind_check`).
 That migration writes the whole list, the role-holders publication's kind and the two merge-queue kinds among its kinds, and its version stands above `20261116165926_role_holders_publish`, so the role-holders list never runs after it.
-Later rewrites keep `step_record`, through `20261202072600_task_copies` on main and `20261202111609_outbox_kinds_after_the_merge_holds` on this release.
+Later rewrites keep `step_record`, through `20261202072600_task_copies` on main and `20261203033814_outbox_kinds_after_the_merge_holds` on this release.
 A `step_record` row writes one start or one end of one step of an issue onto Dispatch's record of that step (`PUT /api/v1/issues/{key}/steps/{id}`).
 That migration changes no column.
 
@@ -3586,7 +3586,7 @@ Roll back and roll forward every daemon of one database in the same change, and 
 
 This release adds one outbox kind, `plan_record`; its migration `20261117023932_outbox_kinds_with_the_plan_record` adds the kind's name to the outbox's kind check (`outbox_kind_check`).
 That migration writes the whole list, the role-holders publication's kind and `step_record` among its kinds, and its version stands above `20261117000528_outbox_kinds_with_the_step_record`, so the step record's list never runs after it.
-Later rewrites keep `plan_record`, through `20261202072600_task_copies` on main and `20261202111609_outbox_kinds_after_the_merge_holds` on this release.
+Later rewrites keep `plan_record`, through `20261202072600_task_copies` on main and `20261203033814_outbox_kinds_after_the_merge_holds` on this release.
 A `plan_record` row writes the plan one run of an issue carries out onto Dispatch (`PUT /api/v1/issues/{key}/plans/{id}`), when the run's work starts and again at each later version of the owner's plan that Legion takes, and Dispatch then shows that version.
 This release also writes the rating a retro gave the plan as a `step_record` row that carries `rating` and `rating_reason`, which the daemon sends to the record's rating route (`PUT /api/v1/issues/{key}/steps/{id}/rating`).
 That migration changes no column.
@@ -4102,7 +4102,7 @@ So one project can roll back while another stays on this release, and the statem
 This release's migration `20261119203047_design_news` adds the tables `design_news_told` (with its columns `opening_seq` and `unreached`), `design_changes` and `design_history_unread`, the columns `pending_task_deliveries.design_news`, `carried_news`, `carried_ran` and `news_only`, the functions `design_news_known`, `design_news_folded`, `design_news_opening_settled`, `design_news_opening_told`, `design_news_current`, `design_news_credits`, `design_news_openings` and `design_news_told_in`, and the outbox kind `design_changes`.
 No statement of the release before this one names the three tables, the four new columns or the eight functions, and this migration's kind list names every kind of the list the release before set, `step_record` of `20261117000528_outbox_kinds_with_the_step_record`, `plan_record` of `20261117023932_outbox_kinds_with_the_plan_record`, `conflict_confirm` and `merge_forward` of `20261119003157_conflict_reads_and_merge_forward`, and `phase_ended`, which that list keeps, among them, with `design_changes` added, so the schema needs no restore.
 Its version stands above `20261119003157`, so the list of that migration never runs after it.
-Later rewrites keep `design_changes`, through `20261202072600_task_copies` on main and `20261202111609_outbox_kinds_after_the_merge_holds` on this release.
+Later rewrites keep `design_changes`, through `20261202072600_task_copies` on main and `20261203033814_outbox_kinds_after_the_merge_holds` on this release.
 A `design_changes` row that this release queued waits in the outbox under the earlier daemon, which runs no lane of that kind, and it runs once this release is back.
 
 **Four statements must run before the earlier image is pinned.**
@@ -4170,13 +4170,23 @@ Under a `gates.design` list that names `criteria`, the earlier release holds suc
 Under `off`, neither release holds a tree on a `criteria` row.
 So under either of those two settings, a tree that the read names needs no park.
 The second cost is the told rows of a cleared generation: this release deletes the `design_news_told` rows of an issue when it clears the issue's generation, and the earlier release does not know that table.
-So an issue that re-enters the workflow during the rollback keeps its old generation's rows, and after the roll forward `BaselineTold` leaves an existing row as it is.
+So an issue that re-enters the workflow during the rollback keeps its old generation's rows, and after the roll forward `BaselineTold` leaves an existing architect's row as it is, and `BaselineAgentTold` an agent's record written for that agent's session or for none.
 The new generation's holders are then owed news of versions their work never stood on, and each gets one news task for them, which it reads against its work.
 The third cost is work that first starts while the earlier release runs.
 An issue can enter its first working phase, and a tree's gate can open for the first time, during the rollback, and the earlier release writes no told row for either.
-This release writes those rows only where the work starts (`BaselineTold`, from `Engine.enter` in `workflow/effects.go`, the first opening in `workflow/gate.go` and a re-admission in `admit/admit.go`), and the migration's seed does not run again at the roll forward.
+This release writes those rows at a working or accepting step's entry (`BaselineAgentTold`), and at the gate's first opening (`BaselineTold`).
+The daemon that stored trees also wrote an architect's baseline when a hand-over carried a gate to a re-admitted root; this release has no such hand-over.
+The migration's seed does not run again at the roll forward.
 So after the roll forward each such holder's row does not know the version its work started from, and `OwedNews` owes it that version (`owedItems` in `record/design_news.go`).
 The reconcile fills the row from the version a person approved before it (`ApprovedVersionBefore`), and the holder gets one news task about the version its work started from, which it reads against its work.
+
+**The release that keys each holder's record by its agent** (`20261201070351_design_news_agents`, the fix of dispatch://INFRA-5760) keeps one record of what each agent of an issue took: `design_news_told` gains `agent`, `session` and `opening_mark`, its key becomes `(issue, audience, agent)`, `pending_task_deliveries` gains `news_mark` and `carried_mark`, the sequence `design_news_opening_marks` that the three marks are drawn from is added, each item and opening of a pending delivery's `design_news` and `carried_news` names an `agent` (`""` in an architect's delivery), the functions `design_news_credits`, `design_news_openings`, `design_news_told_in`, `design_news_folded`, `design_news_opening_settled` and `design_news_opening_told` are replaced, `design_news_recipient` and `design_news_standing` are added, and the table `design_news_inherited` holds the copy a fresh agent's record took of each credit not yet final on the record it started from.
+The release before it writes a told row under the key `(issue, audience)` and calls the functions as `20261119203047_design_news` wrote them, so a rollback past it runs its way back first, the last paragraph of the migration's header, with every daemon of the database stopped, through `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+The way back drops `design_news_inherited`, whose credits still stand on their deliveries, and folds the records of each issue and audience into one row at the highest version of each document any of them took, owing the opening where any of them owed it, at the highest opening number, with no credit waiting.
+It then drops the key and the three columns `agent`, `session` and `opening_mark` of `design_news_told`, drops each function the migration creates, creates each function the migration replaced as `20261119203047_design_news` wrote it, drops `pending_task_deliveries.news_mark` and `carried_mark` and the sequence `design_news_opening_marks`, and deletes the migration's version row.
+So after a rollback an agent whose record took less than another agent of its issue reads the other's version, as the release before reads its one row, and is never told what it did not take.
+The roll forward does not give it back: it gives the folded row to the agent that holds the issue's phase, and every other agent's record starts from that row or from the approved versions, so the loss is permanent.
+A delivery's items and openings keep their `agent`, which the release before does not read, and the roll forward names each by its delivery's claim again, and an architect's by none.
 
 **Every daemon sharing the database moves together.**
 Several projects' daemons can share one database ([Daemon-launched controller](#daemon-launched-controller), step 3), and `outbox` and `pending_task_deliveries` are one table each for all of them, so the statements act on the rows of every project.
@@ -4348,7 +4358,7 @@ Its migration `20261126164240_run_retros` adds the table `run_retros`, one row f
 It adds the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, the run of the retro after a close that a claim serves and that a pending task is of.
 It writes the outbox's kind check (`outbox_kind_check`) again, as the list of `20261126163320_state_events` with `retro_bound` added, so the three state kinds, `merge_holds_changed` and every other kind of that list, of each of which a database the release before migrated can hold a pending row, stay in it.
 Its version stands above the earlier rewrites that omit `retro_bound`.
-Every later rewrite keeps it, through `20261202072600_task_copies` on main and `20261202111609_outbox_kinds_after_the_merge_holds` on this release.
+Every later rewrite keeps it, through `20261202072600_task_copies` on main and `20261203033814_outbox_kinds_after_the_merge_holds` on this release.
 A `retro_bound` row ends a retro after a close that nobody reported at its bound, a `supervise` start that carries `retroRun` hands the retro's task to its agent, and one that carries `retroWake` wakes, for a message to its role topic, the architect of the gate root of an issue whose retro after a close is open or ended within the hour: in main's release the root of the closed tree, and in the release that stores no tree the issue out of Legion's work that the Dispatch chain gives as that gate root.
 A `linger_close` row that carries `retrosEnded`, which main's release alone queues, comes due once the hour after the last retro after a close of a tree ended has passed.
 In a tree whose linger still runs, it suspends the root architect that a finding woke, and it deletes the root's pod.
@@ -4401,7 +4411,7 @@ It adds four columns to `phases` beside the phase entry.
 The admission pass holds the given task for a parent whose start has not reached its worker, or whose worker it stops in the middle of its phase, where the given entry is the entry the row stands on and the given generation is the issue's, after the turn that took the task has ended too, and the return decorates the task it gives back once.
 The design-gate basis of dispatch://INFRA-3320, in this same release, adds the basis and kept-approval columns of `design_gates` and the column `issues.view_of` (`20261114064234_design_gate_basis`), and the outbox kinds `pending_basis_seed` and `reparent_seed` (`20261122154643_outbox_kinds_with_the_basis_seeds`).
 That migration writes the kind check above `20261119203047_design_news` and keeps `design_changes` and `phase_ended`.
-The later rewrites, through `20261202072600_task_copies` and `20261202111609_outbox_kinds_after_the_merge_holds`, keep `pending_basis_seed`, `reparent_seed`, `design_changes` and `phase_ended`.
+The later rewrites, through `20261202072600_task_copies` and `20261203033814_outbox_kinds_after_the_merge_holds`, keep `pending_basis_seed`, `reparent_seed`, `design_changes` and `phase_ended`.
 This release queues rows of `phase_ended` again: the message that tells a parent's worker that the admission pass ended its phase.
 The release also queues the notice kinds `awaiting-children`, `basis-ended`, `basis-changes-requested` and `resting-root`, and the supervise operation `retire_task`.
 
@@ -4707,7 +4717,7 @@ Its migration `20261122154644_issue_holds_gate` adds `issues.holds_gate`, set on
 Its migration `20261122154645_issue_facts` adds seven columns of `issues` (`retained_until`, `carried_generation`, `carried_gate`, `pending_close`, `seen_seq`, `held_session_writes` and `returns`), six of `claims` (`launch_tree`, `issue_epoch`, `holds_gate`, `launch_owner`, `published_since` and `unpublished_since`) and three of `outbox` (`attempt_number`, `attempt_body` and `returns`), the insert trigger `outbox_returns`, the tables `issue_lifecycles` and `tree_conversions`, the four functions the design news reads through over the Dispatch chain (`design_news_counts`, `design_news_credits_under`, `design_news_openings_under` and `design_news_told_of`), which the release before calls none of, and the outbox kind `retention_end` to the kind check.
 `issues.returns` counts the issue's returns to Legion's work, and `outbox.returns` is the count the row's issue stood at when the row was queued, which the trigger gives every row at its insert: an effect that acts at its phase entry and whose count is below its issue's was queued before a return, and does nothing where it commits (dispatch://INFRA-3320 R20).
 Its list and the list of `20261128030241_outbox_kinds_after_the_state_events` keep the earlier releases' kinds, including `task_branch` from `20261202072600_task_copies`, so both accept pending rows on a database main has already migrated.
-`20261202111609_outbox_kinds_after_the_merge_holds` then writes the final list, with `retention_end` and without `merge_holds_changed`.
+`20261203033814_outbox_kinds_after_the_merge_holds` then writes the final list, with `retention_end` and without `merge_holds_changed`.
 Main's migrations stay unchanged: any the database still lacks run in the same upgrade before the daemon queues its first `retention_end` row.
 Its migration `20261129055642_idle_release_declines_work_key` adds `idle_release_declines.work_key` at its default `''`, so a decline's repeated-notice check compares the unpushed commits other than the working-copy commit rather than the working-copy commit's id.
 The release also queues the architect notice kind `reparented` and the controller notice kind `status-scope`, a `reparent_seed` row that names no parent, a `dispatch_status` row that carries an option of Dispatch's status-change route (`includeChildren`, `unlinkChildren` or `includeParent`), and new keys on the payloads of kinds the release before reads.
@@ -4757,7 +4767,7 @@ An earlier daemon reads this much of the release:
 - **`issues.ancestry`** needs no statement: this release stops writing it, and an earlier release writes it again for each listed `todo` issue at its own boot, before its first decision.
 
 - **The trees Dispatch shows of the project.**
-  This release's state events name each issue's tree as its Dispatch chain gives it (`record.ObservedTrees`), where a release from `20261126163320_state_events` on named the tree the record stores, and the migrations `20261128030241_outbox_kinds_after_the_state_events`, `20261129055642_idle_release_declines_work_key` and `20261202111609_outbox_kinds_after_the_merge_holds` stay recorded, so the earlier daemon's boot announces the same schema version and Dispatch reads it whole at no boot (its state intake reads a daemon whole at a boot only where the schema version moved).
+  This release's state events name each issue's tree as its Dispatch chain gives it (`record.ObservedTrees`), where a release from `20261126163320_state_events` on named the tree the record stores, and the migrations `20261128030241_outbox_kinds_after_the_state_events`, `20261129055642_idle_release_declines_work_key` and `20261203033814_outbox_kinds_after_the_merge_holds` stay recorded, so the earlier daemon's boot announces the same schema version and Dispatch reads it whole at no boot (its state intake reads a daemon whole at a boot only where the schema version moved).
   Once the earlier image runs, `PUT` the project's Legion setting with its same URL, so Dispatch reads that daemon whole and then holds the trees it names; once this release runs again, `PUT` it once more.
 
 - **`issues.tree` and `claims.tree`** need no statement beyond the hand-over roots above: this release wrote each once and never changed it, so an issue whose Dispatch parent changed since its record stands in its old tree again.
@@ -5670,6 +5680,8 @@ It keeps every production check already opened, but a closed stacked issue whose
 20261201022640_controller_publication_revision adds the revision of a controller publication.
 The phase-entry rollback leaves both migrations in place.
 For their own steps, see **Rolling back or recovering controller publication** below.
+20261201070351_design_news_agents adds `design_news_told.agent`, `session` and `opening_mark`, keys the table by `(issue, audience, agent)`, adds `pending_task_deliveries.news_mark` and `carried_mark` and the sequence `design_news_opening_marks`, gives each holder row to the agent that holds its issue's phase, names the agent of each pending delivery's items and openings, adds the table `design_news_inherited` and the functions `design_news_recipient` and `design_news_standing`, and replaces six functions of 20261119203047_design_news, and touches none of the six columns, so the block holds over it; a rollback past it runs the way back its header gives first, with every daemon sharing the database stopped ("Rolling back the release that tells a holder of an approved new version" above).
+
 20261201074923_fleet_alert_lines adds the table `fleet_alert_lines`, empty, and touches none of the six.
 The block therefore holds over this migration and leaves the table standing.
 The earlier release names the table in no statement.

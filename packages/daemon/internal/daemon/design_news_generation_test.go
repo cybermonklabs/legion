@@ -257,6 +257,7 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 func TestAMembersCreditCountsNothingOnceItHoldsItsOwnGate(t *testing.T) {
 	t.Parallel()
 	r, reviewer, _, token := generationRig(t)
+	agent := r.holderAgent(pathChild)
 	r.approve(5)
 	r.queueNewsTask(pathChild)
 	r.delivered(reviewer)
@@ -280,17 +281,11 @@ func TestAMembersCreditCountsNothingOnceItHoldsItsOwnGate(t *testing.T) {
 			rows, err = r.records.TreeTold(r.ctx, tx, pathChild, []string{pathChild})
 			return err
 		})
-		for _, row := range rows {
-			if row.Issue != pathChild || row.Audience != record.AudienceHolder {
-				continue
-			}
-			if took, known := row.Took(record.DesignStepSpec); !known || took != 4 || !row.OpeningOwed {
-				t.Fatalf("%s: %s's holder, read under its own gate root, took version %d (known %t) owing the opening %t, want version 4 owing it: the credit rendered under %s counts nothing there",
-					when, pathChild, took, known, row.OpeningOwed, pathRoot)
-			}
-			return
+		row := record.ToldRow(rows, pathChild, record.AudienceHolder, agent)
+		if took, known := row.Took(record.DesignStepSpec); row.Agent != agent || !known || took != 4 || !row.OpeningOwed {
+			t.Fatalf("%s: %s's %s record under its own gate is %+v, want spec 4 and the opening owed: the credit rendered under %s counts nothing there",
+				when, pathChild, agent, row, pathRoot)
 		}
-		t.Fatalf("%s: no holder row of %s under its own gate root among %+v", when, pathChild, rows)
 	}
 	ownGate("after the root returned to work, the credit standing")
 

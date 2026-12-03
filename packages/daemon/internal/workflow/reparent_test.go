@@ -275,7 +275,7 @@ func TestAReparentToAnotherGateRootTellsTheNewsAgain(t *testing.T) {
 	took := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().RaiseTold(t.Context(), tx, reparentMoved, record.AudienceHolder,
+			return record.NewStore().RaiseTold(t.Context(), tx, reparentMoved, record.AudienceHolder, "",
 				[]record.NewsItem{{Step: record.DesignStepSpec, To: 1}}, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 		})
 	}

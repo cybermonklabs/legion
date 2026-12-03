@@ -810,6 +810,9 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	}
 }
 
+// aboveEveryOther holds the tail of embedded versions, starting with done-by-checks.
+var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, branchRefusalsVersion, kindsAfterTheMergeHoldsVersion}
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
 // zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
 // store they migrated and through one reopened as a daemon restart reopens it.
@@ -1089,15 +1092,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261114031356, the role-holders publication's 20261116165926, the step record's
 // 20261117000528, the plan record's 20261117023932, dispatch://INFRA-4374's 20261119003157
 // (conflict_confirm and merge_forward), dispatch://INFRA-175's 20261119203047 (design_changes),
-// and the basis seeds' 20261122154643. This list also holds every later kind rewrite,
-// through main's task copies (20261202072600), followed by this branch's final list
-// (20261202111609). The pull requests by task migration depends on both the settled-head
-// table and task copies, so it too runs during this synthetic upgrade.
-// Otherwise the "a database main migrated" case can seed a kind an earlier unrecorded
-// rewrite refuses. It also holds migrations that use columns or tables of the versions it
-// omits: for example, task copies needs plan_tasks, and run retros needs step_starts
-// and phases.step_task. The pause migration is replayed during the upgrade so its
-// outbox column is tested against the rows the earlier constraint admits.
+// and the basis seeds' 20261122154643. Include every later kind rewrite and migrations
+// that depend on objects added by this list, including the news agents' migration.
 var thisRelease = map[int]bool{
 	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
 	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,
@@ -1113,12 +1109,11 @@ var thisRelease = map[int]bool{
 	20261126163320: true, 20261126164240: true, 20261128030241: true, 20261128145833: true,
 	20261128211638: true, 20261129041016: true,
 	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
-	// plan_tasks and plan_steps: applied as main's, before those tables exist, it fails on the
-	// missing table.
+	// plan_tasks and plan_steps, and the agents migration depends on design_news_told.
 	20261130141611: true,
-	20261201022639: true, 20261201022640: true,
+	20261201022639: true, 20261201022640: true, designNewsAgentsVersion: true,
 	20261201223437: true, 20261201223438: true,
-	migrations.TaskCopies: true, pullRequestsByTaskVersion: true, kindsAfterTheMergeHoldsVersion: true,
+	migrations.TaskCopies: true, pullRequestsByTaskVersion: true, branchRefusalsVersion: true, kindsAfterTheMergeHoldsVersion: true,
 }
 
 const idleRelease = 20261101222956
@@ -1140,8 +1135,8 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // order. Migrations from 0039 on ship only in binaries that carry 0030, and Migrate applies in
 // ascending order, so none can run before it: 0043 sets the list after every kind it names. On a
 // fresh database the rewrite with the highest version is the last word, so a kind that only a
-// lower one names is refused there. The highest rewrite, 20261202111609, must admit all
-// the current kinds, including main's task_branch and this branch's retention_end.
+// lower one names is refused. The highest rewrite, 20261203033814, keeps task_branch and
+// retention_end and omits merge_holds_changed.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -1165,19 +1160,19 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 		{"a fresh database", func(migrations.Migration) bool { return false }},
 		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
 		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
-		// A database the release this branch merged had already migrated, which is every
-		// deployment running main: it recorded main's versions, so this branch's binary applies
-		// only the versions it adds, and each of main's is skipped for ever. That is the shape
-		// `Store.apply` makes possible at all — it asks whether each migration's own version is
-		// recorded rather than comparing against the highest — and it is the one a filter on a
-		// version number cannot build, because the versions this release adds are spread on
-		// either side of main's newest. A rewrite of a CHECK also validates the rows the table
-		// holds, so a release whose list forgets a kind another release queues cannot be applied
-		// at all: the daemon fails its boot on every restart until someone deletes the row. That
-		// is what this case holds, and the seeds below are what make it bite.
-		{"a database main migrated", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
-		// The same database one release earlier, at the idle release's own newest migration: this
-		// release's binary then applies its own versions and main's later ones together.
+		// A database of every migration outside thisRelease: it recorded those versions, so the
+		// upgrade applies only the versions of thisRelease, and each version outside it is skipped
+		// for ever. That is the shape `Store.apply` makes possible at all — it asks whether each
+		// migration's own version is recorded rather than comparing against the highest — and it
+		// is the one a filter on a version number cannot build, because the versions of thisRelease
+		// are spread on either side of the newest version outside it. A rewrite of a CHECK also
+		// validates the rows the table holds, so a release whose list forgets a kind another
+		// release queues cannot be applied at all: the daemon fails its boot on every restart until
+		// someone deletes the row. That is what this case holds, and the seeds below are what make
+		// it bite.
+		{"a database of every migration outside thisRelease", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
+		// The same database cut at idleRelease (20261101222956): the upgrade then applies the
+		// versions of thisRelease and the ones outside it above idleRelease together.
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !thisRelease[m.Version] && m.Version <= idleRelease
 		}},
