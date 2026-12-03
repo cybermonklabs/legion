@@ -5481,6 +5481,56 @@ def compiled_files(session: Session, r: Run, tags: str, dirs: list) -> set:
     return out
 
 
+def generate_created_files() -> list | None:
+    """The files the change creates, as ci-filters-generate.sh handed them over: CI_FILTERS_CREATED
+    names a file holding one created path per line (added, renamed or copied, since the generation
+    diffs its base with `--no-renames --diff-filter=A`). None where it handed none over - no base, a
+    base it could not read, or a diff that failed - which the generate mode falls open on."""
+    path = os.environ.get("CI_FILTERS_CREATED", "")
+    if not path:
+        return None
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return None
+    return [line for line in text.splitlines() if line]
+
+
+# The filter of the ci-filters job, which runs check_declared_reads in the check mode: its own
+# filter selects every Go file, so that job runs the read check on every change that can fail it.
+CI_FILTERS_FILTER = "ci_filters"
+
+
+def generate_runs_read_check(filters: dict, quantifier: str) -> bool:
+    """Whether the generate mode runs check_declared_reads (rules 28 and 29) itself. The ci-filters
+    job runs it in the check mode and its filter (CI_FILTERS_FILTER) selects every Go file, so the
+    generate mode may leave it to that job - unless the change creates a file that filter does not
+    match, which no run the pull request starts of the ci-filters job would judge, until a later
+    pull request starts that job and fails on it. Then the generate mode runs the check itself and
+    falls open on its problem, as it did before this mode skipped it, and prints which path made it
+    run; otherwise it prints that it left the check to the ci-filters job. With the created files
+    unknown (generate_created_files is None: no base, an unreadable base, or a failed diff) or no
+    such filter computed, it falls open and runs the check."""
+    created = generate_created_files()
+    if created is None:
+        print("the read check of rules 28 and 29 ran: the files the change creates could not be "
+              "determined (no base, an unreadable base, or a diff that failed)")
+        return True
+    patterns = filters.get(CI_FILTERS_FILTER)
+    if patterns is None:
+        print(f"the read check of rules 28 and 29 ran: no {CI_FILTERS_FILTER} filter was computed")
+        return True
+    matcher = PathsFilter(patterns, quantifier or "some-with-excludes")
+    outside = next((p for p in created if not matcher.covers(p)), None)
+    if outside is not None:
+        print(f"the read check of rules 28 and 29 ran: {outside} is created outside the "
+              f"{CI_FILTERS_FILTER} filter")
+        return True
+    print(f"the read check of rules 28 and 29 was left to the ci-filters job: the {len(created)} "
+          f"created file(s) are all under its filter")
+    return False
+
+
 def check() -> int:
     # The mode check-ci-filters.sh was called in: `check`, every refusal; `write`, the same run with
     # rule 8's refusal replaced by its remedy, writing each PUSH_WORKFLOWS workflow's on.push.paths;
@@ -5552,12 +5602,14 @@ def check() -> int:
                                              f"a brace picomatch expands and this check does not read"))
     check_dead_patterns(data, expander, problems)
     # check_declared_reads (rules 28 and 29) judges only the //ci: lines of the Go tests, and the
-    # Go files they read, and changes no filter: the generate mode, which computes the filters,
-    # leaves it to the ci-filters job, whose filter selects every Go file (`**/*.go`, `**/*_test.go`)
-    # and so runs it on every change that can fail it. check_dead_patterns (rule 9) stays here,
-    # since a file a //ci:reads line or a gate read names may be deleted outside that filter, where
-    # only the generate mode's own run sees the pattern go dead.
-    if mode != "generate":
+    # Go files they read, and changes no filter. The ci-filters job runs it in the check mode, its
+    # filter selecting every Go file, so the generate mode may leave it to that job - but a created
+    # file outside that filter is one no run the pull request starts of the ci-filters job sees, so
+    # the generate mode runs the check itself when the change creates such a file, and falls open on
+    # its problem as it did before this mode skipped it (generate_runs_read_check). check_dead_patterns
+    # (rule 9) stays here always, since a file a //ci:reads line or a gate read names may be deleted
+    # outside that filter, where only the generate mode's own run sees the pattern go dead.
+    if mode != "generate" or generate_runs_read_check(filters, quantifier):
         check_declared_reads(data, session, expander, files, unreduced, problems)
     if mode == "generate":
         out = os.environ.get("CI_FILTERS_OUT", "")
