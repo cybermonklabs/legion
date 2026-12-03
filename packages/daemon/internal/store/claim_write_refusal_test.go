@@ -92,8 +92,14 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a resume generation no bigint holds", func() error {
 			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.AgentResumeGeneration = math.MaxUint64 }))
 		}, supervise.RuleBigintFit},
+		{"a reviewer's launch head generation no bigint holds", func() error {
+			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ReviewLaunchGeneration = math.MaxUint64 }))
+		}, supervise.RuleBigintFit},
 		{"a serving retro run no bigint holds", func() error {
 			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingRetroRun = math.MaxUint64 }))
+		}, supervise.RuleBigintFit},
+		{"a start's run no bigint holds", func() error {
+			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Start.Generation = math.MaxUint64 }))
 		}, supervise.RuleBigintFit},
 		{"a delivery's generation no bigint holds", func() error {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.Generation = math.MaxUint64 }))
@@ -119,7 +125,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a pause's stop that arms the backstop of another issue", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					Backstop: &PodWakeBackstop{Project: "legion", Issue: "LEGION-209", Claim: implementer.Claim, Role: implementer.Role, DueAt: pausedAt.Add(time.Hour)}})
+					Backstop: &PodWakeBackstop{Project: "legion", Issue: "LEGION-209", Role: implementer.Role, DueAt: pausedAt.Add(time.Hour)}})
 				return err
 			})
 		}, supervise.RulePauseStop},
@@ -133,7 +139,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a pause's stop whose backstop names no due time", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: implementer.Claim, Role: implementer.Role}})
+					Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Role: implementer.Role}})
 				return err
 			})
 		}, supervise.RulePauseStop},
@@ -148,7 +154,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		}, supervise.RulePauseStop},
 		{"a pause's owed launch whose wake names no project", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := (&PodRecords{store: st}).TakePodWake(ctx, tx, implementer.Issue, implementer.Role, implementer.Claim, pods.WakePause, pausedAt, pause.ID)
+				_, err := (&PodRecords{store: st}).TakePodWake(ctx, tx, implementer.Issue, implementer.Role, pods.WakePause, pausedAt, pause.ID)
 				return err
 			})
 		}, supervise.RulePauseStop},
@@ -163,7 +169,6 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 	}
 }
 
-// onlyClaimOf is the stored claim of token.
 func onlyClaimOf(t *testing.T, st *Store, token claim.Token) supervise.Claim {
 	t.Helper()
 	c, found, err := st.ReadClaim(context.Background(), token)

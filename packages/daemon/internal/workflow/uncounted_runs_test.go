@@ -166,8 +166,8 @@ func countStepStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // uncounted — gets an open row at the daemon's boot (OpenUncountedRuns): at the count its end
 // would have taken, with the agent and the moment its start would have named, and with no record
 // queued. A second boot opens nothing. A child in accepting, whose step's start no entry records,
-// gets the architect that owns it (acceptingAgent: here the tree's, since the child's own has no
-// claim) and no moment. An issue in a phase that runs no step, and one in a tree
+// gets the owner of its acceptance, its own architect (record.OwnerClaim), though that architect
+// has no claim, and no moment. An issue in a phase that runs no step, and one in a tree
 // the operator holds, get no row. The run's end is then the settle's end of an open run, written
 // once, under that count's id.
 func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
@@ -185,7 +185,7 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			stepRoot(t, pool, phase.Implementing)
-			move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
 			raised := stepClock.Add(30 * time.Minute)
 			execSQL(t, pool, `update phases set entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, raised)
 			if tc.uncounted {
@@ -213,7 +213,7 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 				t.Fatalf("the tester's row after the boot = %+v, want %+v", opened, want)
 			}
 			accepting5 := placeOf("step", 5)
-			acceptance := stepStartRow{starts: 0, agent: treeRoleToken(t, "LEGION-208", claim.RoleArchitect), run: record.RunOpen,
+			acceptance := stepStartRow{starts: 0, agent: treeRoleToken(t, "LEGION-209", claim.RoleArchitect), run: record.RunOpen,
 				id: StepID("LEGION-209", 3, accepting5, 0), generation: 3}
 			if got := readStepStartRow(t, pool, "LEGION-209", accepting5); got != acceptance {
 				t.Fatalf("the acceptance's row after the boot = %+v, want %+v, with no moment", got, acceptance)
@@ -237,7 +237,7 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 				t.Fatalf("a second boot opened %d runs and left the row %+v; want none and the row unchanged", again, readStepStartRow(t, pool, "LEGION-208", testing3))
 			}
 
-			move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
 			after := stepWrites(t, pool, "LEGION-208")[written:]
 			if len(after) != 2 {
 				t.Fatalf("writes after the move = %+v, want the end of the tester's run and the start of reviewing", after)

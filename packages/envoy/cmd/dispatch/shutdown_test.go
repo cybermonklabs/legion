@@ -843,7 +843,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}))
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -899,7 +899,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatal("the shutdown did not end within stopGrace")
 	}
 
-	reader, err := pgx.Connect(context.Background(), database.Pool.Config().ConnString())
+	reader, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to read the delivery settings: %v", err)
 	}
@@ -960,7 +960,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}))
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1178,7 +1178,10 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	ctx := context.Background()
 	database := storetest.Open(t)
 	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
-	config, err := testpool.ParseConfig(relay.url)
+	config, err := store.PoolConfig(relay.url)
+	if err == nil {
+		err = testpool.Size(config)
+	}
 	if err != nil {
 		t.Fatalf("parse the relay's URL: %v", err)
 	}

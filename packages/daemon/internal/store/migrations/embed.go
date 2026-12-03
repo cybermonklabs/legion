@@ -49,6 +49,13 @@ func All() ([]Migration, error) {
 // block names.
 const StepRecordsRollForward = 20261117064152
 
+// TaskCopies is the version of 20261202072600_task_copies.up.sql, which gives each task of a plan
+// its branch, keeps the names a generation gave to its tasks and admits the outbox's task_branch,
+// and whose header carries that release's way back (WayBack). It stands above every
+// other migration that writes outbox_kind_check, 20261201223438_merged_new_work the newest of
+// them, so a test that builds the database of a release below it leaves this version out too.
+const TaskCopies = 20261202072600
+
 // WayBack is the way back the header of migration version carries, as an operator runs it with
 // the daemon stopped: the header's last paragraph, which is its "-- " comment lines after the last
 // blank "--" line and before the first line that is no comment, the migration's first statement,
@@ -57,45 +64,6 @@ const StepRecordsRollForward = 20261117064152
 // ";"; a header whose last paragraph is prose, and a version not embedded, are errors, so no caller
 // runs an empty block, or prose, against a store. That test is all this reads: what the block
 // does is held by the test of the migration that runs it.
-//
-// The headers of these migrations carry a way back by that rule:
-//
-//   - 20261115194357_project_pause.up.sql
-//   - 20261117023932_outbox_kinds_with_the_plan_record.up.sql
-//   - 20261117034837_issue_plans.up.sql
-//   - 20261117064152_step_starts_roll_forward.up.sql (StepRecordsRollForward)
-//   - 20261120012547_set_back_observed_seq.up.sql
-//   - 20261120042902_claim_agent_resume_generation.up.sql
-//   - 20261120055717_dispatch_issue_value_sequences.up.sql
-//   - 20261120144241_intake_failures.up.sql
-//   - 20261121170714_dispatch_issue_applied_seq.up.sql
-//   - 20261123050533_idle_release_keeps_no_workspace.up.sql
-//   - 20261123224717_members_owed.up.sql
-//   - 20261124033010_plan_earlier_givers.up.sql
-//   - 20261125000600_production_check_failed_looks.up.sql
-//   - 20261125023041_idle_release_declines_told_pod.up.sql
-//   - 20261125023100_pod_replacements.up.sql
-//   - 20261125163328_message_wake_pacing.up.sql
-//   - 20261125171320_launch_model_totals.up.sql
-//   - 20261126164240_run_retros.up.sql
-//   - 20261127171352_production_check_look_id.up.sql
-//   - 20261127193428_claim_left.up.sql
-//   - 20261127204213_design_gate_verdict.up.sql
-//   - 20261127224354_observed_step_role.up.sql
-//   - 20261128145834_pod_resume_claim.up.sql
-//   - 20261128145835_pod_wake_backstop_claim.up.sql
-//   - 20261128145836_release_suspends_claims.up.sql
-//   - 20261128145837_claim_role_change.up.sql
-//   - 20261128145838_idle_decline_claim.up.sql
-//   - 20261128210914_task_copies.up.sql
-//   - 20261128232517_pull_requests_by_task.up.sql
-//   - 20261129005419_design_news_agents.up.sql
-//   - 20261129171703_task_held.up.sql
-//   - 20261130064330_step_wait.up.sql
-//   - 20261130072042_waited_starts.up.sql
-//
-// internal/textcheck's TestTheWayBackDocNamesEveryHeaderThatCarriesOne holds this list to the
-// headers by name: it reads each migration file name in this comment as a name of the list.
 func WayBack(version int) (string, error) {
 	all, err := All()
 	if err != nil {

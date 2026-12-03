@@ -63,8 +63,9 @@ func (handoffTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string
 // handoffGitHub is GitHub's REST API for one repository, acme/widgets unless a test names another
 // (repo), as a completion reads it: pull request #42 on main, and the implementer's completion's
 // list of the open pull requests on its branch, which lists #42 while it is open, whatever head
-// the list asks for. A test changes what it serves between calls; every call's bearer and every
-// path it is asked for (served) are recorded.
+// the list asks for, after a fork's pull request #43 on the same branch when fork is set. A test
+// changes what it serves between calls; every call's bearer and every path it is asked for
+// (served) are recorded.
 type handoffGitHub struct {
 	url  string
 	mu   sync.Mutex
@@ -81,7 +82,10 @@ type handoffGitHub struct {
 	merged         bool
 	pullUpdatedAt  time.Time
 	pullFiles      string
-	bearers        []string
+	// fork is whether the list also holds #43, whose head is legion/LEGION-208 of a fork the
+	// repository's owner made of it (<owner>/widgets-fork), listed first.
+	fork    bool
+	bearers []string
 	// served is each path the stand-in was asked for, relative to the repository.
 	served []string
 }
@@ -115,12 +119,19 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
 		case path == "pulls":
-			if g.pullState != "open" {
-				_, _ = io.WriteString(w, "[]")
-				return
+			owner, _, _ := strings.Cut(g.repo, "/")
+			var listed []string
+			if g.fork {
+				listed = append(listed, fmt.Sprintf(`{"number":43,"state":"open","html_url":"https://github.com/%s/pull/43","body":"Dispatch: LEGION-208",`+
+					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+					g.repo, forkHeadSHA, owner+"/widgets-fork", g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
 			}
-			_, _ = fmt.Fprintf(w, `[{"number":42,"state":"open","html_url":"https://github.com/%s/pull/42","body":"Dispatch: LEGION-208","head":{"ref":"legion/LEGION-208","sha":%q},"base":{"ref":"main"},"updated_at":%q}]`,
-				g.repo, g.pullHead, g.pullUpdatedAt.Format(time.RFC3339))
+			if g.pullState == "open" {
+				listed = append(listed, fmt.Sprintf(`{"number":42,"state":"open","html_url":"https://github.com/%s/pull/42","body":"Dispatch: LEGION-208",`+
+					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
+			}
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
 		case path == "pulls/42/files":
 			_, _ = io.WriteString(w, g.pullFiles)
 		default:
@@ -1331,7 +1342,7 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 // The commit is a phase completion's field, read once the grant is redeemed and the record says
 // the call is one: an expired grant is refused before the missing commit is, a phase completion
 // without a commit is still refused for it, and an implementer's verdict on a phase completion is
-// still a field of the tester's and of a role of the deployment's alone.
+// still a tester's field.
 func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), credential.New(func() time.Time { return now }), nil)
@@ -2102,9 +2113,8 @@ func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
 }
 
 // The fallback is only as wide as the state it was written for: the task the claim holds has to
-// be the issue's own current generation and its own current phase, and at step the running step's
-// role's (record.Issue.StepIsOf). A claim holding no task, one of a run the issue has left, one of
-// another phase, or one of a step its role does not run is still refused HANDOFF_NO_RUN with
+// be the issue's own current generation and its own current phase. A claim holding no task, one
+// of a run the issue has left, or one of another phase is still refused HANDOFF_NO_RUN with
 // nothing recorded, and the refusal says what the claim holds — naming the run or the phase of
 // the task when it holds one — that nothing was recorded, and what the worker does next, which is
 // what skills/legion-worker/SKILL.md tells it for this code: never the work again, never a second
@@ -2226,7 +2236,7 @@ func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
 	for _, want := range []string{
-		"LEGION-208 handed the tester phase testing again: this completion is of entry 1, not the phase's current entry 2",
+		"LEGION-208 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"nothing was recorded",
 		"The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself",
 		"complete it with a handoff of its own, never this completion's record, commit or verdict",
@@ -2311,26 +2321,5 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				t.Fatalf("the completion names generation %d, want the delivery's %d", completion.Generation, delivered)
 			}
 		})
-	}
-}
-
-// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, on the
-// tester's step, and the tester's own claim. The same report from each is a completion of its own,
-// so the two take two keys, and the workflow's refusal of the one, recorded under its key, never
-// answers the other's completion HANDOFF_ALREADY_RECORDED. The role's own claim, and a grant that
-// names no claim, keep the key a completion had before.
-func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
-	keyed := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer"}
-	own := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-tester"}
-	if completionWho(keyed) == completionWho(own) {
-		t.Fatalf("key a's agent and the tester's own claim both complete as %q, want a key each", completionWho(own))
-	}
-	for _, grant := range []credential.Grant{own, {Issue: "LEGION-209", Role: claim.RoleTester}} {
-		if got := completionWho(grant); got != "tester" {
-			t.Fatalf("the claim %q of the tester completes as %q, want the key it had, tester", grant.Claim, got)
-		}
-	}
-	if got := completionWho(keyed); got != "tester@implementer" {
-		t.Fatalf("key a's agent completes as %q, want tester@implementer", got)
 	}
 }

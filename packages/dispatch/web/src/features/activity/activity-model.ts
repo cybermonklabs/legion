@@ -1,4 +1,4 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { queuedWait } from "../conversation/delivery";
@@ -69,6 +69,8 @@ function describe(
         : `set the default assignee of ${event.payload.project} to ${event.payload.assignee}`;
     case "settings.architecture_source.updated":
       return `${event.payload.deleted ? "removed" : "updated"} architecture source ${event.payload.source.repo}`;
+    case "settings.spec_source.updated":
+      return `${event.payload.deleted ? "removed" : "updated"} spec source ${event.payload.source.repo}`;
     // An event retained from before a project had several sources names no repository and
     // keeps its original wording.
     case "architecture.synced":
@@ -91,6 +93,8 @@ function describe(
       return `${event.payload.change} priority ${event.payload.id}`;
     case "project.access_changed":
       return `changed access: ${event.payload.change.replace("_", " ")}`;
+    case "project.controller_changed":
+      return event.payload.session === null ? "cleared the controller" : "registered a controller";
     case "issue.created":
       return "created the issue";
     case "issue.updated":

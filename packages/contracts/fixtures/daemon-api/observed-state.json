@@ -75,7 +75,8 @@
           "-c",
           "echo fixture-setup"
         ],
-        "test_postgres": false,
+        "test_postgres": true,
+        "test_postgres_disk": "8Gi",
         "repository_cache": {
           "volume": "40Gi",
           "refresh_minutes": 15,
@@ -122,7 +123,7 @@
         }
       }
     },
-    "admission_cap": 7,
+    "admission_cap": 6,
     "admission_p0_bound": 4,
     "daemon_url": "http://legion-daemon.internal.example:13370",
     "worker_stream_port": 13371,
@@ -252,19 +253,10 @@
         ],
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
       }
-    ],
-    "roles": [
-      {
-        "name": "checker",
-        "type": "testing",
-        "model": "checker-model",
-        "github_app": "review",
-        "prompt_file": "/etc/legion/roles/checker.md"
-      }
     ]
   },
   "admission": {
-    "cap": 7,
+    "cap": 6,
     "p0Holders": 1,
     "p0Bound": {
       "bound": 3,
@@ -285,9 +277,7 @@
       "LEGION-212",
       "LEGION-218",
       "LEGION-219",
-      "LEGION-220",
-      "LEGION-240",
-      "LEGION-241"
+      "LEGION-220"
     ],
     "waiting": [
       "LEGION-212",
@@ -302,9 +292,7 @@
       "LEGION-215",
       "LEGION-216",
       "LEGION-218",
-      "LEGION-219",
-      "LEGION-240",
-      "LEGION-241"
+      "LEGION-219"
     ],
     "blocked": [
       {
@@ -375,11 +363,6 @@
         "planner": {
           "claim": {
             "state": "suspended"
-          }
-        },
-        "reviewer": {
-          "claim": {
-            "state": "working"
           }
         }
       }
@@ -513,31 +496,6 @@
         "implementer": {
           "claim": {
             "state": "working"
-          }
-        }
-      }
-    },
-    "LEGION-240": {
-      "key": "LEGION-240",
-      "phase": "step",
-      "stepRole": "checker",
-      "tree": "LEGION-240",
-      "slot": {
-        "index": 6
-      }
-    },
-    "LEGION-241": {
-      "key": "LEGION-241",
-      "phase": "held",
-      "stepRole": "checker",
-      "tree": "LEGION-241",
-      "slot": {
-        "index": 7
-      },
-      "workers": {
-        "checker": {
-          "claim": {
-            "state": "failed"
           }
         }
       }

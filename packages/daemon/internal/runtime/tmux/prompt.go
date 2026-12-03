@@ -2,36 +2,26 @@ package tmux
 
 import (
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// innerCommand is the OMP command the shim runs: the launch prefix and invocation, `--model` on
-// model (`@default` where model is ""), `--resume` on the recorded session file when resuming, RPC
-// mode (runtime-tmux.ts:414-431), and `--append-system-prompt` on promptFile, which Oh My Pi reads
-// and appends to its own system prompt.
-//
-// A model rides every launch, not the resuming one alone. Where the spec names none, it is
-// @default, Oh My Pi's name for the `default` model role, which the settings of the profile the
-// pane launches under set - the launch prefix picks that profile (`omp_launch_prefix`,
-// `env OMP_PROFILE=… --`) - the operator's current role is resolved per launch, and a resumed
-// session without the flag runs its recorded model. From Oh My Pi 18.18.6 of the fork (upstream
-// oh-my-pi #18534), a resumed launch under this role alias appends a replacement `model_change`
-// for its resolved model, which later launches without the flag read; that replacement is the
-// role as it stood at the launch that wrote it, so it stands in for no later launch's flag. A
-// settings set with no `default` role is not refused here: Oh My Pi launches silently on a
-// built-in model instead (deploy/kubernetes/operator-route/README.md, "Changing a role's model").
-// Where the spec names a model (a role of the deployment's `model`, runtime.SpawnSpec.Model),
-// that model is named, as one word quoted for the pane's shell.
-func innerCommand(prefix []string, invocation, model, resumeSessionFile, promptFile string) string {
-	named := "@default"
-	if model != "" {
-		named = shellprefix.Word(model)
+// innerCommand is the OMP command the shim runs for spec: the launch prefix and invocation,
+// `--model` on the spec's model (runtime.SpawnSpec.OhMyPiModel, which says why every launch names
+// one), `--resume` on the recorded session file when resuming, RPC mode
+// (runtime-tmux.ts:414-431), and `--append-system-prompt` on promptFile, which Oh My Pi reads and
+// appends to its own system prompt. The model is one word quoted for the pane's shell where it
+// needs to be, and `@default`, which the shell reads as it stands, bare as every pane has named it.
+func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, promptFile string) string {
+	model := spec.OhMyPiModel()
+	if model != runtime.OhMyPiDefaultModel {
+		model = shellprefix.Word(model)
 	}
 	resume := ""
-	if resumeSessionFile != "" {
-		resume = " --resume=" + shellprefix.Word(resumeSessionFile)
+	if spec.ResumeSessionFile != "" {
+		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile)
 	}
-	return omplaunch.WithPrefix(prefix, invocation) + " --model " + named + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
+	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }
 
 // shimShellCommand is the pane's shell command: PATH exported first, then the workspace, then

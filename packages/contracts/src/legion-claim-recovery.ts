@@ -15,10 +15,11 @@ import { isStepRole } from "./legion-roles";
 const nonEmptyString = z.string().min(1);
 
 /** The role of a claim of an issue: one of Legion's six or a role of the deployment (the deployment
- * roles' contract entry), a name of the step grammar but the controller's (`isStepRole`).
- * `legion-api.ts` reads its claims' roles through this one schema too. */
+ * roles' contract entry), a name of the step grammar but the controller's and the names an issue
+ * pod uses for itself (`isStepRole`). */
 export const legionStepRole = z.string().refine(isStepRole, {
-  message: "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller",
+  message:
+    "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",
 });
 
 /** `api.ClaimRequest`, what either of the two recoveries names: the agent on `role` of
@@ -56,14 +57,6 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * project's resume's to bring back. A suspension above the caller is refused in its own code
  * first, bar under the controller's `compact`, which the door lets past it. `stop` and `suspend`
  * start nothing and still run.
- *
- * `claim` (the stranded token's contract entry) names the claim by its token, as a notice of
- * provider errors names it: two claims of one issue can hold one role — the agent of a key on a
- * step of another role,
- * beside that role's own claim of an earlier version of the plan — and `issue` and `role` alone
- * reach the one that works the role's step. The daemon refuses a token that is no claim of
- * `issue` (`INVALID_CLAIM`) and a claim that holds another role (`CLAIM_NOT_OF_ROLE`). Leave it
- * out for the step's worker: a daemon below that entry refuses the member as unknown.
  *
  * `fresh_session` has that claim leave the session it recorded behind and start again in a new
  * one, the effect `legion claims retry --fresh-session` runs for an operator. It reaches a claim
@@ -118,7 +111,6 @@ export const LegionClaimRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   role: legionStepRole,
-  claim: nonEmptyString.optional(),
 });
 
 /** `api.FreshSessionResponse`, what became of a fresh session. It is empty wherever the claim

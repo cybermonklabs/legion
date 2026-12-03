@@ -77,12 +77,10 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # its phase's task again; 30 by default, and a value under 16 is
 #                                      # refused, since a healthy worker that says it is waiting stays
 #                                      # quiet for 15 minutes before its own reminder comes again
-# worker_background_hours: 4           # how long the background work a phase worker's own session
-#                                      # reports may stand before the daemon names that worker to its
-#                                      # architect, once and with nothing sent: nothing can tell a job
-#                                      # that hung from a long one, so the architect decides. 4 by
-#                                      # default, and a value at or below worker_silence_minutes is
-#                                      # refused
+# worker_background_hours: 4           # age of a running activity report before the daemon tells the
+#                                      # architect, including when the report blocks working-copy
+#                                      # adoption. The notice does not release the hold. Default 4.
+#                                      # The value must exceed worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 dispatch_url: https://dispatch.example.com
@@ -255,11 +253,10 @@ projects:
 #     roles: [implementer, tester, reviewer] # hook's own and is named once in the file. on is
 #                                      # the event: work_back, a move to an earlier phase, is the
 #                                      # one event the daemon has. moves are the moves back the
-#                                      # hook counts, each written <from>-<to> of two workflow
-#                                      # phases, which differ but in step-step
-#                                      # (testing-implementing, reviewing-implementing,
-#                                      # merging-implementing, or any other of the 41 moves
-#                                      # back a task's line can make,
+#                                      # hook counts, each written <from>-<to> of two different
+#                                      # workflow phases (testing-implementing,
+#                                      # reviewing-implementing, merging-implementing, or any
+#                                      # other of the 28 moves back a task's line can make,
 #                                      # such as testing-reviewing on a task whose review step
 #                                      # comes before its test step; a move into retro or
 #                                      # merging, or from implementing to a later step, is
@@ -268,10 +265,9 @@ projects:
 #                                      # as well. every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
-#                                      # writes to, at least one, each implementer, tester,
-#                                      # reviewer, planner, merger or a role of `roles`. The
-#                                      # architect is refused, since the daemon's own wake to an
-#                                      # architect is a notice.
+#                                      # writes to, at least one of implementer, tester,
+#                                      # reviewer, planner and merger; the architect is refused,
+#                                      # since the daemon's own wake to an architect is a notice.
 #                                      # The words are prompt here or prompt_file below, never
 #                                      # both and never neither. Each refusal at load names the
 #                                      # hook by its place in the list and the key at fault, as
@@ -462,6 +458,8 @@ runtime:
     #     compute_class: example-microvm # the ComputeClass whose nodes run the microVM pods.
     #                                  # Required while type is microvm or canary_issues names an
     #                                  # issue.
+    #     runtime_class: microvm       # the RuntimeClass of every microVM pod. The default is microvm.
+    #     default_memory: 256          # MiB the guest boots with before the pod's limit. The default is 256.
     #     storage_class: example-microvm-disk # the class of a microVM issue pod's workspace volume.
     #                                  # The default is storage_class above. The controller's disk
     #                                  # stays on storage_class in either sandbox.
@@ -479,6 +477,8 @@ runtime:
     #                                  # microVM. The repository cache pods and the image probe
     #                                  # always run in gVisor. In a microVM pod the launcher runs
     #                                  # the guest memory watch in place of memory_guard's guard.
+    #                                  # Name a runtime_class whose fixed overhead leaves room for
+    #                                  # default_memory: docs/kubernetes.md, Pods in microVMs.
     #                                  # While an issue pod runs in a microVM, scheduling must not
     #                                  # name sandbox.gke.io/runtime: the RuntimeClass places the pod.
     #                                  # A change of type moves the controller's pod at its next
@@ -631,4 +631,4 @@ runtime:
 # that one.
 capabilities:
   decided:
-    secrets: "pods are enrolled with the secrets broker once dispatch://LEGION-205 lands; until then no pod asks the broker for a secret"
+    secrets: "this example configures no runtime.kubernetes.agent_secrets, so no pod is enrolled with the secrets broker or asks it for a secret"

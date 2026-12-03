@@ -304,7 +304,8 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		}
 		return gotPhase == string(phase.Accepting) && status == "needs_review"
 	})
-	assertOutboxKinds(t, pool, []string{"notice"})
+	// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()
 	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
@@ -429,7 +430,6 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U"})
 	parent := "LEGION-208"
 	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Merging, Generation: 3, Status: "retro", Rank: "V", LastDispatchSeq: 1})
-	seedRoleClaims(t, pool, "LEGION-208", "LEGION-209")
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "child-implementer"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
@@ -553,10 +553,9 @@ func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) 
 }
 
 // Every forward row short of the close applies through intake with its status, start and notice,
-// and none suspends the worker whose phase it ends: a claim named for its role, as each here is,
-// stays live from its first assignment until its issue closes (only a step of another role than a
-// keyed agent's claim holds suspends that claim, to re-role it). (The merge's row is the close
-// itself, which suspends the tree: TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace.)
+// and none suspends the worker whose phase it ends: a role stays live from its first assignment
+// until its issue closes. (The merge's row is the close itself, which suspends the tree:
+// TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace.)
 func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 	t.Parallel()
 	// The root's architect, whose sign-off the route names it by; the seeded issue has no run of a
@@ -605,7 +604,8 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func() intake.Fact {
 				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
 			},
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice"},
+			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
@@ -676,9 +676,7 @@ func assertStartTasksNamePhase(t *testing.T, pool *pgxpool.Pool, want phase.Phas
 }
 
 // Every backward edge applies through intake, and the worker that asked for it is not stopped: its
-// assignment ends with the move, and the start of the phase it moved to delivers the next one
-// (each claim here is named for its role; a keyed agent's claim is suspended at its turn's end
-// only where the step it moves to is of another role than it holds).
+// assignment ends with the move, and the start of the phase it moved to delivers the next one.
 // Every move a backward row serves applies, and counts the implementer one pass, as every move
 // back to an earlier phase does; the review rounds stand, since no review requested changes. A
 // move onto accepting starts no worker: the architect that owns the issue, whose phase it is, is
@@ -751,7 +749,7 @@ func TestAMoveBackIntoPlanningWritesInProgress(t *testing.T) {
 }
 
 // A backward move no backward row serves is refused, and nothing moves or is counted: to the
-// phase the issue is already in, save step with an earlier step at step, or a later one; by a role that does not run the phase, the
+// phase the issue is already in or a later one; by a role that does not run the phase, the
 // implementer's from accepting among them; or to no phase at all, which the row lookup would
 // otherwise take to match any row.
 func TestABackwardMoveNoRowServesIsRefused(t *testing.T) {
@@ -1108,49 +1106,5 @@ func TestABackwardMovesNoticeNamesTheMoveAndItsReason(t *testing.T) {
 	}
 	if notice["summary"] != nil || notice["verdict"] != nil {
 		t.Fatalf("the backward move's notice = %s, want no summary and no verdict: the row a move writes is empty", payload)
-	}
-}
-
-// A round the record opened while it held the head conflicting with its base is a conflict round,
-// and review_round_cap does not count it: the implementer answers such a head with a forward merge
-// nobody asked for, and the base branch moving is no loop of rejected work (dispatch://INFRA-1442,
-// main's #2946). The counted rounds therefore stand where the round before left them, and the cap
-// posts nothing — a notice is itself a way of counting, and it would wake the architect to decide a
-// round nobody spent. This is the one case of main's conflict_round_test.go that outlived the merge
-// lane that test was written against.
-func TestAConflictRoundCountsAgainstNoCap(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
-	// The record as the confirmed conflict of this head leaves it (workflow's mergeability): the
-	// head it holds conflicting is the head under review.
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", HeadSHA: headOne, ConflictingHead: headOne, CheckedHead: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "review-1"})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	// Two rounds counted already, so a third counted round would reach the cap of three and post.
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Rounds: 2})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
-		State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the review that requested changes: %v", err)
-	}
-
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("after the review the issue is in %s, want implementing", got)
-	}
-	var rounds, conflicts int
-	if err := pool.QueryRow(ctx, "select rounds, conflict_rounds from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&rounds, &conflicts); err != nil {
-		t.Fatalf("read the implementer's rounds: %v", err)
-	}
-	if rounds != 3 || conflicts != 1 {
-		t.Fatalf("the implementer's rounds = %d of which %d conflict rounds, want 3 and 1", rounds, conflicts)
-	}
-	if messages, blocked := capPosts(t, pool); len(messages) != 0 || blocked != 0 {
-		t.Fatalf("the cap posted %q and %d pr-blocked notices, want none: two of the three rounds are counted and the third is a conflict round",
-			messages, blocked)
 	}
 }

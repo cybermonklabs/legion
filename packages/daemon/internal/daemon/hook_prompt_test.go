@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -33,10 +34,8 @@ var firedHook = record.HookPrompt{Hook: "back-to-implementing", Role: claim.Role
 
 // A hook prompt is the deployment's own words for the round a move back opened, and the role the
 // hook named is who they were written for: the row publishes its own message — the daemon's facts
-// of the firing and then the hook's words — to the Envoy topic of the claim the row names, or, for
-// a row like this one that names none, of the worker on that role's step, here the role's own
-// claim, under the row's own key and with keep, so the listener keeps it for a claim no live
-// session holds, and the row ends there.
+// of the firing and then the hook's words — to that role's Envoy topic, under the row's own key and
+// with keep, so the listener keeps it for a role no live session holds, and the row ends there.
 func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -176,11 +175,7 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The prompt names the claim of the implementer's step, as the workflow writes it (fireHook):
-	// this runner has no record to read the step from.
-	named := firedHook
-	named.Claim = mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	row := mustOutboxRow(t, "LEGION-208", named, time.Now())
+	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
 	row.ID, row.CreatedAt = 61, time.Now()
 	publisher := &outboxPublisher{}
 	runner := &outbox{project: "legion", notices: publisher, log: quietLogger(), now: time.Now}
@@ -587,7 +582,7 @@ func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) tim
 	t.Helper()
 	at := time.Now().Add(ahead).UTC()
 	runner.now = func() time.Time { return at }
-	if err := runner.RunOnce(context.Background()); err != nil {
+	if err := runner.RunOnce(testwait.Context(t)); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 	return at

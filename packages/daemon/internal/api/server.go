@@ -109,9 +109,9 @@ type Options struct {
 	// named them: what register_gate resolves a registration's step against, and what the
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
-	// Deployment is the roles a step of this deployment names, each with its type
-	// (config.Config.Deployment): Legion's own and each role of `roles`. register_plan judges a
-	// plan against it. A server given none takes Legion's own (plan.BuiltinRoles).
+	// Deployment is the roles a step of this deployment names, each with its type: Legion's own
+	// and each role the deployment defines. register_plan judges a plan against it. A server given
+	// none takes Legion's own (plan.BuiltinRoles).
 	Deployment plan.Deployment
 	// WatchedWorkflows are the project's `watched_workflows` (config.Project.WatchedWorkflows), in
 	// the order the file names them: what the controller's registration answers both launch forms
@@ -228,7 +228,7 @@ type Options struct {
 	Handlers []intake.Handler
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository
 	// before release_children applies its view of a child (the daemon's prepareObserved, handed the
-	// child as Dispatch's detail shows it, intake.ObservedIssue). Nil prepares nothing.
+	// child as Dispatch's row of it shows it, intake.ObservedIssue). Nil prepares nothing.
 	PrepareRepository func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	// RepositoryUnread says whether a repository is left out for now because GitHub did not answer
 	// its read of it, its GitHub App installation read or its default-branch read past GitHub's
@@ -301,6 +301,14 @@ type Options struct {
 	// and goroutine, so the registration waits for it to return. It is a test's seam alone, to act
 	// on Dispatch between a registration's reads and its commit; nil, the daemon's, tells no one.
 	GateRegistrationRead func(ctx context.Context, issue string)
+	// StatusWriteRead is told of each status write a route makes for its caller (set_status,
+	// release_children, rerun_child: setDispatchStatus) once the route holds the reading it writes
+	// at and before the write goes to Dispatch: the route's name and the issue, on the route's own
+	// context and goroutine, so the write waits for it to return. set_status's reading is the
+	// request's own expectedSequence; each architect route's is its own read of the issue in the
+	// request. It is a test's seam alone, to act on Dispatch between a route's reading and its
+	// write; nil, the daemon's, tells no one.
+	StatusWriteRead func(ctx context.Context, route, issue string)
 	// Pause is the project's pause service (internal/pause's Service), which the four pause and
 	// resume routes act through and whose flag the claim routes read to refuse a turn while the
 	// project is paused (refusedWhilePaused). Nil is a daemon with no workflow, which has no pause:
@@ -419,8 +427,9 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead is Options.GateRegistrationRead.
-	gateRead func(ctx context.Context, issue string)
+	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead.
+	gateRead        func(ctx context.Context, issue string)
+	statusWriteRead func(ctx context.Context, route, issue string)
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
@@ -515,6 +524,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		releaseRecordStore: opts.ReleaseRecords,
 		claimActivity:      opts.ClaimActivity,
 		gateRead:           opts.GateRegistrationRead,
+		statusWriteRead:    opts.StatusWriteRead,
 		pause:              opts.Pause,
 		p0BoundConfigured:  opts.P0BoundConfigured,
 		readiness:          opts.Ready,

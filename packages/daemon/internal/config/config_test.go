@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1445,7 +1447,7 @@ case "$3" in
 esac
 `, calls, status, strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(privateKey)), "="))
 	secretsPath := filepath.Join(dir, "secrets")
-	if err := os.WriteFile(secretsPath, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(secretsPath, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake secrets: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1471,7 +1473,7 @@ esac
 func TestResolveGitHubAppsRefusesAgentTierPrivateKey(t *testing.T) {
 	dir := t.TempDir()
 	script := "#!/bin/sh\nprintf '%s' '{\"key\":\"AGENT_APP_KEY\",\"tier\":\"agent\"}'\n"
-	if err := os.WriteFile(filepath.Join(dir, "secrets"), []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake secrets: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1504,7 +1506,7 @@ func TestAPrivateKeySecretRefusalNamesNoKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			if tc.script != "" {
-				if err := os.WriteFile(filepath.Join(dir, "secrets"), []byte(tc.script), 0o755); err != nil {
+				if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(tc.script), 0o755); err != nil {
 					t.Fatalf("write fake secrets: %v", err)
 				}
 			}
@@ -2377,7 +2379,7 @@ func TestLoadRefuses(t *testing.T) {
 		{
 			name: "a hook naming a move the daemon does not count",
 			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`,
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two different workflow phases`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",
@@ -2418,6 +2420,21 @@ func TestLoadRefuses(t *testing.T) {
 				t.Errorf("Load error = %q, want %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+// A hook may not name the architect among its roles, beside a role it may name. The refusal is a
+// hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
+// the architect, read as values rather than as the words of its sentence.
+func TestLoadRefusesAHookNamingTheArchitect(t *testing.T) {
+	t.Parallel()
+	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, roles: [tester, architect], prompt: Words.}")), noEnv)
+	var refused *hookRoleRefusal
+	if !errors.As(err, &refused) {
+		t.Fatalf("Load error = %v, want a hookRoleRefusal", err)
+	}
+	if refused.field != "hooks[0].roles" || refused.role != claim.RoleArchitect {
+		t.Errorf("Load refused field %q and role %q, want hooks[0].roles and %s", refused.field, refused.role, claim.RoleArchitect)
 	}
 }
 
@@ -2627,7 +2644,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
-			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to the topic of each claim it asks rather than queueing it as a task, and the round ends at its bound whatever the claims answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
+			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 		},
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,

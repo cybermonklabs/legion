@@ -56,9 +56,10 @@ const (
 	// of its own over this same file. The copy stands rather than being shared: that package may
 	// not import this one - doing so would put the Kubernetes runtime, and every file this
 	// package's tests read, back in the text-check job's filter, which is what splitting the
-	// check took out - and a package both could import would be a new package of this module
-	// carrying nine lines. The two parses differ in one point, below: this one refuses a line
-	// outside TreeRoot, where that one takes it and lets the comparison with the guide refuse it.
+	// check took out - and internal/testdoc, which both import, leaves to each test a list whose
+	// shape is its own, as these two lists under their headings are. The two parses differ in one
+	// point, below: this one refuses a line outside TreeRoot, where that one takes it and lets the
+	// comparison with the guide refuse it.
 	reclaimDeleteList = "delete:"
 	reclaimExemptList = "exempt:"
 )
@@ -96,17 +97,16 @@ func TestTheReclaimParagraphNamesEveryDirectoryTheRendererPutsOnTheIssueVolume(t
 	}
 }
 
-// documentedPath is dir as the paragraph spells it. A per-agent or per-issue directory reaches the
-// prose as a placeholder, since no document can name every agent and every issue, so its segment is
+// documentedPath is dir as the paragraph spells it. A per-role or per-issue directory reaches the
+// prose as a placeholder, since no document can name every role and every issue, so its segment is
 // rewritten to the form the paragraph uses rather than matched loosely, and an unrelated path that
-// happens to share a prefix cannot stand in for it. The state home of the claim's slot, the agent's
-// whatever role its step is on, is rewritten wherever it opens the path, not only as the whole of
-// it: a backend puts its own directories under it (Claude Code's CLAUDE_CONFIG_DIR,
-// claudeConfigDir), and those reach the prose under `<agent>` as well.
+// happens to share a prefix cannot stand in for it. The role's state home is rewritten wherever it
+// opens the path, not only as the whole of it: a backend puts its own directories under it (Claude
+// Code's CLAUDE_CONFIG_DIR, claudeConfigDir), and those reach the prose under `<role>` as well.
 func documentedPath(dir, issue string, role claim.Role) string {
-	home := roleStateHome(claim.Agent(role))
+	home := roleStateHome(role)
 	if rest, under := strings.CutPrefix(dir, home); under && (rest == "" || strings.HasPrefix(rest, "/")) {
-		return path.Dir(home) + "/<agent>" + rest
+		return path.Dir(home) + "/<role>" + rest
 	}
 	if dir == uvPythonDir(issue) {
 		return path.Dir(dir) + "/<issue>"

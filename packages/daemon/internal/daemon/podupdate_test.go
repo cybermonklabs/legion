@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -214,20 +215,22 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // false while the project runs. It is set before the boot restores the first machine, as the
 // pacing is. nil is a project that is never paused.
 //
-// podLacks is each role the issue's live pod was built without, with that pod's uid, as the
-// runtime the sweep reads answers it (runtime.IssuePodRoles, podRolesRuntime): the pod of a role
-// the deployment defined since. oldLaunchers is each slot whose launcher in the pod of the uid
-// beside it said no credential wait, until a replacement takes that pod, as the same runtime
-// answers it (podRolesRuntime.SlotWaitsForCredential). Either is set before the supervision is
-// built, and the machines and the outbox over the rig's supervisor read the same runtime, so no
-// launch the boot restores reads another runtime. nil is a pod built with every role, and a pod
-// whose launchers all wait.
+// pauseStopped is the stop transaction a project pause's suspension ends in
+// (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its
+// machines. It is set before the boot restores the first machine, as paused is. nil writes a
+// pause's stop through the plain claim write.
+//
+// reviewerPods is the Sandbox runtime's reading of the contract the issue's live pod records,
+// built over the rig's runtime: with it the supervision holds the reviewer floor rule the daemon
+// ships (newReviewerPods over sandboxContracts) and every machine holds a reviewer's task by it
+// (supervise.Deps.DeliveryWaits), as openSupervision wires them, set before the boot restores the
+// first machine, since a machine takes its deps then. nil holds no reviewer, as before this rule.
 type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
-	podLacks       map[claim.Role]string
-	oldLaunchers   map[claim.Agent]string
+	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
+	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -301,10 +304,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// is given of the workflow: the rows a sweep writes, the repository an issue's record holds
 	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
-	var swept runtime.Runtime = rt
-	if opts.podLacks != nil || opts.oldLaunchers != nil {
-		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks, oldLaunchers: opts.oldLaunchers}
-	}
 	s := &supervision{
 		// The rig's claims run in an issue pod, so its configuration is a Kubernetes
 		// deployment's: that is what the Claude Code role's exemption from the stale-plugin
@@ -317,7 +316,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// copies the plan (podUpdateRig.restart).
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue)},
-		runtime: swept, supervisor: sup,
+		runtime: rt, supervisor: sup,
 		applySweepFacts: w.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
 	}
@@ -332,10 +331,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	sup.deps = supervise.Deps{
 		// Every launch is built from the issue's record, as the daemon's own specs builds one:
 		// the repository the record names now and its default branch, which is what a pod is
-		// provisioned from (recordSpecs). The runtime is the one the sweep reads, as the daemon
-		// hands its one runtime to both: a start's fence and the resume's end of a pause's holds
-		// read the roles a pod lacks through it (runtime.IssuePodRoles).
-		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
+		// provisioned from (recordSpecs).
+		Runtime: rt, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
 		// relaunch records the background work it ended from (supervise's recordEnd).
 		ClaimActivity:  st.ClaimActivity,
@@ -351,9 +348,15 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		RefreshGate:        supervise.NewRefreshGate(0),
 		WakePace:           pace,
 		Paused:             opts.paused,
+		PauseStopped:       opts.pauseStopped,
 		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: store.ForConcurrentWorker,
+	}
+	if opts.reviewerPods != nil {
+		s.reviewerPods = newReviewerPods(rt, sandboxContracts(), log)
+		s.reviewerPods.pods = opts.reviewerPods(rt)
+		sup.deps.DeliveryWaits = s.reviewerPods.waits
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.Claims(ctx)
@@ -373,9 +376,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
 		second: map[string]bool{}, wakePace: opts.wakePace}
-	// The lane reads the record: an ask that names no claim, as the release before wrote it,
-	// reaches the claim the record gives its role's step (outbox.workerToken).
-	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log}
+	rig.lane = &outbox{project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log}
 	for _, role := range roles {
 		if !role.session {
 			continue
@@ -531,18 +532,35 @@ func (r *podUpdateRig) awaitRound(role claim.Role, round string) supervise.Claim
 	})
 }
 
-// awaitAsked sweeps until role's claim records round and the mark of an ask of it that reached a
-// session (supervise.Claim.UpdateTaskedAt), running the role-message lane after each sweep: the
-// sweep enqueues the ask and the lane's row publishes it and marks the claim (runLane). A role
-// whose topic has no holder is never marked; awaitAskQueued waits for its row instead.
+// awaitAsked is awaitAskedOf on role's claim.
 func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim {
 	r.t.Helper()
-	marked := func(c supervise.Claim) bool { return c.UpdateRound == round && c.UpdateTaskedAt != nil }
+	token, ok := r.tokens[role]
+	if !ok {
+		r.t.Fatalf("the rig has no %s", role)
+	}
+	return r.awaitAskedOf(token, round)
+}
+
+// awaitAskedOf sweeps until the claim of token records round and the mark of an ask of it that
+// reached a session (supervise.Claim.UpdateTaskedAt), running the role-message lane after each
+// sweep: the sweep enqueues the ask, and the lane's row publishes it and marks the claim (runLane,
+// supervise's Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after
+// the lane last ran, as it does for a claim whose machine records its round late, so a wait that
+// swept alone would wait for good for a mark only the lane writes. The token may name a claim
+// of an issue the rig's roles do not name (secondIssue). A role whose topic has no holder is
+// never marked; awaitAskQueued waits for its row instead.
+func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
+	r.t.Helper()
+	marked := func() bool {
+		c := r.machineClaim(token)
+		return c.UpdateRound == round && c.UpdateTaskedAt != nil
+	}
 	// landing is the first poll, which leaves a decision the last sweep posted the time to land
 	// (awaitSwept).
 	landing := true
-	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", role, round), func() bool {
-		if marked(r.claimOf(role)) {
+	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", token, round), func() bool {
+		if marked() {
 			return true
 		}
 		if landing {
@@ -551,9 +569,9 @@ func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim
 		}
 		r.tick()
 		r.runLane()
-		return marked(r.claimOf(role))
+		return marked()
 	})
-	return r.claimOf(role)
+	return r.machineClaim(token)
 }
 
 // awaitAskQueued sweeps until the outbox holds an update-ask row of round for role, and returns
@@ -596,10 +614,11 @@ func (r *podUpdateRig) roleTopic(role claim.Role) string {
 
 // runLane runs every update-ask row the outbox holds through the rig's lane, oldest first, as
 // the role-message lane runs them, and deletes each row it finishes, as the outbox does
-// (FinishOutbox). Each run starts with every machine settled, as the lane's rows meet them
-// between sweeps; a row that still meets a machine's lock held (a post of the sweep's landing)
-// answers a wait and is run again, as the lane runs a waiting row again. Every row here is
-// delivered or finds no holder, which both finish the row, so any other error fails the test.
+// (FinishOutbox). Each run starts with every machine of the rig's roles settled (settleAll), as
+// the lane's rows meet them between sweeps; a row that still meets a machine's lock held (a post of
+// the sweep's landing, or a decision of a claim secondIssue seeded) answers a wait and is run
+// again, as the lane runs a waiting row again. Every row here is delivered or finds no holder,
+// which both finish the row, so any other error fails the test.
 func (r *podUpdateRig) runLane() {
 	r.t.Helper()
 	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
@@ -2077,7 +2096,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
 		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace}
-	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log}
+	next.lane = &outbox{project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log}
 	next.s = s
 	return next
 }

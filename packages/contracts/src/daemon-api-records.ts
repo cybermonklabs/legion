@@ -16,8 +16,7 @@
 // `fixtures/daemon-api/contracts/`, so no count of entries includes them.
 //
 // Each operation of a fixture has one condition, read against the record before the entry: an added
-// key path, field path, domain value, answer or route is absent from it, a removed one present, and
-// an opened row of `enumerated-fields.json` present and open from no contract yet.
+// key path, field path, domain value, answer or route is absent from it, and a removed one present.
 // A fixture that breaks one is refused, naming the entry and the operation, because it was written
 // over another set of entries than the ones before it here: an entry that changes what another
 // added comes after that entry both in merge order and in id order.
@@ -34,7 +33,6 @@ const word = z.string().min(1);
 const words = z.array(word);
 const valuesByKeyPath = z.record(word, words);
 
-/** What one entry changes of one answer, as `EntryFixture` says. */
 const AnswerChange = z.strictObject({
   answer: word,
   change: z.enum(["add", "remove"]).optional(),
@@ -45,7 +43,6 @@ const AnswerChange = z.strictObject({
   removeValues: valuesByKeyPath.optional(),
 });
 
-/** What one entry changes of one route a plugin calls, as `EntryFixture` says. */
 const RouteChange = z.strictObject({
   route: word,
   change: z.enum(["add", "remove"]).optional(),
@@ -53,7 +50,6 @@ const RouteChange = z.strictObject({
   removeFieldPaths: words.optional(),
 });
 
-/** One row an entry adds to `answers.json`, as `EntryFixture` says. */
 const EntryAnswerRow = z.strictObject({
   id: word,
   routes: words,
@@ -62,12 +58,7 @@ const EntryAnswerRow = z.strictObject({
 });
 
 /** One row an entry adds to `enumerated-fields.json`, as `EntryFixture` says. */
-const EntryEnumeratedRow = z.strictObject({
-  answer: word,
-  keyPath: word,
-  values: words,
-  open: z.literal(true).optional(),
-});
+const EntryEnumeratedRow = z.strictObject({ answer: word, keyPath: word, values: words });
 
 /**
  * One entry fixture, `fixtures/daemon-api/contracts/<id>_<slug>.json`: what one entry changes of
@@ -91,11 +82,8 @@ const EntryEnumeratedRow = z.strictObject({
  *   before it names holds only the routes and the typed settings the entry adds to that row, and
  *   that row's own `noBody`. A typed setting is its key alone: it is typed from the entry on.
  * - `enumeratedRows`: the rows the entry adds to `enumerated-fields.json`, without `since`: one for
- *   each enumerated field the entry adds a value to or opens, its `values` being those the entry
- *   adds. A field no row before it declares is a new row. `open: true` says the entry ends the
- *   field's enumeration at its own number, the row's `openFrom`: from there a reader takes any
- *   word of a grammar no list holds. Such a row is one a row before it declares and no entry
- *   before it opened, and its `values` are empty unless the entry adds a value too.
+ *   each enumerated field the entry adds a value to, its `values` being those the entry adds. A
+ *   field no row before it declares is a new row.
  */
 export const EntryFixture = z.strictObject({
   answers: z.array(AnswerChange),
@@ -115,14 +103,12 @@ export interface ContractShape {
   readonly domains: Readonly<Record<string, readonly string[]>>;
 }
 
-/** One record of `request-shapes.json`: the field paths one contract's plugin sends one route. */
 export interface RequestShape {
   readonly contract: number;
   readonly route: string;
   readonly fieldPaths: readonly string[];
 }
 
-/** One row of `answers.json` (`internal/api`'s `Answer`). */
 export interface AnswerRow {
   readonly id: string;
   readonly routes: readonly string[];
@@ -135,14 +121,11 @@ export interface AnswerRow {
   }[];
 }
 
-/** One row of `enumerated-fields.json` (`internal/api`'s `EnumeratedField`). `openFrom`, absent
- *  for a field that is an enumeration at every contract, is the contract from which it is none:
- *  `values` are its domain below that contract, and a reader at or above it takes any value. */
+/** One row of `enumerated-fields.json` (`internal/api`'s `EnumeratedField`). */
 export interface EnumeratedFieldRow {
   readonly answer: string;
   readonly keyPath: string;
   readonly values: readonly { readonly value: string; readonly since: number }[];
-  readonly openFrom?: number;
 }
 
 /** Everything of one contract an entry fixture changes: the record of each answer and of each
@@ -174,25 +157,16 @@ function sorted(list: Iterable<string>): string[] {
   return [...list].sort(byString);
 }
 
-/** The words `list` holds twice, sorted: a fixture names each key path, value or route once. */
 function repeated(list: readonly string[]): string[] {
   return sorted(new Set(list.filter((item, at) => list.indexOf(item) !== at)));
 }
 
-/** A mutable record of one answer, while the entries are applied to it. */
 interface AnswerRecord {
   noBody: boolean;
   keyPaths: Set<string>;
   domains: Map<string, Set<string>>;
 }
 
-/**
- * The record of each entry's number, in the order of `entries`: `base`, the record of the contract
- * before the first of them, with the fixture of each entry up to that one applied in turn. It
- * throws on a fixture that breaks the condition of one of its operations, naming the entry and the
- * operation, and on one that says something no operation can mean (an added answer that names no
- * `noBody`, a removed one that names a key path, an answer or a route named twice).
- */
 export function composeEntries(
   base: ContractRecords,
   entries: readonly NumberedEntry[]
@@ -251,7 +225,6 @@ export function composeEntries(
   return composed;
 }
 
-/** `entry`'s answers applied to `answers`, each condition read against the record before it. */
 function applyAnswers(
   entry: NumberedEntry,
   answers: Map<string, AnswerRecord>,
@@ -365,7 +338,6 @@ function applyAnswers(
   }
 }
 
-/** `entry`'s routes applied to `routes`, each condition read against the record before it. */
 function applyRoutes(
   entry: NumberedEntry,
   routes: Map<string, Set<string>>,
@@ -422,7 +394,6 @@ function applyRoutes(
   }
 }
 
-/** `rows` with `entry`'s rows of `answers.json` added, each arriving at the entry's number. */
 function withAnswerRows(
   entry: NumberedEntry,
   rows: readonly AnswerRow[],
@@ -476,9 +447,8 @@ function withAnswerRows(
 }
 
 /** `rows` with `entry`'s rows of `enumerated-fields.json` added, each value arriving at the
- *  entry's number and each row's values sorted by value, and each row it opens open from that
- *  number; `refused` names a row that adds a value the row already holds, and a row it opens that
- *  no row before it declares or that an entry before it opened. */
+ *  entry's number and each row's values sorted by value; `refused` names a row that adds a value
+ *  the row already holds. */
 function withEnumeratedRows(
   entry: NumberedEntry,
   rows: readonly EnumeratedFieldRow[],
@@ -494,20 +464,6 @@ function withEnumeratedRows(
       (row) => row.answer === added.answer && row.keyPath === added.keyPath
     );
     const before = after[at];
-    let openFrom = before?.openFrom;
-    if (added.open === true) {
-      if (before === undefined) {
-        throw refused(
-          `opens \`${added.keyPath}\` of the ${added.answer} answer in enumerated-fields.json, and the rows before it hold no such row`
-        );
-      }
-      if (openFrom !== undefined) {
-        throw refused(
-          `opens \`${added.keyPath}\` of the ${added.answer} answer in enumerated-fields.json, and that row is open from ${openFrom} already`
-        );
-      }
-      openFrom = entry.number;
-    }
     // The row grows value by value, as the daemon's gate grows it (`withEnumeratedRows` in
     // `internal/api`), so a value an added row names twice is refused as one the row before held.
     const held = new Set(before?.values.map(({ value }) => value));
@@ -523,19 +479,13 @@ function withEnumeratedRows(
       ...(before?.values ?? []),
       ...added.values.map((value) => ({ value, since: entry.number })),
     ].sort((a, b) => byString(a.value, b.value));
-    const row = {
-      answer: added.answer,
-      keyPath: added.keyPath,
-      values,
-      ...(openFrom !== undefined ? { openFrom } : {}),
-    };
+    const row = { answer: added.answer, keyPath: added.keyPath, values };
     if (before === undefined) after.push(row);
     else after[at] = row;
   }
   return after;
 }
 
-/** One entry fixture of a directory, by its name, with its id and slug. */
 export interface EntryFixtureFile {
   readonly name: string;
   readonly id: string;
@@ -543,9 +493,6 @@ export interface EntryFixtureFile {
   readonly fixture: EntryFixture;
 }
 
-/** Every entry fixture of `dir`, in id order, each parsed with `EntryFixture`; none where `dir`
- *  is absent, as it is in a tree that holds no entry. `only` says whether the directory holds
- *  entry fixtures and nothing else, so another file of it is refused. */
 export function entryFixtures(dir: string, only: boolean): EntryFixtureFile[] {
   if (!existsSync(dir)) return [];
   const files: EntryFixtureFile[] = [];
@@ -569,29 +516,16 @@ export function entryFixtures(dir: string, only: boolean): EntryFixtureFile[] {
   return files;
 }
 
-/** The records of the build this checkout is, by `daemonApiRecords`. */
 export interface DaemonApiRecords {
-  /** L, the greatest number of `released-contracts.json`. */
   readonly last: number;
-  /** The build's own number, L plus its count of entries. */
   readonly contract: number;
-  /** Each entry, in id order, with its number. */
   readonly entries: readonly { readonly name: string; readonly number: number }[];
-  /** Every record of `contract-shapes.json`, then the record of each answer at each entry's
-   *  number. */
   readonly records: readonly ContractShape[];
-  /** Every record of `request-shapes.json`, then the record of each route at each entry's
-   *  number. */
   readonly requests: readonly RequestShape[];
-  /** The rows of `answers.json`, then each entry's. */
   readonly answers: readonly AnswerRow[];
-  /** The rows of `enumerated-fields.json`, then each entry's. */
   readonly enumeratedFields: readonly EnumeratedFieldRow[];
 }
 
-/** The records of the build whose daemon API fixtures are `fixtureDir`
- *  (`fixtures/daemon-api`): the frozen records, and those its entry fixtures compose over L's,
- *  ranked by id. */
 export function daemonApiRecords(fixtureDir: string): DaemonApiRecords {
   const read = (name: string): unknown =>
     JSON.parse(readFileSync(path.join(fixtureDir, name), "utf8"));

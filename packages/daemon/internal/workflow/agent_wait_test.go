@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -62,16 +60,10 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	seedTasks(t, pool, key, generation, seeded...)
 }
 
-// waitEngine is returnEngine under a deployment that also defines the agent k, whose name is a
-// key's and no role of Legion's (an agent runs in the slot of its name, which a deployment builds
-// only for a role it defines: Walk.lostAt), logging into a buffer the test reads, on a clock one
-// second later at each read, so each wait a step begins begins later than the one before it, as in
-// production.
+// waitEngine is returnEngine logging into a buffer the test reads, on a clock one second later at
+// each read, so each wait a step begins begins later than the one before it, as in production.
 func waitEngine() (*Engine, *bytes.Buffer) {
 	engine := returnEngine()
-	roles := maps.Clone(engine.cfg.Deployment.Roles)
-	roles["k"] = plan.RoleDef{Name: "k", Type: plan.BuiltinRoles()["implementer"].Type}
-	engine.cfg.Deployment = plan.Deployment{Roles: roles}
 	logged := &bytes.Buffer{}
 	engine.log = slog.New(slog.NewTextHandler(logged, nil))
 	tick := stepClock
@@ -102,11 +94,13 @@ func newestStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 	return starts[len(starts)-1]
 }
 
-// assertStartOf fails unless start is the start of task's step, under the claim of agent on key.
-func assertStartOf(t *testing.T, start record.SuperviseRequest, key, task string, agent claim.Agent) {
+// assertStartOf fails unless start is the start of task's step. A start names the claim of its
+// role, whichever agent its step names (record.SuperviseClaimNamed), so it is told apart by the
+// role its caller read it by and by the task it names.
+func assertStartOf(t *testing.T, start record.SuperviseRequest, task string) {
 	t.Helper()
-	if want := agentClaim(t, key, agent); start.Claim != want || !strings.Contains(start.Task, " Task: "+task+".") {
-		t.Fatalf("the start names the claim %s and the task %q, want the claim %s of agent %s and the task of task %s", start.Claim, start.Task, want, agent, task)
+	if !strings.Contains(start.Task, " Task: "+task+".") {
+		t.Fatalf("the %s's start names the task %q, want the task of task %s", start.Role, start.Task, task)
 	}
 }
 
@@ -142,7 +136,7 @@ func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task,
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, s, TriggerBackward, stepPlace(1), row, pr, reason)
+		return engine.transition(ctx, tx, s, TriggerBackward, s.walk.steps()[0], row, pr, reason)
 	})
 }
 
@@ -150,12 +144,11 @@ func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task,
 // k, and z, a reviewer's, needs both. At the first step x and y run, and the one start queued is
 // of x's step for agent k; y's step waits for its agent, with no start counted and no record of
 // it, and the log says that it waits, for agent k, which runs step 1 of x. x's step passes: in that
-// transaction y's step starts, for agent k, under k's claim. y's step passes: z starts.
+// transaction y's step starts, for agent k. y's step passes: z starts.
 //
-// The fault it catches is one agent on two steps at one time (its control,
-// p5-agent-wait-key.patch: the key taken off y's step, so the plan gives it an agent of its own,
-// which starts at the first step beside x's, and the assertion of one start of the implementer
-// fails).
+// The fault it catches is one agent on two steps at one time (its control: the key taken off y's
+// step, so the plan gives it an agent of its own, which starts at the first step beside x's, and
+// the assertion of one start of the implementer fails).
 func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -177,7 +170,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
 	assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
-	assertStartOf(t, starts[0], root.Key, "x", "k")
+	assertStartOf(t, starts[0], "x")
 	assertNothingStarted(t, pool, root.Key, "y", stepPlace(1))
 	if line := logged.String(); !strings.Contains(line, `msg="workflow: a step waits for its agent"`) || !strings.Contains(line, "task=y") ||
 		!strings.Contains(line, "agent=k") || !strings.Contains(line, `runs="x 1"`) {
@@ -189,14 +182,14 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
-	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), root.Key, "y", "k")
+	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "y")
 
 	taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "y", record.TaskDone, stepPlace(1))
 	assertWaits(t, tasks, "z", stepPlace(1), record.StepWaitNone)
-	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), root.Key, "z", "reviewer")
+	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), "z")
 }
 
 // The move of a task to its next step obeys the same rule as its first start: task x is
@@ -210,9 +203,8 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 // w back to its first step, which waits for k with nothing of it started. m passes, and w's step
 // starts for k.
 //
-// The fault it catches is a rule that only the first start of a task obeys (its control,
-// p5-agent-wait-first-only.patch: the wait read only at a task's first start, startReady, so the
-// transition queues a second start of k).
+// The fault it catches is a rule that only the first start of a task obeys (its control: the wait
+// read only at a task's first start, startReady, so the transition queues a second start of k).
 func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 	t.Parallel()
 	t.Run("the next step", func(t *testing.T) {
@@ -236,7 +228,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		if len(starts) != 1 {
 			t.Fatalf("the tester's starts of %s = %+v, want one: agent k does y's step, and x's waits", root.Key, starts)
 		}
-		assertStartOf(t, starts[0], root.Key, "y", "k")
+		assertStartOf(t, starts[0], "y")
 		tasks = tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, tasks, "x", stepPlace(2), record.StepWaitAgent)
 		assertNothingStarted(t, pool, root.Key, "x", stepPlace(2))
@@ -246,7 +238,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		tasks = tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "y", record.TaskDone, stepPlace(1))
 		assertWaits(t, tasks, "x", stepPlace(2), record.StepWaitNone)
-		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleTester), root.Key, "x", "k")
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleTester), "x")
 	})
 
 	t.Run("the owner's move back", func(t *testing.T) {
@@ -272,7 +264,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		tasks = tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "m", record.TaskDone, stepPlace(1))
 		assertWaits(t, tasks, "w", stepPlace(1), record.StepWaitNone)
-		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), root.Key, "w", "k")
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "w")
 	})
 }
 
@@ -310,7 +302,7 @@ func TestAnAgentFreedByAMoveToANextStepGoesToItsWaiter(t *testing.T) {
 
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
-			assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), root.Key, "y", "k")
+			assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "y")
 			assertWaits(t, tasks, "x", stepPlace(2), tc.review)
 			if tc.review == record.StepWaitAgent {
 				assertNothingStarted(t, pool, root.Key, "x", stepPlace(2))
@@ -353,7 +345,7 @@ func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 	assertWaits(t, tasks, "p", stepPlace(1), record.StepWaitNone)
 	assertWaits(t, tasks, "q", stepPlace(1), record.StepWaitAgent)
 	assertWaits(t, tasks, "r", stepPlace(1), record.StepWaitAgent)
-	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), root.Key, "p", "k")
+	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "p")
 	assertNothingStarted(t, pool, root.Key, "r", stepPlace(1))
 }
 
@@ -383,7 +375,9 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // A step that waits is no running step, so no reader that gives work reaches it: task m does its
 // step of agent k, x, a tester's, passes, and a, `implementer:k`, which needs x and comes before m
 // in task id order, waits for k. The issue's running steps hold m's and not a's; the boot's resume
-// reaches the claim of k once, at m's phase; and a failed claim of k holds m and leaves a waiting.
+// reaches the claim that works k's step, the implementer's, once, at m's phase; and a failed claim
+// of the implementer, a fact that names no claim and so reaches the first running step of its role,
+// holds m and leaves a waiting.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
 // m's: m is done, and a is not.
 //
@@ -393,7 +387,7 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // done and leaves m at work).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Parallel()
-	t.Run("its reads, the boot's resume and a failed claim of k", func(t *testing.T) {
+	t.Run("its reads, the boot's resume and a failed claim of the implementer", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		issue := issueOf(t, pool, engine, root.Key)
 		if step, ok := issue.StepOfAgent("k"); !ok || step.Task != "m" || len(issue.Running) != 1 {
@@ -404,12 +398,12 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		k := agentClaim(t, root.Key, "k")
+		implementer := agentClaim(t, root.Key, "implementer")
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
 			values ($1, $2, $3, $3, 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
-			string(k), project, root.Key); err != nil {
-			t.Fatalf("seed the suspended claim of k: %v", err)
+			string(implementer), project, root.Key); err != nil {
+			t.Fatalf("seed the suspended claim of the implementer: %v", err)
 		}
 		var owners phaseOwners
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
@@ -419,11 +413,11 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("read the boot's owners: %v", err)
 		}
-		if len(owners.suspended) != 1 || owners.suspended[0].token != k || owners.suspended[0].scope.issue.Phase != phase.Implementing {
-			t.Fatalf("the boot's owners of %s = %+v, want the claim of k once, at m's implementing", root.Key, owners.suspended)
+		if len(owners.suspended) != 1 || owners.suspended[0].token != implementer || owners.suspended[0].scope.issue.Phase != phase.Implementing {
+			t.Fatalf("the boot's owners of %s = %+v, want the implementer's claim once, at m's implementing", root.Key, owners.suspended)
 		}
 
-		mustTake(t, "the failure of k", applyFacts(t, pool, engine)("k-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "k")))
+		mustTake(t, "the failure of the implementer", applyFacts(t, pool, engine)("k-failed", failedClaim(root.Key, claim.RoleImplementer)))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertHeld(t, tasks, "m", stepPlace(1), "")
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)
@@ -472,7 +466,7 @@ func TestTheHandOnGoesOnPastAnIssueWithNoRecord(t *testing.T) {
 	})
 
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "p", stepPlace(1), record.StepWaitNone)
-	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), root.Key, "p", "k")
+	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "p")
 }
 
 // moveBack is a move of task w, `implementer:k <second>`, back from its second step to its first,
@@ -519,8 +513,8 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 	}
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "w", stepPlace(1), record.StepWaitNone)
 	start := newestStart(t, pool, root.Key, claim.RoleImplementer)
-	assertStartOf(t, start, root.Key, "w", "k")
-	return start, storedPhaseRow(t, pool, root.Key, claim.RoleImplementer)
+	assertStartOf(t, start, "w")
+	return start, phaseRowOf(t, pool, claim.RoleImplementer)
 }
 
 // A move back whose step waits for its agent keeps what makes it a move back until the agent is
@@ -537,8 +531,7 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 // The fault it catches is a move back that, once it has waited for its agent, starts as a step the
 // task reached going forward: told nothing of the report or the reason that sent the work back, and
 // its entry fence taking the completion of the entry before it at the head the record holds (its
-// control, p5-hand-on-reason.patch: the start after a wait for its agent that tells no start
-// reason).
+// control: the start after a wait for its agent that tells no start reason).
 func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -595,9 +588,9 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 
 // A step of the one task of a plan of one starts at once for its agent, which no other task holds,
 // the outcome a step of several tasks reaches once its agent is free: task x is `implementer
-// tester:k`, and its implementer's pass starts its tester's step for k in that transaction, under
-// k's claim, with nothing of it waiting; task w is `implementer:k reviewer` at its review, and the
-// owner's move back to its first step starts that step for k at once.
+// tester:k`, and its implementer's pass starts its tester's step for k in that transaction, with
+// nothing of it waiting; task w is `implementer:k reviewer` at its review, and the owner's move
+// back to its first step starts that step for k at once.
 //
 // It is the twin of TestATransitionToTheNextStepOfABusyAgentWaits on a plan of one task.
 func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
@@ -616,8 +609,8 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "x", stepPlace(2), record.StepWaitNone)
-		if claims := startClaims(t, pool, root.Key, claim.RoleTester); len(claims) != 1 || claims[0] != agentClaim(t, root.Key, "k") {
-			t.Fatalf("the tester's starts of %s name %v, want the one of x's agent k", root.Key, claims)
+		if starts := startsIn(t, pool, root.Key, claim.RoleTester, phase.Testing); len(starts) != 1 {
+			t.Fatalf("the tester's starts of %s = %+v, want the one of x's agent k", root.Key, starts)
 		}
 	})
 
@@ -631,8 +624,8 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 		ownersMoveBack(t, pool, engine, root.Key, "w", "the owner sends the work back")
 
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "w", stepPlace(1), record.StepWaitNone)
-		if claims := startClaims(t, pool, root.Key, claim.RoleImplementer); len(claims) != 1 || claims[0] != agentClaim(t, root.Key, "k") {
-			t.Fatalf("the implementer's starts of %s after the move back name %v, want the one of w's agent k", root.Key, claims)
+		if starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing); len(starts) != 1 {
+			t.Fatalf("the implementer's starts of %s after the move back = %+v, want the one of w's agent k", root.Key, starts)
 		}
 	})
 }

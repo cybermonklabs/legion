@@ -55,7 +55,6 @@ function fakeDrawer(answerAtOnce?: (source: string) => MermaidDrawing | undefine
   return { drawMermaid, requests };
 }
 
-/** A sanitized diagram of `document` whose one `<rect>` carries `id`; no renderer runs. */
 function diagram(document: Document, id: string): MermaidDrawing {
   return {
     svg: mermaidSvgElement(
@@ -88,12 +87,10 @@ function blocks(view: EditorView): BlockParts[] {
   });
 }
 
-/** The id of the `<rect>` the preview's shadow root draws, or null when it draws nothing. */
 function shownDiagram(block: BlockParts): string | null {
   return block.preview?.shadowRoot?.querySelector("svg rect")?.id ?? null;
 }
 
-/** Appends `text` to the `index`th code block's source, as typing at its end does. */
 function typeInto(view: EditorView, index: number, text: string): void {
   const ends: number[] = [];
   view.state.doc.descendants((node, pos) => {
@@ -115,13 +112,9 @@ function languageSetter(view: EditorView): (language: string) => void {
   return (language) => view.dispatch(view.state.tr.setNodeAttribute(pos, "language", language));
 }
 
-/** A redraw the view armed on the held `window.setTimeout`. */
 interface HeldRedraw {
-  /** Runs the redraw, as the window would once its delay had passed. */
   readonly fire: () => void;
-  /** Whether the view cleared it. */
   cleared: boolean;
-  /** Whether the case fired it. */
   fired: boolean;
 }
 
@@ -282,7 +275,6 @@ test("edits ask nothing until the pause after the last one, then ask once for th
         expect(requests[0]?.cancels).toBe(1);
         expect(shownDiagram(block)).toBe("before");
 
-        // No redraw is left to ask again.
         expect(pending(redraws)).toEqual([]);
         requests[1]?.answer(diagram(document, "after"));
         expect(shownDiagram(block)).toBe("after");
@@ -310,7 +302,6 @@ test("destroying the editor cancels the request and the redraw timer", async () 
         expect(requests).toHaveLength(1);
         expect(requests[0]?.cancels).toBe(1);
 
-        // The redraw is cleared and none is left, so nothing can ask or draw later.
         expect(redraw.cleared).toBe(true);
         expect(pending(redraws)).toEqual([]);
         expect(block.preview?.shadowRoot ?? null).toBeNull();
@@ -327,7 +318,6 @@ test("with no drawer a mermaid block asks nothing and shows its source", async (
       if (!block) throw new Error("the document draws a code block");
       expectSourceShown(block);
       typeInto(view, 0, "\n  B --> C");
-      // The pause after the edit ends, and with no drawer there is nothing to ask.
       pendingRedraw(redraws).fire();
       const [after] = blocks(view);
       expect(after?.pre).toBe(block.pre);
@@ -385,8 +375,6 @@ test("a mermaid block that drew, changed language and changed back shows no draw
       setLanguage("js");
       setLanguage("mermaid");
 
-      // The block asked again and nothing has answered, so only its source shows: the preview and
-      // the status are back in the frame, empty and hidden.
       expect(requests.map((request) => request.source)).toEqual([FIRST, FIRST]);
       expect(shownDiagram(block)).toBeNull();
       expectSourceShown(block);

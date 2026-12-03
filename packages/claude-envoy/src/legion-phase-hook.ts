@@ -540,12 +540,14 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     bounded: typeof reportActivityWithin,
   ): Promise<void> => {
     const request = sessionActivityRequest({
+      project: configuredValue(deps.env["LEGION_PROJECT"]),
       claim,
       report: sessionActivity(
         backgroundWork ? [CLAUDE_BACKGROUND_TASK_KIND] : [],
         reminder.phaseWake(),
       ),
     })
+    if (request === undefined) return
     try {
       await bounded(deps.reportActivity, request)
     } catch (error) {

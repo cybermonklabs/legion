@@ -71,10 +71,11 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 
 // evaluate is one observation of loc's process from the stores: Uncertain while they cannot answer
 // (view), otherwise the verdict the mapping reads from them, said Displaced when the daemon's own
-// replacement of the recorded pod is what ended the process (displaced). Under
-// dispatch_token_broker, a verdict that saw the recorded generation running keeps for the claim
-// whether that generation's start carried a Dispatch token, as its address record says
-// (observeDispatchToken).
+// replacement of the recorded pod is what ended the process (displaced), and carrying what the
+// daemon read about the cause of the pod's end where the process ended with its pod
+// (runtime.Observation.EndReading, captureEndReading). Under dispatch_token_broker, a verdict that
+// saw the recorded generation running keeps for the claim whether that generation's start carried
+// a Dispatch token, as its address record says (observeDispatchToken).
 //
 // The pod store and the Sandbox store are fed by two informers nothing orders, so a pod's end can
 // reach the runtime before the Suspended patch that named it does. A final verdict (ends) whose
@@ -142,6 +143,24 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 		obs.Displaced = true
 		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s to launch another role there", loc.Sandbox.PodUID)
 	}
+	// What ended the pod the process ran in, as the informer saw that end (captureEndReading), read
+	// here for every claim of the pod and for every kind of pod, since the reading is of the cause
+	// of the end and not of the kind of pod. The supervisor reads neither field; the reading reaches
+	// a claim only as the words added to its detail. An end of the pod's own memory or disk use
+	// carries its cause beside it (endReading.death), read there because the kubelet's message it
+	// comes from leaves with the pod; a cause the verdict read off the container itself
+	// (markOutOfMemory) is the nearer one and stands.
+	if endsProcess(obs.Kind) {
+		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
+			if end.reading != "" {
+				obs.EndReading = end.reading
+				obs.Detail += "; " + end.detail()
+			}
+			if obs.Cause.Kind == "" {
+				obs.Cause = end.death
+			}
+		}
+	}
 	if obs.running {
 		r.observeDispatchToken(loc, obs.dispatchToken)
 	}
@@ -188,7 +207,16 @@ type observation struct {
 // ends reports whether obs is a final verdict the daemon's own replacement of a pod can account
 // for: a Gone or NotRecordedProcess, never one a failed init container made.
 func ends(obs observation) bool {
-	return (obs.Kind == runtime.Gone || obs.Kind == runtime.NotRecordedProcess) && !obs.initFailed
+	return endsProcess(obs.Kind) && !obs.initFailed
+}
+
+// endsProcess reports whether kind is a final verdict on the recorded process: it is not running
+// and nothing of it will run again, whatever ended it. It is what ends reads before excluding the
+// ends a failed init container made, and what the reading of a pod's end is attached to
+// (evaluate): a pod the cluster ended under its init containers ended through no fault of the
+// roles in it either.
+func endsProcess(kind runtime.ObservationKind) bool {
+	return kind == runtime.Gone || kind == runtime.NotRecordedProcess
 }
 
 // names reports whether s names loc's recorded pod as the live pod a relaunch replaced
@@ -235,17 +263,16 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 }
 
 // verdict is the observation mapping for one recorded role process, from the stores' view of its
-// Sandbox and pod. The process's slot is its claim's agent (claim.Token.Slot, which reads no role
-// off the token), served by the pod's launcher of the role of that name (launcherOf); its container
-// is its pod's one container, `roles` in an issue pod, whose launcher runs every role of the issue,
-// and `controller` in the controller's. Pod loss applies to every role in
-// the pod, and so does the one container's end: a launcher that exits takes every role's process
-// with it. A live pod is judged through that role's own launcher state: Ready changes during the
-// container's restart and is never a whole-pod death verdict, and a role's own process ending is
-// that role's alone. A verdict that reads no pod of the recorded uid — none, or one of another
-// uid — carries the end the Sandbox records for the recorded pod where a launch replaced it after
-// it ended (withEndedPod), so a role checked after that replacement reads the end a role checked
-// before it read off the pod.
+// Sandbox and pod. The process's role is its claim's (loc.Claim.Role, which Validate holds); its
+// container is its pod's one container, `roles` in an issue pod, whose launcher runs every role of
+// the issue, and `controller` in the controller's. Pod loss applies to every role in the pod, and so
+// does the one container's end: a launcher that exits takes every role's process with it. A live
+// pod is judged through that role's own launcher state: Ready changes during the container's
+// restart and is never a whole-pod death verdict, and a role's own process ending is that role's
+// alone. A verdict that reads no pod of the recorded uid — none, or one of another uid — carries
+// the end the Sandbox records for the recorded pod where a launch replaced it after it ended
+// (withEndedPod), so a role checked after that replacement reads the end a role checked before it
+// read off the pod.
 //
 // A live pod that holds, for the recorded role, something fixed for its life that a pod created now
 // is not handed and whose worker this daemon cannot ask to push its work first (movedInPod: the
@@ -273,7 +300,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	}
 	name, container := loc.Sandbox.Name, loc.Sandbox.Container
 	slot, _ := loc.Claim.Slot()
-	launcher := launcherOf(slot)
+	role := claim.Role(slot)
 	switch {
 	case v.sandbox == nil:
 		return observe(runtime.Gone, "sandbox %s/%s is absent", r.namespace, name)
@@ -285,10 +312,10 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	pod := v.pod
 	initName, initExit := failedInit(pod)
 	if terminal(pod) || initExit != nil {
-		detail, ranOutOfMemory := r.ended(ctx, v, container, launcher, initName, initExit)
+		detail, ranOutOfMemory := r.ended(ctx, v, container, role, initName, initExit)
 		ended := observe(runtime.Gone, "%s", detail)
 		ended.initFailed = initExit != nil && pod.DeletionTimestamp == nil
-		ended.OutOfMemory = ranOutOfMemory
+		ended.markOutOfMemory(pod, ranOutOfMemory)
 		// The pod's own reason for the end, apart from the detail, which ends with a tail of the
 		// role's log: this is what the claim keeps and what the worker-died notice names
 		// (runtime.Observation.PodEnd).
@@ -315,7 +342,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	default:
 		return observe(runtime.Uncertain, "pod %s (uid %s) phase %s", name, pod.UID, pod.Status.Phase)
 	}
-	if moved := r.movedInPod(pod, launcher); len(moved) > 0 {
+	if moved := r.movedInPod(pod, role); len(moved) > 0 {
 		return observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s", name, pod.UID, describeMoved(moved))
 	}
 	if pod.Status.Phase != corev1.PodRunning {
@@ -330,43 +357,43 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	// Kubernetes restarts it.
 	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
 	if connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
-		moved, carried, err := r.movedEnvironment(v.sandbox, pod, launcher, loc.Sandbox.Generation)
+		moved, carried, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
 		var obs observation
 		switch {
 		case err != nil:
 			obs = observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, whose addresses cannot be compared: %v",
-				name, pod.UID, slot, state.Child.Generation, err)
+				name, pod.UID, role, state.Child.Generation, err)
 		case len(moved) > 0:
 			obs = observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, started with addresses a generation started now is not handed: %s",
-				name, pod.UID, slot, state.Child.Generation, describeMoved(moved))
+				name, pod.UID, role, state.Child.Generation, describeMoved(moved))
 		default:
-			obs = observe(runtime.Alive, "pod %s (uid %s) role %s runs generation %d", name, pod.UID, slot, state.Child.Generation)
+			obs = observe(runtime.Alive, "pod %s (uid %s) role %s runs generation %d", name, pod.UID, role, state.Child.Generation)
 		}
 		obs.running, obs.dispatchToken = true, carried
 		return obs
 	}
 	if ended := status.State.Terminated; ended != nil {
 		gone := observe(runtime.Gone, "pod %s (uid %s) container %s terminated (%s, exit code %d); last lines of %s:\n%s",
-			name, pod.UID, container, ended.Reason, ended.ExitCode, slot, r.roleLog(ctx, name, container, launcher))
-		gone.OutOfMemory = outOfMemory(container, ended)
+			name, pod.UID, container, ended.Reason, ended.ExitCode, role, r.roleLog(ctx, name, container, role))
+		gone.markOutOfMemory(pod, outOfMemory(container, ended))
 		return gone
 	}
 	if !connected {
-		return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, slot, containerRestarts(status))
+		return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, role, containerRestarts(status))
 	}
 	switch {
 	case state.Child != nil:
 		return observe(runtime.NotRecordedProcess, "pod %s (uid %s) role %s runs generation %d, not the recorded %d",
-			name, pod.UID, slot, state.Child.Generation, loc.Sandbox.Generation)
+			name, pod.UID, role, state.Child.Generation, loc.Sandbox.Generation)
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
-			name, pod.UID, slot, state.LastExit.Generation, slot, r.roleLog(ctx, name, container, launcher))
+			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role))
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
-			name, pod.UID, slot, state.LastExit.Generation, state.LastExit.Code, state.LastExit.Signal)
+			name, pod.UID, role, state.LastExit.Generation, state.LastExit.Code, state.LastExit.Signal)
 	case state.LastExit != nil:
 		return observe(runtime.NotRecordedProcess, "pod %s (uid %s) role %s last exited generation %d, not the recorded %d",
-			name, pod.UID, slot, state.LastExit.Generation, loc.Sandbox.Generation)
+			name, pod.UID, role, state.LastExit.Generation, loc.Sandbox.Generation)
 	default:
 		// A launcher that reports no child has no record of any generation, so it is one the
 		// kubelet started with the container, and the recorded generation died with the container
@@ -378,8 +405,8 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		// last exit in memory (internal/launcher/launcher.go) and this side makes a fresh, empty
 		// state for each connection (accept) — so the container did not end under it, and the
 		// role's process ended on its own.
-		gone := observe(runtime.Gone, "pod %s (uid %s) role %s's launcher reports no child%s", name, pod.UID, slot, containerRestarts(status))
-		gone.OutOfMemory = outOfMemory(container, status.LastTerminationState.Terminated)
+		gone := observe(runtime.Gone, "pod %s (uid %s) role %s's launcher reports no child%s", name, pod.UID, role, containerRestarts(status))
+		gone.markOutOfMemory(pod, outOfMemory(container, status.LastTerminationState.Terminated))
 		return gone
 	}
 }
@@ -490,6 +517,25 @@ func (r *Runtime) ended(ctx context.Context, v view, container string, role clai
 // to, so the rule holds wherever the mark is set.
 func outOfMemory(container string, state *corev1.ContainerStateTerminated) bool {
 	return container == runtime.IssuePodContainer && state != nil && state.Reason == "OOMKilled"
+}
+
+// markOutOfMemory marks o, a Gone of a process in pod, with an out-of-memory end where ranOut says
+// the end is one the note is for (outOfMemory): OutOfMemory, and its cause
+// (runtime.Observation.Cause), the memory limit pod's spec holds the issue pod's one container to
+// (runtime.DeathMemoryLimit), which is the limit the kubelet ended it for passing. ranOut is true
+// only for that container, so its limit is the one read. A container the spec gives no memory limit
+// carries no cause: the kernel ended it for the node's memory, under no limit of its own, and there
+// is no number to carry.
+func (o *observation) markOutOfMemory(pod *corev1.Pod, ranOut bool) {
+	o.OutOfMemory = ranOut
+	if !ranOut {
+		return
+	}
+	for _, c := range pod.Spec.Containers {
+		if limit := c.Resources.Limits.Memory().Value(); c.Name == runtime.IssuePodContainer && limit > 0 {
+			o.Cause = runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: limit}
+		}
+	}
 }
 
 // fetchCacheState is what a failed workspace-init's detail says of the repository cache that fills

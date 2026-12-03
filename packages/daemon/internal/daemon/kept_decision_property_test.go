@@ -1201,7 +1201,7 @@ func (r *keptRun) restart() {
 	r.sup = sup
 	r.runner = &outbox{
 		log: r.outboxLog(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
-		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine},
+		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine}, engine: r.engine,
 		project: "legion", stateDir: r.stateDir, now: time.Now,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + keptRoot}, nil
@@ -2764,10 +2764,10 @@ func keptClaimState(state supervise.ClaimState) supervise.ClaimState {
 }
 
 // claimFailed tells the workflow that an architect's claim spent its launch budget, as the
-// daemon's terminal hook does (workflowRuntime.applyTerminal), carrying the same claim, cause,
-// counters and limits that hook carries: the engine writes a worker-died of that architect. A
-// root's goes to that same architect, with a copy to the controller, and waits ahead of its
-// catch-ups, and the adopted child's goes to the architect above it.
+// daemon's terminal hook does (workflowRuntime.applyTerminal), carrying the same cause, counters
+// and limits that hook carries: the engine writes a worker-died of that architect. A root's goes
+// to that same architect, with a copy to the controller, and waits ahead of its catch-ups, and the
+// adopted child's goes to the architect above it.
 func (r *keptRun) claimFailed(tree *keptTree) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -2775,7 +2775,7 @@ func (r *keptRun) claimFailed(tree *keptTree) {
 	}
 	held := machine.Claim()
 	if _, err := intake.ApplyFact(r.ctx, r.pool, terminalSource, terminalEventID(held, supervise.StateFailed),
-		intake.ClaimFailed{Issue: tree.key, Role: claim.RoleArchitect, Claim: held.Token, Reason: held.Failure,
+		intake.ClaimFailed{Issue: tree.key, Role: claim.RoleArchitect, Reason: held.Failure,
 			Cause: held.FailureCause, Budgets: held.Budgets, Limits: r.sup.deps.Limits}, r.engine); err != nil {
 		r.fatalf("apply the failure of %s's architect at launch %d: %v", tree.key, held.Generation, err)
 	}

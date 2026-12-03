@@ -5,7 +5,6 @@ import (
 	"os"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -18,15 +17,6 @@ type launchSecret struct {
 	name string
 	read func() (string, error)
 }
-
-// envoyTokenVariable is the Envoy bearer's name among the launch secrets.
-const envoyTokenVariable = "ENVOY_TOKEN"
-
-// launchSecretVariables are the names of every secret a launch's spec can carry
-// (launchSecrets), whichever the configuration names: the closed set of the files a tmux launch
-// writes for a claim beside its boot token, each `<claim>-<lowercased name>` (runtime/tmux's
-// secretFiles), which the prune of a claim's files reads back by name (ownedBy).
-var launchSecretVariables = []string{envoyTokenVariable, natsauth.SeedVariable}
 
 // launchSecrets are the secrets every launch's spec carries, in name order: the Envoy bearer, when
 // the daemon has one; the deployment's private-name rule file (leakguard.RulesSecret), when the
@@ -43,7 +33,7 @@ var launchSecretVariables = []string{envoyTokenVariable, natsauth.SeedVariable}
 func launchSecrets(cfg config.Config, lookup func(string) (string, bool)) []launchSecret {
 	var secrets []launchSecret
 	if cfg.EnvoyTokenFile != "" {
-		secrets = append(secrets, launchSecret{envoyTokenVariable, func() (string, error) {
+		secrets = append(secrets, launchSecret{"ENVOY_TOKEN", func() (string, error) {
 			return config.ReadSecretPointer("envoy_token_file", cfg.EnvoyTokenFile)
 		}})
 	}
@@ -90,29 +80,34 @@ func launchSecretNames(cfg config.Config, lookup func(string) (string, bool)) []
 // behind its `<NAME>_FILE` pointer alone (a tmux pane would refuse every launch; a pod's shim skips
 // the key). Under runtime: kubernetes, the operator's pod and provider keys are then held to the
 // Sandbox runtime's own refusals (sandbox.CheckPod), over the roles the runtime would run: the
-// issue roles of the deployment (sandbox.IssueRoles over deploymentApps), then the controller;
-// the exchange identity's names are among them only where runtime.kubernetes.agent_secrets names
-// an exchange_audience, and DISPATCH_TOKEN_BROKER only under dispatch_token_broker. CheckPod
+// issue roles of the deployment (config.Config.IssueRoles), and the controller, which CheckPod
+// adds; the exchange identity's names are among them only where runtime.kubernetes.agent_secrets
+// names an exchange_audience, and DISPATCH_TOKEN_BROKER only under dispatch_token_broker. CheckPod
 // refuses a provider key named DISPATCH_TOKEN or DISPATCH_TOKEN_FILE with or without
-// dispatch_token_broker, and under it gives the broker's reason: a shared Dispatch token.
-func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) error {
+// dispatch_token_broker, and under it gives the broker's reason: a shared Dispatch token. A pod
+// it takes can still hold a volume that the daemon takes and warns of (sandbox.PodVolumeWarnings,
+// over the roles of an issue the deployment defines): it answers those warnings.
+func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) ([]string, error) {
 	names := launchSecretNames(cfg, lookup)
 	for _, key := range cfg.ProviderKeys {
 		if slices.Contains(names, key.Env) {
-			return fmt.Errorf("provider_keys names %s, the launch secret every launch carries behind its %s_FILE pointer: a provider key may not name a launch secret", key.Env, key.Env)
+			return nil, fmt.Errorf("provider_keys names %s, the launch secret every launch carries behind its %s_FILE pointer: a provider key may not name a launch secret", key.Env, key.Env)
 		}
 	}
 	if cfg.Runtime.Kubernetes == nil {
-		return nil
+		return nil, nil
 	}
-	roles := append(sandbox.IssueRoles(deploymentApps(cfg.Roles)), claim.RoleController)
 	audience := ""
 	if broker := cfg.Runtime.Kubernetes.AgentSecrets; broker != nil {
 		audience = broker.ExchangeAudience
 	}
-	return sandbox.CheckPod(sandbox.Pod(cfg.Runtime.Kubernetes.Pod), roles, providerSecretKeys(cfg.ProviderKeys),
-		workerImageTools, names, providersSecrets(cfg, lookup), cfg.Runtime.Kubernetes.SessionStore,
-		sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker))
+	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
+	roles := cfg.IssueRoles()
+	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
+		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker)); err != nil {
+		return nil, err
+	}
+	return sandbox.PodVolumeWarnings(pod, roles), nil
 }
 
 // environLookup is os.LookupEnv over environ, the daemon's environment or a test's.

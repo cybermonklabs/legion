@@ -7,11 +7,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
+// The implementer works two phases, implementing and the retro, and a completion of it that
+// arrives after the issue moved on is of the one it left: implementing before the retro, and the
+// retro once the issue stands past it, in merging and, after the merge, in verifying, where its
+// close waits. Verifying stands outside Order, so the line alone cannot place it past the retro,
+// and held stands outside it too: a held issue's work reached no phase past where it was held.
+func TestAnImplementersCompletionAfterItsRetroIsOfTheRetro(t *testing.T) {
+	for _, tc := range []struct{ at, want Phase }{
+		{Testing, Implementing},
+		{Reviewing, Implementing},
+		{Accepting, Implementing},
+		{Retro, Retro},
+		{Merging, Retro},
+		{Verifying, Retro},
+		{Held, Implementing},
+	} {
+		if got := Of(claim.RoleImplementer, tc.at); got != tc.want {
+			t.Errorf("the implementer's completion while its issue stands in %s is of %q, want %q", tc.at, got, tc.want)
+		}
+	}
+}
+
 // All is the wire contract's phase list, in the transition table's order.
 func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 	want := []string{
 		"admitted", "awaiting_person", "awaiting_children", "planning", "implementing", "testing", "reviewing",
-		"step", "accepting", "retro", "merging", "done", "held",
+		"step", "accepting", "retro", "merging", "verifying", "done", "held",
 	}
 	got := make([]string, len(All))
 	for index, value := range All {
@@ -25,8 +46,8 @@ func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 // BackwardPairs is every move back of today's line, Order: the triangle over the seven working
 // phases of Order, 21 pairs. There is no move back of Order beyond them, since no phase of this
 // workflow waits for a merge somebody else makes (dispatch://INFRA-714). A task in another order
-// moves back by its own order (workflow's Walk.MovesBack), along 41 of the 57 pairs of MovePairs,
-// step's among them (plan.CanMoveBack), so these 21 are the moves back of a task in the default
+// moves back by its own order (workflow's Walk.MovesBack), along 28 of the 56 pairs of MovePairs
+// in this release (plan.CanMoveBack), so these 21 are the moves back of a task in the default
 // steps, not of every task.
 func TestBackwardPairsHoldsEveryMoveBack(t *testing.T) {
 	pairs := BackwardPairs()
@@ -96,7 +117,7 @@ func TestMovesBackIgnoresPhasesOutsideOrder(t *testing.T) {
 	if MovesBack(Testing, Retro) {
 		t.Fatal("testing -> retro moves forward")
 	}
-	for _, outside := range []Phase{Admitted, AwaitingPerson, AwaitingChildren, Done, Held} {
+	for _, outside := range []Phase{Admitted, AwaitingPerson, AwaitingChildren, Step, Verifying, Done, Held} {
 		if MovesBack(Merging, outside) || MovesBack(outside, Planning) {
 			t.Fatalf("%s stands outside Order, so MovesBack answers no move into or out of it", outside)
 		}
@@ -133,17 +154,17 @@ func TestADeploymentRoleLeavesTheStepPhase(t *testing.T) {
 	}
 }
 
-// MovePairs is every move the daemon counts: each pair of two different phases of Order and step,
-// and step-step. A task in another order than today's moves back by its own order (workflow's
-// Walk.MovesBack), so a move back of one task, testing-reviewing, is a forward pair of Order; a
-// task whose steps name two roles of the deployment runs both as step, so one moves back to the
-// other by step-step. It holds BackwardPairs first, in their order, then the 21 forward pairs of
-// Order, then the pairs of step. No other pair holds one phase two times, and a phase outside
-// Order and step is in no pair.
+// MovePairs is every move the daemon counts: each pair of two different phases of Order, and each
+// pair of step with one of them. A task in another order than today's moves back by its own order
+// (workflow's Walk.MovesBack), so a move back of one task, testing-reviewing, is a forward pair of
+// Order; a step of a role the deployment defines runs as step, so its fail back to the implementer
+// is step-implementing. It holds BackwardPairs first, in their order, then the 21 forward pairs of
+// Order, then the 14 pairs of step, step to each phase of Order and then each phase of Order to
+// step. No pair holds one phase two times, and a phase outside Order and step is in no pair.
 func TestMovePairsTakeTheStepPairs(t *testing.T) {
 	pairs := MovePairs()
-	if len(pairs) != 57 {
-		t.Fatalf("MovePairs has %d pairs, want 57: %q", len(pairs), pairs)
+	if len(pairs) != 56 {
+		t.Fatalf("MovePairs has %d pairs, want 56: %q", len(pairs), pairs)
 	}
 	if !slices.Equal(pairs[:21], BackwardPairs()) {
 		t.Fatalf("MovePairs begins %q, want BackwardPairs %q in their order", pairs[:21], BackwardPairs())
@@ -160,34 +181,28 @@ func TestMovePairsTakeTheStepPairs(t *testing.T) {
 	if !slices.Equal(pairs[21:42], forward) {
 		t.Fatalf("MovePairs goes on %q, want the forward pairs %q", pairs[21:42], forward)
 	}
-	for _, pair := range pairs[42:] {
-		from, to, ok := ParsePair(pair)
-		if !ok || (from != Step && to != Step) || (from != Step && !slices.Contains(Order, from)) || (to != Step && !slices.Contains(Order, to)) {
-			t.Fatalf("MovePairs ends with %q, which is no pair of step and a phase of Order, nor step-step", pair)
-		}
+	var step []string
+	for _, to := range []string{"planning", "implementing", "testing", "reviewing", "accepting", "retro", "merging"} {
+		step = append(step, "step-"+to)
 	}
-	seen := map[string]bool{}
-	for _, pair := range pairs {
-		if seen[pair] {
-			t.Fatalf("MovePairs repeats %q", pair)
-		}
-		seen[pair] = true
+	for _, from := range []string{"planning", "implementing", "testing", "reviewing", "accepting", "retro", "merging"} {
+		step = append(step, from+"-step")
+	}
+	if !slices.Equal(pairs[42:], step) {
+		t.Fatalf("MovePairs ends %q, want the pairs of step %q", pairs[42:], step)
 	}
 	for _, tc := range []struct {
 		from, to Phase
 		want     bool
 	}{
-		{Step, Implementing, true}, {Implementing, Step, true}, {Step, Step, true}, {Step, Merging, true}, {Planning, Step, true},
+		{Step, Implementing, true}, {Implementing, Step, true}, {Step, Merging, true}, {Planning, Step, true},
 		{Testing, Reviewing, true}, {Reviewing, Testing, true}, {Implementing, Planning, true}, {Retro, Merging, true},
 		{Testing, Testing, false}, {Held, Planning, false}, {Merging, Done, false}, {Admitted, Planning, false},
-		{Step, Held, false}, {Done, Step, false},
+		{Step, Step, false}, {Step, Held, false}, {Done, Step, false},
 	} {
 		if got := IsMovePair(tc.from, tc.to); got != tc.want {
 			t.Fatalf("IsMovePair(%s, %s) = %t, want %t", tc.from, tc.to, got, tc.want)
 		}
-	}
-	if from, to, ok := ParsePair("step-step"); !ok || from != Step || to != Step {
-		t.Fatalf("ParsePair(step-step) = %q, %q, %t, want step, step, true", from, to, ok)
 	}
 	pairs[0] = "rubbish"
 	if MovePairs()[0] == "rubbish" {

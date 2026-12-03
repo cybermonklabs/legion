@@ -53,13 +53,14 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	return rows, steps
 }
 
-// newTaskBranchRig stores taskBranchIssue and its plan of tasks, starts each task in the order of
-// their ids as the start of tasks does — its branch given (record.Store.AssignTaskBranch), then
-// the task moved to running at its first step — and stands up the executor and the fake GitHub.
-// Any request the fake does not serve fails the test. Production writes no such plan at this
-// release: register_plan takes no plan of several tasks or with needs (plan.Supported), so no
-// start queues a task_branch row yet. Each rig is the store as the start of tasks leaves it once
-// such plans run.
+// newTaskBranchRig stores taskBranchIssue and its plan of tasks, gives each task its branch in the
+// order of their ids as the start of tasks does (record.Store.AssignTaskBranch), and stands up the
+// executor and the fake GitHub. Any request the fake does not serve fails the test. Each task stays
+// waiting at no act: the executor reads no task's state or place, and the store of this release
+// reads at most one task of a run at a step (pods.StepRoleSQL, whose subquery a second row would
+// fail in every read of the issue). Production writes no such plan at this release: register_plan
+// takes no plan of several tasks or with needs (plan.Supported), so no start queues a task_branch
+// row yet.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
@@ -80,9 +81,6 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 		}
 		for _, task := range tasks {
 			if _, err := rig.records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task.id); err != nil {
-				return err
-			}
-			if err := rig.records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 				return err
 			}
 		}

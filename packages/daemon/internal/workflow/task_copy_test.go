@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An owner's plan of one task starts as an issue always did: at its first step the one task holds
-// the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told the
-// working copy of the issue, and no task_branch row is queued for it. Each of the three is its own
-// assertion, so a start that gave the task a branch of its own fails all three.
+// An owner's plan of one task starts with no branch of its own: at its first step the one task
+// holds the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told
+// the working copy of the issue, and no task_branch row is queued for it. Each of the three is its
+// own assertion, so a start that gave the task a branch of its own fails all three.
 func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -42,15 +41,13 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // (apiSettings) for state.json and the other fixtures whose seeds load it, and
 // state-narrowed-repositories.json (TestStateNarrowedRepositoriesGolden) is written from
 // populatedState, which reads state.json back. Every key the loader models is set but `roles` and
-// `role_types`, which `internal/api/settings_test.go` pins with a prompt file of its own (the
-// populated seed adds its checker to `roles` after it loads this file, internal/daemon's
-// populatedDeployment), and every value a credential, its source or its file could be is a
-// planted fixture a test can look for in the wire bytes (a PEM that is no key, a DSN password that
-// opens nothing, `*_file` paths, the kubeconfig, the session DSN secret's key, each provider key's
-// store key, the pod's env values, volume, Secret and ServiceAccount names, userinfo on `envoy_url`
-// and the first `nats_urls` entry, which the settings mask, and userinfo and a query on
-// `plugins.pi_envoy`'s tarball URL, which the settings mask and drop while `pi_legion` pins the
-// version form). Every path the settings emit
+// `role_types`, which settings_test.go appends to this file where it pins them, and every value
+// a credential, its source or its file could be is a planted fixture a test can look for in the
+// wire bytes (a PEM that is no key, a DSN password that opens nothing, `*_file` paths, the
+// kubeconfig, the session DSN secret's key, each provider key's store key, the pod's env values,
+// volume, Secret and ServiceAccount names, userinfo on `envoy_url` and the first `nats_urls` entry,
+// which the settings mask, and userinfo and a query on `plugins.pi_envoy`'s tarball URL, which the
+// settings mask and drop while `pi_legion` pins the version form). Every path the settings emit
 // (`state_dir`, `instructions`, `private_name_rules_file`, the hook's `prompt_file`) is a fixed
 // absolute literal, so the fixtures do not churn with the temporary directory the file is written
 // under.
@@ -61,7 +58,7 @@ bind: 0.0.0.0
 advertise_host: legion-daemon.internal.example
 postgres_dsn: postgres://legion:fixture-dsn-password@postgres.internal.example:5432/legion
 state_dir: /var/lib/legion
-admission_cap: 7
+admission_cap: 6
 admission_p0_bound: 4
 daemon_url: http://legion-daemon.internal.example:13370
 worker_stream_port: 13371
@@ -173,6 +170,8 @@ runtime:
       pi_legion: 10.4.0
       pi_envoy: https://legion:fixture-plugin-password@plugins.internal.example/pi-envoy-10.4.0.tgz?token=fixture-plugin-token
     setup: [/bin/sh, -c, 'echo fixture-setup']
+    test_postgres: true
+    test_postgres_disk: 8Gi
     repository_cache:
       volume: 40Gi
       refresh_minutes: 15
@@ -199,27 +198,6 @@ const minimalSettingsFile = `project: LEGION
 postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
 state_dir: /var/lib/legion
 `
-
-// loadSettingsFileWith is apifixture.LoadSettings with each of files, by name, written first in
-// the directory of the legion.yaml, where a relative path the file names resolves.
-func loadSettingsFileWith(t *testing.T, body string, files map[string]string) config.Config {
-	t.Helper()
-	dir := t.TempDir()
-	for name, contents := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-	}
-	path := filepath.Join(dir, "legion.yaml")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write legion.yaml: %v", err)
-	}
-	cfg, err := config.Load(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	return cfg
-}
 
 // settingsFixtureConfig is settingsFixtureFile loaded.
 func settingsFixtureConfig(t *testing.T) config.Config {
@@ -335,9 +313,7 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 // view's `lastDeathAt` or `lastStartFailureAt` (withoutCauseTimes, causeTimesContract's row) and
 // no `dispatchCredential` (withoutDispatchCredential, dispatchCredentialContract's row), and every
 // other key as a caller at shapedAnswersContract is served it, since no other row of
-// stateNarrowings stands between shapedAnswersContract and repositoriesLiveContract; the rows of
-// deploymentRolesContract and claimLeftContract, entries above them all, hold back only the roles
-// of the deployment and the issues' claimLeft, which this caller is served without too.
+// stateNarrowings stands between shapedAnswersContract and repositoriesLiveContract.
 // shapedAnswersContract's row stands at or below the contract it is served at, which is why the
 // golden carries `lowestPluginContract` and each claim view's `updateState`; the populated state
 // holds no pause, so it carries no `paused`. The mark's `daemon` names this daemon's own contract,
@@ -600,14 +576,13 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 // project's records — so the rows carry only what is served.
 //
 // Two rows of each list, because one row of each pins less than the shape, and a third resume:
-//   - the releases are a release that suspended two claims of two roles, named in `claims`, and
-//     saved a bundle, and one whose stops suspended no claim and whose workspace the check read
-//     clean (recordPodRelease counts only the claims this release's own stops suspended, and the
-//     store reads an empty `roles` column back as none): `roles` is `[]` and never `null`,
-//     `claims` is absent, and `bundleBytes` is 0 rather than absent;
-//   - the resumes are a wake whose pod was Ready and whose claim took its first turn, which is
-//     the row that fills both optional stamps and names the claim it woke in `claim`, here the
-//     agent of a key on the implementer's step; a wake of a pod with no release row recorded
+//   - the releases are a release that suspended two roles and saved a bundle, and one whose
+//     stops suspended no claim and whose workspace the check read clean (recordPodRelease
+//     counts only the claims this release's own stops suspended, and the store reads an empty
+//     `roles` column back as none): `roles` is `[]` and never `null`, and `bundleBytes` is 0
+//     rather than absent;
+//   - the resumes are a wake whose pod was Ready and whose role took its first turn, which is
+//     the row that fills both optional stamps, and a wake of a pod with no release row recorded
 //     for it (`release` is 0) that went ten minutes with no turn, so it is `stuck` and its
 //     `firstTurnAt` is left out until something observes it; and a wake a project pause held
 //     (decision 15 of dispatch://INFRA-3759), which pairs with no release and names its pause in
@@ -620,12 +595,11 @@ func TestReleaseRecordsResponseGolden(t *testing.T) {
 	golden(t, "release-records.json", releaseRecordsBody(store.PodReleaseRecords{
 		Releases: []store.PodRelease{
 			{ID: 101, Issue: "LEGION-208", Generation: 3, Roles: []string{"implementer", "tester"},
-				Claims: []string{"legion-legion-legion-208-implementer", "legion-legion-legion-208-tester"},
-				At:     released, BundleBytes: 4096},
+				At: released, BundleBytes: 4096},
 			{ID: 102, Issue: "LEGION-209", Generation: 1, At: released.Add(15 * time.Minute)},
 		},
 		Resumes: []store.PodResume{
-			{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Claim: "legion-legion-legion-208-tester", Kind: "delivery",
+			{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Kind: "delivery",
 				At: released.Add(30 * time.Minute), PodReadyAt: released.Add(31 * time.Minute),
 				FirstTurnAt: released.Add(32 * time.Minute)},
 			{ID: 202, Issue: "LEGION-207", Role: "architect", Kind: "backstop",

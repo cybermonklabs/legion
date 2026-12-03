@@ -103,10 +103,7 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 	}))
 	g.r.launchers.beforeStart = func(ctx context.Context, _ claim.Token) {
 		if armed.CompareAndSwap(true, false) {
-			g.r.launchers.mu.Lock()
-			session := g.r.launchers.sessions[workerToken]
-			g.r.launchers.mu.Unlock()
-			if session != nil {
+			if session := launcherOf(g, workerToken); session != nil {
 				session.close()
 			}
 			close(dropped)
@@ -239,7 +236,7 @@ func awaitLaunch(t *testing.T, result <-chan launched) launched {
 // says hello again.
 func dropLauncher(t *testing.T, g *rig, token claim.Token) {
 	t.Helper()
-	session := launcherSessionOf(g, token)
+	session := launcherOf(g, token)
 	if session == nil {
 		t.Fatalf("no launcher of %s is connected to drop", token)
 	}
@@ -264,11 +261,11 @@ type redialedLauncher struct {
 // the test when the resolver refuses the hello.
 func redial(t *testing.T, g *rig, token claim.Token, running uint64, hangUp bool) *redialedLauncher {
 	t.Helper()
-	_, slot, ok := token.Cut()
+	_, agent, ok := token.Cut()
+	role := claim.Role(agent)
 	if !ok {
 		t.Fatalf("%s names no role", token)
 	}
-	role := launcherOf(slot)
 	name := SandboxName(token)
 	pod := g.pod(name)
 	if pod == nil || g.secret(roleSecretName(name, role)) == nil {

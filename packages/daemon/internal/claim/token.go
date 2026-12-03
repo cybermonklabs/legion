@@ -15,24 +15,28 @@ import (
 const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 
 // ProjectKeyPattern is a Dispatch project key, the contract's PROJECT_KEY_PATTERN
-// (packages/contracts/src/dispatch-tools.ts): a capital letter, then one to nine capitals or
+// (packages/contracts/src/dispatch-tools-constants.ts): a capital letter, then one to nine capitals or
 // digits. IsProjectKey is the one test of it, and a refusal that names the rule quotes this.
 // TestTheProjectKeyPatternIsTheContractsOwn holds it to the contract's own.
 const ProjectKeyPattern = `^[A-Z][A-Z0-9]{1,9}$`
 
 var (
-	// issueKey is a Dispatch issue key, the one shape an issue has (legion-roles.ts:30).
+	// issueKey is a Dispatch issue key, the one shape an issue has (DISPATCH_KEY_PATTERN in
+	// packages/contracts/src/legion-roles.ts).
 	issueKey = regexp.MustCompile(`^([A-Z][A-Z0-9]*)-([0-9]+)$`)
 	// projectKey is ProjectKeyPattern compiled.
 	projectKey = regexp.MustCompile(ProjectKeyPattern)
-	// projectToken is a project as a token spells it (legion-roles.ts:28).
+	// projectToken is a project as a token spells it (PROJECT_TOKEN in
+	// packages/contracts/src/legion-roles.ts).
 	projectToken = regexp.MustCompile(`^[a-z0-9]+$`)
-	// roleName is a role's name alone (IsRole), and an agent's (AgentToken).
+	// roleName is the role grammar (IsRoleName), and an agent's name (AgentToken).
 	roleName = regexp.MustCompile(`^` + roleGrammar + `$`)
-	// agentToken is a claim token of an issue cut after its fourth "-": the issue's part,
-	// `legion-<project>-<issue project>-<number>`, three parts with no dash in them, then the agent's
-	// name, which can hold dashes of its own.
-	agentToken = regexp.MustCompile(`^(legion-[^-]+-[^-]+-[^-]+)-(` + roleGrammar + `)$`)
+	// agentToken is the token of a claim of an issue, the shape AgentToken builds and the split of
+	// Envoy's legionclaim (CutClaimToken): the issue's part, `legion-<project>-<issue project,
+	// lowercased>-<number>`, then "-" and the agent's name. Neither a project token nor an issue
+	// key's two parts hold a "-", so the issue's part is the token's first four fields, and the
+	// agent's name is the rest, which can hold dashes of its own (`code-checker`, `implementer-2`).
+	agentToken = regexp.MustCompile(`^(legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+)-(` + roleGrammar + `)$`)
 	// notAlphanumeric is everything ProjectToken drops.
 	notAlphanumeric = regexp.MustCompile(`[^a-z0-9]`)
 )
@@ -84,34 +88,87 @@ func KeyOfProject(project, key string) bool {
 // so the write fails instead, and the caller's transaction rolls back.
 var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another project's issue, whose rows only that project's daemon runs")
 
-// IsRole reports whether a claim can be on role: one of Legion's six, or a role the deployment
-// defines, a name of `^[a-z][a-z0-9-]{0,31}$`. The controller and the sub-owner (RoleSubOwner)
-// are none: the controller's claim holds no issue, and no pod's role list holds the sub-owner,
-// which writes the parts of a task in Dispatch. So NewToken builds a token of neither, and the
-// deployment's settings define no role of either name.
+// IsRoleName reports whether name is of the role grammar, `^[a-z][a-z0-9-]{0,31}$`: the grammar
+// IsRole reads, and config's roleWordShape, which reads each role's name the settings give, and
+// the grammar of Envoy's legionclaim (packages/envoy/internal/legionclaim/legionclaim.go,
+// RolePattern), which Dispatch's step record takes too. A plan's step parser (plan.ParseSteps)
+// reads a step's role by its own word, plan's nameWord, which has no bound; plan.Validate refuses a
+// step whose role neither the deployment nor a role block of the plan defines, and plan.Supported
+// refuses every role block in this release, so no step of a role longer than 32 characters is
+// taken. Each of Legion's six is of the grammar, and so are the controller's name and the
+// sub-owner's.
+func IsRoleName(name string) bool { return roleName.MatchString(name) }
+
+// PodNames are the names of the role grammar that an issue pod uses for itself, which no role a
+// deployment defines may take, since a role of that name would be mistaken for them:
+//   - `launcher`, `legion-testpg`, `panic` and `runtime` begin lines of the pod's one log that no
+//     role wrote: the launcher's own lines (`launcher: `), the test database program's
+//     (`legion-testpg: `, the launcher's testPGProgram) and the Go runtime's crash lines of the
+//     launcher, PID 1 (`panic: `, `runtime: `). The pod's log puts each role's line behind
+//     `<role>: `, and a death report takes every line without a role's prefix as the launcher's own
+//     (internal/runtime/sandbox's containerLines), so a role of one of these names would empty the
+//     lines that say why the container ended.
+//   - `testpg`, `workload-identity` and `session-writer` are directories of the pod's roles
+//     directory beside each role's own (launcher.TestPGDirName, WorkloadIdentityDirName and
+//     SessionWriterDirName; a role's own is `<roles dir>/<role>`, sandbox's roleDir), so a role of
+//     one of these names would be given the pod's test database, its metadata token or its
+//     session writer token as its own directory.
+//
+// Two sites read this list: IsRole, so no token, no `Legion-Role` trailer and no probe flag of
+// such a name is taken, and config's legionNames, which `roles` refuses as it refuses Legion's own
+// names and its key table lists. isStepRole in packages/contracts/src/legion-roles.ts holds the
+// same list (POD_NAMES). Envoy's legionclaim.IsRole and Dispatch's step write keep the bare grammar:
+// since the loader refuses each of these names, no deployment defines one, so no claim, no plan
+// step (register_plan judges a step against the roles the deployment defines, plan.Deployment) and
+// no session of such a role exists for them to read.
+var PodNames = []Role{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"}
+
+// IsRole reports whether a claim of an issue can be on role: a name of the role grammar
+// (IsRoleName) but the controller's, the sub-owner's (RoleSubOwner) and the names an issue pod uses
+// for itself (PodNames). The controller's claim holds no issue, and no pod's role list holds the
+// sub-owner, which writes the parts of a task in Dispatch, so NewToken builds a token of neither.
+// Envoy's legionclaim.IsRole reads the same grammar and refuses the controller alone, so it takes
+// the sub-owner and PodNames, which this refuses. IsRole is the grammar and those exceptions: it
+// takes Legion's six (IsBuiltin) and every other name of the grammar (IsDeploymentRole),
+// `acceptance`, the name of Legion's own step of acceptance, which the architect works, among them.
+// Which of those names a deployment defines is its settings' to say.
 func IsRole(role Role) bool {
-	return role != RoleController && role != RoleSubOwner && roleName.MatchString(string(role))
+	return role != RoleController && role != RoleSubOwner && !slices.Contains(PodNames, role) && IsRoleName(string(role))
 }
 
-// IsBuiltin reports whether role is one of Legion's six (Roles), and no role of the deployment.
+// IsBuiltin reports whether role is one of Legion's six (Roles).
 func IsBuiltin(role Role) bool { return slices.Contains(Roles, role) }
 
-// RoleRank is role's place in Roles; a role outside them, a role of the deployment, goes after
-// every one of them.
-func RoleRank(role Role) int {
-	if i := slices.Index(Roles, role); i >= 0 {
-		return i
-	}
-	return len(Roles)
-}
-
-// IsDeploymentRole reports whether role is a valid issue claim role outside Legion's six.
-// To check whether that role is configured, consult the deployment.
+// IsDeploymentRole reports whether role is a role a claim of an issue can be on (IsRole) and none
+// of Legion's six: the shape of a role a deployment defines. Whether the deployment defines it is
+// the deployment's to say (plan.Deployment.Defines).
 func IsDeploymentRole(role Role) bool { return IsRole(role) && !IsBuiltin(role) }
+
+// InRoleOrder is roles in the one order Legion lists the roles of an issue: each of Legion's six
+// that roles holds, in the order of Roles, then each other role it holds, a role the deployment
+// defines, by name; each once, whatever order or repeats roles gives. The sandbox runtime's issue
+// pods (its issue roles), each launch's LEGION_ROLE_IDENTITIES (internal/daemon's
+// specs.roleIdentities) and `legion jj`'s push step (setAuthors) read it.
+func InRoleOrder(roles []Role) []Role {
+	ordered := make([]Role, 0, len(roles))
+	for _, role := range Roles {
+		if slices.Contains(roles, role) {
+			ordered = append(ordered, role)
+		}
+	}
+	builtin := len(ordered)
+	for _, role := range roles {
+		if !IsBuiltin(role) {
+			ordered = append(ordered, role)
+		}
+	}
+	slices.Sort(ordered[builtin:])
+	return slices.Compact(ordered)
+}
 
 // NewToken is the token of the agent named for role on issue, AgentToken(project, issue,
 // Agent(role)): `legion-<project>-<issue project, lowercased>-<number>-<role>`, byte for byte the
-// shipped roleToken (packages/contracts/src/legion-roles.ts:48-55). It refuses a name that is no
+// shipped roleToken in packages/contracts/src/legion-roles.ts. It refuses a name that is no
 // role (IsRole), which its callers read as "no claim of this role". project is already a
 // ProjectToken.
 func NewToken(project, issue string, role Role) (Token, error) {
@@ -124,8 +181,8 @@ func NewToken(project, issue string, role Role) (Token, error) {
 // AgentToken is the claim token of agent on issue: `legion-<project>-<issue project,
 // lowercased>-<number>-<agent>`. The token is the Envoy role the agent claims, so it has Envoy's
 // role-token shape, and a peer that derives it from the issue and the name in either language
-// reaches the same agent. It refuses a name outside the role grammar (roleName), and the
-// controller's name, which names no agent of an issue. project is already a ProjectToken.
+// reaches the same agent. It refuses a name no agent of an issue has (isAgentName): one outside the
+// role grammar, the controller's and the sub-owner's. project is already a ProjectToken.
 func AgentToken(project, issue string, agent Agent) (Token, error) {
 	if !projectToken.MatchString(project) {
 		return "", fmt.Errorf("claim token: project %q is not a project token", project)
@@ -134,23 +191,30 @@ func AgentToken(project, issue string, agent Agent) (Token, error) {
 	if match == nil {
 		return "", fmt.Errorf("claim token: %q is not an issue key", issue)
 	}
-	if !roleName.MatchString(string(agent)) || agent == Agent(RoleController) {
+	if !isAgentName(agent) {
 		return "", fmt.Errorf("claim token: %q is not an agent name", agent)
 	}
 	return Token(fmt.Sprintf("legion-%s-%s-%s-%s", project, strings.ToLower(match[1]), match[2], agent)), nil
 }
 
-// Cut splits a claim's token into the issue's part, `legion-<project>-<issue>`, which every claim
-// of the issue shares, and the name of the agent it ends in: everything after the fourth "-",
-// which can hold dashes of its own (`implementer-2`). ok is false for a token with no issue's part
-// or no agent's name, such as the controller's, and for one that ends in the controller's name,
-// which no agent of an issue has (AgentToken).
+// Cut splits a claim's token (agentToken) into the issue's part, `legion-<project>-<issue>`, which
+// every claim of the issue shares, and the name of the agent it ends in: everything after the
+// fourth "-", which can hold dashes of its own (`implementer-2`). ok is false for a token of any
+// other shape, such as the controller's, and for one that ends in a name no agent of an issue has
+// (isAgentName): the controller's or the sub-owner's.
 func (t Token) Cut() (issue string, agent Agent, ok bool) {
 	match := agentToken.FindStringSubmatch(string(t))
-	if match == nil || match[2] == string(RoleController) {
+	if match == nil || !isAgentName(Agent(match[2])) {
 		return string(t), "", false
 	}
 	return match[1], Agent(match[2]), true
+}
+
+// isAgentName reports whether name can name an agent of an issue: a name of the role grammar but
+// the controller's, whose claim holds no issue, and the sub-owner's, which no pod's role list
+// holds (IsRole refuses both, so no agent is named for either).
+func isAgentName(name Agent) bool {
+	return roleName.MatchString(string(name)) && name != Agent(RoleController) && name != Agent(RoleSubOwner)
 }
 
 // Project is the project token t was built from (ProjectToken), its part after `legion-` and
@@ -180,7 +244,7 @@ func (t Token) Slot() (Agent, bool) {
 }
 
 // ControllerToken is the project controller's role token, `legion-<project>-controller`
-// (legion-roles.ts:66-69). project is already a ProjectToken.
+// (controllerToken in packages/contracts/src/legion-roles.ts). project is already a ProjectToken.
 func ControllerToken(project string) Token { return Token("legion-" + project + "-controller") }
 
 // IsController says whether t is the project controller's token, ControllerToken(p) for a project

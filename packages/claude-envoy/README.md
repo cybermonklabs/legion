@@ -421,9 +421,9 @@ Code session needs it.
 
 ## Legion phase workers
 
-A Legion daemon can run a phase worker (planner, implementer, tester, reviewer, merger or a role
-the deployment defines) on Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
-under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
+A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
+Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}` (tmux runtime only; see
+`docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
 `legion claude-bridge -- claude -p …` with two plugin directories, this package and its generated
 `legion/`, and a per-claim `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
 
@@ -750,11 +750,11 @@ in the session's Dispatch state directory carries the same name. Its negative co
 first case again against the committed `dist/envoy-channel.js` of `BASE_REV` (default
 `0306bcbe16df-`, the last revision without the fallback), which registers the folder name instead.
 It needs `bun`, `curl`, `jq`, `go` and `nats-server`
-(`go install github.com/nats-io/nats-server/v2@v2.15.1`, the hub's version: the listener refuses a
-nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude authentication: the two
-hook payloads are written by the script, and that the field arrives at all rests on Claude Code's
-documentation. Claude Code is not installed in an issue pod's image, though it runs there from
-`bunx --package @anthropic-ai/claude-code@<version> claude`, as
+(`go install github.com/nats-io/nats-server/v2@v2.15.1`, the version `packages/envoy/go.mod`
+pins: the listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
+authentication: the two hook payloads are written by the script, and that the field arrives
+at all rests on Claude Code's documentation. Claude Code is not installed in an issue pod's
+image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as
 `scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI step:
 
 ```bash

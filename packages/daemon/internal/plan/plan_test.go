@@ -61,6 +61,7 @@ func TestParseSteps(t *testing.T) {
 // the task. The fault: a keyed step given a fresh agent, so implementer:a and tester:a run in two
 // sessions.
 func TestStepsOfOneKeyHaveOneAgent(t *testing.T) {
+	t.Parallel()
 	steps, err := ParseSteps("implementer:a tester:a reviewer acceptance:owner")
 	if err != nil {
 		t.Fatal(err)
@@ -113,14 +114,15 @@ func TestALineOfATaskThatDoesNotMergeEndsAtItsLastStep(t *testing.T) {
 	}
 }
 
-// Each of Legion's own roles of a step is one of five, with the type of work it does.
+// Each role of a step in this release is one of Legion's five, with the type and the phase of
+// today's line that it runs as.
 func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 	want := map[string]RoleDef{
-		"planner":     {Name: "planner", Type: TypePlanning},
-		"implementer": {Name: "implementer", Type: TypeImplementation},
-		"tester":      {Name: "tester", Type: TypeTesting},
-		"reviewer":    {Name: "reviewer", Type: TypeReview},
-		"acceptance":  {Name: "acceptance", Type: TypeReview},
+		"planner":     {Name: "planner", Type: TypePlanning, Phase: phase.Planning},
+		"implementer": {Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
+		"tester":      {Name: "tester", Type: TypeTesting, Phase: phase.Testing},
+		"reviewer":    {Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
+		"acceptance":  {Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
 	}
 	roles := BuiltinRoles()
 	if !reflect.DeepEqual(roles, want) {
@@ -133,8 +135,8 @@ func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 }
 
 // How a step runs is decided by its role alone: each of Legion's five roles of a step runs as its
-// own phase, and every other role, a role of the deployment, runs as the phase step. No type is
-// read, so a role of the deployment whose type is review still runs as step.
+// own phase, and every other role, a role of the deployment, runs as the phase step, in the line
+// too. No type is read, so a role of the deployment whose type is review still runs as step.
 func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	for role, want := range map[string]phase.Phase{
 		"planner": phase.Planning, "implementer": phase.Implementing, "tester": phase.Testing,
@@ -145,10 +147,39 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 			t.Errorf("RunsAs(%q) = %q, want %q", role, got, want)
 		}
 	}
-	steps, _ := ParseSteps("implementer checker linter")
-	want := []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
+	steps, _ := ParseSteps("implementer checker reviewer")
+	want := []phase.Phase{phase.Implementing, phase.Step, phase.Reviewing, phase.Retro, phase.Merging}
 	if got := Line(steps, true); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Line(implementer checker linter) = %v, want %v", got, want)
+		t.Fatalf("Line(implementer checker reviewer) = %v, want %v", got, want)
+	}
+}
+
+// A deployment defines the roles its table holds and no other: Legion's own step roles, and a
+// role its settings add beside them. A name the table does not hold is defined by none, and
+// neither is a role of Legion's that no step names.
+func TestADeploymentDefinesTheRolesOfItsTable(t *testing.T) {
+	builtin := Deployment{Roles: BuiltinRoles()}
+	checker := Deployment{Roles: BuiltinRoles()}
+	checker.Roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting}
+	for _, tc := range []struct {
+		name string
+		d    Deployment
+		role string
+		want bool
+	}{
+		{"Legion's implementer", builtin, "implementer", true},
+		{"Legion's acceptance", builtin, "acceptance", true},
+		{"a checker no setting defines", builtin, "checker", false},
+		{"the architect, no step's role", builtin, "architect", false},
+		{"no name", builtin, "", false},
+		{"a checker the settings define", checker, "checker", true},
+		{"Legion's tester beside the checker", checker, "tester", true},
+		{"a linter beside the checker", checker, "linter", false},
+		{"a tester of no table", Deployment{}, "tester", false},
+	} {
+		if got := tc.d.Defines(tc.role); got != tc.want {
+			t.Errorf("%s: Defines(%q) = %t, want %t", tc.name, tc.role, got, tc.want)
+		}
 	}
 }
 
@@ -267,22 +298,22 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-// CanMoveBack holds every pair MovePairs holds but the 16 no line of a task Supported takes makes
-// as a move back, written out here rather than read from the checks: each step phase, step among
-// them, to retro or to merging, and retro to merging, since the retro and the merge end every
-// line, and implementing to testing, reviewing or accepting, since the steps that read the
-// implementer's pull request come after it. Among the 41: a move back of another order than
+// CanMoveBack holds every pair MovePairs holds but the 28 no line of a task Supported takes makes
+// as a move back, written out here rather than read from the checks: each step phase to retro or
+// to merging, and retro to merging, since the retro and the merge end every line, and
+// implementing to testing, reviewing or accepting, since the steps that read the implementer's
+// pull request come after it; and the 14 pairs of step, since no task this release takes holds a
+// step of a role the deployment defines. Among the 28 it holds: a move back of another order than
 // today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
-// implementer (planning-implementing, on implementer planner), the merge's move back to the
-// retro, and the moves of a step of a role the deployment defines, which may stand before the
-// implementer or after it: step-implementing (implementer checker), implementing-step (checker
-// implementer) and step-step (implementer checker linter).
+// implementer (planning-implementing, on implementer planner), and the merge's move back to the
+// retro.
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
 		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
-		"step-retro", "step-merging",
+		"step-planning", "step-implementing", "step-testing", "step-reviewing", "step-accepting", "step-retro", "step-merging",
+		"planning-step", "implementing-step", "testing-step", "reviewing-step", "accepting-step", "retro-step", "merging-step",
 	}
 	for _, pair := range phase.MovePairs() {
 		from, to, _ := phase.ParsePair(pair)
@@ -291,8 +322,7 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, can, fires)
 		}
 	}
-	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
-		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step}} {
+	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro}} {
 		if !CanMoveBack(move[0], move[1]) {
 			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
 		}

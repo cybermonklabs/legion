@@ -93,12 +93,6 @@ type launcherSession struct {
 	// and resume the file it finds (shimwire.LauncherHello.ResumesBySession). A launcher built
 	// before it could says nothing, and relaunch names it no session by its id alone.
 	resumesBySession bool
-	// credentialWait is whether this launcher's hello said it starts a child only once its slot's
-	// gh files hold the credential the start names (shimwire.LauncherHello.CredentialWait). A
-	// launcher of an image before that wait says nothing: a re-role into its slot waits for the
-	// pod's update round (Runtime.SlotWaitsForCredential), and relaunch refuses a start of another
-	// App into it (slotAppChanges).
-	credentialWait bool
 	// readsWorkspace is whether this launcher's hello said it answers the workspace read on its
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
 	// its connection on that frame, so the daemon asks only one that said so (workspaceReader).
@@ -127,14 +121,13 @@ func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStar
 
 // accept registers a launcher connection of the pod of issue, whose Sandbox owns the issue's kept
 // volume since keptSince (the zero time for a pod on a volume of its own). The newest
-// authenticated connection for a slot, by the slot's token, wins: two claims of one role run in
-// two slots, each with its own launcher. A half-open predecessor is closed so its pending requests
-// fail instead of waiting forever.
+// authenticated connection for a role wins: a half-open predecessor is closed so its pending
+// requests fail instead of waiting forever.
 func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *launcherSession {
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		credentialWait: hello.CredentialWait, readsWorkspace: hello.ReadsWorkspace}
+		readsWorkspace: hello.ReadsWorkspace}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -276,31 +269,10 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	return !session.closed && session.resumesBySession
 }
 
-// credentialWaits is the uid of the pod the launcher of token, a slot's token, connected from, and
-// whether its hello said it starts a child only once the slot's gh files hold the start's
-// credential (launcherSession.credentialWait). It answers "" and true where no launcher of the
-// slot is connected, as for every slot right after a daemon restart, though a pod the release
-// before built may still stand: the launch itself then judges the launcher it reaches, and
-// refuses a start of another App into one that does not wait (relaunch, slotAppChanges).
-func (d *launchers) credentialWaits(token claim.Token) (string, bool) {
-	d.mu.Lock()
-	session := d.sessions[token]
-	d.mu.Unlock()
-	if session == nil {
-		return "", true
-	}
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	if session.closed {
-		return "", true
-	}
-	return session.podUID, session.credentialWait
-}
-
 // workspaceReader is a connected, ready launcher session of issue's pod podUID whose hello said it
 // reads the issue workspace (launcherSession.readsWorkspace), and nil where there is none. Every
-// slot of a pod has a launcher connection of its own, and each of them reads the one workspace the
-// pod's slots share, so any of them answers the same; the one whose token sorts first is asked, so
+// role of a pod has a launcher connection of its own, and each of them reads the one workspace the
+// pod's roles share, so any of them answers the same; the one whose token sorts first is asked, so
 // two reads of one pod go to the same launcher while it stays connected.
 func (d *launchers) workspaceReader(issue, podUID string) *launcherSession {
 	d.mu.Lock()
@@ -340,7 +312,7 @@ var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
 // the pod. A pod the runtime cannot name or holds none of, a pod with no such launcher, a
 // connection that closes before the answer and a launcher that refuses are each an error, which
 // the caller reads as a read that could not be made, never as no work.
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
 	pod, read := r.IssuePod(issue)
 	switch {
 	case !read:
@@ -348,19 +320,19 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string) (runtime.W
 	case pod == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
 	}
-	return r.launcherWorkspaceWork(ctx, issue, pod)
+	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads)
 }
 
 // launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose: every
 // answer, an error's included, names pod.
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	session := r.launchers.workspaceReader(issue, pod)
 	if session == nil {
 		return none, fmt.Errorf("read %s's workspace: no launcher of pod %s that reads a workspace is connected", issue, pod)
 	}
 	id := rand.Text()
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(r.slowCommandTimeout.Milliseconds())}
+	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(r.slowCommandTimeout.Milliseconds()), AllHeads: allHeads}
 	if err := frame.Validate(); err != nil {
 		return none, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
@@ -380,6 +352,9 @@ func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string) 
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
 	case refused != "":
 		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
+	}
+	if allHeads && !result.AllHeads {
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work.PodUID = pod
 	return work, nil
@@ -913,48 +888,58 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 	return nil
 }
 
-// launcherBound reports whether pod is one whose launchers this runtime bound: the Secret of every
+// The two reasons launcherBound gives a pod it does not hold bound, which a launch whose pod an
+// update round covers tells the daemon as what its replacement took (relaunch's took).
+const (
+	unboundLaunchers = "the pod's launchers are not bound to it"
+	unboundTemplate  = "the pod's stored template names no role's launcher, so the launch cannot tell what the pod carries"
+)
+
+// launcherBound is "" where pod is one whose launchers this runtime bound: the Secret of every
 // role the pod was built with (templateRoles: a pod is judged by its own roles, never by a role the
 // deployment defined after it) exists, is the Sandbox's, binds pod by uid, and records its
 // gh bundle's default owner (GitHubDefaultKey, empty for a controller whose project has no GitHub
 // owner), which every role of one pod shares and l takes as its gitHubDefault, every agent's
-// GH_CONFIG_DIR. A running pod an older runtime made (one worker container, no launchers, or one
-// gh directory where a bundle now stands) or one whose binding never landed is replaced rather than
-// trusted. A pod the Agent Sandbox controller recreated outside a launch is bound once one of its
-// launchers says hello with its role's current token (bindAtHello), so a launch after that hello
-// keeps it. Any other failure to read a Secret, such as the client's timeout, or a throttled request
-// or a server error the launch's deadline for it outlasted (resend), proves nothing about the pod:
-// it is returned, so only the launch that read it fails, and the caller stops that role's previous
-// process (runtime.Runtime's Spawn and Resume); the pod and every other role running in it are left
-// as they are. Each Secret it finds bound to pod, holding a launcher token, is held as its role's
-// credential (cacheLauncherCredential), so the launcher a kept pod's launch waits for is not
-// refused for a read of its own that failed earlier (credentialRetry).
-func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (bool, error) {
+// GH_CONFIG_DIR. Otherwise it is why not: unboundTemplate where the stored template names no role
+// (a template no launcher of this layout wrote, which no role's Secret can be read for), and
+// unboundLaunchers for any other pod. A running pod an older runtime made (one worker container,
+// no launchers, or one gh directory where a bundle now stands) or one whose binding never landed
+// is replaced rather than trusted. A pod the Agent Sandbox controller recreated outside a launch is
+// bound once one of its launchers says hello with its role's current token (bindAtHello), so a
+// launch after that hello keeps it. Any other failure to read a Secret, such as the client's
+// timeout, or a throttled request or a server error the launch's deadline for it outlasted
+// (resend), proves nothing about the pod: it is returned, so only the launch that read it fails,
+// and the caller stops that role's previous process (runtime.Runtime's Spawn and Resume); the pod
+// and every other role running in it are left as they are. Each Secret it finds bound to pod,
+// holding a launcher token, is held as its role's credential (cacheLauncherCredential), so the
+// launcher a kept pod's launch waits for is not refused for a read of its own that failed earlier
+// (credentialRetry).
+func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (string, error) {
 	roles := templateRoles(s)
 	if len(roles) == 0 {
-		return false, nil
+		return unboundTemplate, nil
 	}
 	for _, role := range roles {
 		name := roleSecretName(s.Name, role)
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case apierrors.IsNotFound(err):
-			return false, nil
+			return unboundLaunchers, nil
 		case err != nil:
-			return false, fmt.Errorf("read launcher secret %s: %w", name, err)
+			return "", fmt.Errorf("read launcher secret %s: %w", name, err)
 		case !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != string(pod.UID):
-			return false, nil
+			return unboundLaunchers, nil
 		}
 		recorded, ok := secret.Data[GitHubDefaultKey]
 		if !ok {
-			return false, nil
+			return unboundLaunchers, nil
 		}
 		l.gitHubDefault = string(recorded)
 		if len(secret.Data[LauncherTokenFile]) > 0 {
 			r.cacheLauncherCredential(s, secret)
 		}
 	}
-	return true, nil
+	return "", nil
 }
 
 // launcherCommand is the start command a role's launcher receives for one generation: the shim's
@@ -1040,19 +1025,18 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
-	slot, _ := l.spec.Claim.Slot()
-	claudeDir, stateHome := "", roleStateHome(slot)
+	claudeDir := ""
 	if l.runsClaude() {
-		claudeDir = claudeConfigDir(slot)
+		claudeDir = claudeConfigDir(l.spec.Role)
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
+	agentArgv := startArgv(roleStateHome(l.spec.Role), l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
-		ResumeFile: l.spec.ResumeSessionFile, GitHubCredential: l.gitHubCredential,
+		ResumeFile: l.spec.ResumeSessionFile,
 	}
 	if !l.spec.ResumeByAgent {
 		command.ResumeSession = l.spec.ResumeSession

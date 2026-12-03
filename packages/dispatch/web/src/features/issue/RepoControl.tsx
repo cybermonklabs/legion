@@ -5,20 +5,23 @@ import { projectsQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
 import { usePageWords, useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  dangerText,
   focusBorder,
-  focusVisibleRing,
-  inputClasses,
   pageFailedText,
   pageHairBorder,
+  pagePaperBg,
+  textSecondaryHoverToPrimary,
+} from "../../theme/classes";
+import {
+  dangerText,
+  focusVisibleRing,
+  inputClasses,
   pageInkText,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  textSecondaryHoverToPrimary,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME, wholeValue } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
@@ -49,9 +52,10 @@ interface RepoLayout {
  * - `today`: the value of the Repository row of today's issue header's Details. The line is as
  *   wide as its row and wraps, so a refusal - the local one for a name that is no `owner/name`,
  *   or the server's with its Retry - moves whole onto the next line under the box rather than
- *   squeezing it (dispatch://INFRA-5200). The box takes the row's width up to 28 rem, with an
- *   ellipsis for a name longer still, and keeps `pr-8` beside the clear control laid over its
- *   right end.
+ *   squeezing it. The place takes the row's width up to 28 rem and the
+ *   box fills it, with an ellipsis for a name longer still, keeping `pr-8` beside the clear
+ *   control laid over its right end: the clear control sits at the place's right end, so the cap
+ *   is on the place, or a row wider than 28 rem would leave the control beyond the box.
  * - `page-details`: the value of a row of the new issue page's Details (`NoTooltips`, `inRow`).
  *   The line is as wide as the row's value, which is a flex row, in which a line of no width of
  *   its own is only as wide as what it holds, so the place's `w-full` and the box's would fill no
@@ -67,10 +71,10 @@ interface RepoLayout {
  */
 const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
   today: {
-    box: "w-full min-w-0 max-w-md text-ellipsis",
+    box: "w-full min-w-0 text-ellipsis",
     clear: "absolute inset-y-0 right-0 inline-flex w-8",
     line: "w-full min-w-0 flex-wrap",
-    place: "inline-flex w-full min-w-0",
+    place: "inline-flex w-full min-w-0 max-w-md",
     placeText: "inline-flex w-full min-w-0",
   },
   "page-details": {
@@ -446,8 +450,9 @@ export function RepoControl({
               ? undefined
               : (event) => {
                   // A press that ends an IME composition gives up what the reader was composing,
-                  // not the box: the place leaves it alone, unmarked, as the key registry does.
-                  if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+                  // not the box: the place leaves it alone, unmarked, as the key registry does
+                  // (`inputMethodKey`).
+                  if (event.key !== "Escape" || inputMethodKey(event)) return;
                   // Inside `NoTooltips` the press is the box's, from the box or from its clear
                   // control: it puts back what the issue holds, closes the box in a row of
                   // Details, and closes nothing around it. On a phone the box sits in Details, a
@@ -518,6 +523,7 @@ export function RepoControl({
                   focusHeld.current = true;
                 }}
                 onKeyDown={(event) => {
+                  if (inputMethodKey(event)) return;
                   if (event.key === "Enter") {
                     event.preventDefault();
                     commit();

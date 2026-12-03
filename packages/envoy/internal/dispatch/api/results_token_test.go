@@ -36,7 +36,7 @@ func resultsOnlyToken(jkt, project string) ciphertoken.Introspection {
 		Scope:        ciphertoken.ScopeResults,
 		CI: &ciphertoken.CIRun{
 			Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/topic",
-			Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567", EventName: "push",
+			Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567", JobWorkflowSHA: "0123456789abcdef0123456789abcdef01234567", EventName: "push",
 			RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 		},
 		ExpiresAt:  time.Now().Add(time.Hour).Unix(),

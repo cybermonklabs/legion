@@ -52,8 +52,8 @@ its work is done, folded into another issue or no longer needed.
 The controller never takes an issue on its own, whatever slots are free: Legion works what a person
 hands it, and the clear defects its own agents report. You can also ask the
 controller to hand an issue over for you, in a message or in Slack. An agent that finds a defect
-outside its own issue whose fix needs no choice of yours fixes it itself, in its own pull request
-or a separate pull request of its tree, in whichever repository the defect is. The controller
+outside its own issue whose fix needs no choice of yours fixes it itself, in a separate pull
+request of its tree, from `main`, in whichever repository the defect is. The controller
 files the defect labelled `legion` when the agent's token does not reach the repository, and it
 passes no defect on to a tree. When the problem needs a decision, a deploy
 window or work much larger than the agent's own, the agent asks you in a Dispatch ask whether to
@@ -179,6 +179,9 @@ check's bound and the retry of a look nobody reported bring it back.
 The tree lingers for three days (`linger_hours`, 72 by default) in case the work resumes: its
 sessions are kept, and under Kubernetes its pods and their disks go at the close, and a re-admission
 makes them afresh.
+A merged child whose production check opens, and an issue whose retro after the close is open,
+keep their pods past the close. A retro holds its pod until it ends; a check's pod goes when each
+look ends, comes back for the next look, and goes for good when the check closes.
 
 ## Stop, park or rerun
 
@@ -222,7 +225,7 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
 | `backlog` | a person, the controller, or the architect that owns a child | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. The architect that owns a child writes `backlog` on it only when a person asked for that, or as the first step of a restart (`backlog`, then `rerun_child`), and it closes a child whose work is done, folded or no longer needed with `done`. Legion does not run it. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
-| `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the deployment defines is working its step. Work sent back by a failed test, a review or the fail of such a role's step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
+| `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner or implementer is working. Work sent back by a failed test or a review returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through retro and the merge. A root whose tree still runs stays here after its merge too, in the phase `merging`, until its close. |

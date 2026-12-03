@@ -44,18 +44,12 @@ import (
 // widened field is a shape change exactly as an added key is (answers.go's EnumeratedFields).
 //
 // A record holds keys and the domains of the fields that table declares, so a serving-down that
-// moves neither is outside what it can see. Two serving-downs move no key. One is
+// moves neither is outside what it can see. The one serving-down that moves no key is
 // withoutUnadmittedStrandedStates, which drops the entries of `strandedClaims` whose `state`
 // arrived above the caller's contract, today the word contract 56 added; the table does declare
 // that field, so a record below 56 admits two values where this daemon's own admits three, and a
-// body carrying the third below 56 is red here. The other is the roles' band
-// (withoutDeploymentRoleClaims, withoutDeploymentRoles). Below deploymentRolesContract's entry it
-// drops each entry of a role of the deployment and serves an issue at `step` as `implementing`.
-// The table declares those role fields with Legion's six and the phase fields with `step` from
-// that entry (answers.go's EnumeratedFields). So a body carrying such a role, or `step` below the
-// entry, is red here too.
-// state_caller_test.go and state_deployment_roles_test.go hold the dropping itself, entry by
-// entry.
+// body carrying the third below 56 is red here. state_caller_test.go holds the dropping itself,
+// entry by entry.
 //
 // A settings key path is recorded only where a reader types it, as answers.go's typedSettings
 // declares and withoutUntypedSettings applies.
@@ -77,11 +71,9 @@ const keyPathRule = "a key path is one key of a body, written as the dotted path
 //
 // A domain is held under the field's own key path, and it is the sorted set of the values whose
 // arrival (answers.go's EnumeratedFields) is at or below that contract: what a reader there
-// admits, and not what the fixture bodies happen to carry. A field open at that contract
-// (EnumeratedField.OpenFrom at or below it) has no domain there: its reader takes any value.
+// admits, and not what the fixture bodies happen to carry.
 const valueDomainRule = "a value domain is held under the key path of a field answers.go's EnumeratedFields declares, " +
-	"and holds the sorted values whose arrival is at or below that contract; " +
-	"a field open at that contract holds no domain"
+	"and holds the sorted values whose arrival is at or below that contract"
 
 // frozenRecordsMissing is what a missing fixture reads as: what it holds, and the rules its
 // records are read by.
@@ -118,7 +110,7 @@ type shapeKey struct {
 
 // answerShape is what one answer carries at one contract: whether it writes a body at all, the
 // sorted key paths of every body its routes write at that contract, and the sorted values those
-// bodies carry at each key path the table declares enumerated at that contract.
+// bodies carry at each key path the table declares enumerated.
 type answerShape struct {
 	noBody bool
 	paths  []string
@@ -356,10 +348,10 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 		},
 		LastPause: &last,
 		// The file defines one role of the deployment and one type of its own, so the body carries
-		// every field of `settings.roles` and `settings.role_types`.
-		Settings: SettingsOf(loadSettingsFileWith(t, shapeSettingsFile+
-			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n",
-			map[string]string{"checker.md": "You check the change.\n"})),
+		// every field of `settings.roles` and `settings.role_types`. The loader reads no role's
+		// prompt file (boot does, config.ReadRolePrompt), so none is written.
+		Settings: SettingsOf(apifixture.LoadSettings(t, shapeSettingsFile+
+			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n")),
 	}
 }
 
@@ -373,18 +365,15 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 // The values are written here, and not read from the table: a value the table gains with no body
 // that carries it is then red in that census, and an edit of the table alone cannot carry it
 // here too. Issue i of the body carries value i of each list, and a list shorter than the longest
-// starts again at its first value, so the fourteen issues carry every value of every list. Each
+// starts again at its first value, so the thirteen issues carry every value of every list. Each
 // issue's architect carries a failure, a pending cause and a held task, as a worker does. No
 // other body carries them on an architect, so without this body no record describes those keys
-// at their architect paths, and the value comparison reads no value there. Each issue also lists
-// one other claim (`otherClaims`, the stranded token's entry) with a failure, a pending cause and
-// a held task, in state i of a claim view's states, so the fourteen carry every value of the five
-// fields at their `otherClaims` paths, every one of which arrived at that entry with the key. Each
-// issue also carries a merge wait with every key of one, whose `mergeState` and `toldState` take
-// value i of the merge states, so the fourteen issues carry all eight words at both key paths. A
-// gated step on an ancestor's basis carries the `basis` its status writes it with. Every issue of
-// the line is held, so one more issue carries the one value of an issue's own `phase` above the
-// floor, `awaiting_children`. The project's pause waits on the stop of one claim of each role, so
+// at their architect paths, and the value comparison reads no value there. Each issue also carries
+// a merge wait with every key of one, whose `mergeState` and `toldState` take value i of the
+// merge states, so the thirteen issues carry all eight words at both key paths. A gated step on an
+// ancestor's basis carries the `basis` its status writes it with. Every issue of the line is held,
+// so one more issue carries the one value of an issue's own `phase` above the floor,
+// `awaiting_children`. The project's pause waits on the stop of one claim of each role, so
 // `paused.waitsOn.*.role` carries every role, where pausedState's pause waits on an architect,
 // implementers and a reviewer alone. Its repositories block names five live repositories, both
 // role Apps installed on each, whose caches stand in the five states a cache can be in, so
@@ -396,21 +385,20 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 //
 // Its settings are the maximal kubernetes file with a sandbox block that sets every member but
 // `type` (sandboxSettingsBlock), which no other body carries: populatedState's and pausedState's
-// settings are that file with `dispatch_token_broker` turned on and the checker, the role their
-// issues at step name, added to `roles`, and stay so because the state golden is written from
-// them, and operatorClaimState's and
+// settings are that file alone with `dispatch_token_broker` turned on, and stay so because the
+// state golden is written from them, and operatorClaimState's and
 // stateCarryingTheRestOfTheShape's are a tmux file's. They carry `dispatch_token_broker` too,
 // turned on in the loaded configuration, since the file names `dispatch_token_file`, which the
 // loader refuses beside the setting.
 func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	t.Helper()
 	at := time.Date(2026, 9, 22, 9, 30, 0, 0, time.UTC)
-	// The workflow's phases, which `heldFrom` and `pendingTask.phase` take, step among them, with
-	// `integrating`, which the plugin's enumeration names and no phase.Phase constant spells, and
+	// The workflow's phases, which `heldFrom` and `pendingTask.phase` take, with `integrating`,
+	// which the plugin's enumeration names and no phase.Phase constant spells, and
 	// `awaiting_children`, which that enumeration names and the daemon writes in neither field.
 	phaseWords := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.AwaitingChildren, phase.Planning,
-		phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Accepting, phase.Retro, phase.Merging,
-		"integrating", phase.Done, phase.Held}
+		phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging, "integrating",
+		phase.Done, phase.Held}
 	causeWords := []supervise.FailureCause{supervise.CauseLaunchRefused, supervise.CauseDied,
 		supervise.CauseNeverRegistered, supervise.CauseStalePlugin, supervise.CausePromptRetiresExhausted,
 		supervise.CauseProviderError, supervise.CauseCyberPolicy, supervise.CauseUnrecorded}
@@ -461,18 +449,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			},
 		}
 	}
-	// otherClaim is issue i's other claim of the implementer's role: the claim view claimView
-	// builds, with its token, in state i of the claim view's states, its update state, causes and
-	// held task's phase further along their lists than the worker's.
-	stateWords := []supervise.ClaimState{supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
-		supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady, supervise.StateWorking,
-		supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired}
-	otherClaim := func(i int, key string) ClaimView {
-		view := claimView("ses_other_"+key, updateWords[(i+2)%len(updateWords)], i+5, phaseWords[(i+2)%len(phaseWords)])
-		view.Token = claim.Token("legion-values-" + strings.ToLower(key) + "-tester")
-		view.State = string(stateWords[i%len(stateWords)])
-		return view
-	}
 	notSlot := false
 	issues := make(map[string]Issue, len(phaseWords))
 	keys := make([]string, 0, len(phaseWords))
@@ -482,7 +458,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		key := fmt.Sprintf("VALUES-%d", i+1)
 		keys = append(keys, key)
 		// The architect's task is queued for the phase after the one the issue was held from, and
-		// the worker's for that phase itself, so each view carries every phase over the fourteen.
+		// the worker's for that phase itself, so each view carries every phase over the thirteen.
 		// The worker's cause starts three words further along the list than the architect's.
 		architect := claimView("ses_architect_"+key, updateWords[i%len(updateWords)], i, phaseWords[(i+1)%len(phaseWords)])
 		step := GatedStepView{Step: stepWords[i%len(stepWords)], Status: statusWords[i%len(statusWords)]}
@@ -503,7 +479,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			Workers: map[claim.Role]PhaseView{
 				claim.RoleImplementer: {Claim: claimView("ses_implementer_"+key, updateWords[(i+1)%len(updateWords)], i+3, heldFrom)},
 			},
-			OtherClaims: []OtherClaimView{{Role: claim.RoleImplementer, Claim: otherClaim(i, key)}},
 			PullRequest: &PullRequestView{
 				Repo: "acme/widgets", Number: 2000 + i, Head: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", State: "open",
 				MergeState: string(mergeWords[i%len(mergeWords)]),
@@ -523,7 +498,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			Why:            &WhyView{State: whyWords[i%len(whyWords)], Reason: "The body carries this state."},
 			MemoryGroup:    groupWords[i%len(groupWords)],
 			MemoryDrawMode: string(modeWords[i%len(modeWords)]),
-			// One arm of the architect-stalled reading on each issue, so the fourteen carry all three.
+			// One arm of the architect-stalled reading on each issue, so the thirteen carry all three.
 			ArchitectStalls: []record.ArchitectStallArm{stallWords[i%len(stallWords)]},
 		}
 		if i < len(roleWords) {
@@ -540,7 +515,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		Key: "VALUES-AWAITING", Generation: 1, Phase: phase.AwaitingChildren, Status: "in_progress",
 		Tree: "VALUES-AWAITING", Repo: "acme/widgets", DefaultBranch: "main", Workers: map[claim.Role]PhaseView{},
 	}
-	// The fourteen held words over the fourteen issues, one word on each.
+	// The fourteen held words over the thirteen issues, the last word on the first issue again.
 	held := make([]HeldIssue, 0, len(heldWords))
 	for i, reason := range heldWords {
 		held = append(held, HeldIssue{Issue: keys[i%len(keys)], Reason: reason})
@@ -674,17 +649,15 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// The release-records golden's own value (TestReleaseRecordsResponseGolden), built
 		// through releaseRecordsBody from the store's rows as the route builds it. Its third
 		// resume is a wake a project pause held, the one resume that carries `pause` (contract
-		// 178), which the record of every contract below 178 describes no key of. Its first
-		// release names the claims it suspended (`claims`, the stranded token's entry).
+		// 178), which the record of every contract below 178 describes no key of.
 		AnswerReleaseRecords: {roots: typesOf(ReleaseRecordsResponse{}), bodies: []any{releaseRecordsBody(store.PodReleaseRecords{
 			Releases: []store.PodRelease{
 				{ID: 101, Issue: "LEGION-208", Generation: 3, Roles: []string{"implementer", "tester"},
-					Claims: []string{"legion-legion-legion-208-implementer", "legion-legion-legion-208-tester"},
-					At:     released, BundleBytes: 4096},
+					At: released, BundleBytes: 4096},
 				{ID: 102, Issue: "LEGION-209", Generation: 1, At: released.Add(15 * time.Minute)},
 			},
 			Resumes: []store.PodResume{
-				{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Claim: "legion-legion-legion-208-tester", Kind: "delivery",
+				{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Kind: "delivery",
 					At: released.Add(30 * time.Minute), PodReadyAt: released.Add(31 * time.Minute),
 					FirstTurnAt: released.Add(32 * time.Minute)},
 				{ID: 202, Issue: "LEGION-207", Role: "architect", Kind: "backstop",
@@ -1014,8 +987,7 @@ func collectKeyPaths(value any, path string, shape declaredShape, into map[strin
 }
 
 // enumeratedPathsOf is the key paths of the fields the table declares enumerated for one answer,
-// sorted, open at some contract or not: the fixtures' census asks every one of them for a body
-// (TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody).
+// sorted.
 func enumeratedPathsOf(fields []EnumeratedField, id AnswerID) []string {
 	paths := []string{}
 	for _, field := range fields {
@@ -1027,30 +999,13 @@ func enumeratedPathsOf(fields []EnumeratedField, id AnswerID) []string {
 	return paths
 }
 
-// enumeratedPathsAt is the key paths of the fields the table declares enumerated for one answer
-// at contract, sorted: enumeratedPathsOf less each field open at contract (openAt). A reader
-// there parses such a field with no enumeration, so the gate reads none of its values there.
-func enumeratedPathsAt(fields []EnumeratedField, id AnswerID, contract int) []string {
-	enumerated := slices.DeleteFunc(slices.Clone(fields), func(field EnumeratedField) bool {
-		return openAt(field, contract)
-	})
-	return enumeratedPathsOf(enumerated, id)
-}
-
-// openAt is whether field is no enumeration at contract: its row is open from a contract at or
-// below it (EnumeratedField.OpenFrom).
-func openAt(field EnumeratedField, contract int) bool {
-	return field.OpenFrom != 0 && field.OpenFrom <= contract
-}
-
 // domainsOf is what one contract admits at each enumerated field of one answer: the values whose
-// arrival is at or below it, sorted, by the field's key path (valueDomainRule), and no domain of
-// a field open at it. An answer with no declared field reads as an empty map, never nil, so every
-// record writes `domains`.
+// arrival is at or below it, sorted, by the field's key path (valueDomainRule). An answer with no
+// declared field reads as an empty map, never nil, so every record writes `domains`.
 func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][]string {
 	domains := map[string][]string{}
 	for _, field := range fields {
-		if field.Answer != id || openAt(field, contract) {
+		if field.Answer != id {
 			continue
 		}
 		admitted := []string{}
@@ -1159,8 +1114,7 @@ func (k callerKind) askedBody(t *testing.T, handler http.Handler, target string,
 
 // servedShapes is every answer at every contract of SupportedContracts, as caller reads it: the
 // key paths of the bodies it reads that a record can hold, and the values those bodies carry at
-// each key path the table declares enumerated at that contract (answers.go's EnumeratedFields,
-// enumeratedPathsAt), so a field open there has no value read. The key paths are
+// each key path the table declares enumerated (answers.go's EnumeratedFields). The key paths are
 // every path the bodies carry (carriedShapes) but the settings paths no reader at that contract
 // types (withoutUntypedSettings), so the comparison and the `-update` writer, which both read
 // this, hold and write the same set.
@@ -1254,7 +1208,7 @@ func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 			}
 			paths, carried := collectedShape(t,
 				servedBodies(t, caller, handlers, states, answer.ID, fixture, contract, placed),
-				shapes[answer.ID], enumeratedPathsAt(EnumeratedFields(), answer.ID, contract))
+				shapes[answer.ID], enumeratedPathsOf(EnumeratedFields(), answer.ID))
 			values := make(map[string][]string, len(carried))
 			for path, carriedHere := range carried {
 				values[path] = slices.Sorted(maps.Keys(carriedHere))
@@ -1984,10 +1938,9 @@ func TestEveryEnumeratedFieldsEarliestValueArrivedWithItsKey(t *testing.T) {
 	}
 }
 
-// What the gate catches, shown by seven kinds of change a shape change would make, the fifth of
+// What the gate catches, shown by six kinds of change a shape change would make, the fifth of
 // them made to two fields, and what it lets pass by design: a settings key no reader types. Each
-// is applied to a copy inside this case, or to a registry installed for one subtest, so none of
-// them edits a file and none needs a commit.
+// is applied to a copy inside this case, so none of them edits a file and none needs a commit.
 //
 // A shape change is a new entry: a scratch one here, whose number is next, one above this
 // daemon's own, and whose body is this daemon's own body where the change makes no other, since a
@@ -2125,52 +2078,6 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 					}
 				}
 			})
-		}
-	})
-
-	t.Run("a deployment role served below the entry, its drop taken away", func(t *testing.T) {
-		// The control of the drop (shaping.go's withoutDeploymentRoleClaims): this build's own
-		// entries, with the band of deploymentRolesContract's entry keeping every stranded claim,
-		// waiting wake and pause stop, as a daemon that opened the four role rows and left the drop
-		// out would serve them. The golden state carries the checker's stranded claim on
-		// LEGION-241, so each contract below the entry is served `checker` at
-		// `strandedClaims.*.role`, where the record's domain is Legion's six, and the gate names it
-		// there once each. From the entry on the row is open (answers.go's claimRoles), and the
-		// gate names nothing, though the checker is served there too.
-		added := entryNumber(deploymentRolesContract)
-		checker := func(c StrandedClaim) bool { return c.Role == "checker" }
-		if !slices.ContainsFunc(populatedState(t).StrandedClaims, checker) {
-			t.Fatal("the golden state carries no stranded claim of the checker; this proves nothing")
-		}
-		entries := slices.Clone(registeredEntries)
-		at := slices.IndexFunc(entries, func(entry contractEntry) bool {
-			return entry.id == deploymentRolesContract
-		})
-		if at < 0 {
-			t.Fatalf("this package registers no entry %d", deploymentRolesContract)
-		}
-		bands := slices.Clone(entries[at].bands)
-		for place := range bands {
-			bands[place].state, bands[place].left = nil, nil
-		}
-		entries[at].bands = bands
-		installContractRegistry(t, testRegistry(t, "", entries...))
-		undropped := servedShapes(t, callerKinds[0])
-		problems := allShapeProblems(recordsByKey(onFile), undropped, SupportedContracts())
-		var below []int
-		for _, contract := range SupportedContracts() {
-			if contract < added {
-				below = append(below, contract)
-			}
-		}
-		wantProblemsNaming(t, problems, "strandedClaims.*.role", below, 0)
-		for _, problem := range problems {
-			var contract int
-			if _, err := fmt.Sscanf(problem, "contract %d, ", &contract); err != nil || contract >= added ||
-				!strings.Contains(problem, "`checker`") {
-				t.Errorf("the gate reported a problem other than `checker` below the entry's number %d: %s",
-					added, problem)
-			}
 		}
 	})
 

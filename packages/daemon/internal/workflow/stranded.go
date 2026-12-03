@@ -33,38 +33,39 @@ const StrandedReleaseWake = 10 * time.Minute
 // state serves (api.Issue.ArchitectStalls) and reads no bound of its own.
 const ArchitectGateWake = 90 * time.Minute
 
-// ReleasedWake is one recorded wake of a released pod as the stranded rule reads it: the claim the
-// wake brought back, when its stuck clock started, and whether a stuck pass has
-// already said so. The daemon reads them from its own records
-// (store.Store.UnfinishedPodResumesTx, which selects the resumes whose woken claim has taken no
-// first turn and passes over a paused project's) and hands them in, so this rule stays what every
-// other rule here is: a judgement over values.
-//
-// Claim is the token of the claim the wake brought back (pod_resumes.claim): two claims can hold
-// one role of an issue, the agent of a key on a step of another role beside that role's own claim,
-// and a wake of one is no wake of the other.
+// ReleasedWake is one recorded wake of a released pod as the stranded rule reads it: the pod and
+// the role the wake was for, when its stuck clock started, and whether a stuck pass has already
+// said so. The daemon reads them from its own records (store.Store.UnfinishedPodResumesTx,
+// which selects the resumes whose woken role has taken no first turn and passes over a paused
+// project's) and hands them in, so this rule stays what every other rule here is: a judgement
+// over values.
 //
 // ClockAt is the resume's stuck clock (pod_resumes.clock_at): the latest of the wake's own moment,
 // the moment the wake pacing let the launch out, and the moment a project's resume ended the pause
 // that held it (decision 14 of dispatch://INFRA-3759). A wake that waited its turn in the pacing,
 // or waited out a pause, is no wake the replacement pod failed to come back from.
 type ReleasedWake struct {
-	Claim   claim.Token
+	Issue   string
+	Role    string
 	ClockAt time.Time
 	Stuck   bool
 }
 
-// strandedReleaseWakes is the token of each released claim whose wake ran out of
-// StrandedReleaseWake: the wakes whose stuck clock started more than that ago, and the ones
-// already marked stuck, which is the same fact recorded. A claim with no wake is not here, and
-// neither is one whose clock is younger than the bound: the pod it is coming back as is still
-// being built.
-func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]bool {
-	woken := map[claim.Token]bool{}
+// releasedRole keys a released claim's recorded wakes by the pod and the role they were for,
+// which is all a wake record names of the claim (it carries no claim token).
+type releasedRole struct{ issue, role string }
+
+// strandedReleaseWakes is each released claim whose wake ran out of StrandedReleaseWake: the
+// wakes whose stuck clock started more than that ago, and the ones already marked stuck, which is
+// the same fact recorded. A claim with no wake is not here, and neither is one whose clock is
+// younger than the bound: the pod it is coming back as is still being built.
+func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]bool {
+	woken := make(map[releasedRole]bool, len(wakes))
 	for _, wake := range wakes {
-		if wake.Stuck || now.Sub(wake.ClockAt) > StrandedReleaseWake {
-			woken[wake.Claim] = true
+		if !wake.Stuck && now.Sub(wake.ClockAt) <= StrandedReleaseWake {
+			continue
 		}
+		woken[releasedRole{issue: wake.Issue, role: wake.Role}] = true
 	}
 	return woken
 }
@@ -130,7 +131,9 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 // at its child's first phase start and, for a failed one, at each later phase start
 // (StartFirstPhase, reviveArchitect); others come from elsewhere, an operator's retry or the
 // controller's fresh_session among them. One that its own exit retired gets no worker-died, and
-// nothing reports it, this report included.
+// nothing reports it, this report included. Nor does it name a claim of a phase worker's role that
+// is not the worker of that role's step, the claim the record gives the step (worksItsRolesStep):
+// a start of the phase brings the worker back, and no other claim of its role.
 // A tree that is not running is a lingering tree — a root that leaves the workflow, closed or
 // moved out by a person, always lingers first (leave) — whose members its re-admission starts
 // again, and a root that never ran, whose architect receives its first task only when the line
@@ -142,13 +145,12 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 // serves it as strandedClaims. project is the Dispatch project key whose lifecycles are read.
 //
 // A released claim — one whose idle pod the daemon released (supervise.Claim.Released) — is
-// left out of both cases while its pod is coming back: the next wake of the claim resumes it, and
-// the boot resumes no such claim. It is stranded on one fact alone, whatever its role: a wake that
-// names it by its token ran out of StrandedReleaseWake with no turn of the claim it woke (wakes,
-// which the daemon reads of its own records). A wake of another claim of its role is not one: two
-// claims can hold one role, and the other's wake brings back the other. That is the wake the pod
-// never came back from, and nothing in the daemon takes it again. A released claim nothing has
-// woken is not stranded: it waits for a delivery, as a released pod is meant to.
+// left out of both cases while its pod is coming back: the next wake for its role resumes it, and
+// the boot resumes no such claim. It is stranded on one fact alone, whatever its role: a wake for
+// it ran out of StrandedReleaseWake with no turn of the woken role (wakes, which the daemon reads
+// of its own records). That is the wake the pod never came back from, and nothing in the daemon
+// takes it again. A released claim nothing has woken is not stranded: it waits for a delivery, as
+// a released pod is meant to.
 //
 // Candidates' queued starts and their claims are read through RoleRuns in bounded batches: a
 // fleet of hundreds of suspended claims makes a few snapshot queries, never one pair per claim.
@@ -168,20 +170,21 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		return nil, err
 	}
 	// The worker of a role's step is the claim the record gives it (record.WorkerClaimOf over the
-	// issues' phases rows, read once here): two claims can hold one role — the agent of a key on a
-	// step of another role, beside that role's own claim of an earlier version of the plan — and
-	// only the worker is one a start of the phase brings back.
+	// phases rows of the issues whose phase workers this pass can report, read once here): only
+	// the worker is a claim a start of the phase brings back.
 	var keys []string
 	seen := make(map[string]bool, len(claims))
 	for _, c := range claims {
-		if !seen[c.Issue] {
+		if mayStrand(c) && c.Role != claim.RoleArchitect && !seen[c.Issue] {
 			seen[c.Issue] = true
 			keys = append(keys, c.Issue)
 		}
 	}
-	entries, err := s.PhaseEntries(ctx, tx, keys)
-	if err != nil {
-		return nil, err
+	var entries map[record.PhaseRole]record.PhaseEntry
+	if len(keys) > 0 {
+		if entries, err = s.PhaseEntries(ctx, tx, keys); err != nil {
+			return nil, err
+		}
 	}
 	type candidate struct {
 		claim   supervise.Claim
@@ -190,8 +193,9 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		current phase.Phase
 	}
 	candidates := make([]candidate, 0, len(claims))
+	stopped := map[string]stoppedStep{}
 	for _, c := range claims {
-		if c.State != supervise.StateSuspended && c.State != supervise.StateFailed && c.State != supervise.StateRetired {
+		if !mayStrand(c) {
 			continue
 		}
 		issue, ok := recorded[c.Issue]
@@ -215,9 +219,9 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 			continue
 		}
 		// A released claim is held to R6's one fact and nothing else: it is stranded only once a
-		// wake of it has run out of StrandedReleaseWake with no turn, and then whatever its role,
+		// wake for it has run out of StrandedReleaseWake with no turn, and then whatever its role,
 		// since the pod the wake was taken for never came back.
-		if c.Released() && !woken[c.Token] {
+		if c.Released() && !woken[releasedRole{issue: c.Issue, role: string(c.Role)}] {
 			continue
 		}
 		// current is the phase the start that would wake the claim names; the architect's names
@@ -234,18 +238,22 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		var current phase.Phase
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
-		case c.Role != claim.RoleArchitect && worksItsRolesStep(c, entries):
-			step, works, err := strandedStep(ctx, tx, s, issue, c.Role)
+		case c.Role != claim.RoleArchitect:
+			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, entries) {
+				continue
+			}
+			step, works, err := strandedStep(ctx, tx, s, issue, c.Role, stopped)
 			if err != nil {
 				return nil, err
 			}
-			if !works || c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
+			if !works {
 				continue
 			}
 			// The start that would wake a worker of a running step names the phase its step runs
-			// as, and a held issue's start the phase it stands in, as for a stopped task's step.
+			// as, and a held issue's or a held task's start the phase the issue stands in, as for a
+			// stopped task's step.
 			current = issue.Phase
-			if !step.Held && step.Phase != "" {
+			if issue.Hold == nil && !step.Held && step.Phase != "" {
 				current = step.Phase
 			}
 		default:
@@ -279,6 +287,12 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	return stranded, nil
 }
 
+// mayStrand is whether c stands in a state Stranded reports a claim in: suspended, failed or
+// retired.
+func mayStrand(c supervise.Claim) bool {
+	return c.State == supervise.StateSuspended || c.State == supervise.StateFailed || c.State == supervise.StateRetired
+}
+
 // worksItsRolesStep is whether c is the worker of its role's step on its issue, the claim the
 // record gives that step (record.WorkerClaimOf over entries): the claim the role's phases row names
 // while that row runs a step of the plan, and otherwise the role's own claim. Another claim of the
@@ -288,19 +302,35 @@ func worksItsRolesStep(c supervise.Claim, entries map[record.PhaseRole]record.Ph
 	return err == nil && worker == c.Token
 }
 
+// stoppedStep is the step a stop of an issue's task ended, and whether there is one, as
+// record.Store.StoppedStep answers it.
+type stoppedStep struct {
+	step record.RunningStep
+	ok   bool
+}
+
 // strandedStep is the step of issue whose worker is of role, and whether there is one (Stranded):
 // a running step of the role (record.Issue.Running), held or not, the first in task id order, and
 // where none runs and a stop of its task holds the issue, the step that stop ended, read in tx on
 // s from the plan rows (record.Store.StoppedStep), since a stopped task's step is no running step;
-// such a step is held with its issue.
-func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role) (record.RunningStep, bool, error) {
-	if at := slices.IndexFunc(issue.Running, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
-		return issue.Running[at], true, nil
+// such a step is held with its issue. stopped holds that read by issue key, so each issue's is
+// made once whatever number of its claims asks it.
+func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role,
+	stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
+	if step, ok := openStepIn(issue.Running, role); ok {
+		return step, true, nil
 	}
-	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
-	if err != nil || !ok || stopped.Role != role {
-		return record.RunningStep{}, false, err
+	read, seen := stopped[issue.Key]
+	if !seen {
+		step, ok, err := s.StoppedStep(ctx, tx, issue)
+		if err != nil {
+			return record.RunningStep{}, false, err
+		}
+		read = stoppedStep{step: step, ok: ok}
+		stopped[issue.Key] = read
 	}
-	stopped.Held = true
-	return stopped, true, nil
+	if !read.ok || read.step.Role != role {
+		return record.RunningStep{}, false, nil
+	}
+	return read.step, true, nil
 }

@@ -11,6 +11,7 @@ import (
 // A role of an issue is one of Legion's six or a name of the role grammar a deployment defines, up
 // to MaxRoleBytes, and never the controller's name.
 func TestIsRoleTakesTheGrammarButTheController(t *testing.T) {
+	t.Parallel()
 	for _, role := range append(slices.Clone(legionclaim.Roles), "checker", "code-checker", strings.Repeat("r", legionclaim.MaxRoleBytes)) {
 		if !legionclaim.IsRole(role) {
 			t.Fatalf("IsRole(%q) = false, want a role of an issue", role)
@@ -29,6 +30,7 @@ func TestIsRoleTakesTheGrammarButTheController(t *testing.T) {
 // token, a token whose agent's name is controller or outside the role grammar, and a token of
 // another shape are no claim of an issue.
 func TestCutClaimTokenSplitsATokenAsTheDaemonDoes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ token, project, issue, agent string }{
 		{"legion-infra-infra-448-tester", "infra", "INFRA-448", "tester"},
 		{"legion-sjawharlegion-legion-7-architect", "sjawharlegion", "LEGION-7", "architect"},

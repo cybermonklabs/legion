@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The Claude Code backend's live proof on tmux. A real Go daemon whose legion.yaml puts the
 # implementer on Claude Code (`worker_backends: {implementer: claude}`) drives one scratch Dispatch
-# issue: a real Oh My Pi architect and planner take it to implementing, and the implementer then runs
-# as `legion claude-bridge -- claude -p …` in its pane. The proof holds that the Claude Code
+# issue: a real Oh My Pi architect and planner take it to implementing, the implementer then runs
+# as `legion claude-bridge -- claude -p …` in its pane, and its completion moves the issue to
+# testing, where the daemon starts an Oh My Pi tester. The proof holds that the Claude Code
 # implementer registers its transcript as its session and takes its phase, is reminded by Claude
 # Code's own `Stop` hook when a turn of its ends with that phase still open, completes the phase
 # through the `legion` MCP tool's handoff_complete naming the Dispatch handoff record it wrote with
@@ -12,7 +13,8 @@
 #
 # Run it as `LEGION_E2E_MODEL_ROUTE=<gateway|key-file> … bash scripts/e2e/claude-backend-tmux.sh`.
 # LEGION_E2E_MODEL_ROUTE is required, as Stage 2's and Stage 3's is, and picks how the Oh My Pi
-# agents (the architect and the planner) reach their model:
+# agents (the architect, the planner and, once the implementer's completion moves the issue to
+# testing, the tester: every pane on the run's Oh My Pi profile) reach their model:
 #   - `gateway`: the Hawk model gateway, as Stage 3's agents do, with
 #     LEGION_E2E_MODEL_GATEWAY_URL (required in this mode; lib/install-model-gateway.sh) and
 #     hawk-token on PATH; LEGION_E2E_CLAUDE_KEY_FILE names the Claude Code pane's own key file.
@@ -816,29 +818,17 @@ timeout_hook=report_stall_entries
 until_true 600 "the implementer's turn to end with its phase open and the reminder to reach it as Stop hook feedback" \
   reminded_or_completed "$stall_offset"
 stop_hook_reminded "$stall_offset" ||
-  fail "the implementer completed its phase (handoff $(role_handoff "$issue" implementer implementing testing)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
+  fail "the implementer completed its phase (handoff $(implementer_handoff)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
 until_true 300 "the blocked turn to be continued in the same session" reminded_turn_continued "$stall_offset"
 timeout_hook=
 until_true 300 "the reminded implementer's turn to end" issue_worker_state "$issue" implementer idle
 note "the implementer ended a turn with implementing still open: Claude Code carried its Stop hook's block back as Stop hook feedback naming \"$stall_reminder_needle\", and took one more turn on it"
 pass
 
-# The daemon refuses a completion of implementing with no open pull request, unless GitHub cannot
-# be read or the daemon recorded a merged pull request. This proof opens one before handoff_complete
-# and checks that exactly one is open on the branch; the teardown closes it (remove_run_branch).
 begin claude-implementer-handoff
 marker="claude-proof-marker-$ptoken-$RANDOM$RANDOM"
 send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, write the required implementation handoff with dispatch handoff-write, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary. Do not merge."
-wait_for_phase "$issue" testing 900
-commit=$(role_handoff "$issue" implementer testing)
-assert_round_handoff "$issue" 0
-assert_handoff_record "$issue" implementer implementing 0
-files=$(smoke_commit_files "$commit") || exit 1
-! grep -q '^\.legion/' <<<"$files" || fail "the implementer's commit $commit changes files under .legion/, where no handoff goes now: $(tr '\n' ' ' <<<"$files")"
-open_prs=$(gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq length) ||
-  fail "could not list the open pull requests on $repo branch legion/$issue"
-[ "$open_prs" = 1 ] || fail "$repo has $open_prs open pull requests on legion/$issue at the implementer's completion, want exactly 1"
-legion_handoff_in || fail "the transcript $transcript holds no successful legion handoff_complete call"
+assert_implementer_handoff 900
 until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
 note "handoff_complete through mcp__legion__legion named the implementer's Dispatch handoff record, written under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/, with one pull request open on legion/$issue"
 pass

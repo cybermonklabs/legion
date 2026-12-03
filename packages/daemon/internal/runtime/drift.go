@@ -6,27 +6,20 @@ import "slices"
 // running pod no longer matches what a pod made now would be built from. Each kind is declared
 // once (DriftDeclarations) as one the pod's roles keep working under, which drains, or one they
 // cannot, which breaks. The daemon opens an update round over a pod at once for a kind that breaks,
-// and for each kind a start waits on (DriftKind.StartWaits): a slot or role the pod was built
-// without, whose start or claim waits until the pod is replaced, and a slot whose launcher was
-// built before the credential wait, where a start that gives that slot's claim another role waits.
-// It never opens one for any other kind that drains: such a pod keeps working on its old
-// configuration until a release of it (the idle release, a close) replaces it, and the next pod is
-// built from the configuration then. A kind no declaration names breaks, since nothing shows its
-// roles can keep working under it.
+// and for the one kind a start waits on (DriftKind.StartWaits): a role the pod was built without,
+// whose start or claim waits until the pod is replaced. It never opens one for any other kind
+// that drains: such a pod keeps working on its old configuration until a release of it (the idle
+// release, a close) replaces it, and the next pod is built from the configuration then. A kind no
+// declaration names breaks, since nothing shows its roles can keep working under it.
 type DriftKind string
 
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
-// leakCheckDrift, accountDrift and driftedInPod), one for a recorded shape that cannot be read, one
-// for the floor of the daemon contracts whose pods this daemon can still run roles in, and two the
-// daemon decides itself: the repository a pod was built from where the issue's record has left it
-// (internal/daemon's repositoryDrift), and a slot whose launcher was built before the credential
-// wait where a start of that slot's claim waits on it (internal/daemon's waitingStartDrift, which
-// reads IssuePodRoles.SlotWaitsForCredential). The daemon also decides reasons of a kind PodDrift
-// reads, DriftRoles: a slot or role the pod was built without whose start waits on its row
-// (waitingStartDrift again), and a role the pod was built without that a claim waits on in a slot
-// the pod holds (internal/daemon's awaitingRoleDrift). The exchange identity is two kinds: the
-// drift under which a launch into the pod is refused until a round replaces it, and every other
-// drift of it.
+// leakCheckDrift, accountDrift, driftedInPod and rolesDrift), one for a recorded shape that cannot
+// be read, one for the floor of the daemon contracts whose pods this daemon can still run roles
+// in, and one for the repository a pod was built from where the issue's record has left it, a
+// reason the daemon decides itself (internal/daemon's repositoryDrift). The exchange identity is
+// two kinds: the drift under which a launch into the pod is refused until a round replaces it, and
+// every other drift of it.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -46,17 +39,14 @@ const (
 	DriftGhOwner                DriftKind = "gh_owner"
 	DriftGhRepositoryDir        DriftKind = "gh_repository_dir"
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
-	DriftGhApps                 DriftKind = "gh_apps"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
-	DriftCredentialWait         DriftKind = "credential_wait"
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
 // reason that answers it. StartWaits is whether a start of a role waits on drift of the kind: the
-// pod cannot run that role in the slot the start needs, so the daemon opens an update round over
-// it at once although its roles keep working (Drains), and the round's read of the workspace keeps
-// a pod that holds work.
+// pod cannot run that role, so the daemon opens an update round over it at once although its roles
+// keep working (Drains), and the round's read of the workspace keeps a pod that holds work.
 type DriftDeclaration struct {
 	Kind       DriftKind
 	Drains     bool
@@ -97,9 +87,9 @@ var driftDeclarations = []DriftDeclaration{
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +
 		"so a pod on another account holds a grant the deployment has moved away from."},
-	{Kind: DriftRoleOverlays, Drains: true, Reason: "A role's overlays are files its Oh My Pi reads when it starts: a running " +
-		"role keeps the files it started with, and a role started in the kept pod starts on the ones " +
-		"the pod was made with and can still push and answer."},
+	{Kind: DriftRoleOverlays, Drains: true, Reason: "A role's overlays are files its Oh My Pi reads when it starts. No running " +
+		"role is stopped for them, and a role started in the kept pod is told only the overlays the " +
+		"pod can be shown to hold, so it starts without the rest and can still push and answer."},
 	{Kind: DriftEnrollment, Reason: "The secrets broker's enrollment is the token a role's agent-secrets " +
 		"calls carry, and the shim refuses to start a role without its token file."},
 	{Kind: DriftExchangeIdentity, Reason: "The pod carries no identity the exchange trades while the " +
@@ -123,21 +113,12 @@ var driftDeclarations = []DriftDeclaration{
 		"contract 152 (version.go's entry 152): its wrappers answer a moved repository with the old " +
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +
 		"renames file whose pushes failed with 403."},
-	{Kind: DriftGhApps, Reason: "A role of the pod that acts as no GitHub App under the deployment's roles " +
-		"(appauth.AppRoleFor) leaves nobody able to say which owner directories its gh volume should " +
-		"hold, so nothing shows its roles can still push."},
 	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
 		"it."},
-	{Kind: DriftCredentialWait, Drains: true, StartWaits: true, Reason: "A launcher of an image before the credential " +
-		"wait starts a child at once, and every role in its slot keeps working as the App it started as. Only a " +
-		"start that gives the slot's claim another role cannot run in it, since the slot's gh files can still " +
-		"hold the earlier role's App: the start waits on its outbox row (reroleWaitsForCredential), and a launch " +
-		"of the claim in the new role writes nothing (ErrAwaitsPodUpdate). So the drift opens a round only where " +
-		"such a start waits, and that round, whose read keeps a pod that holds work, asks each role to push first."},
 }
 
 // DriftDeclarations is every kind's declaration, in its declared order.

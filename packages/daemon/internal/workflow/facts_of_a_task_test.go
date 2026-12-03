@@ -68,9 +68,9 @@ type factOfB struct {
 // of a pull request, and a stop. A task joined (TaskJoined) is part P6's and has no row here.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
-// rather than the task its fact names (its control, p5-fact-derived-phase.patch: the review's
-// handler reads the task that stands where the issue stands, a, so the review row's request for
-// changes on b's pull request returns a to its implementer).
+// rather than the task its fact names (its control: the review's handler reads the task that stands
+// where the issue stands, a, so the review row's request for changes on b's pull request returns a
+// to its implementer).
 func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	t.Parallel()
 	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {
@@ -120,15 +120,15 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
-				return failedClaimOf(t, "LEGION-208", claim.RoleReviewer, "reviewer-2")
+			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
+				return failedClaim("LEGION-208", claim.RoleReviewer)
 			}, state: record.TaskHeld, place: stepPlace(2)},
 		{name: "the operator's restart of a claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
-				return intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: agentClaim(t, "LEGION-208", "reviewer-2")}
+			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
+				return intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer}
 			}, state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a stop", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
@@ -183,7 +183,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := definingAgents(returnEngine())
+			engine := returnEngine()
 			root := stepRoot(t, pool, row.at)
 			seedTasks(t, pool, root.Key, root.Generation, row.a, row.b,
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})

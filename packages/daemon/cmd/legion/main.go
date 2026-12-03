@@ -42,11 +42,12 @@ import (
 
 const (
 	defaultConfigPath = "./legion.yaml"
-	// stopTimeout bounds the wait for a stopping daemon, which returns at most 24 s after its stop
+	// stopTimeout bounds the wait for a stopping daemon, which returns at most 26 s after its stop
 	// begins once it is ready: its stop budget, the close of the workflow's NATS connection, the
-	// boot's stamp and the store's close (the daemon package's stopBudget). A signal before then
-	// waits out the boot step under way first, each bounded by the boot's own 30 s, and then the
-	// stamp of a boot it recorded already (the daemon package's Run).
+	// boot's stamp, the store's close and, last, the release of the project's hold (the daemon
+	// package's stopBudget and lockReleaseTimeout). A signal before then waits out the boot step
+	// under way first, each bounded by the boot's own 30 s, and then the stamp of a boot it
+	// recorded already (the daemon package's Run).
 	stopTimeout = 30 * time.Second
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
@@ -237,18 +238,13 @@ func pluginsLine(cfg config.Config) string {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
-	// The roles Claude Code runs here: Legion's phase workers that worker_backends puts on it, in
-	// claim.Roles' order (the default steps' order), then each role of the deployment it puts
-	// there, in the file's order; the loader refuses any other.
+	// The roles Claude Code runs here: each issue role worker_backends puts on it, Legion's in
+	// claim.Roles' order (the default steps' order), then each role of the deployment, in the
+	// file's order (config.Config.IssueRoles); the loader refuses any other.
 	var claude []string
-	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {
+	for _, role := range cfg.IssueRoles() {
 		if cfg.BackendFor(role) == runtime.BackendClaude {
 			claude = append(claude, string(role))
-		}
-	}
-	for _, role := range cfg.Roles {
-		if cfg.BackendFor(role.Name) == runtime.BackendClaude {
-			claude = append(claude, string(role.Name))
 		}
 	}
 	if len(claude) == 0 {
@@ -278,7 +274,11 @@ func pluginsLine(cfg config.Config) string {
 // still sets that this daemon no longer reads, whether a project sets it or the file does at its
 // top level — in the words boot logs it with: what the key would have been refused for, and what
 // to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
-// since such a key is ignored and never refused.
+// since such a key is ignored and never refused. Then one line per warning boot logs of what the
+// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
+// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
+// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
+// there too.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
@@ -286,8 +286,8 @@ func pluginsLine(cfg config.Config) string {
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
 // (watchedWorkflowsLine); a project that names none prints no such line. Then one line per role
 // the deployment defines in `roles`, in the file's order (roleLine): its type, its model, the
-// GitHub App it works as and its prompt file, which the check reads as the start does
-// (config.CheckRolePrompts). After them, one line per configured
+// GitHub App it names and its prompt file, which the check reads as boot does
+// (config.ReadRolePrompt, through daemon.CheckStart). After them, one line per configured
 // repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
@@ -325,14 +325,12 @@ func pluginsLine(cfg config.Config) string {
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	cfg, err := config.LoadForValidation(configPath, nil)
 	if err == nil {
-		err = config.CheckRolePrompts(cfg.Roles)
-	}
-	if err == nil {
 		applyLinkedPlugins(&cfg)
 	}
 	var checked daemon.CheckedNATS
+	var warnings []string
 	if err == nil {
-		checked, err = daemon.CheckStart(cfg, os.LookupEnv)
+		checked, warnings, err = daemon.CheckStart(cfg, os.LookupEnv)
 	}
 	if err != nil {
 		printRefusal(stderr, "legion config check", err)
@@ -349,7 +347,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		ok += " nats-daemon-service-account=" + checked.DaemonServiceAccount
 	}
 	fmt.Fprintln(stdout, ok)
-	for _, warning := range cfg.Warnings {
+	for _, warning := range slices.Concat(cfg.Warnings, warnings) {
 		fmt.Fprintln(stdout, warning)
 	}
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
@@ -419,10 +417,10 @@ func productionCheckLine(key string, project config.Project) string {
 }
 
 // roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
-// overlay's default where the file names none), the GitHub App it works as and its prompt file as
-// the loader resolved it.
+// overlay's default where the file names none, and its key where it holds a token's run,
+// config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
 func roleLine(role config.Role) string {
-	model := role.Model
+	model := role.ModelShown()
 	if model == "" {
 		model = "the overlay's default"
 	}
@@ -487,9 +485,10 @@ func reservedUnder(request, limit string) string {
 }
 
 // start runs a legion in this process until its context is done. The registry entry is this
-// process's one claim on the team — there is no second record to disagree with it — so `legion
-// stop`, `legion status` and `legion legions` read one answer and not the daemon's own opinion
-// of itself.
+// process's one claim on the team on this host — there is no second record on the host to
+// disagree with it — so `legion stop`, `legion status` and `legion legions` read one answer and
+// not the daemon's own opinion of itself. The daemon's claim on the project in its database is
+// the store's hold, which daemon.Run takes once its store opens.
 //
 // Every error start writes to stderr passes the URL rule the log's handler applies to every
 // record (printRefusal).
@@ -1392,11 +1391,9 @@ var strandedPhrases = map[api.StrandedMove]string{
 }
 
 // strandedSummary is the one line an operator reads for the claims nothing will wake: how many,
-// and each by its name (api.StrandedClaim.Name: its issue and role, and its token beside them for
-// the claim of an agent named for another role) under the move that brings it back
-// (api.StrandedClaim.Move, which the boot's log line groups by too). A suspended phase worker's
-// move is the troubleshooting page's "A tree does not move after a restart" for its suspendedBy,
-// which `legion claims list --json` shows;
+// and each by issue and role under the move that brings it back (api.StrandedClaim.Move, which the
+// boot's log line groups by too). A suspended phase worker's move is the troubleshooting page's "A
+// tree does not move after a restart" for its suspendedBy, which `legion claims list --json` shows;
 // a released one is a pod whose wake was taken and whose replacement never took a turn, which is
 // the daemon's own log of that wake to read, not a suspension to lift.
 func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) string {
@@ -1415,9 +1412,8 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 
 // entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
 // named for, the entry the phases row of the role of its current phase stands on and the entry
-// that role was given (the role of the issue's running step at its phase, record.Issue.RunningAt,
-// or phase.RoleFor where none runs there: the role the state's two numbers are of), and, for a
-// root's architect, the arms the state names for it.
+// that role was given (phase.RoleFor, the role the state's two numbers are of), and, for a root's
+// architect, the arms the state names for it.
 type entryBehind struct {
 	issue string
 	role  legionclaim.Role
@@ -1446,20 +1442,17 @@ type entryBehind struct {
 // past its architect's phases are its phase worker's, which the line names for no root. The
 // numbers are named for the role a phase worker works on any other issue, which is
 // dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, which
-// phase.RoleFor names the architect's phase, is named for nothing. At step the role is the one
-// that runs the issue's step, which the state names (api.Issue.StepRole) and no phase does, and
-// so is the role of an issue held from step, which carries no number as every held issue does. An
-// issue whose current phase names no role at all carries neither number and is never named for
-// them: the projection writes them only where a role works the issue's phase, and that is the role
-// this reads back for the line.
+// phase.RoleFor names the architect's phase, is named for nothing. An issue whose current phase
+// names no role at all is never named for them: at a phase no role works it carries neither
+// number, and at step it carries those of its running step's role (projection.Project), which
+// this line does not name, since api.Issue carries no running step. In every other phase the
+// projection writes them for the role phase.RoleFor names, and that is the role this reads back
+// for the line.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
 		role := phase.RoleFor(issue.Phase)
-		if issue.Phase == phase.Step || issue.Phase == phase.Held && issue.HeldFrom == string(phase.Step) {
-			role = legionclaim.Role(issue.StepRole)
-		}
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
 			if len(issue.ArchitectStalls) == 0 {
 				continue
@@ -1544,10 +1537,8 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 // operator claim routes serve it, and this reads them with the bearer --operator-token-file
 // names, on the daemon op already names. Without that flag, and when the daemon refuses the
 // bearer or answers nothing, the lookup is empty and every stranded claim reads as the plain
-// suspension it is, which `legion claims list --json` tells apart. The lookup is by claim token,
-// which each stranded claim of the state carries, so two claims of one role on one issue each
-// read their own suspender. The state is the operator's one unguarded read, so nothing here fails
-// the command.
+// suspension it is, which `legion claims list --json` tells apart. The state is the operator's
+// one unguarded read, so nothing here fails the command.
 func strandedSuspenders(ctx context.Context, op operator, stranded []api.StrandedClaim) api.Suspenders {
 	if len(stranded) == 0 || op.bearer == "" {
 		return nil
@@ -1919,7 +1910,7 @@ func get(ctx context.Context, route string) ([]byte, error) {
 	if err != nil {
 		return nil, refuse(err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := daemonClient().Do(request)
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -1937,8 +1928,13 @@ func get(ctx context.Context, route string) ([]byte, error) {
 // processEnvironment is this process's environment by name, the last entry for a name winning as
 // it does for a child the process starts.
 func processEnvironment() map[string]string {
-	env := map[string]string{}
-	for _, pair := range os.Environ() {
+	return environmentOf(os.Environ())
+}
+
+// environmentOf is environ by name, the last entry for a name winning as exec reads it.
+func environmentOf(environ []string) map[string]string {
+	env := make(map[string]string, len(environ))
+	for _, pair := range environ {
 		if name, value, ok := strings.Cut(pair, "="); ok {
 			env[name] = value
 		}

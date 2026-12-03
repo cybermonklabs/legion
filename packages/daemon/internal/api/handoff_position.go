@@ -27,12 +27,9 @@ import (
 // completion route judges the head a completion names against it, and the owed route reads it in
 // merging, where a merged pull request is what finishes the phase (record.MergedInMerging), and for
 // the merge forward that holds the asking role (record.MergeForwardHolds) — its production check,
-// nil while none was ever opened, the record of its newest run that holds a retro Legion opened
-// after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close opened
-// one, and stepClaim, the claim the role's row names while that row runs a step of the plan
-// (record.PhaseRow.Claim, set with StepTask), "" for a row that runs no step. The owed route holds
-// the asking claim to stepClaim as the completion route holds a completion to it (workflow's
-// HANDOFF_NOT_THE_STEPS_WORKER), from the row it reads in the same snapshot.
+// nil while none was ever opened, and the record of its newest run that holds a retro Legion
+// opened after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close
+// opened one.
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, the pull request is that task's own row among the issue's rows
@@ -60,7 +57,6 @@ type completionPosition struct {
 	lastHandoff    string
 	pullRequest    *record.PullRequest
 	check          *record.ProductionCheck
-	stepClaim      claim.Token
 	retro          *record.RunRetro
 }
 
@@ -95,13 +91,9 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
-		var stepClaim claim.Token
-		if row.StepTask != "" {
-			stepClaim = row.Claim
-		}
 		pos := completionPosition{issue: issue, recorded: issue, treeGeneration: root.Generation, lingers: root.Lingers(), branch: claim.IssueBranch(key),
 			lastHandoff: record.PhaseRowOf(rows, claim.RoleImplementer).LastHandoff, entry: row.Entry, entryMovedBack: row.EntryMovedBack,
-			completed: row.Completed(), stepClaim: stepClaim}
+			completed: row.Completed()}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
 			task, ok := completingTask(*issue, stored, rows, completing)

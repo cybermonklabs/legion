@@ -51,7 +51,12 @@ var sessionIDRule = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 // other host, or no host, gives no line.
 //
 // Legion-Role holds LEGION_ROLE when it is one of the roles a claim can be on (claim.IsRole: any
-// role of the role grammar, so a role a deployment defines too), or the controller's role.
+// name of the role grammar but the controller's, the sub-owner's and the names an issue pod uses
+// for itself, claim.PodNames, so a role a deployment defines too) or the controller's role. The jj
+// overlay's line (packages/pi-shared/src/jj-attribution.ts, isTrailerRole, through isStepRole in
+// packages/contracts/src/legion-roles.ts) refuses the same pod names (POD_NAMES) and takes
+// sub-owner, which claim.IsRole refuses, so of the two writers of the trailer only the overlay
+// names the sub-owner.
 func gitTrailers(env map[string]string) []gitTrailer {
 	var lines []gitTrailer
 	host := env["DISPATCH_HOST"]
@@ -300,7 +305,7 @@ func stashSource(f commitFile, path string, readStdin, onStandardInput bool, rou
 	case onStandardInput:
 	case route == stashOnStandardInput:
 		stash.gitPath = "/dev/stdin"
-	default: // stashThroughDescriptor: readFile makes no such stash on stashNone.
+	default:
 		if _, err := unix.FcntlInt(file.Fd(), unix.F_SETFD, 0); err != nil {
 			file.Close()
 			return "", readDeclined, nil, fmt.Errorf("keep the text git can no longer read open for git: %w", err)

@@ -2,9 +2,11 @@ package record
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -254,7 +256,7 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 		t.Helper()
 		claims := []pods.IdleClaim{{Role: claim.RoleMerger}}
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, FillIdleClaims(ctx, records, tx, Issue{Key: key, Phase: phase.Merging}, claims))
+			must(t, FillIdleClaims(ctx, records, tx, key, phase.Merging, claims))
 		})
 		return claims[0].MergedInMerging
 	}
@@ -271,5 +273,289 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 	})
 	if !merged(planIssue) {
 		t.Fatalf("the merger of %s reads not merged in merging once b's #%d merged, want merged", planIssue, ofB.Number)
+	}
+}
+
+// A conflict notice is written on the one pull request its caller read, the one its number names
+// (PutConflictNotice), not on every row of the issue at the notice's head. LEGION-208's plan holds
+// task a, on legion/LEGION-208, and task b, on legion/LEGION-208.b (AssignTaskBranch), with their
+// pull requests #7 and #8, both at head-shared. The notice of head-shared written on #8 is b's
+// alone: b's row holds it, and a's row still holds no notice. A notice on #8 of head-other, a head
+// #8 does not stand at, is refused. Control: the update on the issue and the head alone, which
+// writes the notice on a's row with b's.
+func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 7)
+	b := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 8)
+	a.HeadSHA, b.HeadSHA = "head-shared", "head-shared"
+	notice := ConflictNoticeState{Head: "head-shared", Generation: issue.Generation, Phase: phase.Reviewing,
+		Owner: "legion-legion-legion-208-reviewer"}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
+				Merges: true, State: TaskWaiting},
+		}, nil)
+		for _, task := range []string{"a", "b"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+				t.Fatalf("give task %s its branch: %v", task, err)
+			}
+		}
+		must(t, records.PutPullRequest(ctx, tx, a))
+		must(t, records.PutPullRequest(ctx, tx, b))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutConflictNotice(ctx, tx, planIssue, b.Number, notice))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		noticeOf := func(want PullRequest) *ConflictNoticeState {
+			t.Helper()
+			got, err := records.PullRequestOfTask(ctx, tx, planIssue, want.Task)
+			must(t, err)
+			if got == nil || got.Number != want.Number {
+				t.Fatalf("the pull request of task %s = %+v, want #%d", want.Task, got, want.Number)
+			}
+			return got.ConflictNotice
+		}
+		if got := noticeOf(b); got == nil || *got != notice {
+			t.Fatalf("the conflict notice of b's #%d = %+v, want %+v, the notice written on it", b.Number, got, notice)
+		}
+		if got := noticeOf(a); got != nil {
+			t.Fatalf("the conflict notice of a's #%d = %+v, want none: the notice was written on #%d alone, though both stand at %s",
+				a.Number, got, b.Number, notice.Head)
+		}
+	})
+	moved := notice
+	moved.Head = "head-other"
+	inTx(t, st, func(tx pgx.Tx) {
+		if err := records.PutConflictNotice(ctx, tx, planIssue, b.Number, moved); err == nil || !strings.Contains(err.Error(), "no longer recorded") {
+			t.Fatalf("the notice of %s on #%d, which stands at %s = %v, want head %s no longer recorded", moved.Head, b.Number, b.HeadSHA, err, moved.Head)
+		}
+	})
+}
+
+// A production check's wait for a base branch to merge is written on the one pull request its
+// branch names (SetStackedCheckWait), the issue's merged pull request, and on no other task's:
+// pull_requests_stacked_check_shape (20261130100000) refuses a wait on a pull request that has not
+// merged. LEGION-208's plan holds task a, on legion/LEGION-208, whose pull request #7 is open, and
+// task b, on legion/LEGION-208.b (AssignTaskBranch), whose pull request #8 merged into
+// legion/LEGION-200. The wait for legion/LEGION-200 written on b's branch is b's alone: the waits
+// on that base name b's row (StackedCheckWaits), and a's open row holds none. Clearing the issue's
+// waits (ClearStackedCheckWaits) leaves no row waiting. Control: the update on the issue alone,
+// which writes the wait on a's open row too and is refused by the shape check (23514).
+func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	const base = "legion/LEGION-200"
+	after := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 7)
+	b := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 8)
+	b.Base, b.State, b.MergedAt = base, PullRequestMerged, after
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
+				Merges: true, State: TaskWaiting},
+		}, nil)
+		for _, task := range []string{"a", "b"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+				t.Fatalf("give task %s its branch: %v", task, err)
+			}
+		}
+		must(t, records.PutPullRequest(ctx, tx, a))
+		must(t, records.PutPullRequest(ctx, tx, b))
+	})
+	// waiting is each row of the issue as its branch and the base its wait names, '' for none.
+	waiting := func() []string {
+		t.Helper()
+		var got []string
+		inTx(t, st, func(tx pgx.Tx) {
+			rows, err := tx.Query(ctx, `select branch || ' ' || stacked_check_base from pull_requests where issue = $1 order by branch`, planIssue)
+			must(t, err)
+			got, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			must(t, err)
+		})
+		return got
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.SetStackedCheckWait(ctx, tx, planIssue, b.Branch, base, after))
+	})
+	if got, want := waiting(), []string{"legion/LEGION-208 ", "legion/LEGION-208.b " + base}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the waits of %s's rows = %q, want %q: the wait on b's merged #%d alone", planIssue, got, want, b.Number)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		waits, err := records.StackedCheckWaits(ctx, tx, issue.Project, issue.Repo, base)
+		must(t, err)
+		if len(waits) != 1 || waits[0].Issue != planIssue || waits[0].Branch != b.Branch || !waits[0].After.Equal(after) {
+			t.Fatalf("the waits on %s = %+v, want %s's on %s after %s alone", base, waits, planIssue, b.Branch, after)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.ClearStackedCheckWaits(ctx, tx, planIssue))
+	})
+	if got, want := waiting(), []string{"legion/LEGION-208 ", "legion/LEGION-208.b "}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the waits of %s's rows after the clear = %q, want %q: no row waiting", planIssue, got, want)
+	}
+}
+
+// A write of one task's pull request reads the row it replaces by its branch, and the merge history
+// reads the issue once, by the row on the issue's own branch. LEGION-208's plan holds task a, on
+// legion/LEGION-208, whose pull request #7 is open, and task b, on legion/LEGION-208.b
+// (AssignTaskBranch), whose pull request #8 merged. A later pull request #10 opened on b's branch
+// replaces b's row and first saves #8's merge as the issue's snapshot (PutPullRequest); a's row
+// stays as it was. The issue's merge history is one row, ANSWERED by that snapshot, and its pull
+// request is a's #7, the row on the issue's branch (mergeHistory), for the issue alone and among
+// its project's. Control: the read of the replaced row by the issue alone, which reads a's open row
+// and saves no snapshot.
+func TestAPullRequestWriteSavesTheMergeOfTheRowOfItsOwnBranch(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	mergedAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 7)
+	b := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 8)
+	b.Base, b.MergeSHA, b.State, b.MergedAt = "main", strings.Repeat("b", 40), PullRequestMerged, mergedAt
+	later := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 10)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
+				Merges: true, State: TaskWaiting},
+		}, nil)
+		for _, task := range []string{"a", "b"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+				t.Fatalf("give task %s its branch: %v", task, err)
+			}
+		}
+		must(t, records.PutPullRequest(ctx, tx, a))
+		must(t, records.PutPullRequest(ctx, tx, b))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutPullRequest(ctx, tx, later))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.Issue(ctx, tx, planIssue)
+		must(t, err)
+		if want := (Merge{Number: b.Number, Head: b.HeadSHA, SHA: b.MergeSHA, Base: b.Base, Repo: b.Repo, MergedAt: mergedAt}); got.Merge != want {
+			t.Fatalf("the snapshot of %s after #%d replaced b's row = %+v, want the merge of b's #%d, %+v", planIssue, later.Number, got.Merge, b.Number, want)
+		}
+		every, err := records.TaskPullRequestRows(ctx, tx, planIssue)
+		must(t, err)
+		if len(every) != 2 || every[0].Number != a.Number || every[0].HeadSHA != a.HeadSHA || every[1].Number != later.Number {
+			t.Fatalf("the pull requests of %s = %+v, want a's #%d as it was and b's #%d", planIssue, every, a.Number, later.Number)
+		}
+		history, err := records.MergeHistoryOf(ctx, tx, planIssue)
+		must(t, err)
+		if pr := history.Evidence.PullRequest; history.Class != MergeHistoryAnswered || pr == nil || pr.Number != a.Number {
+			t.Fatalf("the merge history of %s = %+v, want ANSWERED with a's #%d, the row on the issue's branch", planIssue, history, a.Number)
+		}
+		histories, err := records.MergeHistoryRows(ctx, tx, issue.Project, nil)
+		must(t, err)
+		if len(histories) != 1 || histories[0].Key != planIssue || histories[0].Evidence.PullRequest == nil ||
+			histories[0].Evidence.PullRequest.Number != a.Number {
+			t.Fatalf("the merge histories of %s = %+v, want %s once, with a's #%d", issue.Project, histories, planIssue, a.Number)
+		}
+	})
+}
+
+// A clear saves one merge of an issue whose merged rows it deletes together, the same whatever
+// order it reads them in (clearPullRequests). LEGION-208's plan holds task a, on legion/LEGION-208,
+// task c, on legion/LEGION-208.c, and task b, which needs both and so is the task that merges, on
+// legion/LEGION-208.b (AssignTaskBranch); their pull requests #7, #8 and #9 merged in the order a,
+// b, c. The clear of the issue saves b's merge, and so does the clear of its tree after the root's
+// next generation is written, as a re-admission writes it, handed the generation it leaves. With
+// no plan rows, a's #7, on the issue's own branch, is saved. Each runs with the rows written in
+// both orders, deletes all three and keeps their three clocks. Control: the save of each merged
+// row in read order, which leaves the last row read, #9 or #7.
+func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	at := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 7)
+	b := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 8)
+	c := taskPullRequest(planIssue, "c", "legion/LEGION-208.c", 9)
+	for i, pr := range []*PullRequest{&a, &b, &c} {
+		pr.Base, pr.MergeSHA, pr.State, pr.MergedAt = "main", strings.Repeat(pr.Task, 40), PullRequestMerged, at.Add(time.Duration(i)*time.Hour)
+	}
+	clearIssue := func(tx pgx.Tx, issue Issue) error {
+		_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+		return err
+	}
+	for _, tc := range []struct {
+		name    string
+		planned bool
+		clear   func(tx pgx.Tx, issue Issue) error
+		want    PullRequest
+	}{
+		{name: "the issue's clear", planned: true, clear: clearIssue, want: b},
+		{name: "the tree's clear after a re-admission", planned: true, want: b, clear: func(tx pgx.Tx, issue Issue) error {
+			readmitted := issue
+			readmitted.Generation++
+			if err := records.PutIssue(ctx, tx, readmitted); err != nil {
+				return err
+			}
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			return err
+		}},
+		{name: "the issue's clear with no plan rows", clear: clearIssue, want: a},
+	} {
+		for _, order := range [][]PullRequest{{a, b, c}, {c, b, a}} {
+			t.Run(fmt.Sprintf("%s, #%d written first", tc.name, order[0].Number), func(t *testing.T) {
+				st := migratedStore(t)
+				issue := issueFixture(planIssue)
+				inTx(t, st, func(tx pgx.Tx) {
+					must(t, records.PutIssue(ctx, tx, issue))
+					if tc.planned {
+						putPlan(t, tx, PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+							Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
+							{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+							{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Ship the widget.", Needs: []string{"a", "c"},
+								Merges: true, State: TaskWaiting},
+							{Issue: planIssue, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskWaiting},
+						}, nil)
+						for _, task := range []string{"a", "b", "c"} {
+							if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+								t.Fatalf("give task %s its branch: %v", task, err)
+							}
+						}
+					}
+					for _, pr := range order {
+						must(t, records.PutPullRequest(ctx, tx, pr))
+					}
+				})
+				inTx(t, st, func(tx pgx.Tx) { must(t, tc.clear(tx, issue)) })
+				inTx(t, st, func(tx pgx.Tx) {
+					got, err := records.Issue(ctx, tx, planIssue)
+					must(t, err)
+					w := tc.want
+					if want := (Merge{Number: w.Number, Head: w.HeadSHA, SHA: w.MergeSHA, Base: w.Base, Repo: w.Repo, MergedAt: w.MergedAt}); got.Merge != want {
+						t.Fatalf("the snapshot of %s after %s = %+v, want the merge of %s's #%d, %+v", planIssue, tc.name, got.Merge, w.Task, w.Number, want)
+					}
+					if left := rowsText(t, tx, `select branch from pull_requests where issue = $1`, planIssue); len(left) != 0 {
+						t.Fatalf("the pull requests of %s after %s = %v, want none", planIssue, tc.name, left)
+					}
+					clocks := rowsText(t, tx, `select repo || ' ' || number from cleared_pull_requests where issue = $1 order by number`, planIssue)
+					if want := []string{"acme/widgets 7", "acme/widgets 8", "acme/widgets 9"}; !reflect.DeepEqual(clocks, want) {
+						t.Fatalf("the clocks of %s after %s = %v, want %v, one for each row deleted", planIssue, tc.name, clocks, want)
+					}
+				})
+			})
+		}
 	}
 }

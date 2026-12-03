@@ -45,8 +45,8 @@ func stoppedAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.I
 func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) record.Issue {
 	t.Helper()
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
@@ -75,7 +75,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		engine, logged := loggedEngine()
 		root := stoppedAtTesting(t, pool, engine)
 		stopped := taskOf(t, pool, engine, root.Key)
-		entry := topEntryOf(t, pool, root.Key)
+		entry := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry
 		writes, statuses, prompts := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key)), len(hookPrompts(t, pool))
 		logged.Reset()
 
@@ -103,9 +103,9 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			t.Fatalf("the todo fired %d hook prompts, want none", got-prompts)
 		}
 		row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer)
-		if row.Entry <= entry || !row.EntryMovedBack || !strings.Contains(row.EntryTask, restartedBy) {
-			t.Fatalf("the implementer's row has entry %d (moved back %v) and task %q, want above the previous entry %d, raised as a move back, with its task holding %q",
-				row.Entry, row.EntryMovedBack, row.EntryTask, entry, restartedBy)
+		if row.Entry != entry+1 || !row.EntryMovedBack || !strings.Contains(row.EntryTask, restartedBy) {
+			t.Fatalf("the implementer's row has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
+				row.Entry, row.EntryMovedBack, row.EntryTask, entry+1, restartedBy)
 		}
 		starts := superviseRowsOf(t, pool, root.Key, "start")
 		if start := starts[len(starts)-1]; start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || start.Entry != row.Entry || start.Task != row.EntryTask {
@@ -315,12 +315,9 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // (retryPhase), here a person's todo on a root with no plan rows that a failed claim holds; and
 // the start of a parent's retro once nothing beneath it is in the workflow (StartHeldRetro), for
 // a parent walking `implementer reviewer`. Each is crossed with its control, a holder that took
-// the approved version, which is owed nothing and queues no reconcile. The holder each release
-// starts is the implementer, and what it took is its own record (spec v8 R12 of
-// dispatch://INFRA-4113): the restart and the retro bring it back to its task, where it keeps the
-// record its first entry wrote and is owed what that record lacks, and the retry, with no record
-// of its own, starts from the issue's. The deployment gates the spec of each root, and no
-// reconcile stands queued before the release, so the count is the release's own.
+// the approved version, which is owed nothing and queues no reconcile. The deployment gates the
+// spec of each root, and no reconcile stands queued before the release, so the count is the
+// release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
@@ -358,8 +355,8 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 				approveReview(t, pool, engine)
 				held := issueOf(t, pool, engine, root.Key)
 				if !record.HeldForChildren(held) {
@@ -389,8 +386,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				// A person approves version 4 of the spec while the root is held: the hold owes it
 				// nothing, so no reconcile stands for it.
 				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
-				seedAgentTold(t, pool, root.Key, record.AudienceHolder, claim.Agent(claim.RoleImplementer),
-					map[record.DesignStep]int{record.DesignStepSpec: tc.took})
+				seedTold(t, pool, root.Key, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: tc.took})
 				seedTold(t, pool, root.Key, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4})
 				assertOutboxCount(t, pool, "design_changes", 0)
 

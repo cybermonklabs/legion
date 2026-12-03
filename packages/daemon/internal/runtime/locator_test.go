@@ -19,9 +19,9 @@ import (
 // pod UID, container and generation identify one process, and the composed incarnation fences
 // stale process events.
 const (
-	tmuxLocatorJSON = `{"runtime":"tmux","claim":"legion-omp-LEGION-208-tester",` +
+	tmuxLocatorJSON = `{"runtime":"tmux","claim":"legion-omp-legion-208-tester",` +
 		`"incarnation":"31847:918273","tmux":{"window":"@3","pane":"%41"}}`
-	sandboxLocatorJSON = `{"runtime":"sandbox","claim":"legion-omp-LEGION-208-tester",` +
+	sandboxLocatorJSON = `{"runtime":"sandbox","claim":"legion-omp-legion-208-tester",` +
 		`"incarnation":"3f2b1c7e-9a4d-4f1b-8c2e-7d6a5b4c3e2f/7",` +
 		`"sandbox":{"namespace":"legion","name":"legion-omp-legion-208","podUid":"3f2b1c7e-9a4d-4f1b-8c2e-7d6a5b4c3e2f","container":"roles","generation":7}}`
 	controllerLocatorJSON = `{"runtime":"sandbox","claim":"legion-omp-controller",` +
@@ -32,7 +32,7 @@ const (
 func tmuxLocator() Locator {
 	return Locator{
 		Runtime:     RuntimeTmux,
-		Claim:       claim.Token("legion-omp-LEGION-208-tester"),
+		Claim:       claim.Token("legion-omp-legion-208-tester"),
 		Incarnation: "31847:918273",
 		Tmux:        &TmuxLocator{Window: "@3", Pane: "%41"},
 	}
@@ -41,7 +41,7 @@ func tmuxLocator() Locator {
 func sandboxLocator() Locator {
 	return Locator{
 		Runtime:     RuntimeSandbox,
-		Claim:       claim.Token("legion-omp-LEGION-208-tester"),
+		Claim:       claim.Token("legion-omp-legion-208-tester"),
 		Incarnation: "3f2b1c7e-9a4d-4f1b-8c2e-7d6a5b4c3e2f/7",
 		Sandbox: &SandboxLocator{
 			Namespace: "legion", Name: "legion-omp-legion-208", PodUID: "3f2b1c7e-9a4d-4f1b-8c2e-7d6a5b4c3e2f",
@@ -51,7 +51,8 @@ func sandboxLocator() Locator {
 }
 
 // controllerLocator is the project controller's process: the one launcher of its own Sandbox,
-// whose container is the controller's, which its token names (claim.Token.IsController).
+// whose container is the controller's, as its token is the controller's
+// (claim.Token.IsController).
 func controllerLocator() Locator {
 	return Locator{
 		Runtime:     RuntimeSandbox,
@@ -125,7 +126,7 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 	}{
 		{
 			name:         "no runtime",
-			locator:      Locator{Claim: "legion-omp-LEGION-208-tester", Incarnation: "1:2", Tmux: &TmuxLocator{Window: "@3", Pane: "%41"}},
+			locator:      Locator{Claim: "legion-omp-legion-208-tester", Incarnation: "1:2", Tmux: &TmuxLocator{Window: "@3", Pane: "%41"}},
 			wantFragment: "runtime",
 		},
 		{
@@ -135,14 +136,14 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 		},
 		{
 			name:         "no incarnation",
-			locator:      Locator{Runtime: RuntimeTmux, Claim: "legion-omp-LEGION-208-tester", Tmux: &TmuxLocator{Window: "@3", Pane: "%41"}},
+			locator:      Locator{Runtime: RuntimeTmux, Claim: "legion-omp-legion-208-tester", Tmux: &TmuxLocator{Window: "@3", Pane: "%41"}},
 			wantFragment: "incarnation",
 		},
 		{
 			name: "a sandbox member under runtime tmux",
 			locator: Locator{
 				Runtime:     RuntimeTmux,
-				Claim:       "legion-omp-LEGION-208-tester",
+				Claim:       "legion-omp-legion-208-tester",
 				Incarnation: "1:2",
 				Sandbox:     &SandboxLocator{Namespace: "legion", Name: "pod"},
 			},
@@ -152,7 +153,7 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 			name: "a tmux member under runtime sandbox",
 			locator: Locator{
 				Runtime:     RuntimeSandbox,
-				Claim:       "legion-omp-LEGION-208-tester",
+				Claim:       "legion-omp-legion-208-tester",
 				Incarnation: "1:2",
 				Tmux:        &TmuxLocator{Window: "@3", Pane: "%41"},
 			},
@@ -162,7 +163,7 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 			name: "both backend members",
 			locator: Locator{
 				Runtime:     RuntimeTmux,
-				Claim:       "legion-omp-LEGION-208-tester",
+				Claim:       "legion-omp-legion-208-tester",
 				Incarnation: "1:2",
 				Tmux:        &TmuxLocator{Window: "@3", Pane: "%41"},
 				Sandbox:     &SandboxLocator{Namespace: "legion", Name: "pod"},
@@ -171,14 +172,14 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 		},
 		{
 			name:         "no backend member at all",
-			locator:      Locator{Runtime: RuntimeTmux, Claim: "legion-omp-LEGION-208-tester", Incarnation: "1:2"},
+			locator:      Locator{Runtime: RuntimeTmux, Claim: "legion-omp-legion-208-tester", Incarnation: "1:2"},
 			wantFragment: `runtime "tmux"`,
 		},
 		{
 			name: "a runtime no backend answers to",
 			locator: Locator{
 				Runtime:     "kubernetes",
-				Claim:       "legion-omp-LEGION-208-tester",
+				Claim:       "legion-omp-legion-208-tester",
 				Incarnation: "1:2",
 				Sandbox:     &SandboxLocator{Namespace: "legion", Name: "pod"},
 			},
@@ -188,7 +189,7 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 			name: "a tmux member with no pane",
 			locator: Locator{
 				Runtime:     RuntimeTmux,
-				Claim:       "legion-omp-LEGION-208-tester",
+				Claim:       "legion-omp-legion-208-tester",
 				Incarnation: "1:2",
 				Tmux:        &TmuxLocator{Window: "@3"},
 			},
@@ -198,7 +199,7 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 			name: "a sandbox member with no name",
 			locator: Locator{
 				Runtime:     RuntimeSandbox,
-				Claim:       "legion-omp-LEGION-208-tester",
+				Claim:       "legion-omp-legion-208-tester",
 				Incarnation: "3f2b1c7e",
 				Sandbox:     &SandboxLocator{Namespace: "legion"},
 			},
@@ -231,15 +232,6 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 			}(),
 			wantFragment: `an issue pod's role runs in its one container "roles"`,
 		},
-		{
-			name: "a claim that is neither the controller's nor an issue's",
-			locator: func() Locator {
-				l := sandboxLocator()
-				l.Claim = "legion-omp-tester"
-				return l
-			}(),
-			wantFragment: "locator legion-omp-tester: the claim is neither the controller's nor an issue's",
-		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			err := testCase.locator.Validate()
@@ -250,29 +242,6 @@ func TestValidateRefusesALocatorNothingCouldBeActedOnThrough(t *testing.T) {
 				t.Fatalf("refusal %q does not name %q", err, testCase.wantFragment)
 			}
 		})
-	}
-}
-
-// A claim of an issue names its agent, whose name can be no role (`implementer-2`): its process
-// runs in the issue pod's one container like every claim of the issue, and the controller's keeps
-// its own container. Neither rule reads a role off the token.
-func TestALocatorOfAnAgentWhoseNameIsNoRoleIsAnIssuePods(t *testing.T) {
-	agent := sandboxLocator()
-	agent.Claim = "legion-omp-legion-43-implementer-2"
-	if err := agent.Validate(); err != nil {
-		t.Fatalf("validate the locator of implementer-2 in the issue pod's container: %v", err)
-	}
-	agent.Sandbox.Container = ControllerPodContainer
-	if err := agent.Validate(); err == nil || !strings.Contains(err.Error(), `an issue pod's role runs in its one container "roles"`) {
-		t.Fatalf("validate the locator of implementer-2 in the controller's container = %v, want the issue pod's container rule", err)
-	}
-	controller := controllerLocator()
-	if err := controller.Validate(); err != nil {
-		t.Fatalf("validate the controller's locator: %v", err)
-	}
-	controller.Sandbox.Container = IssuePodContainer
-	if err := controller.Validate(); err == nil || !strings.Contains(err.Error(), `the controller's process runs in container "controller"`) {
-		t.Fatalf("validate the controller's locator in the issue pod's container = %v, want the controller's container rule", err)
 	}
 }
 
@@ -320,7 +289,7 @@ func TestKnownRefusesALocatorThatIsNotItsClaims(t *testing.T) {
 		known        Known
 		wantFragment string
 	}{
-		{name: "another claim's locator", known: Known{Claim: "legion-omp-LEGION-208-reviewer", Locator: &loc}, wantFragment: "legion-omp-LEGION-208-tester"},
+		{name: "another claim's locator", known: Known{Claim: "legion-omp-legion-208-reviewer", Locator: &loc}, wantFragment: "legion-omp-legion-208-tester"},
 		{name: "a locator nothing could be acted on through", known: Known{Claim: loc.Claim, Locator: &unaddressable}, wantFragment: "no tmux member"},
 		{name: "no claim", known: Known{Locator: &loc}, wantFragment: "no claim token"},
 	} {

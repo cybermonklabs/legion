@@ -725,14 +725,14 @@ func TestTailnetServiceProbes(t *testing.T) {
 	require.Equal(t, pulumi.StringArray{pulumi.String("/bin/sh"), pulumi.String("-c"), pulumi.String(tailnetPreStopScript(h))}, stop)
 }
 
-// Every container runs unprivileged as the pod's one uid.
-func TestTailnetServiceSecurityContexts(t *testing.T) {
-	pod := tailnetPodSecurity(999)
+// A restricted pod runs every container unprivileged as its one uid.
+func TestRestrictedSecurityContexts(t *testing.T) {
+	pod := restrictedPodSecurity(999)
 	require.Equal(t, pulumi.Int(999), pod.RunAsUser)
 	require.Equal(t, pulumi.Int(999), pod.RunAsGroup)
 	require.Equal(t, pulumi.Bool(true), pod.RunAsNonRoot)
 	require.Equal(t, pulumi.String("RuntimeDefault"), pod.SeccompProfile.(*corev1.SeccompProfileArgs).Type)
-	c := tailnetContainerSecurity()
+	c := restrictedContainerSecurity()
 	require.Equal(t, pulumi.Bool(false), c.AllowPrivilegeEscalation)
 	require.Equal(t, pulumi.StringArray{pulumi.String("ALL")}, c.Capabilities.(*corev1.CapabilitiesArgs).Drop)
 }

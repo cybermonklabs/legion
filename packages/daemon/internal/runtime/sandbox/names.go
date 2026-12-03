@@ -50,10 +50,9 @@ import (
 // issue's scratch is `/legion/scratch` (scratchRoot) on its volume, and the roles of the issue
 // share it: one temporary directory, one cache home, one data home and one bun install cache,
 // `/legion/scratch/{tmp,cache,data,bun/install/cache}`, every role told the same four
-// (roleEnvironment). The one directory of it that is one per slot is its state home,
-// `/legion/scratch/state/<slot>` (roleStateHome), the slot being the name of the agent that runs
-// in it whatever role its step is on, which keeps one agent's browser broker lock from blocking
-// its siblings'. The go command's two caches are the issue's too, one pair every role of
+// (roleEnvironment). The one directory of it that is one per role is its state home,
+// `/legion/scratch/state/<role>` (roleStateHome), which keeps one role's browser broker lock from
+// blocking its siblings'. The go command's two caches are the issue's too, one pair every role of
 // it is told, `/legion/go/build` and `/legion/go/mod` (goBuildCache, goModCache) under
 // `/legion/go`, a top-level directory of the volume beside the workspaces, the repositories and
 // uv's own (uvPythonRoot, uvCacheDir). The pod's ephemeral storage bounds none of them.
@@ -86,11 +85,12 @@ const (
 	RolesDir     = launcher.FixedRoot + "/roles"
 	RoleHomesDir = RolesDir + "/" + launcher.RoleHomesDir
 	// TestPGDir is where an issue pod whose deployment sets `runtime.kubernetes.test_postgres`
-	// keeps the pod's own PostgreSQL for tests: its data directory and admin socket, on a disk
-	// emptyDir of the pod's own (testPGVolume). It is under RolesDir, which every role's
-	// namespace covers, so no role's process reaches the cluster's files — a role that could
-	// write postgresql.auto.conf would have the launcher load it, outside every role namespace,
-	// at the server's next start.
+	// keeps the pod's own PostgreSQL for tests: its data directory and admin socket, on a volume
+	// of the pod's own (testPGVolume) — a disk emptyDir, or a generic ephemeral volume of its own
+	// where `runtime.kubernetes.test_postgres_disk` sizes one. It is under RolesDir, which every
+	// role's namespace covers, so no role's process reaches the cluster's files — a role that
+	// could write postgresql.auto.conf would have the launcher load it, outside every role
+	// namespace, at the server's next start.
 	TestPGDir = RolesDir + "/" + launcher.TestPGDirName
 	// TestPGLogFile is where `legion launcher role-init` binds that cluster's server log, the one
 	// file, read-only, in every role's namespace of such a pod, over the empty file the worker
@@ -215,9 +215,8 @@ const (
 	// whose package.json names its extension and skills; a pod passes it as an explicit extension
 	// before legionPlugin, which claims its role through the interface pi-envoy publishes.
 	envoyPlugin = "/opt/legion/pi-envoy"
-	// legionPlugin is the packed pi-legion the image carries, whose package.json names its
-	// extension, skills and the daemon API contract it speaks.
-	legionPlugin = "/opt/legion/pi-legion"
+	// legionPlugin is the packed pi-legion the image carries (launcher.PiLegionRoot).
+	legionPlugin = launcher.PiLegionRoot
 	// initTempDir is workspace-init's TMPDIR, an in-memory volume that keeps its one-shot
 	// credential off every volume another container mounts.
 	initTempDir = "/tmp"
@@ -443,9 +442,10 @@ const maxNameLength = 63
 // SandboxName is the Sandbox and pod name for an issue, or for the project controller. Every claim
 // of an issue shares it, and its one container; their generations live in each process locator
 // instead. Every claim token of an issue starts with the issue's part, and cutting it
-// (claim.Token.Cut) gives that part whole, whatever the agent's name and even where an issue name
-// has hyphens. The controller's token (claim.ControllerToken) names no issue and names its Sandbox
-// whole, `legion-<project>-controller`, which no issue's can be: an issue's part always ends in
+// (claim.Token.Cut) gives that part whole, whatever the agent's name, a name with a "-" included,
+// and even where an issue name has hyphens. A token Cut does not split names its Sandbox whole:
+// the controller's (claim.ControllerToken), which names no issue, names
+// `legion-<project>-controller`, which no issue's can be: an issue's part always ends in
 // `-<digits>`, and one past dnsName's length in a dash and eight hex digits.
 func SandboxName(t claim.Token) string {
 	pod := string(t)
@@ -456,14 +456,15 @@ func SandboxName(t claim.Token) string {
 }
 
 // launcherRoles is every role a launcher of the runtime can run: every role of its issue pods
-// (issueRoles: Legion's six, then each role the deployment defines), and the controller of the
-// project controller's pod. Each has a role Secret of its own in its pod.
+// (issueRoles: Legion's six, then each role the deployment defines), then the controller of the
+// project controller's pod. Each has a role Secret of its own in its pod. They are also the roles
+// Options.RoleConfigFiles may name, in the order the image probe is told them (probeManifest) and
+// a pod's drift check reads their overlays (movedRoleOverlays).
 func (r *Runtime) launcherRoles() []claim.Role {
 	return append(slices.Clone(r.issueRoles), claim.RoleController)
 }
 
-// issueSandboxName is SandboxName of the claims of issue, one name for every agent of it, from the
-// issue key. project need not
+// issueSandboxName is SandboxName of issue's role claims, from the issue key. project need not
 // already be a claim.ProjectToken (the caller's own Options.Project, the legion.dev/project
 // label's value, may carry characters one drops); it goes through ProjectToken here before
 // naming a claim.

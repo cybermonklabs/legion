@@ -106,7 +106,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 		if issueAt(t, r.pool, key) == at {
 			return
 		}
-		move(t, r.pool, r.engine, key, step.trigger, record.TaskPlace{}, record.PhaseRow{})
+		move(t, r.pool, r.engine, key, step.trigger, "", record.PhaseRow{})
 		if got := issueAt(t, r.pool, key); got != step.to {
 			t.Fatalf("the %s of %s left it in %s, want %s", step.trigger, key, got, step.to)
 		}
@@ -718,8 +718,8 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Admitted)
 			seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "reviewer")
 			r.member(t, heldParentChild, "LEGION-208", phase.Implementing, 43)
-			move(t, r.pool, r.engine, "LEGION-208", TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			move(t, r.pool, r.engine, "LEGION-208", TriggerGateOpened, "", record.PhaseRow{})
+			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
 			approveReview(t, r.pool, r.engine)
 			if held := issueRecord(t, r.pool, "LEGION-208"); !record.HeldForChildren(*held) {
 				t.Fatalf("the parent = %+v, want it held before its retro for its children", held)
@@ -834,7 +834,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Merging)
-			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, stepPlace(2), record.PhaseRow{})
+			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, phase.Implementing, record.PhaseRow{})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
 			mark := r.mark(t)
 			r.person(t, "LEGION-209", "done")
@@ -976,7 +976,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Retro)
-			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, stepPlace(2), record.PhaseRow{})
+			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, phase.Implementing, record.PhaseRow{})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
 			if _, ends, _ := retroStepsSince(t, r.pool, "LEGION-209", 0); len(ends) != 1 || resultOf(ends[0]) != string(ResultFailed) {
 				t.Fatalf("ends of the retro's step row = %+v, want the one the move back ended failed", ends)
@@ -1070,6 +1070,44 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 	agent := treeRoleToken(t, "LEGION-209", claim.RoleImplementer)
 	if len(steps) != 1 || steps[0].Agent != agent || steps[0].Generation != 3 || steps[0].StartedAt == nil || !steps[0].StartedAt.Equal(retroOpened) {
 		t.Fatalf("the retro step starts written with it = %+v, want one, by %s, of run 3, started at the close", steps, agent)
+	}
+}
+
+// The retro after a close is run by the claim of the worker on the implementer's step
+// (record.WorkerClaim), the claim the close spares and the run's record names (retroAtClose), as
+// retroHoldsRole reads it: here the implementer's phases row names the planner's claim on its
+// step, an agent that started as the planner, so that claim's is the retro's step start and the
+// run's record. The control is the implementer's row on no step, whose own claim runs the retro.
+func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		one  bool
+	}{
+		{name: "the planner's claim on the implementer's step", one: true},
+		{name: "the implementer's own claim"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+			r.runTo(t, "LEGION-209", phase.Implementing)
+			agent := treeRoleToken(t, "LEGION-209", claim.RoleImplementer)
+			if tc.one {
+				agent = treeRoleToken(t, "LEGION-209", claim.RolePlanner)
+				if _, err := r.pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-209' and role = 'implementer'`, agent); err != nil {
+					t.Fatalf("name the planner's claim on the implementer's step: %v", err)
+				}
+			}
+			mark := r.mark(t)
+			r.person(t, "LEGION-209", "done")
+			if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || row.agent != agent {
+				t.Fatalf("the run_retros row of LEGION-209 run 3 = %+v (found %t), want its retro run by %s", row, found, agent)
+			}
+			if steps, _, _ := retroStepsSince(t, r.pool, "LEGION-209", mark); len(steps) != 1 || steps[0].Agent != agent {
+				t.Fatalf("the retro step starts = %+v, want one, by %s", steps, agent)
+			}
+		})
 	}
 }
 
@@ -2215,16 +2253,16 @@ func TestARetroThatStartsMarksItsRun(t *testing.T) {
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 	r.runTo(t, "LEGION-209", phase.Accepting)
 	r.at(time.Hour)
-	move(t, r.pool, r.engine, "LEGION-209", TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
+	move(t, r.pool, r.engine, "LEGION-209", TriggerSignOff, "", record.PhaseRow{})
 	first := retroStartedAt(t, r.pool, "LEGION-209")
 	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || row.retroStartedAt == nil || !row.retroStartedAt.Equal(first) {
 		t.Fatalf("the run_retros row once the retro started = %+v (found %t), want its retro started at %s", row, found, first)
 	}
 
 	r.at(2 * time.Hour)
-	move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, stepPlace(2), record.PhaseRow{})
+	move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, phase.Implementing, record.PhaseRow{})
 	for _, trigger := range []TriggerKind{TriggerImplementationReady, TriggerTesterPassed, TriggerReviewApproved, TriggerSignOff} {
-		move(t, r.pool, r.engine, "LEGION-209", trigger, record.TaskPlace{}, record.PhaseRow{})
+		move(t, r.pool, r.engine, "LEGION-209", trigger, "", record.PhaseRow{})
 	}
 	if again := retroStartedAt(t, r.pool, "LEGION-209"); !again.After(first) {
 		t.Fatalf("the second retro started at %s, want it after the first %s", again, first)

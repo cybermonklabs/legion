@@ -14,11 +14,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -62,11 +60,6 @@ type idleRigPods struct {
 	// started counts the launchers started for a pod, by pod name: a pod that came back is a
 	// second start, which is what a wake must produce.
 	started map[string]int
-	// ghDirs is the directory each launcher reads its slot's gh files from (launcher.Config.GHDir)
-	// and project writes them into, by pod name and slot: the rig's stand-in for the slot's
-	// projected <roles-dir>/<slot>/gh, made at the first projection or launcher of the slot and
-	// removed with the pod (podGone).
-	ghDirs map[string]map[string]string
 
 	// dirMu guards dirNext, the counter privateDir numbers each launcher's directory with.
 	// dirRoot is set once, in newIdleRigPods, and only read afterwards.
@@ -132,7 +125,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
-		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{}, ghDirs: map[string]map[string]string{},
+		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{},
 		dirRoot: root, workspace: located.Dir}
 	t.Cleanup(p.stopAll)
 	return p
@@ -141,9 +134,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 // podReady starts a launcher for each role of the pod, with that role's own launcher token and
 // the stream and MicroVM launch answers for the pod; a pod launch refuses gets no launcher and
 // counts no start. Before each launcher starts, record is handed its role, its private directory
-// and the pod's processes, beside which record may run its own (idleRigPodProcesses.run). Each
-// launcher reads its slot's gh files from the directory the rig projects its slot's Secret into
-// (ghDir, project), as a pod's launcher reads its slot's projection.
+// and the pod's processes, beside which record may run its own (idleRigPodProcesses.run).
 func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, record func(role, dir string, processes *idleRigPodProcesses)) {
 	connect, microVM, ok := p.launch(pod, podUID)
 	if !ok {
@@ -165,71 +156,18 @@ func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, reco
 			p.t.Errorf("make the private directory of %s/%s: %v", pod, role, err)
 			continue
 		}
-		gh, err := p.ghDir(pod, role)
-		if err != nil {
-			p.t.Errorf("make the gh directory of %s/%s: %v", pod, role, err)
-			continue
-		}
 		processes.dirs = append(processes.dirs, dir)
 		record(role, dir, processes)
 		cfg := launcher.Config{
 			Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
 			Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
-			SessionDatabase: p.session, SessionDialer: p.dial, Workspace: p.workspace, GHDir: gh,
+			SessionDatabase: p.session, SessionDialer: p.dial, Workspace: p.workspace,
 		}
 		processes.run(func(ctx context.Context) {
 			if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {
 				fmt.Fprintf(p.logs, "launcher %s/%s: %v\n", pod, role, err)
 			}
 		})
-	}
-}
-
-// ghDir is the directory the pod's launcher of slot reads its gh files from and project writes
-// them into (ghDirs): a numbered directory of the launchers' root (privateDir), made at the first
-// ask for the slot of this pod.
-func (p *idleRigPods) ghDir(pod, slot string) (string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if dir, ok := p.ghDirs[pod][slot]; ok {
-		return dir, nil
-	}
-	dir, err := p.privateDir()
-	if err != nil {
-		return "", err
-	}
-	if p.ghDirs[pod] == nil {
-		p.ghDirs[pod] = map[string]string{}
-	}
-	p.ghDirs[pod][slot] = dir
-	return dir, nil
-}
-
-// project writes the gh files of data, the slot's Secret of the pod, into the directory the pod's
-// launcher of that slot reads them from (ghDir), as the kubelet projects a slot's Secret into
-// <roles-dir>/<slot>/gh: each bundle directory's hosts.yml and config.yml
-// (sandbox.GitHubHostsDir, sandbox.GitHubConfigKey), each file replaced whole by a rename
-// (ghconfig.Write), as the kubelet swaps a projection's files at once, so a launcher never reads
-// one half written. It is the Kubernetes stand-in's onSecret, run when the pod is made and after
-// each write of the Secret while the pod lives; a launch into a pod it keeps writes its slot's
-// credential into the Secret and its launcher waits for these files to hold it (internal/launcher's
-// awaitGitHubCredential).
-func (p *idleRigPods) project(pod, slot string, data map[string][]byte) {
-	root, err := p.ghDir(pod, slot)
-	if err != nil {
-		p.t.Errorf("make the gh directory of %s/%s: %v", pod, slot, err)
-		return
-	}
-	for key, hosts := range data {
-		dir, ok := sandbox.GitHubHostsDir(key)
-		if !ok {
-			continue
-		}
-		rendered := ghconfig.Rendered{Hosts: string(hosts), Config: string(data[sandbox.GitHubConfigKey(dir)])}
-		if _, err := ghconfig.Write(filepath.Join(root, filepath.FromSlash(dir)), rendered); err != nil {
-			p.t.Errorf("project the gh files of %s/%s: %v", pod, slot, err)
-			return
-		}
 	}
 }
 
@@ -256,23 +194,18 @@ func (p *idleRigPods) privateDir() (string, error) {
 }
 
 // podGone stops every launcher of the pod and waits for them, as the kubelet's stop of the
-// container does: the pod is gone, so nothing of it may still answer the daemon. Its slots' gh
-// directories go with it.
+// container does: the pod is gone, so nothing of it may still answer the daemon.
 func (p *idleRigPods) podGone(pod string) {
 	p.mu.Lock()
 	processes, live := p.running[pod]
 	delete(p.running, pod)
-	gh := p.ghDirs[pod]
-	delete(p.ghDirs, pod)
 	p.mu.Unlock()
-	if live {
-		processes.cancel()
-		processes.done.Wait()
-		for _, dir := range processes.dirs {
-			_ = os.RemoveAll(dir)
-		}
+	if !live {
+		return
 	}
-	for _, dir := range gh {
+	processes.cancel()
+	processes.done.Wait()
+	for _, dir := range processes.dirs {
 		_ = os.RemoveAll(dir)
 	}
 }

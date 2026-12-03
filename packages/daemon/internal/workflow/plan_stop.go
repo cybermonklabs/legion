@@ -33,13 +33,8 @@ import (
 // has none (PhaseStatus). The process of the step's role is stopped with its session kept (the op
 // step_stop, whose source is the daemon's, said as its reason), except for accepting, whose
 // architect is the owner itself and runs no process of Legion's for the step, and a phase no role
-// works. The stop's row names the claim of the agent that ran the step of s's task, read here in
-// the fact's transaction (stepWorker: the claim of the role's row, as before tasks were held,
-// unless that row runs another task's step, whose entry came after the entry of the stopped
-// step), and the outbox stops that claim: a restart of the task before the row runs enters the
-// first step and writes its agent on the role's row, and a row resolved when it runs would stop
-// that agent and leave the stopped step's running. The task's state is the caller's to have read:
-// a task done or left is no task to stop (StopTask refuses it).
+// works. The task's state is the caller's to have read: a task done or left is no task to stop
+// (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
 		return refusal, nil
@@ -80,12 +75,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err != nil || role == "" {
 		return nil, err
 	}
-	agent, err := e.stepWorker(ctx, tx, s, role)
-	if err != nil {
-		return nil, err
-	}
-	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: agent,
-		Generation: issue.Generation, Reason: said})
+	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: said})
 }
 
 // StoppedStepRole is the role whose process the stop of issue's task stopped (stopTask's
@@ -106,52 +96,27 @@ func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue recor
 	return stopped.Role, nil
 }
 
-// rolesAt is the role of each step that works issue at p: each running step there, held or not
-// (record.Issue.RunningAt), and, where issue is held at p for its stopped task, the step the stop
-// ended (record.Store.StoppedStep, the architect at accepting among them). A stopped task's step
-// is no running step, and its role still answers for the step the stop ended: a late report of
-// it, its claim's failure and an operator's retry of it each meet that stop rather than a phase
-// another role works.
-func rolesAt(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue, p phase.Phase) ([]claim.Role, error) {
-	var roles []claim.Role
-	for _, step := range issue.RunningAt(p) {
-		roles = append(roles, step.Role)
-	}
-	if record.StandsAt(issue) != p {
-		return roles, nil
-	}
-	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
-	if err != nil || !ok {
-		return roles, err
-	}
-	return append(roles, stopped.Role), nil
-}
-
-// worksAt says whether role works a step of issue at p (rolesAt).
-func worksAt(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue, p phase.Phase, role claim.Role) (bool, error) {
-	roles, err := rolesAt(ctx, s, tx, issue, p)
-	return slices.Contains(roles, role), err
-}
-
-// heldStepRole is the role of the step issue's hold keeps at its phase from: of a copy of the issue
-// read for one task (record.Issue.ViewTask), that task's running step held there, else the first of
-// the roles that work issue there (rolesAt: its running step held there, or the step its stopped
-// task's stop ended), and where no step stands there, the role of that phase (RoleFor). Every step
-// of a plan of one task is its one task's, so its copy reads the first of them, as the issue
-// itself does. It is the role a held issue's notice names (HeldNotice) and a retry of its hold
-// starts again (retryOrEscalate, retryPhase), which of a plan of several tasks is the role of the
-// held task's own step, whatever other task works a step of the same phase.
-func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue, from phase.Phase) (claim.Role, error) {
+// heldStepRole is the role of the step that works issue at the phase it works
+// (record.Issue.WorkingPhase: the phase its hold is from while it is held): of a copy of the issue
+// read for one task (record.Issue.ViewTask), that task's running step there, else the first of the
+// roles that work issue there (record.WorkingRoles: its running step there, or the step its
+// stopped task's stop ended), and where no step stands there, the role of that phase (RoleFor).
+// Every step of a plan of one task is its one task's, so its copy reads the first of them, as the
+// issue itself does. It is the role a held issue's notice names (HeldNotice) and a retry starts
+// again (retryPhase), which of a plan of several tasks is the role of the held task's own step,
+// whatever other task works a step of the same phase.
+func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
+	at := issue.WorkingPhase()
 	if issue.ViewTask != "" {
-		for _, step := range issue.RunningAt(from) {
+		for _, step := range issue.RunningAt(at) {
 			if step.Task == issue.ViewTask {
 				return step.Role, nil
 			}
 		}
 	}
-	roles, err := rolesAt(ctx, s, tx, issue, from)
+	roles, err := record.WorkingRoles(ctx, s, tx, issue, at)
 	if err != nil || len(roles) == 0 {
-		return RoleFor(from), err
+		return RoleFor(at), err
 	}
 	return roles[0], nil
 }
@@ -181,7 +146,7 @@ func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 // always stands, so the stop's refusal is an error.
 func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
 	issue, w := s.issue, s.walk
-	place := w.Place
+	place, _ := w.PlaceOf(issue.Phase)
 	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
 	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
 	refusal, err := e.stopTask(ctx, tx, s, why, said, end)
@@ -202,7 +167,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // executor publishes it only where that is another claim, since the caller is answered by its own
 // call. Where tasks of the plan need the stopped task and are neither done nor left
 // (tasksWaitingOn), the notice names them and says that each other task goes on; a plan of one
-// task has no such task, so its notice says what it said before tasks.
+// task has no such task, so its notice says nothing of them.
 //
 // Apply judged the stop already on the record as the fact reads it (requestRefusal): an
 // architect that owns the issue no longer, or a stop of a run the issue has left since its route
@@ -251,7 +216,10 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil {
 		return intake.Result{}, err
 	}
-	target, onPlan := scopeOrNoPlan(*issue, stored, fact.Task)
+	target, onPlan, err := scopeOrNoPlan(*issue, stored, fact.Task)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	if !onPlan {
 		var tasks []string
 		for _, task := range stored.Tasks {
@@ -304,10 +272,11 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		return intake.Result{Refusal: refusal}, err
 	}
 	// The role of the step the stop ended, read on the copy as it stood before the stop: its running
-	// step where the copy stood (record.Issue.RunningAt), the stopped task's own, and where no step
-	// of it runs there, the role of that phase (RoleFor): the architect at admitted, before the
-	// task's first step.
-	notice := record.Notice{Kind: "task-stopped", Role: RoleFor(from), Phase: from, StoppedBy: fact.By, Reason: why + ", the architect " + string(fact.By)}
+	// step where the copy stood, the stopped task's own, and where no step of it runs there, the
+	// role of that phase (record.Issue.WorkerAt): the architect at admitted, before the task's first
+	// step.
+	notice := record.Notice{Kind: "task-stopped", Role: target.issue.WorkerAt(from), Phase: from, StoppedBy: fact.By,
+		Reason: why + ", the architect " + string(fact.By)}
 	for _, step := range target.issue.RunningAt(from) {
 		if target.plan == nil || step.Task == w.Task {
 			notice.Role = step.Role
@@ -420,15 +389,14 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	firstPlace := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	if err := e.moveTask(ctx, tx, &s, first, firstPlace, record.TaskRunning); err != nil {
+	if err := e.moveTask(ctx, tx, &s, first, record.TaskRunning); err != nil {
 		return err
 	}
 	s.issue.Hold, s.issue.Status = nil, status
 	moved := s.issue
 	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true}
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, s)
+		at, err := e.standingPart(ctx, tx, s, nil)
 		if err != nil {
 			return err
 		}
@@ -448,9 +416,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	e.logOnCommit(ctx, "workflow: a stopped task starts again at its first step", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
 		"act", "task_restarted", "from", from, "to", first, "reason", reason)
-	// The role of the task's first step (Walk.RoleAt), so a first step of a role the deployment
-	// defines starts that role again.
-	role := s.walk.RoleAt(firstPlace)
+	role := phase.RoleFor(first)
 	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 		return err
 	}
@@ -490,7 +456,7 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // marked as a movement (the rule in dispatchIssue). Its callers each log their own act:
 // waitForFirstStep, and startAtFirstStep for a task a need of which is not done.
 func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
-	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
+	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskWaiting); err != nil {
 		return record.Issue{}, err
 	}
 	s.issue.Hold = nil

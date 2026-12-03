@@ -740,8 +740,6 @@
   - TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake  # 3.1 s
   - TestALiveRoundReadsTheWorkspaceBesideTheLaunchAPauseOwesThatForgotItsSession  # 0.5 s
   - TestALostReadmissionStartIsWrittenAgainPastTheTaskOfTheRunBefore  # 0.6 s
-  - TestAMergeHoldsChangeOfAnIssueThatLeftMergingEndsUndelivered  # 0.2 s
-  - TestAMergeHoldsChangeReachesTheArchitectInAcceptingAndTheMergerInMerging  # 0.2 s
   - TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening  # 0.5 s
   - TestAMergerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening  # 0.5 s
   - TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo  # 0.2 s
@@ -996,7 +994,7 @@
   - TestOutboxTreeCloseRowEndsTheTreesRootClaim  # 0.2 s
   - TestParentWaitsHoldsNoSlotAndComesBack  # 0.6 s
   - TestPendingBasisWaitsOnTheAncestorRequest  # 35.7 s
-  - TestPinnedJJKeepsWhatEverySideOfAMergeHolds  # 0.9 s
+  - TestPinnedJJKeepsWhatEverySideOfAMergeCarries  # 0.9 s
   - TestPodUpdateADeadRoundHoldsNoSlot  # 0.3 s
   - TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked  # 0.2 s
   - TestPodUpdateAskReachesEachRoleOnItsOwnTopic  # 0.1 s

@@ -220,12 +220,13 @@ func (r *childAdoptionLive) seedTrees() {
 			return err
 		}
 		for _, audience := range []record.DesignAudience{record.AudienceHolder, record.AudienceArchitect} {
-			if err := r.records.BaselineTold(ctx, tx, r.tree, audience, record.ToldAgent{}, r.tree, time.Now()); err != nil {
+			if err := r.records.BaselineTold(ctx, tx, r.tree, audience, r.tree, time.Now()); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+	r.board.approve(childAdoptionGate, approved, 1)
 	for _, key := range trees {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", key, err)
@@ -332,8 +333,7 @@ func (r *childAdoptionLive) runsInTheArchitectsTree(key string) {
 	r.note("drove POST /legion/v1/children/rerun of %s by %s's architect: %d %s — %s", key, r.tree, status, failure.Code, failure.Error)
 }
 
-// token is the claim token of the agent named for role on issue, the role's own claim
-// (claim.NewToken), as the daemon spells it.
+// token is the claim token of role on issue, as the daemon spells it.
 func (r *childAdoptionLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)

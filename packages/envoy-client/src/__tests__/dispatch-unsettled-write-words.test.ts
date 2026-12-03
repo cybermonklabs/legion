@@ -212,7 +212,7 @@ describe("the words a dispatch write that may have landed prints", () => {
   };
 
   /** `dispatch follow --ask <id>`: a read of the ask, then the PUT that follows it, which carries
-   *  no key and is sent once. */
+   *  no key and is sent again only after an answer that says nothing of it ran. */
   const follow = (url: string) => printed(url, "dispatch_follow", { ask: ASK });
 
   const askRead: Reply = {
@@ -365,7 +365,8 @@ describe("the words a dispatch write that may have landed prints", () => {
   });
 
   /** `dispatch api --method <method> --path /api/v1/issues/DSP-1/comments`: one request through
-   *  `sendRoute`, which carries no key and is sent once. */
+   *  `sendRoute`, which carries no key and is sent again only after an answer that says nothing
+   *  of it ran. */
   const api = (url: string, method: string) =>
     printed(url, "dispatch_api", {
       path: "/api/v1/issues/DSP-1/comments",

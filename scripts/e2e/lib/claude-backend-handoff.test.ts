@@ -1,77 +1,127 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { scriptCheckpoints } from "./script-functions";
+import { join } from "node:path";
+import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
-// The Claude backend proofs run only against a live rig, so this file reads the text of their
-// `claude-implementer-handoff` checkpoint and runs nothing. The daemon refuses a completion of
-// implementing with no open pull request on `legion/<issue>`, unless GitHub cannot be read or a
-// merged one is recorded (HANDOFF_NO_PULL_REQUEST, packages/daemon/internal/api/handoff.go,
-// implementationPullRequest). So the checkpoint asks for the pull request before handoff_complete
-// and checks that exactly one is open on the branch; the teardown's close_run_pull_requests
-// closes it.
-// The completion moves an issue with an open pull request out of implementing in the same step.
-// The checkpoint waits for testing with wait_for_phase's own bound, never inside an until_true,
-// whose poll sends the inner wait's FAIL line to /dev/null. It then reads the implementer's
-// handoff, and assert_handoff_record checks the record's session and the commit's App.
-const bounds: Record<string, number> = {
-  "claude-backend-sandbox.sh": 1200,
-  "claude-backend-tmux.sh": 900,
-};
-for (const [driver, bound] of Object.entries(bounds)) {
-  const path = fileURLToPath(new URL(`../${driver}`, import.meta.url));
-  const script = readFileSync(path, "utf8");
-  const checkpoint = scriptCheckpoints(path)("claude-implementer-handoff");
+// The Claude backend proofs' implementer checkpoint, assert_implementer_handoff, and the read of the
+// implementer's handoff their stall check makes, implementer_handoff through handoff_recorded, taken
+// from lib/claude-transcript.sh by name with lib/workflow.sh's assert_round_handoff, and run under
+// the proofs' own `set -Eeuo pipefail` against stand-ins for the rig: a daemon whose issue LEG-1
+// stands in $PHASE until wait_for_phase moves it and whose implementer reported the commit $HANDOFF
+// (none when empty) at review round 0, and a GitHub whose only open pull requests are $OPEN_PRS on
+// legion/LEG-1 of sjawhar/legion-smoke. A stand-in the checkpoint calls for its effect writes its
+// call on fd 3, the run's stdout, so a row reads what the checkpoint asked of the rig and in what
+// order.
+const transcriptLib = join(import.meta.dir, "claude-transcript.sh");
+const workflowLib = join(import.meta.dir, "workflow.sh");
+const fromTranscript = scriptFunctions(transcriptLib);
+const fromWorkflow = scriptFunctions(workflowLib);
 
-  describe(driver, () => {
-    test("the implementer is asked to open the pull request before handoff_complete", () => {
-      expect(checkpoint).not.toContain("Do not open a pull request");
-      expect(checkpoint).toContain(
-        "open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete"
-      );
-    });
-
-    test("the checkpoint waits for testing at its own bound, not inside a poll", () => {
-      const lines = checkpoint.split("\n");
-      const wait = lines.indexOf(`wait_for_phase "$issue" testing ${bound}`);
-      expect(wait).toBeGreaterThan(0);
-      expect(lines[wait - 1]?.endsWith("\\")).toBe(false);
-      expect(checkpoint).not.toContain("handoff_recorded");
-    });
-
-    test("the checkpoint reads the implement handoff and checks its record after the move", () => {
-      const lines = checkpoint.split("\n");
-      const wait = lines.indexOf(`wait_for_phase "$issue" testing ${bound}`);
-      expect(lines.slice(wait + 1, wait + 4)).toEqual([
-        'commit=$(role_handoff "$issue" implementer testing)',
-        'assert_round_handoff "$issue" 0',
-        'assert_handoff_record "$issue" implementer implementing 0',
-      ]);
-    });
-
-    test("the stall check's message reads the handoff in implementing or testing", () => {
-      expect(script).toContain(
-        '(handoff $(role_handoff "$issue" implementer implementing testing))'
-      );
-      expect(script).not.toContain('(handoff $(role_handoff "$issue" implementer implementing))');
-    });
-
-    test("the checkpoint checks that exactly one pull request is open on the issue branch", () => {
-      expect(checkpoint).toContain(
-        'open_prs=$(gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq length)'
-      );
-      expect(checkpoint).toContain('[ "$open_prs" = 1 ]');
-    });
-    test("the header no longer says the implementer opens no pull request", () => {
-      expect(script).not.toContain("opens no pull request");
-    });
-  });
+function run(body: string, rig: { phase: string; handoff: string; openPrs: number }) {
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -Eeuo pipefail
+${nameMissingHelpers(transcriptLib, workflowLib)}
+exec 3>&1
+fail() { printf 'FAIL %s\\n' "$*" >&2; exit 1; }
+issue=LEG-1 repo=sjawhar/legion-smoke transcript=/claude/LEG-1.jsonl phase=$PHASE
+wait_for_phase() { printf 'wait_for_phase %s\\n' "$*" >&3; phase=$2; }
+# role_handoff ISSUE ROLE [PHASE...], as lib/workflow.sh's reads the daemon's rows: the commit
+# LEG-1's implementer reported, while the issue stands in one of the PHASEs (in any when none is named).
+role_handoff() {
+  local p
+  [ "$1 $2" = "LEG-1 implementer" ] && [ -n "$HANDOFF" ] || return 0
+  shift 2
+  [ "$#" -gt 0 ] || { printf '%s\\n' "$HANDOFF"; return 0; }
+  for p in "$@"; do
+    if [ "$p" = "$phase" ]; then printf '%s\\n' "$HANDOFF"; fi
+  done
+}
+review_round() { printf '0\\n'; }
+assert_handoff_record() { printf 'assert_handoff_record %s\\n' "$*" >&3; }
+smoke_commit_files() { printf 'smoke_commit_files %s\\n' "$*" >&3; printf 'README.md\\n'; }
+# gh answers the count of open pull requests on legion/LEG-1 of sjawhar/legion-smoke, and none for
+# a list of another repository, state or branch.
+gh() {
+  local want
+  for want in "-R sjawhar/legion-smoke" "pr list" "--state open" "--head legion/LEG-1"; do
+    case " $* " in *" $want "*) ;; *) printf '0\\n'; return 0 ;; esac
+  done
+  printf '%s\\n' "$OPEN_PRS"
+}
+legion_handoff_in() { :; }
+${fromWorkflow("assert_round_handoff")}
+${fromTranscript("implementer_handoff")}
+${fromTranscript("handoff_recorded")}
+${fromTranscript("assert_implementer_handoff")}
+${body}
+`,
+    ],
+    {
+      env: {
+        PATH: process.env.PATH,
+        PHASE: rig.phase,
+        HANDOFF: rig.handoff,
+        OPEN_PRS: String(rig.openPrs),
+      },
+    }
+  );
+  const stdout = result.stdout.toString();
+  const stderr = result.stderr.toString();
+  expectNoMissingHelpers(stdout, stderr);
+  return { code: result.exitCode, calls: stdout.trim().split("\n"), stderr: stderr.trim() };
 }
 
-test("the stall check sees a handoff that moved the issue to testing", () => {
-  const helpers = readFileSync(
-    fileURLToPath(new URL("./claude-transcript.sh", import.meta.url)),
-    "utf8"
-  );
-  expect(helpers).toContain('role_handoff "$issue" implementer implementing testing');
+describe("assert_implementer_handoff", () => {
+  for (const bound of [900, 1200]) {
+    test(`with one pull request open, waits ${bound}s for testing and reads the handoff there`, () => {
+      const { code, calls, stderr } = run(
+        `assert_implementer_handoff ${bound}\nprintf 'commit %s\\n' "$commit"`,
+        { phase: "implementing", handoff: "c0ffee", openPrs: 1 }
+      );
+      expect(stderr).toBe("");
+      expect(code).toBe(0);
+      expect(calls).toEqual([
+        `wait_for_phase LEG-1 testing ${bound}`,
+        "assert_handoff_record LEG-1 implementer implementing 0",
+        "smoke_commit_files c0ffee",
+        "commit c0ffee",
+      ]);
+    });
+  }
+
+  for (const open of [0, 2]) {
+    test(`fails naming the ${open} pull requests open on the issue branch, not exactly 1`, () => {
+      const { code, stderr } = run("assert_implementer_handoff 900", {
+        phase: "implementing",
+        handoff: "c0ffee",
+        openPrs: open,
+      });
+      expect(code).toBe(1);
+      expect(stderr).toContain(`has ${open} open pull requests on legion/LEG-1`);
+    });
+  }
+
+  test("fails when the issue reached testing with no handoff of the implementer's round", () => {
+    const { code, stderr } = run("assert_implementer_handoff 900", {
+      phase: "implementing",
+      handoff: "",
+      openPrs: 1,
+    });
+    expect(code).toBe(1);
+    expect(stderr).toContain(
+      "LEG-1 reached testing without the implementer's implementing round 0"
+    );
+  });
+});
+
+describe("handoff_recorded", () => {
+  for (const phase of ["implementing", "testing"]) {
+    test(`holds on the implementer's handoff with the issue in ${phase}`, () => {
+      const { code, stderr } = run("handoff_recorded", { phase, handoff: "c0ffee", openPrs: 0 });
+      expect(stderr).toBe("");
+      expect(code).toBe(0);
+    });
+  }
 });

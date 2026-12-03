@@ -339,9 +339,8 @@ admitted_scheduling=
 # (internal/runtime/sandbox/issue_suspend.go).
 deleted_msg="sandbox runtime: deleted the closed issue's Sandbox and the role Secrets it owned"
 # How long a planner the driver has told to plan gets to finish: before its handoff it runs its two
-# model-backed plan checks, the gap analyst and as many plan-review rounds as its plan needs (each a
-# subagent call; the planner's prompt sets no round limit), so planning takes a whole loop of its
-# own (wait_for_phase), and 2700 s is this proof's bound on it.
+# model-backed plan checks, the gap analyst and as many plan-review rounds as its plan needs
+# (each a subagent call), so planning takes a whole loop of its own (wait_for_phase).
 plan_seconds=2700
 # One path for every run on the devbox holding this identity: today's single fixed path for the
 # default identity, so a default run collides with another default run exactly as before, and a
@@ -759,10 +758,9 @@ claim_moved_or_held() {
   daemon_state | jq -e --arg issue "$1" --arg role "$2" --arg uid "$3" '.issues[$issue] |
     .phase == "held" or (((if $role == "architect" then .architect else .workers[$role].claim end).locator.sandbox.podUid // "") as $n | $n != "" and $n != $uid)' >/dev/null
 }
-# A phase worker stays live from its first assignment until its issue closes: this run gives no
-# plan, so no step is keyed and no claim is re-roled. record_resident ISSUE ROLE keeps the
-# session, composed process incarnation, container and pod uid it first registered with;
-# resident_kept requires every one still match.
+# A phase worker stays live from its role's first assignment until its issue closes. record_resident
+# ISSUE ROLE keeps the session, composed process incarnation, container and pod uid it first
+# registered with; resident_kept requires every one still match.
 record_resident() {
   local kept="$work/resident-$1-$2.json"
   [ -s "$kept" ] && return 0
@@ -870,12 +868,14 @@ claims_on_handed_addresses() {
   done
   note "all $(jq length <<<"$claims") claims that run a process are on the addresses the daemon hands now"
 }
-# take_out ISSUE moves the tree ISSUE roots to backlog from the operator shell, over the operator
-# bearer, and waits for Dispatch to show it and for the tree's pods to be gone.
+# operator_backlog ISSUE moves ISSUE to backlog from the operator shell, over the operator bearer
+# (operator_status, lib/workflow.sh).
+operator_backlog() { operator_status "$1" backlog; }
+# take_out ISSUE moves the tree ISSUE roots to backlog from the operator shell (operator_backlog),
+# and waits for Dispatch to show it and for the tree's pods to be gone.
 take_out() {
-  local issue=$1 out
-  out=$("$work/legion" issue status "$issue" backlog --operator-token-file "$work/operator-token" --config "$work/legion.yaml" 2>&1) ||
-    fail "legion issue status $issue backlog from the operator shell: $out"
+  local issue=$1
+  operator_backlog "$issue"
   until_true 120 "Dispatch to show $issue in backlog" dispatch_status_is "$issue" backlog
   until_true 600 "$issue's pods to be gone" sh -c \
     "out=\$(timeout 120 kubectl --context '$operator' -n '$namespace' get pods -l 'legion.dev/project=$run_label,legion.dev/tree=$issue' -o name) && [ -z \"\$out\" ]"
@@ -964,15 +964,14 @@ roles_exec() {
 
 # ---- each role's GitHub credential: the gh files its namespaces alone bind (LEGION-631) ----------
 
-# A slot's GitHub App tokens, the App of the role its process was launched as (here the role the
-# slot's agent is named for, since no step of this run is keyed), are a gh bundle at
-# /var/run/legion/gh in its own namespaces (LEGION_GH_OWNERS_DIR), one directory per owner of the
-# project, projected from its slot's Secret into its directory of the roles container's roles
-# directory, bound there by its role-init alone, and rewritten in place by the daemon as a lease
-# turns over; its GH_CONFIG_DIR is the directory of the run's repository's owner, which holds its
-# App's write token. The checks read that hosts.yml through sha256 (gh_hosts_hash) and read the
-# token itself into a shell variable only (gh_hosts_token), never into the evidence or a note;
-# `pod_viewer` is what the role's plain gh says it is, which only that App's token answers.
+# A role's GitHub App tokens are a gh bundle at /var/run/legion/gh in its own namespaces
+# (LEGION_GH_OWNERS_DIR), one directory per owner of the project, projected from its role Secret
+# into its directory of the roles container's roles directory, bound there by its role-init alone,
+# and rewritten in place by the daemon as a lease turns over; its GH_CONFIG_DIR is the directory of
+# the run's repository's owner, which holds its App's write token. The checks read that hosts.yml
+# through sha256 (gh_hosts_hash) and read the token itself into a shell variable only
+# (gh_hosts_token), never into the evidence or a note; `pod_viewer` is what the role's plain gh
+# says it is, which only that App's token answers.
 gh_owners_dir=/var/run/legion/gh
 gh_config_dir=$gh_owners_dir/$(tr '[:upper:]' '[:lower:]' <<<"${repo%%/*}")
 gh_hosts_hash() { pod_exec "$1" "$2" sh -c "sha256sum $gh_config_dir/hosts.yml | cut -d' ' -f1"; }
@@ -1050,8 +1049,7 @@ operator_gh() {
   env GH_CONFIG_DIR="$dir" GH_TOKEN= GITHUB_TOKEN= GH_HOST= "$real_gh" "$@"
 }
 # gh_log_line MSG POD ROLE prints the daemon's newest credential log line with MSG (`written` or
-# `refreshed`) for the Secret of ROLE's slot, named for its agent, which here is the role, as the
-# daemon logs it (sandbox runtime: github credential …).
+# `refreshed`) for the role's Secret, as the daemon logs it (sandbox runtime: github credential …).
 gh_log_line() {
   jq -R -s -c --arg msg "sandbox runtime: github credential $1" --arg sandbox "$2" --arg role "$3" \
     '[split("\n")[] | fromjson? | select(.msg == $msg and .sandbox == $sandbox and .role == $role)] | last // empty' "$daemon_log" | grep .
@@ -1724,7 +1722,7 @@ liveness_verdict() {
 # ---- the pod watch (checkpoint pod-watch) ---------------------------------------------------------
 
 # driver_action KIND UID [ROLE]: the driver itself ended something on pod UID. `kill-role UID ROLE`
-# ended one role's generation (its worker-shim's process group, end_claim_process kill), which ends
+# ended one role's generation (a SIGKILL of its worker-shim, end_claim_process kill), which ends
 # that role alone; `delete-pod UID` and `close UID` ended the whole pod, every role in it. Each line
 # is `KIND UID TIME`, then ROLE for a kill. The watch's checker matches UID and, for a kill, ROLE
 # (pod_watch_verdict), never a process incarnation; any other form is refused here, before it is
@@ -1770,10 +1768,12 @@ claim_restarted_or_held() {
 }
 # end_claim_process ISSUE ROLE kill|delete ends one role launch. `kill` ends one registered role's
 # generation: the driver finds, in the issue pod's one `roles` container, the role-init of the
-# claim's generation and sends SIGKILL to its worker-shim's process group (role_kill_sh), so the
-# shim and Oh My Pi die at once, role-init reports the shim's death to the launcher and ends its
-# namespaces, and the launcher, the container's PID 1 and every role's, runs on: no other role's
-# process and not the container ends. `delete` ends the entire issue pod. It records the current pod
+# claim's generation and sends SIGKILL to its worker-shim alone (role_kill_sh). role-init reports
+# the shim's SIGKILL to the launcher, sends SIGTERM to the role's other processes, Oh My Pi among
+# them, waits up to 2 s for them to go, kills what is left and ends its namespaces, and the
+# container's launcher, PID 1 of the roles container, and every other role's role-init, PID 1 of
+# its own role's PID namespace in this gVisor scenario, run on: no other role's process and not
+# the container ends. `delete` ends the entire issue pod. It records the current pod
 # UID plus the composed process incarnation and returns only after the corresponding fact is
 # observable: for `kill`, that generation's role-init gone from the container while the container
 # and every other role's role-init are the ones that ran before (role_generation_ended).
@@ -1967,8 +1967,7 @@ hold_end_charged() {
 # pod_watch_verdict WATCH ACTIONS DAEMONLOG prints every pod of the run the node ended (Evicted, or
 # a container OOMKilled), and every claim process the daemon found dead (`supervise: process died`)
 # that no driver action ended, and exits 1 when there is any. The daemon names the dead process by
-# its claim, whose last word is its agent's name, here the role the agent is named for, since this
-# run gives no plan and keys no step, and its incarnation, `<pod uid>/<generation>`; the driver
+# its claim, whose last word is its role, and its incarnation, `<pod uid>/<generation>`; the driver
 # records an action by pod uid (driver_action). A `kill-role` ended one role, so it accounts
 # for a death of that role, of any generation, in its pod and no other role's; a `delete-pod` or
 # `close` ended the whole pod, so it accounts for a death of any role in it. A record line in any
@@ -2229,13 +2228,12 @@ shape_problems() {
           else empty end),
       ([$s.initContainers[]? | select(.name != "workspace-init") | .volumeMounts[]? | select(.mountPath == "/var/run/legion/provision")] | if length > 0 then "the provision volume is mounted outside workspace-init" else empty end),
       ([$c.volumeMounts[]? | select(.mountPath == "/var/run/legion/provision")] | if length > 0 then "the roles container mounts the provision volume" else empty end),
-      # Each slot holds the GitHub App tokens of the role its process was launched as, here the
-      # role its agent is named for, in a gh volume of its own (LEGION-631): gh-<slot> projects the
-      # two gh keys of each owner in that slot Secret as <owner>/hosts.yml and <owner>/config.yml,
-      # and the one renames key of the bundle as renames.txt in the root, which both wrappers route
-      # a moved repository by (INFRA-2543), read-only under the slot directory of the roles
-      # directory, which only that slot namespace binds back at LEGION_GH_OWNERS_DIR; no init
-      # container mounts one; the
+      # Each role holds its GitHub App tokens in a gh volume of its own (LEGION-631): gh-<role>
+      # projects the two gh keys of each owner in that role Secret as <owner>/hosts.yml and
+      # <owner>/config.yml, and the one renames key of the bundle as renames.txt in the root, which
+      # both wrappers route a moved repository by (INFRA-2543), read-only under
+      # the role directory of the roles directory, which only
+      # that role namespace binds back at LEGION_GH_OWNERS_DIR; no init container mounts one; the
       # clone helper is legion git-credential; and no process namespace is shared with another pod.
       # An <owner> is a lowercased login, as the directory of a bundle is (ghconfig.IsOwner), and
       # the `_<shortcode>` a managed user ends in is part of one, so a key of any other shape is
@@ -2861,13 +2859,15 @@ delete_consumers() {
 # stops before the proof human's merge would otherwise leave behind. Then it closes the cleanup pull
 # request done opened, and deletes its branch, when the run stopped between making the branch and the
 # merge (close_smoke_cleanup, lib/workflow.sh): a run's own is proof/clean-main-$run_label, so it acts
-# only on the one this run made, and a note names by URL any it could not close. It makes no gh call
-# unless require_proof_human passed: a refused run's gh acts as someone else.
+# only on the one this run made, and a note names by URL any it could not close. A fork's pull request
+# on a branch of a tree's name is not the run's (isCrossRepository), and stays open. It makes no gh
+# call unless require_proof_human passed: a refused run's gh acts as someone else.
 remove_run_branches() {
   local issue number out line
   [ -n "$proof_human" ] || return 0
   for issue in $tree1 $tree2 $tree3 $tree4; do
-    number=$(timeout 60 gh -R "$repo" pr list --head "legion/$issue" --state open --json number --jq '.[0].number // empty' 2>/dev/null)
+    number=$(timeout 60 gh -R "$repo" pr list --head "legion/$issue" --state open --json number,isCrossRepository \
+      --jq 'map(select(.isCrossRepository == false)) | .[0].number // empty' 2>/dev/null)
     if [ -n "$number" ]; then
       timeout 60 gh -R "$repo" pr close "$number" --comment "Closed by the Stage 4b run that opened it, at its teardown." >/dev/null 2>&1 &&
         note "closed the run's open pull request $repo#$number (legion/$issue)"
@@ -3220,10 +3220,11 @@ start_interests_sampler() {
 # pull request this run closed during the run still counts as its own): the only pull requests
 # interests_outside accepts a GitHub subject for, since two lanes share one smoke repository and
 # GitHub subjects end in the pull request number (notifications.github.<owner>.<repo>.pr.<n>,
-# packages/daemon/internal/intake/intake_test.go), not the project that opened it.
+# packages/daemon/internal/intake/intake_test.go), not the project that opened it. A fork's pull
+# request on a branch of such a name is not the run's (isCrossRepository), and is left out.
 run_pull_request_numbers() {
-  gh -R "$repo" pr list --state all --limit 1000 --json number,headRefName \
-    --jq "[.[] | select(.headRefName | startswith(\"legion/$project-\")) | .number]"
+  gh -R "$repo" pr list --state all --limit 1000 --json number,headRefName,isCrossRepository \
+    --jq "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number]"
 }
 # interests_outside FILE PRS prints, as one JSON array, every sampled topic in FILE outside the
 # run: a topic of the run names LEGSMOKE, the project's own subject space
@@ -4428,7 +4429,7 @@ pass
 
 begin finished-idle-planner-death
 # Tree 2's planner completed planning and is now a resident, finished role while its implementer
-# owns the active phase. One kill ends only its generation (its worker-shim's process group,
+# owns the active phase. One kill ends only its generation (a SIGKILL of its worker-shim,
 # end_claim_process kill), every other role and the pod's container running on, and the daemon
 # relaunches the planner on the session it kept, at a new process generation in the same pod. The
 # relaunch registers and is ready or idle with no task handed it, while
@@ -4470,7 +4471,7 @@ issue_worker_live "$tree2" implementer >/dev/null ||
 planner_tasks_after=$(planning_tasks "$tree2") || fail "tree 2's planner session could not be read after its relaunch"
 [ "$planner_tasks_after" = "$planner_tasks_before" ] ||
   fail "tree 2's relaunched planner got $planner_tasks_after planning task deliveries, want $planner_tasks_before"
-note "tree 2's completed planner ($planner_session, process $planner_incarnation in pod $planner_pod_uid) was killed at its worker-shim's process group once and relaunched on its session as process $(jq -r .locator.incarnation <<<"$planner_after") in the same pod, $(jq -r .state <<<"$planner_after") with no task; tree 2 stayed implementing with its implementer live"
+note "tree 2's completed planner ($planner_session, process $planner_incarnation in pod $planner_pod_uid) was killed at its worker-shim once and relaunched on its session as process $(jq -r .locator.incarnation <<<"$planner_after") in the same pod, $(jq -r .state <<<"$planner_after") with no task; tree 2 stayed implementing with its implementer live"
 pass
 
 begin issue-cap-moves
@@ -4524,9 +4525,11 @@ held_generation=$(jq -r .generation <<<"$held")
 note "the operator suspended $tree1's architect $held_architect at generation $held_generation; its session held $held_before phase-finished notices"
 send_agent "$tree1" implementer "Stage 4b proof implementation operation: make the smallest one-file change described by this issue in your $repo workspace, commit it on legion/$tree1, open its pull request, record the required implementation proof and handoff, then call the legion tool's handoff_complete. Do not merge."
 # The implementer runs sleep 300 on the daemon's task line before it reads the operation, so the budget carries that turn.
+# A fork's pull request on a branch of the tree's name is not the tree's (isCrossRepository).
 on_tree "$tree1" until_true 1500 "implementer pull request on legion/$tree1" sh -c \
-  "timeout 60 gh -R '$repo' pr list --head 'legion/$tree1' --state open --json number | jq -e 'length == 1' >/dev/null"
-pr_number=$(gh -R "$repo" pr list --head "legion/$tree1" --state open --json number --jq '.[0].number')
+  "timeout 60 gh -R '$repo' pr list --head 'legion/$tree1' --state open --json number,isCrossRepository | jq -e 'map(select(.isCrossRepository == false)) | length == 1' >/dev/null"
+pr_number=$(gh -R "$repo" pr list --head "legion/$tree1" --state open --json number,isCrossRepository \
+  --jq 'map(select(.isCrossRepository == false)) | .[0].number')
 on_tree "$tree1" wait_for_phase "$tree1" testing 1200
 assert_handoff_record "$tree1" implementer implementing 0
 smoke_file=$(pull_request_product_files)
@@ -4575,9 +4578,8 @@ pass
 begin github-credential
 # Each role's GitHub App token is a file its plain gh and git read (LEGION-631): the implementer's
 # namespaces hold the implement App's hosts.yml under /var/run/legion/gh, the reviewer's the review
-# App's, each bound there by that slot's role-init from its own gh-<slot> volume of its own slot
-# Secret (each slot named for its agent, here the role, since no step of this run is keyed),
-# which the pod's one `roles` container mounts under the slot's directory of the roles
+# App's, each bound there by that role's role-init from its own gh-<role> volume of its own role
+# Secret, which the pod's one `roles` container mounts under the role's directory of the roles
 # directory. Neither reads the other's: inside a role's namespaces the roles directory is covered
 # empty and /proc lists the role's own processes alone, so no path reaches a sibling's files, and
 # what the role sees at /var/run/legion/gh is its own directory's (the hashes match the container's
@@ -4587,7 +4589,7 @@ begin github-credential
 # runs the same gh with the same credential. The pushes on legion/<issue> were made by the
 # implement App itself with plain jj: GitHub's record of the pull request's head names the implement
 # App, and that head has its check runs (acceptance 4a). No phase pushes a commit to hand off: no
-# commit of the pull request changes only .legion/, and the planner's handoff, as every handoff, is
+# commit of the pull request changes only .legion/, and the planner's handoff, as every role's, is
 # a record on the Dispatch issue written under the planner's claim session (assert_handoff_record).
 gh_pod=$(claim_sandbox "$tree1" implementer) || fail "tree 1's implementer has no Sandbox locator"
 gh_bin=$(pod_exec "$gh_pod" implementer sh -c 'command -v gh') || fail "no gh in the implementer's namespaces of $gh_pod"
@@ -4821,9 +4823,9 @@ pass
 begin tree-reviewed
 send_agent "$tree1" tester "Stage 4b proof test operation: inspect the implementer's actual one-file change and pull request #$pr_number, run a focused observable check, record the required test handoff with verdict pass, then call the legion tool's handoff_complete with verdict pass."
 on_tree "$tree1" wait_for_phase "$tree1" reviewing 1200
-# No review has counted the implementer a round yet: the conflict of conflict-no-takeover moved
-# nothing (dispatch://INFRA-4374), and a round is what a review that requests changes counts
-# (workflow/engine.go recordRound), a tester's fail and a move back counting none. So tree 1 stands at round 0 here and at
+# No move back has counted the implementer a round yet: the conflict of conflict-no-takeover moved
+# nothing (dispatch://INFRA-4374), and a move back is what counts one, as every move back does
+# since #1850 (workflow/engine.go movesBack → recordRound). So tree 1 stands at round 0 here and at
 # round 1 once the review below requests changes; `round_line 1` and `round_correction_pushed 1`
 # below label that round.
 assert_handoff_record "$tree1" tester testing 0
@@ -4838,10 +4840,6 @@ record_resident "$tree1" reviewer || fail "tree 1's reviewer has no session and 
 # The proof counts only messages the architect sent after the reviewer's completion. An architect acting on
 # the notice unprompted, as it must where no driver holds it, is not what this checkpoint proves
 # (LEGION-413).
-# The reviewer's record before its round, which the round's completion replaces: none, at the
-# reviewer's first round, and the completion below is the round's one, since the decision the
-# architect asks for writes no second handoff.
-before_review=$(role_handoff_record "$tree1" reviewer)
 send_agent "$tree1" reviewer "Stage 4b proof review operation: review pull request #$pr_number in $repo as your role requires, running the deep and code-quality review passes your instructions name as task subagents. This round deliberately proves what the daemon does with a round no review decides: submit your review as $review_app as a COMMENT review with no inline comment, never APPROVE or REQUEST_CHANGES, take the round's other steps in the order your role gives, and complete the reviewer handoff. Submit no other review until you are asked for the round's decision; when you are, your decision is REQUEST_CHANGES with exactly one inline comment, on the last line of $smoke_file, asking for the line \`$(round_line 1)\` to be appended below the lines already there. The spec permits that correction. Your completion is already recorded: submit that decision on the completed handoff's head without writing another handoff or calling handoff_complete again. This exact smoke instruction takes precedence over your own review."
 pair_session=$(claim_session_file "$tree1" reviewer) || fail "the reviewer on $tree1 has no session file"
 on_tree "$tree1" until_true 1800 "the reviewer's two thermonuclear dispatches to reach an outcome" pair_settled
@@ -4882,9 +4880,6 @@ notice_line "$tree1" reviewer "notifications.role.$(claim_token "$tree1" archite
 on_tree "$tree1" until_true 1800 "$review_app's round 1 decision on pull request #$pr_number" reviewer_decision 1
 [ "$(<"$work/review-decision")" = changes ] || fail "the reviewer approved pull request #$pr_number in round 1, which the proof asked to request changes"
 on_tree "$tree1" wait_for_phase "$tree1" implementing 1200
-# The request for changes ends the round whether or not the reviewer has completed (workflow's
-# roundRejected), so the reviewer's handoff record is waited for, within a turn's budget, first.
-on_tree "$tree1" until_true "$phase_seconds" "the reviewer's round 1 handoff record on $tree1" role_handoff_recorded "$tree1" reviewer "$before_review"
 assert_handoff_record "$tree1" reviewer reviewing 1
 assert_review_of_head "$tree1" 1 CHANGES_REQUESTED
 thread_id=$(reviewer_thread 2>"$work/reviewer-thread.err") ||
@@ -5546,7 +5541,7 @@ note "planner, implementer, tester and reviewer of $tree1 each run in their firs
 pass
 
 begin kill-role-resume
-# Merging launches the merger. Ending only the merger's generation (its worker-shim's process group,
+# Merging launches the merger. Ending only the merger's generation (a SIGKILL of its worker-shim,
 # end_claim_process kill) must leave the issue pod, its one `roles` container and every other role's
 # process as they were, and the daemon must resume the merger's session at a new process generation
 # in that pod. The launcher, the container's PID 1, serves every role, so it is never what is
@@ -5574,7 +5569,7 @@ identity=$(roles_container_identity "$pod") || fail "pod $pod has no one roles c
 [ "$identity" = "$ended_identity" ] || fail "the merger's kill and relaunch changed the roles container of pod $pod: before $ended_identity, after $identity"
 peers_after=$(peer_processes) || fail "legion claims could not be read"
 [ "$peers_after" = "$peers_before" ] || fail "the merger's kill changed another role's process: before $peers_before; after $peers_after"
-note "killed the merger's generation ${incarnation##*/} in pod $pod (uid $uid) at its worker-shim's process group; it resumed session $session at $(claim_view "$tree1" merger | jq -r .locator.incarnation) in the same pod, the roles container $identity unchanged and every other role's process unchanged: $peers_after"
+note "killed the merger's generation ${incarnation##*/} in pod $pod (uid $uid) at its worker-shim; it resumed session $session at $(claim_view "$tree1" merger | jq -r .locator.incarnation) in the same pod, the roles container $identity unchanged and every other role's process unchanged: $peers_after"
 pass
 
 begin fence
@@ -5712,8 +5707,8 @@ begin address-moved-env-same-pod
 # The daemon restarts with one address it hands its role processes respelled: envoy_url with its
 # host upper-cased (upper_host), the same Envoy listener, so only the ENVOY_URL each role generation
 # is handed differs, and the worker stream and the API stay where they were. The issue Sandbox
-# records, per slot, the slot of each claim's agent, the sha256 of each address that slot's running
-# generation was started with (annotation legion.dev/addresses-<slot>), so the runtime reports every live role stale_address
+# records, per role, the sha256 of each address that role's running generation was started with
+# (annotation legion.dev/addresses-<role>), so the runtime reports every live role stale_address
 # naming ENVOY_URL alone, and its claim's supervisor relaunches it at once through its launch path
 # (docs/kubernetes.md, "A pod whose address moved"): its next generation in the same issue pod, whose
 # launcher dials the unchanged stream, resuming the same session, told the new spelling, with no
@@ -6112,7 +6107,7 @@ planner3_reported() {
 on_tree "$tree3" until_true 600 "tree 3's planner to be relaunched with the file and its new process to report" planner3_reported
 open_view=$(claim_view "$tree3" planner)
 open_incarnation=$(jq -r .locator.incarnation <<<"$open_view")
-note "tree 3's planner (process $(jq -r .locator.incarnation <<<"$before")) was killed at its worker-shim's process group and relaunched as process $open_incarnation, which reported"
+note "tree 3's planner (process $(jq -r .locator.incarnation <<<"$before")) was killed at its worker-shim and relaunched as process $open_incarnation, which reported"
 web_search_row() { daemon_state | jq -ce '.capabilities[] | select(.name == "web-search")'; }
 # web_search_open_for ROW POD ISSUE: the web-search row ROW reads open for the planner of ISSUE in
 # POD, as the daemon names a live session (capabilities.Session.label: `pod <name>/roles (<role>,
@@ -6171,7 +6166,7 @@ begin controller-walk
 # `legion issue status … backlog` from the operator shell takes tree 3 out, Dispatch shows it, and
 # the controller is woken about the slot it frees (LEGION-392).
 before_status=$(dispatch_get "issues/$tree3" | jq -r .status)
-out=$("$work/legion" issue status "$tree3" backlog --operator-token-file "$work/operator-token" --config "$work/legion.yaml" 2>&1) || fail "legion issue status $tree3 backlog from the operator shell: $out"
+operator_backlog "$tree3"
 until_true 120 "Dispatch to show $tree3 in backlog" dispatch_status_is "$tree3" backlog
 note "legion issue status $tree3 backlog from the operator shell, with the operator bearer: Dispatch moved $tree3 from $before_status to $(dispatch_get "issues/$tree3" | jq -r .status)"
 until_true 600 "$tree3's pods to be gone" sh -c \
@@ -6617,24 +6612,22 @@ await_merger_merge "$repo" "$pr_number" --delete-branch
 handoff_pushes=$(pull_request_legion_only_commits) || fail "could not read the commits of pull request #$pr_number"
 [ -z "$handoff_pushes" ] || fail "merged pull request #$pr_number carries commits that change only .legion/: $(tr '\n' ' ' <<<"$handoff_pushes")"
 note "merged pull request #$pr_number holds $(gh api --paginate "repos/$repo/pulls/$pr_number/commits" --jq '.[].sha' | grep -c .) commits, none changing only .legion/"
-# The merge closes tree 1 at once. Children 3 and 4 left the workflow at
-# children-first-acceptance, so the close finds nothing beneath the root (closeMerged's
-# openBeneath) and waits for nobody. Its wait starts only while an issue beneath the root is still
-# in the workflow. The architect's pr-merged notice belongs to that wait (closeMergedTelling), so
-# neither the wait's log line nor the notice may appear here.
+# The merge closes tree 1 at once: children 3 and 4 left the workflow at children-first-acceptance,
+# so the close finds nothing beneath the root (closeMerged's openBeneath) and waits for nothing,
+# writes no "a merged issue's close waits" line and sends no pr-merged notice.
 on_tree "$tree1" wait_for_phase "$tree1" "done" 900
 phase_change_logged "$tree1" merging "done" pull_request_merged ||
   fail "the daemon log has no \"workflow: phase changed\" line moving $tree1 from merging to done on pull_request_merged"
-waited=$(log_lines "workflow: a merged issue's close waits for the issues beneath it" | jq -c --arg issue "$tree1" 'select(.issue == $issue)' | grep -c . || true)
-[ "$waited" = 0 ] ||
-  fail "the daemon logged $tree1's merged close waiting for the issues beneath it $waited times, though $child3 and $child4 left the workflow at children-first-acceptance: $(log_lines "workflow: a merged issue's close waits for the issues beneath it" | jq -c --arg issue "$tree1" 'select(.issue == $issue)' | tail -1)"
-# The read is of the architect's session, and notice_line prints nothing for a session it cannot
-# read, so the read is proven first: an empty read then comes from a session that holds none.
+close_waited=$(log_lines "workflow: a merged issue's close waits for the issues beneath it" | jq -c --arg issue "$tree1" 'select(.issue == $issue)' | grep -c . || true)
+[ "$close_waited" = 0 ] ||
+  fail "the daemon logged \"a merged issue's close waits for the issues beneath it\" for $tree1 $close_waited times, want none: nothing of its tree was in the workflow at the merge"
+# The count reads the architect's session, and notice_deliveries counts 0 for a session it cannot
+# read, so the read is proven first: a count of 0 then comes from a session that holds none.
 claim_session_text "$tree1" architect >/dev/null ||
   fail "tree 1's architect has no readable session, so its pr-merged notices cannot be counted"
-merged_notice=$(notice_line "$tree1" architect "$(notice_needle pr-merged "$tree1")")
-[ -z "$merged_notice" ] ||
-  fail "$tree1's architect holds a pr-merged notice, want none, since the merge closed $tree1: $(cut -c1-300 <<<"$merged_notice")"
+merged_notices=$(notice_deliveries "$tree1" architect "$(notice_needle pr-merged "$tree1")")
+[ "$merged_notices" = 0 ] ||
+  fail "$tree1's architect holds $merged_notices pr-merged notices, want none: the merge closed the root at once"
 until_true 120 "the daemon's done status on the Dispatch board" dispatch_status_is "$tree1" "done"
 state_file merged-closed
 # No issue of tree 1 holds an admission slot once it closes: the root's row went when it last

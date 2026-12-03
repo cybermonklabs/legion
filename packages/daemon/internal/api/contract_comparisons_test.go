@@ -70,14 +70,11 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The owner's plan", declares: []declarationSite{
 		{"internal/api/plan.go", "OwnerPlanContract"},
 	}},
-	// The release records' strip of the claims' tokens below the stranded token's entry is the
-	// same answer's own row of shapeAnswer as the pause's strip of a resume's `pause`. The
-	// running-step entry's row of shapeAnswer takes `running` off register_plan's answer for a
+	// The running-step entry's row of shapeAnswer takes `running` off register_plan's answer for a
 	// caller below the entry, as the two refusals' rows take their bodies' newer parts off.
 	{row: "The pause and plan refusals", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < pauseContract"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < OwnerPlanContract"),
-		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(strandedTokenContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(runningStepContract)"),
 	}},
 	// The replaces entry's two rows of shapeAnswer (contract_20261125170509_replaces.go), which take
@@ -190,13 +187,6 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/controller.go", "server.controllerSecret", "req.PluginContract != 0"),
 		comparedIn("internal/api/controller.go", "server.registerController", "req.PluginContract != DaemonAPIVersion()"),
 		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
-	}},
-	// A claim of a role the deployment defines that registers from a plugin below
-	// deploymentRolesContract's entry is refused, since the answer's role is read with an
-	// enumeration of Legion's six there (TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt).
-	{row: "A deployment role's registration", compares: []comparisonSite{
-		comparedIn("internal/api/claims.go", "server.register",
-			"req.PluginContract < entryNumber(deploymentRolesContract)"),
 	}},
 }
 

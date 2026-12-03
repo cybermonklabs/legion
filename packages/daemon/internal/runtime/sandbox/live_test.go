@@ -12,10 +12,9 @@
 // Oh My Pi, and it appends its own role, pod uid and generation to a marker file on the issue pod's
 // own disk, and sleeps. That disk is the pod's own ephemeral volume and dies with it (INFRA-80), so
 // the marker proves a role's identity within one pod and nothing across pods. Within the pod it is
-// shared: SandboxName (see names.go) is one name for every claim of an issue, each named for its
-// agent, so one issue pod's resident slots each append their own launches to the same file, and a
-// check reads only its own claim's lines back out of it (roleIncarnations); a pod replacement
-// leaves a fresh, empty one.
+// shared: SandboxName (see names.go) is one name for all six of an issue's role claims, so one issue
+// pod's resident roles each append their own launches to the same file, and a check reads only its
+// own claim's lines back out of it (roleIncarnations); a pod replacement leaves a fresh, empty one.
 // Continuity across a pod replacement is the session table's instead. Every runtime of the run keeps
 // sessions in the scratch Postgres the script started (session_store postgres, liveSessionsSecretKey),
 // the harness records each claim's session there as `legion sessions import` copies one
@@ -56,6 +55,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -926,7 +926,7 @@ func newLiveRig(t *testing.T, env liveEnv) *liveRig {
 		r.claims = append(r.claims, &liveClaim{
 			token: token, tree: c.tree, issue: c.issue, role: c.role, name: c.name,
 			// The marker sits at the root of the issue's volume: TreeRoot is mounted read-write in
-			// the pod's one container and seen by every role there (issuePod.launcherContainer), so the
+			// the pod's one container and seen by every role there (issuePod.launcherContainer), so the six
 			// roles of an issue share the one file, and it is the pod's own ephemeral disk, so it
 			// dies with the pod — the property this file's header claims. No pod mounts
 			// ompSessionsDir any more, which is why the marker is not there.
@@ -990,10 +990,10 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		ProbeInterval:         liveProbeInterval,
 		SlowCommandTimeout:    liveAdoptTimeout,
 		Tokens:                r.tokens,
-		GitHubCredential:      r.tokens.Credential,
+		GitHubBundles:         appauth.BundlesOf(r.tokens.Credential),
 		ControllerCredential:  r.tokens.ControllerCredential,
 		GitHubDirs:            r.tokens.ProjectDirs,
-		Contracts:             Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor, FirstFloor: api.DaemonAPIFirstFloor},
+		Contracts:             Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor},
 		Conns:                 ln,
 		Log:                   r.log,
 		SessionStore:          r.sessionStore,

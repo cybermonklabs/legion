@@ -23,16 +23,15 @@ import (
 // TASK_NOT_AT_PHASE and moves nothing.
 //
 // The fault it catches is an owner's call that acts on whichever task the issue's own phase reads
-// (its control, p5-signoff-phase.patch: signOff acting on the issue's own phase, implementing while
-// c implements, so the call that names no task is refused SIGNOFF_OUTSIDE_ACCEPTING, not
-// TASK_REQUIRED).
+// (its control: signOff acting on the issue's own phase, implementing while c implements, so the
+// call that names no task is refused SIGNOFF_OUTSIDE_ACCEPTING, not TASK_REQUIRED).
 func TestASignOffNamesItsTask(t *testing.T) {
 	t.Parallel()
 	accepting := []string{"implementer", "acceptance:owner", "tester"}
 
 	t.Run("two tasks at acceptance", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := definingAgents(returnEngine())
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: accepting, agents: []claim.Agent{"implementer", "", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
@@ -74,7 +73,7 @@ func TestASignOffNamesItsTask(t *testing.T) {
 
 	t.Run("one of two tasks at acceptance, no task named", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := definingAgents(returnEngine())
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: accepting, agents: []claim.Agent{"implementer", "", "tester"}, state: record.TaskRunning, place: stepPlace(2)},

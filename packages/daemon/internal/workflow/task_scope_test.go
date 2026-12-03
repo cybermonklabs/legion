@@ -2,14 +2,12 @@ package workflow
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -48,87 +46,6 @@ func promotedStart(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 		_, err := engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false)
 		return err
 	})
-}
-
-// Every start of a step of a run with plan rows names the claim of that step's agent
-// (record.SuperviseRequest.Claim, startRequest), whatever the plan's count of tasks: the
-// transition's start of the next step, the retry of a held step, the restart of a stopped task at
-// its first step, the promotion's start of a mid-phase worker and the send of an owed entry, each
-// of a step of the plan's last task, of a plan of one task and of a plan of two. The claim is the
-// one the step's entry wrote on the role's phases row (workerClaim), so the retry and the owed
-// entry run after a promoted start that raised that entry. A start that names no claim reaches the
-// claim its role's row names when it runs.
-//
-// The fault it catches is a start built on the bare issue, which names no claim: its controls are
-// startRequest answering no claim for a planned scope, which fails every row, and one door handed
-// the run's no-plan scope (noPlanScope), which fails that door.
-func TestEveryPlannedStartNamesItsStepsClaim(t *testing.T) {
-	t.Parallel()
-	// Each door acts on the plan's last task, which holds the issue's own branch and its pull
-	// request #42, so its start waits for no join; step is the place of the started step's agent.
-	doors := []struct {
-		name string
-		role claim.Role
-		at   phase.Phase
-		step int
-		act  func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, plan []planTask, task planTask)
-	}{
-		{"the transition", claim.RoleReviewer, phase.Reviewing, 1, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, _ []planTask, task planTask) {
-			taskMoves(t, pool, engine, root.Key, task.id, TriggerImplementationReady, "")
-		}},
-		{"the retry of a held step", claim.RoleImplementer, phase.Implementing, 0, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, _ []planTask, task planTask) {
-			promotedStart(t, pool, engine, root.Key, task)
-			apply := applyFacts(t, pool, engine)
-			failed := intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, task.agents[0]), Reason: "the budget ran out"}
-			mustTake(t, "the failure of the implementer", apply("implementer-failed", failed))
-			mustTake(t, "the retry", apply("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
-		}},
-		{"the restart at the first step", claim.RoleImplementer, phase.Implementing, 0, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, plan []planTask, _ planTask) {
-			stopEveryTask(t, pool, engine, root, plan)
-			mustTake(t, "the todo", applyFacts(t, pool, engine)("todo", personsTodo(root.Key)))
-		}},
-		{"the promoted start", claim.RoleImplementer, phase.Implementing, 0, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, _ []planTask, task planTask) {
-			promotedStart(t, pool, engine, root.Key, task)
-		}},
-		{"the owed entry", claim.RoleImplementer, phase.Implementing, 0, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, _ []planTask, task planTask) {
-			promotedStart(t, pool, engine, root.Key, task)
-			onTask(t, pool, engine, root.Key, task.id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				row, err := engine.phaseRow(ctx, tx, root.Key, claim.RoleImplementer)
-				if err != nil {
-					return err
-				}
-				return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, row)
-			})
-		}},
-	}
-	for _, plan := range claimPlans {
-		for _, door := range doors {
-			t.Run(plan.name+"/"+door.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				engine := definingAgents(returnEngine())
-				root := stepRoot(t, pool, phase.Implementing)
-				seedTasks(t, pool, root.Key, root.Generation, plan.tasks...)
-				task := plan.tasks[len(plan.tasks)-1]
-				for _, other := range plan.tasks[:len(plan.tasks)-1] {
-					if _, err := pool.Exec(t.Context(), `update plan_tasks set branch = $1 where issue = $2 and task = $3`,
-						claim.TaskBranch(root.Key, other.id), root.Key, other.id); err != nil {
-						t.Fatalf("give task %s a branch of its own: %v", other.id, err)
-					}
-				}
-
-				door.act(t, pool, engine, root, plan.tasks, task)
-
-				want := agentClaim(t, root.Key, task.agents[door.step])
-				starts := startsIn(t, pool, root.Key, door.role, door.at)
-				if !slices.ContainsFunc(starts, func(s record.SuperviseRequest) bool { return s.Claim == want }) {
-					t.Fatalf("the %s's starts of %s in %s = %+v, want %s's naming %s", door.role, root.Key, door.at, starts, door.name, want)
-				}
-				if slices.ContainsFunc(starts, func(s record.SuperviseRequest) bool { return s.Claim == "" }) {
-					t.Fatalf("the %s's starts of %s in %s = %+v, want none that names no claim", door.role, root.Key, door.at, starts)
-				}
-			})
-		}
-	}
 }
 
 // A parent whose plan of one task has no acceptance step is held before its retro for the issues

@@ -9,32 +9,34 @@ import {
 } from "react";
 
 import { PAGE_KEYS_ATTRIBUTE } from "../features/shell/keymap";
-import { inputMethodKey } from "../lib/input-method-key";
+import { inputMethodKey } from "../hooks/inputMethodKey";
+import {
+  cardHoverBorder,
+  focusBorder,
+  pageFailedText,
+  pageHairBorder,
+  pageMarkBg,
+  pagePaneBg,
+  pagePaperBg,
+  pageRowHoverBg,
+  selectedCardBg,
+  selectedCardBorder,
+} from "../theme/classes";
 import {
   borderDefault,
   borderStrong,
   card,
-  cardHoverBorder,
   dangerText,
-  focusBorder,
   inputClasses,
-  pageFailedText,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
-  pageMarkBg,
   pageMutedText,
-  pagePaneBg,
-  pagePaperBg,
   pageQuietText,
-  pageRowHoverBg,
-  selectedCardBg,
-  selectedCardBorder,
   surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
@@ -691,7 +693,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // A key that ends or moves an IME composition is the input method's: Enter commits the
     // composed text into the box and picks nothing, and Tab leaves the list open.
-    if (inputMethodKey(event.nativeEvent)) return;
+    if (inputMethodKey(event)) return;
     if (event.key === "ArrowDown" && rows.length > 0) {
       event.preventDefault();
       const index = activeRow === undefined ? -1 : rows.indexOf(activeRow);

@@ -286,11 +286,19 @@ func (q *podQueue) next() (int, bool) {
 			}
 			continue
 		}
-		if claim.RoleRank(h.role) < claim.RoleRank(o.role) {
+		if roleRank(h.role) < roleRank(o.role) {
 			first = i
 		}
 	}
 	return first, false
+}
+
+// roleRank is role's place in claim.Roles; a role outside them goes after every one of them.
+func roleRank(role claim.Role) int {
+	if i := slices.Index(claim.Roles, role); i >= 0 {
+		return i
+	}
+	return len(claim.Roles)
 }
 
 // podAsk is what a start asks the gate with: its pod, its claim and role, the generation of the try
@@ -751,7 +759,7 @@ func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 		return m.pauseGate(ctx, waiting, pause)
 	}
 	m.wake = nil
-	if left, err := m.startLeftWhileParked(ctx, waiting.kind, waiting.start, waiting.again); left {
+	if left, err := m.startLeftWhileParked(ctx, waiting.kind, waiting.again); left {
 		return err
 	}
 	m.podPark = nil

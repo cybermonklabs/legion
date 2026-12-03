@@ -358,10 +358,9 @@ func valueStripCases() map[string]valueStripCase {
 		// A pod recording 51 and 59 is served the report of claims nothing will wake without its
 		// retired entries, since the pod's 51 process parses `strandedClaims[].state` with an
 		// enum of `suspended` and `failed` and refuses the whole body for the `retired` of
-		// version.go's 56. Every entry of Legion's roles whose state that process knows stays, in
-		// the order the report named it. A pod this far back is below deploymentRolesContract too,
-		// so an entry of a role of the deployment goes. The field is older than the floor, so the
-		// case names no value that arrived with it.
+		// version.go's 56. Every entry whose state that process knows stays, in the order the
+		// report named it. The field is older than the floor, so the case names no value that
+		// arrived with it.
 		droppedStrandedState: {
 			state: populatedState, low: treeContract, high: fixAttemptsContract,
 			carries: func(t *testing.T, body []byte) bool {
@@ -374,12 +373,7 @@ func valueStripCases() map[string]valueStripCase {
 				every, _ := strandedServed(t, whole)
 				var kept []map[string]string
 				for _, entry := range every {
-					// The pod is below deploymentRolesContract too, so a claim of a role outside
-					// Legion's six is no entry of its body either (shaping.go's
-					// withoutDeploymentRoleClaims), and below strandedTokenContract, so no entry
-					// carries its `token` (withoutStrandedTokens).
-					if entry["state"] != string(supervise.StateRetired) && claim.IsBuiltin(claim.Role(entry["role"])) {
-						delete(entry, "token")
+					if entry["state"] != string(supervise.StateRetired) {
 						kept = append(kept, entry)
 					}
 				}
@@ -580,9 +574,7 @@ func valueStripCases() map[string]valueStripCase {
 		// An issue in `awaiting_children`, and the word at `heldFrom` and at a held task's `phase`,
 		// which no reader below gateBasisContract admits: the pod is served the issue's `phase` as
 		// `admitted` and neither other key where it names the word, and every other phase word as
-		// the body at gateBasisContract serves it. The word `step` is no word of this strip: the
-		// band of deploymentRolesContract, above this pod, serves an issue at step, its hold from
-		// step and a pending task at step as at `implementing` first (withoutDeploymentRoles).
+		// the body at gateBasisContract serves it.
 		droppedPhase: {
 			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -598,10 +590,6 @@ func valueStripCases() map[string]valueStripCase {
 				for place, word := range phaseWordsServed(t, whole) {
 					got, carried := served[place]
 					switch {
-					case word == string(phase.Step) && got != string(phase.Implementing):
-						t.Errorf("the {%d, %d} pod is served %s as %q, want implementing: the band of deploymentRolesContract serves step as implementing below it",
-							pauseContract, entryNumber(gateBasisContract), place, got)
-					case word == string(phase.Step):
 					case word != string(phase.AwaitingChildren) && got != word:
 						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip takes only the word its process refuses",
 							pauseContract, entryNumber(gateBasisContract), place, got, word)
@@ -622,8 +610,7 @@ func valueStripCases() map[string]valueStripCase {
 		// A pod recording the contract before shapedAnswersContract is served every issue held for
 		// `task-stopped` or `children` without its `holdReason`: the two arrived at
 		// OwnerPlanContract, and the pod's process reads the key with `z.literal("escalated")`.
-		// The hold's `heldFrom` stays, served as implementing where it is step, since such a pod is
-		// below deploymentRolesContract too, and so does every escalated hold. No pod's reckoning holds
+		// The hold's `heldFrom` stays, and so does every escalated hold. No pod's reckoning holds
 		// a claim at or above shapedAnswersContract, since a build from that contract on states
 		// its own (podContracts), so the pod's claim at OwnerPlanContract moves neither half and
 		// the pod alone at it is served this daemon's own body, as production serves it. The
@@ -644,11 +631,6 @@ func valueStripCases() map[string]valueStripCase {
 					want := hold
 					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
 						want[0] = ""
-					}
-					// The pod is below deploymentRolesContract too, so a hold from step is served as
-					// one from implementing (shaping.go's withoutDeploymentRoles).
-					if hold[1] == string(phase.Step) {
-						want[1] = string(phase.Implementing)
 					}
 					if served[key] != want {
 						t.Errorf("the {%d, %d} pod is served %s held %q, want %q: the strip takes the reason the pod's %d process refuses and nothing else",
@@ -1356,10 +1338,8 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Error("the record served at the floor carries its tree's memory group, which the reader before memoryContract refuses")
 				}
 			case AnswerReleaseRecords:
-				records := ReleaseRecordsResponse{Holds: []HoldRecord{},
-					Releases: []ReleaseRecord{{ID: 101, Issue: "LEGION-208", Roles: []string{"implementer"},
-						Claims: []string{"legion-legion-legion-208-implementer", "legion-legion-legion-208-tester"}}},
-					Resumes: []ResumeRecord{{ID: 203, Issue: "LEGION-210", Kind: "pause", Pause: 7, Claim: "legion-legion-legion-210-tester"}}}
+				records := ReleaseRecordsResponse{Releases: []ReleaseRecord{}, Holds: []HoldRecord{},
+					Resumes: []ResumeRecord{{ID: 203, Issue: "LEGION-210", Kind: "pause", Pause: 7}}}
 				body, _ := shapeAnswer(AnswerReleaseRecords, records, ServingFloor, ServingFloor)
 				shaped, isRecords := body.(ReleaseRecordsResponse)
 				if !isRecords {
@@ -1370,23 +1350,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				}
 				if records.Resumes[0].Pause != 7 {
 					t.Error("the shaping wrote the resume of the body the route built: the resumes are copied before one is written")
-				}
-				if len(shaped.Releases) != 1 || shaped.Releases[0].Claims != nil {
-					t.Errorf("the release records served at the floor carry a release's `claims`, which strandedTokenContract added: %+v", shaped.Releases)
-				}
-				if len(records.Releases[0].Claims) != 2 {
-					t.Error("the shaping wrote the release of the body the route built: the releases are copied before one is written")
-				}
-				if len(shaped.Resumes) != 1 || shaped.Resumes[0].Claim != "" {
-					t.Errorf("the release records served at the floor carry a resume's `claim`, which strandedTokenContract added: %+v", shaped.Resumes)
-				}
-				if records.Resumes[0].Claim == "" {
-					t.Error("the shaping wrote the resume of the body the route built: the resumes are copied before one is written")
-				}
-				ownContract := entryNumber(strandedTokenContract)
-				atOwn, _ := shapeAnswer(AnswerReleaseRecords, records, ownContract, ownContract)
-				if own := atOwn.(ReleaseRecordsResponse); len(own.Releases[0].Claims) != 2 || own.Resumes[0].Claim == "" {
-					t.Errorf("the release records served at contract %d lost a release's `claims` or a resume's `claim`: %+v", ownContract, own)
 				}
 			case AnswerRefusal:
 				failure := Failure{Code: "GRANT_NOT_FOUND", Error: "no grant for this command"}

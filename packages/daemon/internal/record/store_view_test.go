@@ -13,7 +13,7 @@ import (
 // A copy of an issue read for one of its tasks (Issue.ViewTask) stands in the phase of that task,
 // which is not the issue's, so the store refuses to write it: the workflow's putScope writes it, as
 // the issue, in the phase each of its tasks derives. The refusal names the task and writes nothing,
-// and the same issue read for no task is written as before.
+// and the same issue read for no task is written.
 //
 // The fault it catches is a write of a copy read for a task that skips the derivation, which
 // would leave the issue in one task's phase (its control: PutIssue without the refusal, which
