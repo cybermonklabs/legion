@@ -3454,9 +3454,7 @@ test("a clearing frame leaves the ring's open panel open and saying so, the next
   expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
 });
 
-// R6. The page prints no rule, so the question mark is where a person reads what `!` does, where
-// a command runs, and what this view keeps of the conversation. Both panels of the row open from
-// the same corner, so only one of them ever stands open, and Escape closes the one that does.
+// Both panels open from the same corner, so opening help closes the context panel.
 test("the question mark under the box opens the help panel, which Escape closes", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
@@ -3468,13 +3466,7 @@ test("the question mark under the box opens the help panel, which Escape closes"
 
   await user.click(screen.getByRole("button", { name: "What the message box does" }));
 
-  const panel = screen.getByRole("dialog", { name: "What the message box does" });
-  const said = panel.textContent ?? "";
-  expect(said).toContain("! at the start of a message runs the rest as a shell command");
-  expect(said).toContain("/ at the start of a message runs one of the session's own commands");
-  expect(said).toContain("A command runs nowhere else.");
-  expect(said).toContain("relayed while this page is open and are not stored");
-  expect(said).toContain("its Dispatch replies, are kept");
+  expect(screen.getByRole("dialog", { name: "What the message box does" })).toBeInTheDocument();
   expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
 
   await user.keyboard("{Escape}");

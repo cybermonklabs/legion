@@ -1,5 +1,8 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
-import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELIVERY_CAPABILITIES,
+  SHELL_INPUT_CAPABILITY,
+} from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -315,6 +318,9 @@ export function AgentConversationPage({
   // the page, and a pick the session does not advertise would be refused.
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
+  const supportsShellInput =
+    current && agent?.capabilities?.includes(SHELL_INPUT_CAPABILITY) === true;
+  const shellHint = supportsShellInput && mode !== "btw" ? ", ! for shell" : "";
   // Which panel of the footer row stands open, since both open upwards over the transcript from
   // the same corner: one at a time, as a `MultiSelect`'s host holds its list. The reader opens and
   // closes it; a session that stops reporting its window leaves an open context panel open,
@@ -522,7 +528,7 @@ export function AgentConversationPage({
           placeholder={
             switchPending
               ? "Waiting for the session to answer the switch…"
-              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${slashHint(commands !== undefined)}…`
+              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${shellHint}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
           resetKey={sessionId}
@@ -599,6 +605,7 @@ export function AgentConversationPage({
             <MessageBoxHelp
               onOpenChange={(next) => setPanel(next ? "help" : null)}
               open={panel === "help"}
+              supportsShellInput={supportsShellInput}
             />
           </span>
         </div>

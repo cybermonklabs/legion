@@ -180,8 +180,9 @@ On a Claude Code session, one that waits for the turn in progress or for an answ
 replies after ten seconds that it is still running, and its output follows in another reply.
 On a Codex CLI session, a Send or Aside that starts with `/` is not run, and the reply says so:
 Codex runs only the commands typed at its own terminal.
-On an Oh My Pi session, a Send or Aside that starts with `!` is not a prompt at all: the session
+On an Oh My Pi session that supports shell input, a Send or Aside that starts with `!`
 runs the rest of the line as a [shell command](#the-live-view).
+Through the Claude Code bridge, a line that starts with `!` reaches the session as text.
 Watch any of these results in the [live view](#the-live-view).
 
 A picture in your message reaches an Oh My Pi session and a Claude Code session in a Legion pane.
@@ -318,10 +319,11 @@ Press `?` outside the message box to see the workspace shortcuts.
   the keyboard goes down. The button beside **Send** puts the keyboard away and keeps what you
   wrote, and so does a tap on the conversation. A tap on the message box brings the keyboard back.
   While the box holds what you wrote, the same button also brings the keyboard back.
-- The **?** says what the message box does: `!` at the start of a message runs the rest as a shell
-  command in the session; `/` at the start runs one of the session's own commands, at the session
-  itself; and the session's turns are relayed while the page is open and are not stored, while the
-  messages you send through Dispatch and its Dispatch replies are kept.
+- Choose **?** to see what the message box can do for this session.
+  The message box offers `!` for **Send** and **Aside** when the session advertises shell input.
+  A `/` at the start can run a command the session supports.
+  Dispatch relays the session's turns while the page is open and does not store them.
+  It keeps the messages you send through Dispatch and the replies to them.
 - The ring shows the share of its context window the session's conversation now fills; choosing it
   gives the tokens and the window in figures and says what a nearly full window means. From 80 per
   cent the ring and the share turn amber. The figures move while the session works: after each
@@ -379,9 +381,9 @@ Press `?` outside the message box to see the workspace shortcuts.
   sentence writes the bare name, `asd-ste100`, since naming a skill to the agent runs nothing.
   Use the arrow keys to choose, **Tab** or **Enter** to pick, and **Escape** to close the list.
   BTW offers no commands.
-- On an Oh My Pi session, a **Send** or an **Aside** whose first character is `!` runs the rest of
-  the line as a shell command: the shell Oh My Pi resolved, the environment it gives a shell
-  command of its own, and the session's working directory.
+- On an Oh My Pi session that supports shell input, start a **Send** or an **Aside** with `!`
+  to run the rest of the line as a shell command.
+  Oh My Pi uses the shell and environment it gives its own commands, in the session's working directory.
   A few things differ from typing the same `!` line into Oh My Pi's own window.
   None of your own shell setup runs before your command: no login profile, no `~/.bashrc`, no
   file `BASH_ENV` or `ENV` names and no `~/.zshenv`.
