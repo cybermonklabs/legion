@@ -65,7 +65,9 @@ type LayoutDir struct {
 // while the boot makes its directory has that entry renamed aside in turn, with its own line, a
 // bounded number of times; a directory still not made after them is one more line, and the boot
 // goes on without it, so what needs it fails later, naming it. No row below a row the pane user
-// writes in is ever the boot's error.
+// writes in is ever the boot's error. The lines of the entries renamed aside are one step's
+// (StepLog): the first EntriesLogged of them over every row, and then one line with the count of
+// the rest, each still renamed aside.
 //
 // The boot still refuses a symlink at an element of `state_dir`'s own path and at the
 // directories directly in it. `<state_dir>` is 0710 (Modes.Root), which the pane user passes
@@ -89,13 +91,15 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 	// is a name that user can rename away, and is made the way that answers an entry it left
 	// there.
 	paneWrites := map[string]bool{}
+	asides := NewStepLog(log, slog.LevelWarn, "legion daemon: the boot renamed aside more entries a pane left where it makes directories of its own than it names with a line each, and counts the rest here; it renamed aside every one of them. Look for the names ending in .pane-<UTC time> beside the state directory's own directories, and remove them (docs/deployment.md, \"Running panes as their own user\")")
+	defer asides.End()
 	for _, dir := range layout {
 		mode := modes.Dir()
 		if dir.PaneWrites {
 			mode = modes.SharedDir()
 		}
 		if paneWrites[filepath.Dir(dir.Path)] {
-			makeDirUnderPaneWritable(dir.Path, mode, modes, log)
+			makeDirUnderPaneWritable(dir.Path, mode, modes, log, asides)
 		} else if err := modes.MakeDir(dir.Path, mode); err != nil {
 			return err
 		}
@@ -108,8 +112,9 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 
 // makeDirUnderPaneWritable makes one directory of the layout that stands inside a directory the
 // pane user writes, renaming aside whatever that user left at the name (makeDirNoFollow), and
-// logs the boot's one line for each entry it renamed: the path the daemon made and the name what
-// stood there now stands at, with the kind it was, so an operator can look at it and remove it.
+// logs the boot's one line to asides for each entry it renamed: the path the daemon made and the
+// name what stood there now stands at, with the kind it was, so an operator can look at it and
+// remove it.
 //
 // A directory it could not make — a pane's loop that put an entry back at the name at every
 // attempt — is the boot's one line too, naming the path and the last failure, and the boot goes
@@ -117,9 +122,9 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 // stops the make there may be a pane's doing. What needs the directory fails when it runs,
 // naming it: a provision's credential under `panes/credentials`, a clone under
 // `repos/github.com`.
-func makeDirUnderPaneWritable(path string, mode fs.FileMode, modes Modes, log *slog.Logger) {
+func makeDirUnderPaneWritable(path string, mode fs.FileMode, modes Modes, log *slog.Logger, asides *StepLog) {
 	err := makeDirNoFollow(path, daemonUID, modes.Group(), mode, func(aside, stood string) {
-		log.Warn("legion daemon: a pane left an entry where the daemon makes a directory of its own; it is renamed aside to make way for the daemon's directory, and the boot goes on. Look at what is under the aside name and remove it (docs/deployment.md, \"Running panes as their own user\")",
+		asides.Line("legion daemon: a pane left an entry where the daemon makes a directory of its own; it is renamed aside to make way for the daemon's directory, and the boot goes on. Look at what is under the aside name and remove it (docs/deployment.md, \"Running panes as their own user\")",
 			"path", path, "aside", aside, "stood", stood)
 	})
 	if err != nil {
@@ -175,10 +180,11 @@ func makeDir(path string, mode fs.FileMode) error {
 // the two cannot be told apart. Anything else the walk does not enter — a symlink, a file, a
 // directory of another user, one it could not read, or a directory at depth that holds no `.jj`
 // or `.git` of the daemon's user — is passed with one line to log naming its path and what stood
-// there. The walk goes on past each, so a pane cannot stop a boot this way, and nothing a symlink
-// leads to is opened. A root the walk cannot open as a directory of the daemon's user holds
-// nothing it judges: what stands at a row, and at the state directory's own path, is
-// PrepareStateDir's to rename aside or refuse.
+// there, for the first EntriesLogged of them below root, and with one line counting the rest once
+// the walk is over (StepLog). The walk goes on past each, so a pane cannot stop a boot this way,
+// and nothing a symlink leads to is opened. A root the walk cannot open as a directory of the
+// daemon's user holds nothing it judges: what stands at a row, and at the state directory's own
+// path, is PrepareStateDir's to rename aside or refuse.
 //
 // It writes nothing and renames nothing aside, so `legion config check` can run it as the boot
 // does.
@@ -198,7 +204,10 @@ func EarlierClone(root string, depth int, account Account, log *slog.Logger) (st
 	if err := unix.Fstat(fd, &stat); err != nil || int(stat.Uid) != daemonUID {
 		return "", 0
 	}
-	return earlierCloneBelow(dir, fd, root, depth, account, log)
+	passes := NewStepLog(log, slog.LevelWarn, "legion daemon: the boot passed more entries below the row than it names with a line each, and counts the rest here; it passed every one of them and left each where it stands. Look at the row, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
+		"row", root)
+	defer passes.End()
+	return earlierCloneBelow(dir, fd, root, depth, account, passes)
 }
 
 // walkBatch is how many names EarlierClone reads of a directory at a time, so a directory the
@@ -207,17 +216,17 @@ const walkBatch = 256
 
 // earlierCloneBelow is EarlierClone's walk of dir, a directory opened as path under the
 // descriptor fd, whose entries stand depth levels above the clones it looks for.
-func earlierCloneBelow(dir *os.File, fd int, path string, depth int, account Account, log *slog.Logger) (string, int) {
+func earlierCloneBelow(dir *os.File, fd int, path string, depth int, account Account, passes *StepLog) (string, int) {
 	for {
 		names, err := dir.Readdirnames(walkBatch)
 		for _, name := range names {
-			if clone, owner := earlierCloneAt(fd, name, filepath.Join(path, name), depth, account, log); clone != "" {
+			if clone, owner := earlierCloneAt(fd, name, filepath.Join(path, name), depth, account, passes); clone != "" {
 				return clone, owner
 			}
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				logPassed(log, path, err.Error())
+				logPassed(passes, path, err.Error())
 			}
 			return "", 0
 		}
@@ -227,29 +236,29 @@ func earlierCloneBelow(dir *os.File, fd int, path string, depth int, account Acc
 // earlierCloneAt judges name, an entry of the directory parent, path being name as the log
 // prints it: a directory EarlierClone enters is walked further where depth is more than one, and
 // is otherwise a clone where it holds a `.jj` or `.git` of the daemon's user.
-func earlierCloneAt(parent int, name, path string, depth int, account Account, log *slog.Logger) (string, int) {
+func earlierCloneAt(parent int, name, path string, depth int, account Account, passes *StepLog) (string, int) {
 	var stat unix.Stat_t
 	if err := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		if !errors.Is(err, unix.ENOENT) {
-			logPassed(log, path, (&fs.PathError{Op: "stat", Path: path, Err: err}).Error())
+			logPassed(passes, path, (&fs.PathError{Op: "stat", Path: path, Err: err}).Error())
 		}
 		return "", 0
 	}
 	switch {
 	case stat.Mode&unix.S_IFMT != unix.S_IFDIR:
-		logPassed(log, path, kindStanding(stat))
+		logPassed(passes, path, kindStanding(stat))
 		return "", 0
 	case int(stat.Uid) == account.UID:
 		return "", 0
 	case int(stat.Uid) != daemonUID:
-		logPassed(log, path, kindStanding(stat))
+		logPassed(passes, path, kindStanding(stat))
 		return "", 0
 	case stat.Mode&unix.S_ISGID != 0:
 		return "", 0
 	}
 	fd, err := rolefile.OpenDirectory(parent, name, path)
 	if err != nil {
-		logPassed(log, path, err.Error())
+		logPassed(passes, path, err.Error())
 		return "", 0
 	}
 	dir := os.NewFile(uintptr(fd), path)
@@ -260,7 +269,7 @@ func earlierCloneAt(parent int, name, path string, depth int, account Account, l
 		return "", 0
 	}
 	if depth > 1 {
-		return earlierCloneBelow(dir, fd, path, depth-1, account, log)
+		return earlierCloneBelow(dir, fd, path, depth-1, account, passes)
 	}
 	for _, marker := range []string{".jj", ".git"} {
 		var held unix.Stat_t
@@ -268,7 +277,7 @@ func earlierCloneAt(parent int, name, path string, depth int, account Account, l
 			return path, int(held.Uid)
 		}
 	}
-	logPassed(log, path, fmt.Sprintf("%s that holds no .jj or .git of that user's", kindStanding(stat)))
+	logPassed(passes, path, fmt.Sprintf("%s that holds no .jj or .git of that user's", kindStanding(stat)))
 	return "", 0
 }
 
@@ -279,11 +288,12 @@ func madeBeforeThePaneUser(stat unix.Stat_t, account Account) bool {
 }
 
 // logPassed is the boot's one line for an entry EarlierClone passed without entering it or
-// taking it for a clone: its path and what stood there, or why it could not be read, so an
-// operator can look at it and remove it.
-func logPassed(log *slog.Logger, path, stood string) {
-	log.Warn("legion daemon: the boot passed an entry below the state directory's clones, workspaces and review clones that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
-		"path", path, "stood", stood)
+// taking it for a clone, to passes: its path and what stood there, or why it could not be read,
+// so an operator can look at it and remove it. The path and the error that quotes it are names a
+// pane chose, so each is cut to LineKept.
+func logPassed(passes *StepLog, path, stood string) {
+	passes.Line("legion daemon: the boot passed an entry below the state directory's clones, workspaces and review clones that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+		CutAttrs("path", path, "stood", stood)...)
 }
 
 // SharedClones is every shared clone below root, `<state_dir>/repos/github.com`, as a deployment

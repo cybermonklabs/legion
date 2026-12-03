@@ -1558,6 +1558,10 @@ These are the steps of the boot that read such a directory, and each takes what 
 - The backfill of a record written before records carried their repository reads the clones' names below `repos/github.com` as the fix-up does, passes over the same entries with one line each, and fills the record from the clones beside them.
   It reads nothing inside a clone, so an empty `.git` or a broken `.git/config` is a clone to it.
 
+Each of these steps names the first ten entries it passes over or renames aside with a line each, and counts the rest in one more line, whose `unnamed_entries` says how many: a pane that fills a directory with names adds no more lines than that to a boot's log, and the step still passes over or renames aside every one of them.
+The read for an earlier daemon's clone counts each of its three directories on its own, and the fix-up counts the clones it rewrote, with or without a pane user, apart from the entries it passed over.
+A path, a reason or an error a pane or its helper wrote is logged cut to its first 4 KiB, and the line's `cut_bytes` says how many bytes were cut.
+
 `legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other three, so it passes every state directory the boot goes on over.
 A step added to the boot that reads a directory the pane user writes joins this list and takes what it finds there the same way.
 With no pane user none of this changes: every entry there is the daemon's own, and the fix-up and the backfill stop the boot over one they cannot read, as they always have.
@@ -1717,6 +1721,11 @@ The acts, the op each sends and its bound:
 - The end of a helper that did not stop (`end`): one minute.
 
 A new act the daemon makes as the pane user is a new op of `legion worker-shim host` with a bound of its own (`paneuser.Bounds`), and this list names it.
+
+What a helper logs during an act reaches the daemon's log as the act's own lines: a provision's and a review clone's as warnings, and the boot gate's as the gate logs them where there is no pane user.
+Any process of the pane user's can write on a helper's output, so the daemon relays the first 100 lines of one act, each cut to its first 4 KiB with the line's `cut_bytes` naming the bytes cut, and once the act is over logs one warning whose `dropped_lines` says how many more it dropped.
+A provision or a review clone the daemon makes in its own process, with no pane user, logs its lines within the same bound.
+A path a helper answers that the daemon logs, such as the copy a carry wrote or why a workspace needs a provision, is cut the same way, and a launch's warning of what its session search skipped names the first ten entries and counts the rest in `unnamed_entries`.
 
 `legion controller start` keeps a state directory of its own (`$XDG_STATE_HOME/legion` by
 default).

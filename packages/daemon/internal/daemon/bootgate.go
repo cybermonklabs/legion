@@ -291,7 +291,8 @@ func (g pluginGate) verify(ctx context.Context) error {
 // verifyAsThePaneUser sends the whole gate to `legion worker-shim host gate`, which builds it
 // again from the request and runs it as the Unix user the panes run as (VerifyBootGate). The
 // gate's own log lines travel back as the act's log lines, so a boot under a pane user logs what
-// a boot without one logs; the act's answer is the gate's refusal, or none.
+// a boot without one logs, within the bound every act's lines are relayed within
+// (paneuser.Relay); the act's answer is the gate's refusal, or none.
 //
 // The daemon asks that helper for nothing while it runs: it holds no lock of the daemon's, mints
 // no token and reads no file the daemon owns. The boot's budget does not bound the gate, and the
@@ -305,7 +306,9 @@ func (g pluginGate) verifyAsThePaneUser(ctx context.Context) error {
 	if !g.roleReferences.Zero() {
 		asked.RoleReferences = g.roleReferences.Encode()
 	}
-	_, err := PaneAct(ctx, g.pane.Switch(), paneuser.OpGate, asked, PaneAnswers{Log: func(line string) { g.log.Info(line) }})
+	relay := paneuser.NewRelay(g.log, slog.LevelInfo, "")
+	_, err := PaneAct(ctx, g.pane.Switch(), paneuser.OpGate, asked, PaneAnswers{Log: relay.Line})
+	relay.End()
 	return err
 }
 

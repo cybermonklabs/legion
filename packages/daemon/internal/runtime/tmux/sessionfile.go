@@ -365,7 +365,7 @@ func (r *Runtime) resumedSession(ctx context.Context, spec runtime.SpawnSpec, la
 		if _, err := os.Stat(spec.ResumeSessionFile); err == nil {
 			backend := runtime.Of(spec.Backend)
 			r.log.Info("tmux runtime: resuming a recorded "+runtime.Backends[backend].Name+" session",
-				"claim", spec.Claim, "backend", backend, "session", spec.ResumeSessionFile)
+				append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", spec.ResumeSessionFile)...)...)
 			return spec.ResumeSessionFile, nil
 		}
 	}
@@ -421,10 +421,10 @@ func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSp
 				spec.Claim, runtime.ErrSessionFileMissing, harness, recorded, searchedIn(searched))
 		case found != recorded && !r.warnOlder(spec, dirs, found):
 			r.log.Warn("tmux runtime: the recorded session is in another folder; resuming it there",
-				"claim", spec.Claim, "backend", backend, "recorded", recorded, "session", found)
+				append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("recorded", recorded, "session", found)...)...)
 		}
 	}
-	r.log.Info("tmux runtime: resuming a recorded "+harness+" session", "claim", spec.Claim, "backend", backend, "session", found)
+	r.log.Info("tmux runtime: resuming a recorded "+harness+" session", append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", found)...)...)
 	return found, nil
 }
 
@@ -463,18 +463,34 @@ func (r *Runtime) resumeByID(ctx context.Context, spec runtime.SpawnSpec, dirs r
 	}
 	r.warnOlder(spec, dirs, found)
 	r.log.Info("tmux runtime: resuming a "+harness+" session the claim recorded no file of, from the file found by its id",
-		"claim", spec.Claim, "backend", backend, "session", id, "sessionFile", found)
+		append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", id, "sessionFile", found)...)...)
 	return found, nil
 }
 
 // warnSkipped warns once, naming spec's claim, of every folder and file the search for its
 // session skipped as unreadable, each with why (newestOneFolderDown), and says nothing where it
-// skipped none.
+// skipped none. Under a pane user the list is what that user's helper answered, as long and as
+// many as it chose, so the warning names the first paneuser.EntriesLogged entries, each cut to
+// paneuser.LineKept, counts the rest (paneuser.UnnamedEntriesKey), and names the bytes it cut
+// (paneuser.CutBytesKey).
 func (r *Runtime) warnSkipped(spec runtime.SpawnSpec, skipped []string) {
-	if len(skipped) != 0 {
-		r.log.Warn("tmux runtime: the session search skipped what it could not read",
-			"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "skipped", skipped)
+	if len(skipped) == 0 {
+		return
 	}
+	named := make([]string, 0, min(len(skipped), paneuser.EntriesLogged))
+	cut := 0
+	for _, entry := range skipped[:cap(named)] {
+		kept, n := paneuser.Cut(entry)
+		named, cut = append(named, kept), cut+n
+	}
+	attrs := []any{"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "skipped", named}
+	if unnamed := len(skipped) - len(named); unnamed > 0 {
+		attrs = append(attrs, paneuser.UnnamedEntriesKey, unnamed)
+	}
+	if cut > 0 {
+		attrs = append(attrs, paneuser.CutBytesKey, cut)
+	}
+	r.log.Warn("tmux runtime: the session search skipped what it could not read", attrs...)
 }
 
 // warnOlder warns of found, the file a resume of spec found, where it sits in dirs.older, the
@@ -488,7 +504,7 @@ func (r *Runtime) warnOlder(spec runtime.SpawnSpec, dirs resumeDirs, found strin
 		return false
 	}
 	r.log.Warn("tmux runtime: the session is in the sessions directory under <state_dir>/home/.local/share/omp; resuming it there",
-		"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "directory", dirs.older, "session", found)
+		append([]any{"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "directory", dirs.older}, paneuser.CutAttrs("session", found)...)...)
 	return true
 }
 
@@ -607,7 +623,8 @@ const carriedPart = 1 << 18
 // pane user cannot read — into the folder of the pane's own sessions directory (dirs.pane) it
 // was recorded in, as the pane user, warns once naming both paths, and answers the copy's path.
 // source is the path spec's claim recorded, or the file a search by the recorded id found in
-// dirs.daemons (resumeByID), and id the session id the claim recorded beside it.
+// dirs.daemons (resumeByID), and id the session id the claim recorded beside it. The copy's path
+// is what the helper answered, so the warning cuts it to paneuser.LineKept, as it cuts source.
 //
 // The launch carries before that user searches, and searches only where it carried nothing: the
 // directories it carries from are this daemon's, and a search of them as the pane user is a
@@ -635,7 +652,7 @@ func (r *Runtime) carrySession(ctx context.Context, spec runtime.SpawnSpec, sour
 		return "", err
 	}
 	r.log.Warn("tmux runtime: the session stands where the pane user cannot read it; carried into the pane's own sessions directory and resumed there",
-		"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "recorded", source, "session", carried)
+		append([]any{"claim", spec.Claim, "backend", runtime.Of(spec.Backend)}, paneuser.CutAttrs("recorded", source, "session", carried)...)...)
 	return carried, nil
 }
 

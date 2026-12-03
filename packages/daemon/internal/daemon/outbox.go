@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -4976,7 +4977,7 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 // provisionIn mints its own (reviewOrigin): the acts write it to a one-shot credential where they
 // make a provision's (paneActs.ProvisionReview), and nothing of the shared clone's configuration
 // is read by that fetch. What the clone logs, a stale lock it removed or a clone it made again,
-// is a warning.
+// is a warning, relayed within the bound every act's lines are relayed within (paneuser.Relay).
 func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch, head string) error {
 	if r.podsProvision() {
 		return nil
@@ -5006,11 +5007,14 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	defer issue.Unlock()
 	store, releaseStore := r.provisions.stores.take(located.Clone)
 	defer releaseStore()
-	if err := r.acts.ProvisionReview(ctx, r.stateDir, workspace.ReviewRequest{
+	relay := paneuser.NewRelay(r.log, slog.LevelWarn, "review clone: ", "issue", key)
+	err = r.acts.ProvisionReview(ctx, r.stateDir, workspace.ReviewRequest{
 		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
 		StoreLock: store, CheckoutSlot: r.provisions.slot,
-		Log: func(line string) { r.log.Warn("review clone: "+line, "issue", key) },
-	}, reviewOrigin{URL: workspace.GitHubURL(repo), Token: mint}); err != nil {
+		Log: relay.Line,
+	}, reviewOrigin{URL: workspace.GitHubURL(repo), Token: mint})
+	relay.End()
+	if err != nil {
 		return fmt.Errorf("provision the review clone of %s: %w", key, err)
 	}
 	return nil
@@ -5044,7 +5048,10 @@ func (r *outbox) unprovisioned(ctx context.Context, key string, working workspac
 // (provisionLocks.slot), which workspace.Provision takes for the checkout alone, once it has let
 // the store lock go. The order is issue turn, store lock, checkout place, and nothing that holds a
 // place waits on a store lock, so the three never wait in a cycle, and a provision waiting on its
-// repository's store lock holds no place another repository's checkout needs.
+// repository's store lock holds no place another repository's checkout needs. What the provision
+// logs is a warning, relayed within the bound every act's lines are relayed within
+// (paneuser.Relay); why a launch found its workspace in need of a provision is the act's answer,
+// cut to paneuser.LineKept, since under a pane user a helper of that user's answers it.
 func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch string, onlyMissing bool) error {
 	located, err := workspace.Location(r.stateDir, repo, key)
 	if err != nil {
@@ -5059,7 +5066,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 		if err != nil || found == "" {
 			return err
 		}
-		r.log.Warn("provisioning the workspace a claim's launch found missing, not checked out or still marked", "issue", key, "repository", repo.String(), "found", found)
+		r.log.Warn("provisioning the workspace a claim's launch found missing, not checked out or still marked", append([]any{"issue", key, "repository", repo.String()}, paneuser.CutAttrs("found", found)...)...)
 	}
 	if r.tokens == nil {
 		return errors.New("supervise executor has no GitHub App token manager")
@@ -5086,20 +5093,23 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	}
 	store, releaseStore := r.provisions.stores.take(located.Clone)
 	defer releaseStore()
+	relay := paneuser.NewRelay(r.log, slog.LevelWarn, "provisioning: ", "issue", key)
 	provisioned, err := r.acts.Provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
-		Log:          func(line string) { r.log.Warn("provisioning: "+line, "issue", key) },
+		Log:          relay.Line,
 		StoreLock:    store,
 		CheckoutSlot: r.provisions.slot,
 	}, mint)
+	relay.End()
 	if err != nil {
 		return fmt.Errorf("provision workspace for %s: %w", key, err)
 	}
 	// A warm-up that could not be started fails no provision: the launch this provision serves
 	// needs the workspace, and an agent whose index was not built reads the source instead, as it
-	// does on a host with no codegraph at all.
+	// does on a host with no codegraph at all. Its error quotes what the pane user's helper
+	// answered, so it is cut to paneuser.LineKept.
 	if err := r.acts.WarmCodegraphIndex(ctx, r.stateDir, provisioned.Dir); err != nil {
-		r.log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", "workspace", provisioned.Dir, "error", err)
+		r.log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", append([]any{"workspace", provisioned.Dir}, paneuser.CutAttrs("error", err.Error())...)...)
 	}
 	return nil
 }

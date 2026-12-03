@@ -379,8 +379,10 @@ type PaneAnswers struct {
 	// Token mints the GitHub App token the act presents to GitHub, read when the act asks for it
 	// and not before (paneUserActs.Provision's token, a reviewOrigin's Token).
 	Token func() (string, error)
-	// Log takes each line the act logged and Step the name of each step it began, which the
-	// daemon hands to the request's own Log and Steps.
+	// Log takes each line the act logged, and Step the name of each step it began, which the
+	// daemon hands to the request's own Log and Steps. Every caller's Log is a relay's
+	// (paneuser.Relay), which keeps the bound on how many lines of one act the daemon logs and on
+	// how much of each: any process of the pane user's may write lines on a helper's output.
 	Log  func(line string)
 	Step func(name string)
 	// Wrote takes each shared clone the credential fix-up rewrote, Passed each entry below the
@@ -543,8 +545,9 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 // path taken from a line would be a path of that user's choosing that the daemon then acts on.
 // So a line is held to what this act asked for — the workspace the daemon located and the
 // clones under its own clone root — and anything else ends the act, as a line out of its order
-// does. What is left is the text of a log line, which the daemon's own log prints and nothing
-// acts on, and the reason and the error of a done line, which the act answers its caller with.
+// does. What is left is the text of a log line, which the daemon's own log prints, within the
+// bound of the relay the act's caller handed it (paneuser.Relay), and nothing acts on, and the
+// reason and the error of a done line, which the act answers its caller with.
 func (a *paneActRun) readable(line paneuser.ActLine) error {
 	switch line.Kind {
 	case paneuser.LineStep:

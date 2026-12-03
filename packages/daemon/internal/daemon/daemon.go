@@ -2209,21 +2209,32 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 // next provision writes it again (workspace.Provision), which fails that provision alone where git
 // still cannot. With no pane user every clone is the daemon's own, and the fix-up's error stops
 // the boot, as it always has.
+//
+// The helper is the pane user's, so how many clones and entries it names, and how long each name
+// and reason is, are that user's to choose: the clones rewritten and the entries passed are each
+// one step's lines (paneuser.StepLog), the first paneuser.EntriesLogged of each named and the rest
+// counted in one line, and every path, reason and error the helper wrote is cut to
+// paneuser.LineKept (paneuser.CutAttrs).
 func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, acts paneActs, log *slog.Logger) error {
 	if tools == nil {
 		return nil
 	}
+	rewrote := paneuser.NewStepLog(log, slog.LevelInfo, "legion daemon set the git credential helper of more shared clones than it names with a line each, and counts the rest here",
+		"helper", workspace.GitHubCredentialHelper)
+	passed := paneuser.NewStepLog(log, slog.LevelWarn, "legion daemon: the boot's credential fix-up passed over more entries below the shared clones than it names with a line each, and counts the rest here; it passed over every one of them, and the boot goes on. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")")
 	err := acts.ConfigureCloneCredential(ctx, cfg.StateDir, func(clone string) {
-		log.Info("legion daemon set the shared clone's git credential helper", "clone", clone, "helper", workspace.GitHubCredentialHelper)
+		rewrote.Line("legion daemon set the shared clone's git credential helper", append(paneuser.CutAttrs("clone", clone), "helper", workspace.GitHubCredentialHelper)...)
 	}, func(path, why string) {
-		log.Warn("legion daemon: the boot's credential fix-up passed over an entry below the shared clones that it could not configure, and the boot goes on; a clone passed keeps the helper it had until its repository's next provision writes it again. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
-			"path", path, "why", why)
+		passed.Line("legion daemon: the boot's credential fix-up passed over an entry below the shared clones that it could not configure, and the boot goes on; a clone passed keeps the helper it had until its repository's next provision writes it again. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+			paneuser.CutAttrs("path", path, "why", why)...)
 	})
+	rewrote.End()
+	passed.End()
 	if err == nil || !paneUserNamed(cfg) {
 		return err
 	}
 	log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again (docs/deployment.md, \"Running panes as their own user\")",
-		"error", err)
+		paneuser.CutAttrs("error", err.Error())...)
 	return nil
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -186,15 +187,19 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 // that user writes `repos/github.com` and every directory below it, so the clones are read as the
 // boot's credential fix-up reads them (paneUsersSharedClones): with no symlink followed and only
 // under a repository's name, each other entry passed over with one line naming it and why, and no
-// error at all. The backfill reads nothing inside a clone, so a clone git could not configure is
-// one to it.
+// error at all. How many such entries there are is a pane's to choose, so the lines are one
+// step's (paneuser.StepLog): the first paneuser.EntriesLogged named, each path and reason cut to
+// paneuser.LineKept, and the rest counted in one line. The backfill reads nothing inside a clone,
+// so a clone git could not configure is one to it.
 func backfillClones(stateDir string, paneUser bool, log *slog.Logger) ([]workspace.Workspace, error) {
 	if !paneUser {
 		return sharedClones(stateDir)
 	}
+	passed := paneuser.NewStepLog(log, slog.LevelWarn, "workflow backfill: more entries below the shared clones are no clone than the backfill names with a line each, and it counts the rest here; it passes over every one of them and fills each record from the clones beside them. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")")
+	defer passed.End()
 	return paneUsersSharedClones(stateDir, func(path, why string) {
-		log.Warn("workflow backfill: an entry below the shared clones is no clone the backfill reads a repository's spelling from, so it passes over it and fills each record from the clones beside it. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
-			"path", path, "why", why)
+		passed.Line("workflow backfill: an entry below the shared clones is no clone the backfill reads a repository's spelling from, so it passes over it and fills each record from the clones beside it. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+			paneuser.CutAttrs("path", path, "why", why)...)
 	}), nil
 }
 
