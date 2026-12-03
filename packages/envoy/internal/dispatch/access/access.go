@@ -5,7 +5,8 @@
 // The rule. A person P with member kind M sees project p when p's owner is P, when p's access
 // list names P, when p's list names a group that has P as a member, or when p is public and M is
 // full: a group admits a limited member (M restricted) as a direct listing does, and a limited
-// member sees no public project whose list does not name them. A caller sees p when its person
+// member sees no public project whose list does not name them. A person no people row holds is a
+// full member, as people.member_kind defaults to full. A caller sees p when its person
 // sees p and p is public, or its credential's list names p, or it is the person's browser; a
 // caller with no person sees the public projects and the private projects its list names. That
 // is one formula for every credential and for any number of listed projects (CredentialCovers,
@@ -56,10 +57,12 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
 // jsonb array, whether it is a limited member (member kind restricted), whether any project is
 // private, and whether Resolve answers its list as Viewer.Lists. Its parameters are $1 the person
-// (null for a credential that names none), $2 whether the credential is a broker token, whose
-// person reads as a full member when no people row holds them (the broker signs in only people of
-// its sign-in domain), $3 whether it is an agent credential rather than a browser, and $4 its list
-// of projects (null or empty for none).
+// (null for a credential that names none), $2 whether the credential is a broker token, $3 whether
+// it is an agent credential rather than a browser, and $4 its list of projects (null or empty for
+// none). A person no people row holds reads as a full member, whatever the credential: a member is
+// full unless marked limited, as people.member_kind defaults to 'full' (INFRA-3862's R2), so such a
+// person sees every public project, which the policies' open arm (dispatch_sees_project) passes its
+// open viewer too.
 //
 // A project passes by the one formula: the person sees it (store.PersonSeesProjectSQL; a
 // credential of no person has no person's limit) and it is public, or the credential's list names
@@ -80,9 +83,7 @@ func VisibleProjectsSQL() string {
 		), person as (
 			select $1::text as person,
 				case when $1::text is null then null
-					else coalesce(
-						(select member_kind from public.people where email = $1::text),
-						case when $2::boolean then 'full' end)
+					else coalesce((select member_kind from public.people where email = $1::text), 'full')
 				end as member_kind
 		), viewer as (
 			select person.person, person.member_kind,
@@ -591,8 +592,9 @@ func ResolveCaller(ctx context.Context, q Querier, actor model.Actor) (model.Vie
 // naming no list, which sees no private project: the row stores no credential a rebuild could read
 // again, and such a credential would never resolve a short id of a private project's nodes for an
 // agent of a person on it, nor keep, at a rebuild, an edge resolved while the project was public.
-// A reader still sees a reference only through its own visibility. An author that records no
-// person sees what a credential naming nobody sees: the public projects.
+// A reader still sees a reference only through its own visibility. An author no people row holds
+// reads as a full member, as Resolve reads such a person, and an author that records no person
+// sees what a credential naming nobody sees: the public projects.
 func RecordedViewer(ctx context.Context, q Querier, recorded model.Actor) (model.Viewer, error) {
 	login := ""
 	switch {

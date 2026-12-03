@@ -30,7 +30,7 @@ const listedProjectsSQL = `(select listener.projects from public.route_roster_se
 //
 //   - The person limit. Every person the session is tied to (session_owners: the people its proved
 //     writes and its broker-issued tokens acted for) sees the project (store.PersonSeesProjectSQL),
-//     a tied login no people row holds reading as a full member, as a broker token's person reads
+//     a tied login no people row holds reading as a full member, as every credential's person reads
 //     in VisibleProjectsSQL and as store.RecordReachedProjects reads the people tied to a session.
 //     A session tied to two people is shown what both see. A limited member's person sees only the
 //     projects it is listed on, public ones included, so this limit alone bounds what a limited

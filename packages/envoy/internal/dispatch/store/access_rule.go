@@ -53,7 +53,7 @@ const SessionOwnerLock = "dispatch-session-owner"
 // RecordReachedProjects writes, in tx, a pair (session, project) in session_reached_projects for
 // every session tied to one of people (session_owners) and every project of keys that person does
 // not see as tx left it (PersonSeesProjectSQL; a person no people row holds reads as a full member,
-// as a broker token's person does in access.VisibleProjectsSQL). Its callers name only people who
+// as every credential's person does in access.VisibleProjectsSQL). Its callers name only people who
 // saw the project before the change: the access package's writes name the person taken off the
 // list, every member of a group taken off the list or deleted, limited members among them, the
 // members taken out of a group and the owner the project was taken from; a later slice's writes of
