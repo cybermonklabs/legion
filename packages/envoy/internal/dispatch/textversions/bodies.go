@@ -212,24 +212,28 @@ func readBody(ctx context.Context, tx pgx.Tx, sql string, arguments []any) (stri
 }
 
 // firstRevisionWrittenAt is the start of the transaction that wrote revision 1's text of a block of
-// a comment, over that text's row t and its block's row b (firstRevisionRows). A text row records
-// the start of the transaction that inserted it in transaction_started_at (migration
-// 20261122075823); a row written before that column holds null, and its block's row was then
-// inserted beside it at its first indexing, with a created_at a build before this release left to
-// the column's default, that transaction's start. A block row this release writes holds the moment
-// of the write it indexes as its created_at (refs' queueBlocks), which tells no transaction: a
-// comment's own index and the reconciliation of an older build's comment both write the comment's
-// created_at there. It is the one test of whose transaction wrote revision 1: the reader
-// (firstRevisionQuery), the first-body repair, which reads through that reader, and the census of
-// the cut first bodies the repair rebuilds (ProvenCutFirstBodiesQuery) compare it with a
-// comment.created event's created_at.
-const firstRevisionWrittenAt = `coalesce(t.transaction_started_at, b.created_at)`
+// a comment, over that text's row t, the row ts that records its start, and its block's row b
+// (firstRevisionRows). comment_block_text_starts records the start of the transaction that
+// inserted each text row, which its trigger writes (migration
+// 20261122075823_comment_block_text_starts); a text row written before that table holds no row of
+// it, and its block's row was then inserted beside it at its first indexing, with a created_at a
+// build before this release left to the column's default, that transaction's start. A block row
+// this release writes holds the moment of the write it indexes as its created_at (refs'
+// queueBlocks), which tells no transaction: a comment's own index and the reconciliation of an
+// older build's comment both write the comment's created_at there. It is the one test of whose
+// transaction wrote revision 1: the reader (firstRevisionQuery), the first-body repair, which reads
+// through that reader, and the census of the cut first bodies the repair rebuilds
+// (ProvenCutFirstBodiesQuery) compare it with a comment.created event's created_at.
+const firstRevisionWrittenAt = `coalesce(ts.transaction_started_at, b.created_at)`
 
 // firstRevisionRows is the from clause of revision 1's text rows of the comment the uuid
-// expression comment names, each aliased t and joined to its block's row, aliased b.
+// expression comment names, each aliased t and joined to its block's row, aliased b, and to the
+// row of comment_block_text_starts that records the start of the transaction that inserted it,
+// aliased ts, where there is one.
 func firstRevisionRows(comment string) string {
 	return `from public.comment_block_texts t
 	  join public.comment_blocks b on b.comment_id = t.comment_id and b.block_id = t.block_id
+	  left join public.comment_block_text_starts ts on ts.comment_id = t.comment_id and ts.block_id = t.block_id and ts.revision = t.revision
 	 where t.comment_id = ` + comment + ` and t.revision = 1`
 }
 

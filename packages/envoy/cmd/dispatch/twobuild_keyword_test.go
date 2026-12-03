@@ -35,13 +35,13 @@ import (
 //     (textversions' firstRevisionWrittenAt). A build before migration 20261122075823 tells that
 //     by the block's row alone, whose created_at this build dates by the comment's own moment, so
 //     it takes no block this build wrote as the comment's own; a build that carries the migration
-//     reads the transaction start each text row records first. While the previous build serves,
-//     the comment's text rows hold no transaction start, as every text row a build before that
-//     migration wrote holds none (hideFirstRevisionTransactionStart), so any build's reader
-//     decides by the block's row alone.
+//     reads the transaction start each text row records first (comment_block_text_starts). While
+//     the previous build serves, the comment's text rows record no transaction start, as every
+//     text row a build before that migration wrote records none
+//     (hideFirstRevisionTransactionStart), so any build's reader decides by the block's row alone.
 //
 // The previous build then serves with its fill on, decides the comment.created version and keeps
-// the event's cut text. Once it has stopped, the text rows hold again the transaction start this
+// the event's cut text. Once it has stopped, the text rows record again the transaction start this
 // build wrote (restoreFirstRevisionTransactionStart), and this build's census of the store counts
 // that version among the cut first bodies revision 1 proves. This build then serves with its fill
 // on: when it has taken the hold and its first pass ends, its first-body repair rebuilds the
@@ -143,47 +143,44 @@ func forgetCommentBodyHistory(t *testing.T, builds *twoBuilds, id string) {
 }
 
 // hideFirstRevisionTransactionStart takes out the transaction start each text row of revision 1 of
-// comment id records (comment_block_texts.transaction_started_at, migration 20261122075823), as no
-// text row a build before that migration wrote records one, and answers each by its block, for
-// restoreFirstRevisionTransactionStart. It fails the test unless revision 1 holds blocks text rows,
-// one for each block of the body, and each recorded a transaction start.
+// comment id records (its row of comment_block_text_starts, migration 20261122075823), as no text
+// row a build before that migration wrote records one, and answers each by its block, for
+// restoreFirstRevisionTransactionStart. It fails the test unless revision 1 recorded blocks
+// transaction starts, one for each block of the body, each of them a time.
 func hideFirstRevisionTransactionStart(t *testing.T, builds *twoBuilds, id string, blocks int) map[string]time.Time {
 	t.Helper()
 	rows, err := builds.database.Pool.Query(context.Background(), `
-		with held as (
-		       select block_id, transaction_started_at from comment_block_texts
-		        where comment_id = $1::uuid and revision = 1)
-		update comment_block_texts t set transaction_started_at = null
-		  from held
-		 where t.comment_id = $1::uuid and t.revision = 1 and t.block_id = held.block_id
-		returning held.block_id, held.transaction_started_at`, id)
+		delete from comment_block_text_starts
+		 where comment_id = $1::uuid and revision = 1
+		returning block_id, transaction_started_at`, id)
 	if err != nil {
 		t.Fatalf("take out the transaction start of revision 1 of comment %s: %v", id, err)
 	}
 	started := map[string]time.Time{}
 	for rows.Next() {
 		var block string
-		var at *time.Time
+		var at time.Time
 		if err := rows.Scan(&block, &at); err != nil {
 			t.Fatalf("read the transaction start of revision 1 of comment %s: %v", id, err)
 		}
-		if at == nil {
+		if at.IsZero() {
 			t.Fatalf("revision 1's text of block %s of comment %s records no transaction start, want the one this build's write left", block, id)
 		}
-		started[block] = *at
+		started[block] = at
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("take out the transaction start of revision 1 of comment %s: %v", id, err)
 	}
 	if len(started) != blocks {
-		t.Fatalf("revision 1 of comment %s holds %d text rows, want one for each of its body's %d blocks", id, len(started), blocks)
+		t.Fatalf("revision 1 of comment %s recorded %d transaction starts, want one for each of its body's %d blocks", id, len(started), blocks)
 	}
 	return started
 }
 
 // restoreFirstRevisionTransactionStart gives each text row of revision 1 of comment id back the
 // transaction start hideFirstRevisionTransactionStart took out of it. It fails the test unless
-// every one of those rows is still there.
+// every one of those rows is still there: the start's foreign key refuses one of a text row that
+// is gone.
 func restoreFirstRevisionTransactionStart(t *testing.T, builds *twoBuilds, id string, started map[string]time.Time) {
 	t.Helper()
 	blocks := make([]string, 0, len(started))
@@ -192,9 +189,11 @@ func restoreFirstRevisionTransactionStart(t *testing.T, builds *twoBuilds, id st
 		blocks, ats = append(blocks, block), append(ats, at)
 	}
 	tag, err := builds.database.Pool.Exec(context.Background(), `
-		update comment_block_texts t set transaction_started_at = r.started
+		insert into comment_block_text_starts (comment_id, block_id, revision, transaction_started_at)
+		select $1::uuid, r.block_id, 1, r.started
 		  from unnest($2::text[], $3::timestamptz[]) as r (block_id, started)
-		 where t.comment_id = $1::uuid and t.revision = 1 and t.block_id = r.block_id`, id, blocks, ats)
+		on conflict (comment_id, block_id, revision) do update set transaction_started_at = excluded.transaction_started_at`,
+		id, blocks, ats)
 	if err != nil {
 		t.Fatalf("give revision 1 of comment %s its transaction start back: %v", id, err)
 	}
