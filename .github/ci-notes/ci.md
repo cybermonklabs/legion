@@ -770,6 +770,11 @@ The three jobs whose tag steps lean on this job's untagged run of ./cmd/dispatch
 and ./cmd/cipherd: each runs only what its tag adds, so a change that starts one
 must start this job too (check-ci-filters.sh's rule 15).
 
+## envoy_go: No job of envoy-go installs Bun
+
+No job of envoy-go installs Bun. pmdoc's Go tests read the browser editor's answers from
+testdata/engine-answers.json, which envoy-go-build checks.
+
 ## envoy_go_build: envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build)
 
 envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build): the
@@ -784,6 +789,24 @@ through the composite action .github/actions/spec-check. gofmt -l . walks every 
 file under packages/envoy, and
 `go build ./cmd/dispatch ./cmd/listener` and the darwin vet compile packages of that
 module alone, as the two actions' builds of their commands do.
+
+The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
+fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
+reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
+and head with Go and the editor, and compares the head's display reads with the editor's
+read-only engine. It takes the edited-migrations step's base output. Nine nonzero counts fail the
+job: regressions, misreads, engine-tree regressions, head panics, head panics in the gate's
+re-read, documents newly refused by the writer, engine readings Go's schema refuses, display
+readings unlike the read-only engine's, and version readings unlike the editing engine's.
+Churn, engine-tree churn, and lost fixed points are reported without failing the job.
+The `envoy-go` job, not this job, runs `TestRendererVersionGoldenHoldsTheCorpus`. The test fails
+when Go's rendering of a document in `testdata/corpus/*.md` changes, and its message asks for a
+`RendererVersion` increase. It hashes no other rendering: not Go's rendering of the engine's tree,
+and not `testdata/corpus-display`.
+The filter includes the differential script, generator, Go test closure, corpus, editor and
+contracts sources, and Bun install inputs.
+The job also typechecks every script under `packages/envoy/internal/dispatch/pmdoc/gen`
+against the proof editor's committed upstream declarations, which its filter includes.
 
 ## envoy_go_build: Those two steps judge the files at the actions' default paths,
 
@@ -1101,13 +1124,19 @@ The Envoy client's job (envoy-client).
 The shared race job: the closure of `go test -race` over delivery, the Dispatch
 store, the bus, the listener, the registry store, the session cache, kvwatch, natscred,
 the NATS auth service, the sign-in code flow and the test NATS servers (`go list -deps -test -race` in
-packages/envoy), and every .md file under packages/envoy, which internal/dispatch/store's
-`packages/envoy/internal/dispatch/store/search_text_test.go#TestSearchTextKeepsEveryLexeme` walks (its //ci:reads line declares
-packages/envoy/**/*.md). The
-filter names the wide root rather than that package list and that glob, and its
-generated block keeps it off the Go test files the job does not compile, and
-listener_server_change's tagged soak test, which rule 15 holds this filter to, is
-not among them. No bun_install anchor: no test of these packages runs bun.
+packages/envoy). The hand-held `packages/envoy/**` read leaves out Markdown and Go test
+files. The job still selects Markdown its other reads name: tests' `//ci:reads` lines
+(such as the store's search corpus and `packages/envoy/cmd/dispatch/README.md`, read by
+the store's and delivery's `counts_in_documents_test.go`), its steps' scripts, and the
+files `check-ci-filters.sh`'s rule 15 holds the job to.
+`.github/scripts/ci_filter_coverage.py#directory_reads` also selects files beside the sources of
+every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md` and
+`internal/dispatch/outbox/THROUGHPUT.md`. A change to only a Markdown file that none of these
+reads names does not start the shared race job.
+
+The computed filter includes the Go test files the job compiles and the tagged
+`listener_server_change` soak test that rule 15 holds it to. No bun_install anchor:
+no test of these packages runs bun.
 
 ## envoy_go_race: listener-server-change takes its -run from this script
 
@@ -1982,9 +2011,9 @@ internal/daemon on the real Oh My Pi, off the go-daemon cache family
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
 Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of internal/daemon's
-untagged tests. Its untagged companion is `daemon-go-race`. The one run of the package untagged
-is the step "Test the concurrent packages under the race detector" of `daemon-go-race-legs`, the
-matrix that job passes only when every leg passed.
+untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the package untagged
+is that matrix's step "Test the concurrent packages under the race detector", whose legs ci-ok
+reads through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 The `TAG_RUNS` entry of `.github/ci-gates/step-models-chain.py` holds `daemon_go_tests` to every
 file this job's step reads. That entry selects no job: ci.yaml's own label terms turn each
 output on. So a pull
@@ -3181,9 +3210,9 @@ to bun.lock ran 1,083 s (median) of Go tests that could not see it. Fail-open wi
 and test, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
 
 It runs in legs of .github/workflows/ci-job-daemon-go.yaml, all at the same time: the race
-step's legs and the plain step's, each over the packages .github/go-legs.yaml lists for it, and
-two jobs, daemon-go and daemon-go-race, that pass only when their kind's legs passed and keep the
-check-run names the two steps' jobs had (ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs).
+step's legs and the plain step's, each over the packages .github/go-legs.yaml lists for it
+(ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs). ci-ok reads every leg through ci.yaml's
+daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 
 ## Why the three plugin pack tests are a job of their own
 
@@ -3428,12 +3457,12 @@ does in dispatch-browser-nightly.yaml's call, which declares these same two.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-two generated-code checks, the vet of the module as darwin compiles it, the check that no
-migration a database may have run is edited, and the build and pack of the envoy commands. It
-also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
-one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
-repository's own .dispatch/architecture through the composite action
+generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
+compiles it, the check that no migration a database may have run is edited, and the build and pack
+of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
+internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
+cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
+check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
 composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
@@ -3566,11 +3595,9 @@ line would run in leg 5 without the race detector that `./<tree>/...` gave it on
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses it as that file is imported: the
 ci-filters job fails naming it, and the changes job's generation falls open and selects every
 job, which the lint job fails on without naming the package; each leg runs in its step's mode;
-the jobs envoy-go and envoy-go-race keep their check-run names, wait for the jobs their `needs:`
-names and pass only when every one passed, reading the results once, through
-`needs.*.result`, and writing the words
-`.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds when one did not; and the legs
-are rebalanced from their own times. Two more are envoy's own:
+ci-ok reads the legs through ci.yaml's envoy-go and envoy-go-race
+([below](#a-job-split-into-legs-is-judged-through-its-caller)); and the legs are rebalanced from
+their own times. Two more are envoy's own:
 
 - **The NATS auth service runs in two jobs, once in each.** Its hold rows read the broker's hold row
   from Postgres and skip without it, and only database-skips.sh counts skips, so a plain unit leg
@@ -3585,13 +3612,29 @@ are rebalanced from their own times. Two more are envoy's own:
   and envoy-go-build's). check-ci-filters.test.sh holds those refusals.
 
 What it costs: each job repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
-the legs use more runner minutes than the two jobs did, and each summary job is one more wait for
-a runner after its kind's last leg. envoy-go-race-impossible installs gotestsum, and envoy-go-skips
-installs gotestsum and jj. Neither installs Bun or sets a testcontainers variable. Neither pulls a
-test image other than the Postgres service's image, which envoy-go-race-impossible also runs as
-its second Postgres.
-Standard runners on this public repository bill no money; the cost is runner concurrency and that
-wait.
+the legs use more runner minutes than the two jobs did. envoy-go-race-impossible installs
+gotestsum, and envoy-go-skips installs gotestsum and jj. Neither installs Bun or sets a
+testcontainers variable. Neither pulls a test image other than the Postgres service's image, which
+envoy-go-race-impossible also runs as its second Postgres.
+Standard runners on this public repository bill no money; the cost is runner concurrency.
+
+## A job split into legs is judged through its caller
+
+ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-go-race,
+envoy-go-race-api, envoy-go-race-docs), and GitHub makes that caller's result out of every job of
+the called file: a job that failed fails it, and a cancelled one fails it too. A job that its own
+`if:` skipped fails nothing, so no job of those files carries an `if:` of its own: each runs
+whenever the call runs. ci-ok.sh then fails a selected caller that did not succeed, and
+`.github/scripts/runner-shutdown.sh` reads the legs' own check runs, under the caller's name,
+for a runner the platform shut down.
+
+No job of those files waits for the legs only to restate their result: no ruleset requires a
+check-run name of the legs' callers (main's requires `ci-ok` and `pr-title`), and such a job
+waits for a runner of its own on the run's critical path. `.github/scripts/ci-ok.test.sh` holds
+each caller to this shape: ci-ok needs it, and its file holds no job of its id and no job with an
+`if:`. It also hands ci-ok.sh each caller's result as GitHub would make it: a failed caller fails
+ci-ok and names it, a failed caller whose leg the platform killed reads as a runner shutdown, and
+a caller that succeeded passes.
 
 ## What envoy-go-race-impossible runs in its plain run
 
@@ -3831,13 +3874,10 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-No job of this lane installs Bun: pmdoc's tests, which shell out to the generated TypeScript
-fixtures under internal/dispatch/pmdoc/gen and refuse to run without bun in CI
-(render_readback_test.go), were the only ones here that needed it, and they run in envoy-go's
-unit step now, while the "Check pmdoc fixtures are up to date" step that keeps those fixtures
-current is envoy-go-build's. delivery's, the bus's, natscred's and the auth service's NATS
-runs in the test process (internal/testnats), so no job here needs a container runtime of its
-own.
+No job of this lane installs Bun. pmdoc's Go tests read committed fixtures without Bun; the
+fixture check and the differential that uses the browser editor run in envoy-go-build.
+The delivery, bus, natscred and auth service tests run NATS in the test process
+(internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
 kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
@@ -4109,7 +4149,7 @@ Deliverer.Text) and checked against the acceptance contract.
 
 The session stall suites (INFRA-548): each freezes a session's NATS path behind
 envoy-client's stall proxy (test/stall-proxy.ts) on a real natsd and listener, which
-test/envoy-stack.ts builds with go build from packages/envoy, and holds the client to a
+test/envoy-stack.ts starts (this job links both once, below), and holds the client to a
 reconnect within 60 s: envoy-client's shared connection options on their own, then the real
 pi-envoy extension and the real claude-envoy channel server on consumer delivery, each
 subscribing its relay subject again on the new connection, registering a new epoch, and showing
@@ -4134,9 +4174,10 @@ packages/envoy-client/**, so the suite brings no new path into this job's closur
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,
 test/ci-results-stack.ts, packages/pi-envoy/scripts/smoke-role-takeover.sh): its binaries built
-into a scratch directory of its own that also keeps its servers' state, its servers on ports the
-kernel chose for them, and each Dispatch server and the CI-result stack's brokers on a database
-of their own. They share the checkout, the Postgres service and the Go module and build caches.
+into a scratch directory of its own that also keeps its servers' state (natsd and the listener
+for the Envoy stacks and the role takeover smoke aside, below), its servers on ports the kernel
+chose for them, and each Dispatch server and the CI-result stack's brokers on a database of
+their own. They share the checkout, the Postgres service and the Go module and build caches.
 Most of each suite's time is a real window or timer it is about (nats.js's ping and dial timers,
 the listener's live window, gone horizon and reap interval): as one step after another the
 thirteen were 628 s of the job's 673 s median (31 green merge-group jobs, runs 46065919629 to
@@ -4156,6 +4197,12 @@ each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of CPU, job 1405
 compile beside the suites shares the processors with rows that read real clocks. So the job
 compiles each command once, before the pool starts any suite, ./cmd/ci-report and ./cmd/spec-check
 among them, which the fixture CI job's suite builds beside the CI-result stack's four.
+
+natsd and the listener are linked once as well: the step "Build natsd and the listener the
+Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The steps for the
+four stall suites and the role topics (test/envoy-stack.ts) and the step "Role takeover smoke" name
+the same directory, so each starts the two binaries and builds nothing. A link in each suite
+would share the processors with rows that read real clocks, as a compile does.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the

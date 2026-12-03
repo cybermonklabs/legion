@@ -150,9 +150,10 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
     filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
     appended here rather than written out on each gate, so a gate's own `reads` say only what is
-    its own. The gates that name a file - docs, dispatch_browser and dispatch_browser_pr, whose
-    called workflows carry job ids of their own - declare what they read themselves, CI_SELF among
-    it."""
+    its own. The eight gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
+    and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
+    envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
+    own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -1209,9 +1210,9 @@ DAEMON_PLAIN_STEP = "Test the Go daemon"
 # `go list ./...`: every package of the module in exactly one leg, or in `elsewhere`, the text
 # checks. The legs of a kind are one matrix job of ci-job-daemon-go.yaml, daemon-go-legs for the
 # plain step and daemon-go-race-legs for the race step, every leg with that step's one text, so
-# the mode (-race, -skip, -timeout) is the step's and no leg's own. The jobs daemon-go and
-# daemon-go-race keep the check-run names the steps had before, and pass only when every leg of
-# their kind passed.
+# the mode (-race, -skip, -timeout) is the step's and no leg's own. DAEMON_PLAIN_JOB and
+# DAEMON_RACE_JOB name the two kinds' keys in go-legs.yaml; ci-ok reads every leg through
+# ci.yaml's daemon-go.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 DAEMON_PLAIN_JOB = "daemon-go"
 DAEMON_RACE_JOB = "daemon-go-race"
@@ -1832,9 +1833,8 @@ hold_database_skips_packages()
 # runner nothing else loads; envoy-go-race-impossible the rest of the plain run the race build
 # cannot make; envoy-go-skips the skip counter's test, the store-form count and the two vets; and
 # envoy-go-natslive the container-backed matrix, the integration suite and the callout check. The
-# race step's legs are envoy-go-race-legs, of ci-job-envoy-go-race.yaml. The jobs envoy-go and
-# envoy-go-race keep the check-run names the one jobs had before, and pass only when every job
-# they wait for passed.
+# race step's legs are envoy-go-race-legs, of ci-job-envoy-go-race.yaml. ci-ok reads the jobs of
+# each file through ci.yaml's envoy-go and envoy-go-race, which call them.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 ENVOY_PLAIN_JOB = "envoy-go"
 ENVOY_RACE_JOB = "envoy-go-race"
@@ -2426,7 +2426,7 @@ def race_impossible_tests_of(path: Path) -> set:
     tests = [] if constraint == "race" else [(m.start(), m.group(1)) for m in GO_TEST_FUNC.finditer(code)
                                              if m.group(1) != "TestMain"]
     names = {name for _, name in tests} if constraint == "!race" else set()
-    enclosing = dict(tests)  # the start of a top-level test -> its name
+    enclosing = dict(tests)
     spans = go_top_level_spans(code, path)
     # Each declaration's own line, read from the declaration rather than from the use, so a file
     # that declares the constant and also reads it in a test has that read attributed, not passed
@@ -2619,6 +2619,8 @@ TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_C
 # runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
 # quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
 TOOLS_TEST_STEP = "Test the tools module"
+# The step before it that gives tools/moves/registry's TestRegistryMoves its origin/main.
+TOOLS_MAIN_STEP = "Point origin/main at the commit this run's tree lands onto"
 QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"
@@ -2762,6 +2764,7 @@ EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edi
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
     f'base=$(../../{EDITED_MIGRATIONS_BASE})',
+    'echo "base=$base" >> "$GITHUB_OUTPUT"',
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     '"$RUNNER_TEMP/edited-migrations" --base "$base"',
 ])
