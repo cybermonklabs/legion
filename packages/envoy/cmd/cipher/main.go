@@ -25,7 +25,7 @@
 //	agent-secrets unenroll --helper --enrollment <id>
 //	agent-secrets machine login|login-status|list [--json]|revoke <credential_id>
 //	agent-secrets grant list [--json]|revoke <grant_id>
-//	agent-secrets login
+//	agent-secrets login [--approve]
 //	agent-secrets register [--wait SECONDS] [--session-id ID] [--projects KEYS] [--exec -- COMMAND [ARGS...]]
 //	agent-secrets identity [--source]
 //	agent-secrets renew [--pod-token-file FILE | --sign-in]
@@ -37,7 +37,7 @@
 //	agent-secrets whoami [--json]
 //	agent-secrets sign --method M --url U [--enrollment E]
 //	agent-secrets secret list|show|create|set|retag|delete|restore ...
-//	agent-secrets NAME... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]
+//	agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]
 //
 // Environment: AGENT_SECRETS_URL (the broker's base URL). Every session-authenticated subcommand
 // takes this process's broker identity from the first of four sources that has one (chain.go):
@@ -52,8 +52,8 @@
 // client and the machine identity settings from ~/.config/agent-secrets/config, where a variable
 // that is set wins (config.go). AGENT_SECRETS_ENROLL_WAIT (a duration, default 20s) bounds how
 // long a call waits while a box's launcher is still enrolling it. AGENT_SECRETS_APPROVE_URL
-// (Dispatch's origin) makes `machine login` print the Dispatch page
-// where a person types its code, and nothing else: a pending secret request (request, status, the
+// (Dispatch's origin) makes `machine login` and `login --approve` print the Dispatch page
+// where a person types the code. It sets no other page: a pending secret request (request, status, the
 // exec form's wait) names the approver the broker names, and the record's page on the secrets
 // broker that the broker's own answer carries as approve_url. The exec form's child keeps
 // AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR and AGENT_SECRETS_HELPER_SOCK, since it is the same
@@ -91,6 +91,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -114,6 +115,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/tlstimeout"
 )
 
 // Exit codes beyond 0 and 1 use BSD sysexits.h values where applicable. Every value returned by
@@ -159,8 +161,8 @@ var commands = []command{
 		"List the live grants of your sessions and those you approved, under this machine's login:\neach one's id, secrets, how it was granted, who approved it, who decided it (the model judge\nfor a grant it approved), its session and operator, and when it expires. Dispatch's Live\ngrants page lists the same."},
 	{"grant revoke", "agent-secrets grant revoke <grant_id>",
 		"End a grant. From your own shell, end it as its operator or approver, under this\nmachine's login, as Dispatch's Live grants page does; ending an automatic grant also\nmakes its session ask before it gets those secrets again. Inside a session, end a grant\ngiven to the broker identity this session signs as, as `revoke` does; any other grant is\nrefused NOT_YOURS, or answered as an unknown grant (NOT_FOUND) when it is a private\nproject's grant this session does not name."},
-	{"login", "agent-secrets login",
-		"Sign in on this machine as yourself: print the code to type in at Google, then record the\nsign-in at the secrets broker, which binds it to a box key this machine makes. Every session\nof yours on this machine then acts as you. A second person signs in beside you, and\nAGENT_SECRETS_PERSON then says which of you a session acts for."},
+	{"login", "agent-secrets login [--approve]",
+		"Sign in on this machine as yourself: print the code to type in at Google, then record the\nsign-in at the secrets broker, which binds it to a box key this machine makes. Every session\nof yours on this machine then acts as you. A second person signs in beside you, and\nAGENT_SECRETS_PERSON then says which of you a session acts for.\nWith --approve, request Dispatch's approve scope for this sign-in. The command prints the\nDispatch page, a confirmation code, and a short box-key thumbprint. Sign in to Dispatch in\nyour browser to decide. Confirm only if the box key on the page matches the one printed."},
 	{"register", "agent-secrets register [--wait SECONDS] [--session-id ID] [--projects KEYS] [--exec -- COMMAND [ARGS...]]",
 		"Register a machine session with agent-secrets-helper. With --exec, register this process and\nrun COMMAND as this same process, so it and everything it starts are that session. Without\n--exec, name the session this process runs inside, or else the session launcher (omp) above\nit, never this process, which ends with the command; with neither, exit 1 and say to relaunch\nunder --exec. With --session-id, the session keeps one broker identity — and the requests and\ngrants bound to it — across a restart of the helper or of the machine, rather than enrolling\nafresh as a new pid; run it again with the id from inside a session that could not name one\nat launch. With --projects (default AGENT_SECRETS_PROJECTS), the session names the Dispatch\nprojects it works on, fixed at its first register."},
 	{"identity", "agent-secrets identity [--source]",
@@ -183,8 +185,8 @@ var commands = []command{
 		"Print this session's enrollment as the broker's JSON, as self --json does."},
 	{"sign", "agent-secrets sign --method M --url U [--enrollment E]",
 		"Print the proof this session would sign for one broker call, without making the call."},
-	{"", "agent-secrets NAME... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]",
-		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment under its NAME; nothing runs unless all are\ngranted. One line on stderr names those secrets and the broker and store they came from,\nnever a value. A name a person must approve needs --reason; with none the\nwhole request is denied. The grant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise (until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
+	{"", "agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]",
+		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
 }
 
 // usageEnvironment is usage's environment table: the variables every form reads, before each
@@ -202,8 +204,8 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
   AGENT_SECRETS_HELPER_SOCK  a machine session's agent-secrets-helper socket
   AGENT_SECRETS_ENROLL_WAIT  how long a call waits while a box's launcher is still enrolling it
                              (default 20s)
-  AGENT_SECRETS_APPROVE_URL  Dispatch's address; machine login names the page under it where the
-                             operator types the code
+  AGENT_SECRETS_APPROVE_URL  Dispatch's address. machine login and login --approve use it to
+                             print the page where the person enters the code.
   OMP_SESSION_ID             the agent session the broker names and notifies if a pending request
                              expires; falls back to ENVOY_SESSION_ID, then CLAUDE_CODE_SESSION_ID,
                              so a harness that sets one of those instead still names its session
@@ -253,7 +255,18 @@ or termination (SIGTERM) at the value prompt: a shell reports 129, 130, 131 or 1
 `
 
 func main() {
+	recordTLSTimeouts()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// recordTLSTimeouts puts every client internal/cipherclient makes for agent-secrets
+// (cipherclient.HTTPClient: each trade, sign-in and machine identity exchange, login's and the
+// machine cache's among them), and the gcp store's userinfo read, which sends over that client's
+// transport, on http.DefaultTransport with a record of each TLS handshake timeout it meets
+// (tlsTimeouts), as the broker client's own transport is (newClient). main calls it once, before
+// any client is made; run, which the in-process tests call at once, does not.
+func recordTLSTimeouts() {
+	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, tlsTimeouts))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -810,6 +823,13 @@ func nextBackoff(cur time.Duration) time.Duration {
 // itself, whatever the machine's load.
 var pollBackoff = time.Sleep
 
+// pollNow is the exec form's clock for its wait: the moment its deadline is set from, what is
+// left of that wait, and how long a status read took. Nothing in this program replaces it:
+// exec_wait_test.go builds agent-secrets with one more file that does, with a clock that moves
+// only by the backoffs the loop asks for, so a row sees the loop's whole schedule, each backoff
+// and its cut at the deadline, without sleeping it.
+var pollNow = time.Now
+
 // pollWaitLimit is the longest wait, in whole seconds, the exec form asks the broker to hold a
 // status read for: record.MaxRequestWaitSeconds, the longest wait the broker takes. The one file
 // exec_wait_test.go adds to its build of agent-secrets (backoffHook) shortens it, so a row sees a
@@ -1214,6 +1234,8 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 // cmdExec implements the default "agent-secrets NAME... [--reason TEXT]
 // [--wait DURATION] -- <command> [args...]" form: it requests the named secrets, waits out a
 // pending decision, and syscall.Execs the command with the granted values in its environment.
+// Each NAME may be given as NAME=VARIABLE (parseNameArgs); the request names NAME alone, and a
+// form the client cannot carry out is refused before anything is asked (refuseNameArgs).
 // Nothing runs when no NAME is given, and nothing runs while any requested secret is still
 // pending or was denied — a denial of any single name denies the whole request (requests.Machine
 // aggregates the decision), so this never partially execs with some secrets missing.
@@ -1239,7 +1261,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 
-	flagArgs, names := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true})
+	flagArgs, words := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true})
 	flags := newFlagSet("", stderr)
 	reason := flags.String("reason", "", "why these secrets are needed; necessary where a person approves")
 	wait := flags.Duration("wait", 30*time.Minute, "how long to wait for a pending request")
@@ -1257,10 +1279,18 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
-	if len(names) == 0 {
+	if len(words) == 0 {
 		fmt.Fprintln(stderr, "agent-secrets: at least one secret NAME is required")
 		return exitUsageError
 	}
+	nameArgs, err := parseNameArgs(words)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
+		return exitUsageError
+	}
+	// The request, the target, the check of what was released and the source line take the bare
+	// names: a VARIABLE says where a value goes in the command, never what is asked for.
+	names := bareNames(nameArgs)
 	locations, err := record.TargetLocations(names, targets)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
@@ -1282,8 +1312,25 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	ctx := context.Background()
 	// Every line below names where the values come from, and the broker's store is read once for
 	// all of them: the injection line, and each refusal, whether the request is refused, waits
-	// out its decision, or releases no value.
+	// out its decision, or releases no value. A run that names a dotted name reads the settings
+	// before it asks anything, for the kinds (readKinds), and its lines name that answer.
 	src := sync.OnceValue(func() source { return c.source(ctx) })
+	var kinds []SettingsKind
+	if dotted := firstDottedName(nameArgs); dotted != "" {
+		read, declared, outcome := readKinds(ctx, c, dotted, stderr)
+		switch outcome {
+		case kindsTooOld:
+			return exitUsageError
+		case kindsUnread:
+			return 1
+		}
+		src, kinds = func() source { return read }, declared
+	}
+	environ := os.Environ()
+	if err := refuseNameArgs(nameArgs, kinds, environ); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
+		return exitUsageError
+	}
 	result, _, err := c.CreateRequest(ctx, signer, names, *reason, ttl, requestSessionID(), locations)
 	if err != nil {
 		refuse(stderr, "agent-secrets", src(), err)
@@ -1311,7 +1358,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		// request waits on the enrollment, which nothing else renews while no other command runs.
 		stopWatch := watchRenewer(signer)
 		judging := result.JudgeDeciding
-		deadline := time.Now().Add(*wait)
+		deadline := pollNow().Add(*wait)
 		// backoff is the sleep before the next read after one that came back undecided before
 		// the wait it asked had run out. The broker holds a read until the request is decided or
 		// that wait passes, so a pending answer that comes sooner is from a broker before ?wait=,
@@ -1319,7 +1366,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		// sleep. Without it the loop would ask such a broker as fast as it answers.
 		backoff := 2 * time.Second
 		for state == "pending" {
-			remaining := time.Until(deadline)
+			remaining := deadline.Sub(pollNow())
 			if remaining <= 0 {
 				break
 			}
@@ -1328,7 +1375,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 			// (record.MaxRequestWaitSeconds): the broker answers within a step of a decision, so
 			// the command learns of it at once rather than at its next poll.
 			asked := min(pollWaitLimit, int((remaining+time.Second-1)/time.Second))
-			sent := time.Now()
+			sent := pollNow()
 			status, _, err := c.GetRequest(ctx, signer, requestID, asked)
 			switch {
 			case err == nil:
@@ -1350,8 +1397,8 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 				refuse(stderr, "agent-secrets", src(), err)
 				return 1
 			}
-			if state == "pending" && time.Since(sent) < time.Duration(asked)*time.Second {
-				pollBackoff(min(backoff, time.Until(deadline)))
+			if state == "pending" && pollNow().Sub(sent) < time.Duration(asked)*time.Second {
+				pollBackoff(min(backoff, deadline.Sub(pollNow())))
 				backoff = nextBackoff(backoff)
 			}
 		}
@@ -1414,6 +1461,14 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: the grant from %s released no value for %s; nothing was run\n", src(), strings.Join(missing, ", "))
 		return 1
 	}
+	// The variable rule (releasedVariables): which variable each released name fills, which
+	// inherited ones the command loses, and each release the rule refuses, before anything is
+	// written.
+	released, err := releasedVariables(environ, nameArgs, values.Values, values.Airlock)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
+		return exitUsageError
+	}
 	// What each GitHub profile's token leaves out is said before anything runs, and never a token.
 	reportLeftOut(stderr, values.GitHubLeftOut)
 
@@ -1421,15 +1476,20 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	// the line that names the released secrets and before the command runs: without the trust
 	// bundle such a command cannot verify the proxy, and a command that cannot reach its secret is
 	// better refused here than failed halfway through its own work. They are decided and built on
-	// the environment the command will have, the released values in it.
+	// the environment the command will have, the release's variables in it, and a release that
+	// fills a variable the bundle is named in is refused where the command needs the bundle.
 	var files airlockFiles
 	if values.Airlock != nil {
-		if files, err = prepareProxyTrustForCommand(os.Environ(), values.Values, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
+		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
+			var refused *releaseRefusal
+			if errors.As(err, &refused) {
+				return exitUsageError
+			}
 			return 1
 		}
 	}
-	childEnv, err := buildChildEnv(os.Environ(), values.Values, values.Airlock, files)
+	childEnv, err := buildChildEnv(environ, released, values.Airlock, files)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 		return 1
@@ -1445,6 +1505,42 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0 // unreachable: syscall.Exec replaces this process on success
+}
+
+// kindsRead is how readKinds' read of the broker's kinds ended.
+type kindsRead int
+
+const (
+	kindsDeclared kindsRead = iota // the broker answered its declared kinds
+	kindsTooOld                    // the broker is from before the kinds: the run exits 2
+	kindsUnread                    // the read failed otherwise: the run exits 1
+)
+
+// readKinds reads the kinds the broker declares (GET /v1/settings) for a run that names the dotted
+// name dotted, before the run asks for anything: refuseNameArgs needs them for a dotted name. The
+// read is strict, where the source line's own read is best effort (source.describe). A broker that
+// serves no settings route (a 404) or whose settings carry no kinds is from before the kinds, and
+// the run is refused as one this broker cannot carry out (kindsTooOld); any other failed read is
+// kindsUnread. Each refusal's line is printed here. It answers the source that answer describes,
+// which the run's lines name in place of a read of their own, and the declared kinds.
+func readKinds(ctx context.Context, c *client, dotted string, stderr io.Writer) (source, []SettingsKind, kindsRead) {
+	read := brokerSource(c.baseURL)
+	settings, err := c.Settings(ctx)
+	var refused *apiError
+	switch {
+	case err == nil:
+		read = read.withSettings(settings)
+	case errors.As(err, &refused) && refused.Status == http.StatusNotFound:
+		// A broker from before the settings route names no kinds either.
+	default:
+		fmt.Fprintf(stderr, "agent-secrets: %s could not say which kinds it declares (GET /v1/settings), which the dotted name %s needs: %v; nothing was asked\n", read, dotted, err)
+		return source{}, nil, kindsUnread
+	}
+	if settings.Kinds == nil {
+		fmt.Fprintf(stderr, "agent-secrets: %s declares no kinds, as a broker from before the kinds does; nothing was asked: the broker is too old for the dotted name %s\n", read, dotted)
+		return source{}, nil, kindsTooOld
+	}
+	return read, settings.Kinds, kindsDeclared
 }
 
 // projectNotNamedHint is the line a denial for an unnamed private project adds: what the session
@@ -1489,27 +1585,31 @@ var sessionIdentityVars = map[string]bool{
 }
 
 // buildChildEnv is the exec form's child environment: the inherited environment minus every
-// AGENT_SECRETS_* variable but sessionIdentityVars and, for every variable this CLI sets, minus
-// its inherited entry too, before the set ones are appended. Without that second strip, a
-// duplicate key from the inherited environment could shadow the broker-released value under an
-// execve implementation that keeps the first occurrence of a repeated key rather than the last —
-// and, with the airlock, an inherited HTTPS_PROXY or SSL_CERT_FILE could shadow the proxy and the
-// trust bundle the command must use.
+// AGENT_SECRETS_* variable but sessionIdentityVars, minus every variable the release takes away
+// (released.drop), and, for every variable this CLI sets, minus its inherited entry too, before
+// the set ones are appended. Without that last strip, a duplicate key from the inherited
+// environment could shadow the broker-released value under an execve implementation that keeps
+// the first occurrence of a repeated key rather than the last — and, with the airlock, an
+// inherited HTTPS_PROXY or SSL_CERT_FILE could shadow the proxy and the trust bundle the command
+// must use.
 //
-// What this CLI sets is every released value, and, for a grant the airlock holds a name of
-// (release, and files, what prepareProxyTrustForCommand wrote for it: nothing where the command
-// needs no bundle), that name's placeholder, the AWS variables its slots fill, the proxy, and the
-// trust bundle where it wrote one (airlockVars). release is nil for every grant the airlock
-// holds no name of, which is every grant of a broker with no rules file, and then nothing of the
+// What this CLI sets is what the release fills (released.set, releasedVariables: each value, and
+// each placeholder in the variables its name and its kind give it), and, for a grant the airlock
+// holds a name of (release, and files, what prepareProxyTrustForCommand wrote for it: nothing
+// where the command needs no bundle), the proxy, git's pairs and the trust bundle where it wrote
+// one (airlockVars). git's pairs are released's plan for git, from the GIT_CONFIG_COUNT that
+// releasedVariables read in environ, the inherited environment before the drop, so they start at
+// the count the command inherits (gitProxyPairs). release is nil for every grant the airlock holds
+// no name of, which is every grant of a broker with no rules file, and then nothing of the
 // airlock is in the child's environment at all.
 //
 // The set entries are appended in sorted order, so one grant's child environment is one string
 // whatever Go's map iteration gave.
-func buildChildEnv(environ []string, values map[string]string, release *AirlockRelease, files airlockFiles) ([]string, error) {
-	set := make(map[string]string, len(values))
-	maps.Copy(set, values)
+func buildChildEnv(environ []string, released releasedEnv, release *AirlockRelease, files airlockFiles) ([]string, error) {
+	set := make(map[string]string, len(released.set))
+	maps.Copy(set, released.set)
 	if release != nil {
-		vars, err := airlockVars(environ, release, files)
+		vars, err := airlockVars(environ, released, release, files)
 		if err != nil {
 			return nil, err
 		}
@@ -1524,7 +1624,7 @@ func buildChildEnv(environ []string, values map[string]string, release *AirlockR
 		if strings.HasPrefix(key, "AGENT_SECRETS_") && !sessionIdentityVars[key] {
 			continue
 		}
-		if _, ours := set[key]; ours {
+		if _, ours := set[key]; ours || released.drop[key] {
 			continue
 		}
 		envp = append(envp, e)

@@ -67,9 +67,9 @@ too. The run is
 red all the same: the lint job's two readers of the filters refuse a fail-open file, whatever the
 cause. The ci-filters job, which every filter then selects, fails as well when the cause is the
 engine's own (a go command, a gate file, a `//ci:` line), but not when it is the Bun install or the
-TypeScript listing, which only the changes job runs. The `full-ci` term still holds the slow
-suites back on a pull request that has no label, as it does when their filters match; the merge
-group runs them.
+TypeScript listing, which only the changes job runs. The lane term still holds the slow
+suites back on a pull request that carries no `lane:<output>` label, as it does when their
+filters match; the merge group runs them.
 
 The job keeps no Go cache: its key was exact, so each pull request's first run and every merge
 group missed it, and each miss saved 895 MB. It installs Go from go.dev's archive with
@@ -434,13 +434,14 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides scripts/semantic-line-breaks.guides.test.ts reads, the checker it
+## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
 
-The six guides scripts/semantic-line-breaks.guides.test.ts reads, the checker it
-spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and the
-tooling-checks job's filter names them too, since a job's `if:` tests one changes output and
-that step runs in no job the tooling_checks filter did not select. No other step of the job
-reads one of them, so the step's own gate is what keeps it off every other change.
+The six guides and every docs/rollbacks/*.md file, the README among them,
+that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
+itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
+filter names them too, since a job's `if:` tests one changes output and that step runs in no
+job the tooling_checks filter did not select. No other step of the job reads one of them, so
+the step's own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -648,7 +649,7 @@ own, whose patterns .github/ci-gates/dispatch-references.py keeps by hand. ci.ya
 dispatch-browser-pr job runs its pull-request lane on an ordinary pull request
 (.github/ci-notes/ci.md#what-the-lane-input-reads). Its dispatch-browser job runs the full lane, every
 project and the two-process job, in the merge group, on a dispatched run and on a
-pull request carrying `lane:dispatch_browser` or `full-ci`, which is the lane the
+pull request carrying `lane:dispatch_browser`, which is the lane the
 nightly (.github/workflows/dispatch-browser-nightly.yaml) calls. So a worker who needs the
 whole suite's result before the merge can put it on a pull request with
 `lane:dispatch_browser`, and the group is where a change to that file meets it before main
@@ -826,18 +827,19 @@ credential_argument_test.go's credentialTextFiles lists every file git tracks or
 track, but docs/plans and docs/superpowers, which are dated history, and its
 TestNoTextGivesACredentialAsACommandArgument reads each of them.
 
-## text_checks: The ten copies of shipped texts that readExtract reads
+## text_checks: The twelve copies of shipped texts that readExtract reads
 
-The ten copies of shipped texts that readExtract (waiting_line_texts_test.go)
+The twelve copies of shipped texts that readExtract (waiting_line_texts_test.go)
 reads to hold them to the texts themselves: the waiting line's four; the two upgrade
 way backs' (`packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheWayBackExtractIsTheGuidesWayBackBlock` and
 `packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock`, through
-`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`); the two way backs of the store,
+`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`); the three way backs of the store,
 the plan-needs way back's (`packages/daemon/internal/textcheck/plan_needs_way_back_doc_test.go#TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock`,
-through the same assertTheExtractIsTheGuidesBlock) and the step-variant way back's
-(`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`, through
-`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`); the troubleshooting page's refusal table's
-(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`); and the one of docs/kubernetes.md's regions
+through the same assertTheExtractIsTheGuidesBlock), the step-variant way back's
+(`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`) and the owner-step delete's
+(`packages/daemon/internal/textcheck/owner_told_way_back_doc_test.go#TestTheOwnerStepDeleteExtractIsTheGuidesBlock`), both through
+`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`; the troubleshooting page's refusal table's
+(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`); and the two of docs/kubernetes.md's regions
 (`packages/daemon/internal/textcheck/kubernetes_doc_extracts_test.go#TestTheKubernetesDocExtractsAreTheGuidesOwnLines`), each committed beside
 the package whose own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
 not match.
@@ -1574,7 +1576,7 @@ MERGE_GROUP_CHECK_JOB_IF).
 A dispatched run of any branch but exactly refs/heads/main selects the jobs its own commit's diff
 with its merge base with main touches: the filter step runs paths-filter over that diff with
 the filters and the predicate a merge group reads, and every output takes the filter's verdict
-as a merge group's does, the slow suites' included, since their `full-ci` term holds a suite
+as a merge group's does, the slow suites' included, since their lane term holds a suite
 back on a pull request alone. So a branch that touched only a shell script runs that script's
 harness step, lint and ci-ok, and not the Go suites, as the merge queue would. A diff that
 touches ci.yaml still selects every job, since every filter names it (`ci_router`), and so does a
@@ -1982,7 +1984,7 @@ The `TAG_RUNS` entry of `.github/ci-gates/step-models-chain.py` holds `daemon_go
 file this job's step reads. That entry selects no job: ci.yaml's own label terms turn each
 output on. So a pull
 request that needs this job's result at its head carries `lane:step_models_chain` and
-`lane:daemon_go_tests` together, or `full-ci`. `lane:step_models_chain` alone runs the tagged
+`lane:daemon_go_tests` together. `lane:step_models_chain` alone runs the tagged
 job while its companion stays off. Such a run is not the paired result
 (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 
@@ -2062,9 +2064,9 @@ filter matched alone, the steps that run are exactly the steps naming that filte
 branch hands on its filter step's list and runs the steps it names, and every one runs on a run
 that selects every job, on a fall-open run and when changes did not succeed.
 
-## Why the browser image's build carries no full-ci term
+## Why the browser image's build carries no label term
 
-The browser image's build. No `full-ci` term, and none is wanted: the image is what the
+The browser image's build. No label term, and none is wanted: the image is what the
 shard and alone jobs of .github/workflows/dispatch-browser.yaml pin, so gating its build behind a label would leave a pull request that edits
 the Dockerfile writing a row whose digest the package does not hold, which the
 ci-images job then refuses.
@@ -2077,7 +2079,7 @@ packages/envoy/internal/cipher/store/**. dispatch_browser_pr selects the dispatc
 which runs the `pull-request` lane's `@pr` rows on each selected push.
 When the same pull-request run selects the full lane, its output is false: the full lane runs
 every one of those rows and the same embedder check, so a second invocation adds no coverage.
-The condition checks the full lane's paths as well as `full-ci` or `lane:dispatch_browser`.
+The condition checks the full lane's paths as well as `lane:dispatch_browser`.
 With no full-lane selection, the pull-request lane still runs. ci-ok requires the selected full
 lane to succeed and explains the subset's skip as coverage on this head, not work deferred to
 the merge queue. If generation widens every filter to every path, a labelled pull request
@@ -2109,9 +2111,9 @@ a job's time from its first leg's start to its last leg's end; the numbers below
 - Every other test is a slow suite: the merge queue runs it when the queue's own generator selects
   it, and a pull request runs it only
   under its `lane:<output>` label, for a need the pull request names
-  (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request says what
-  `full-ci`, every slow suite, is for). A slow suite is held back through its job's `changes`
-  output
+  (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request says what the
+  label is for, and that no label runs them all). A slow suite is held back through its job's
+  `changes` output
   (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). No job runs in part:
   a job that held a slow suite beside steps a pull request runs is split in two, the slow half
   keeping the job's id and output and the other half a job of its own, so each runs all its
@@ -2169,20 +2171,20 @@ tree.
 A slow suite (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue)
 is held back through its job's `changes` output. The merge queue runs it when the queue's own
 generator, against the queue's base, selects it, and that is where its result normally comes from; a pull request runs
-it only when it carries the label `full-ci`, or that one when it carries its `lane:<output>`
+it only when it carries its `lane:<output>`
 label (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). Each such output is false on a pull-request run without the label, so
 the skip is one `changes` chose: ci-ok reads it as it reads any other output, and no job's `if:`
 knows about the label. The run says so where a reader looks: the changes job's log names each
 suite it held back and why
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite), and ci-ok's notice on
 the pull request's checks names them again
-(.github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-full-ci-term). The label is read
+(.github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-label-term). The label is read
 from the pull request the run's own event carries, so it takes effect at the next push,
 reopen or ready-for-review, not when it is added: this workflow takes no `labeled`
 trigger, which would start a run that joins this workflow's concurrency group and cancels the
 pull request's run in progress. Take the label off once the run it was added for passes,
 since every later push would run the slow suites again, unless a `ci_check` of the issue
-names one of them: then that job's own `lane:<output>`, never `full-ci`, stays on, since without
+names one of them: then that job's own `lane:<output>` stays on, since without
 it that job's own check run (`test`) concludes `skipped`, no job of the file it calls starts, and
 the run the check names (`test / test`) is absent.
 
@@ -2300,8 +2302,8 @@ cache, at the version the root package.json and bun.lock give.
 
 ## A lane label turns on one slow suite on a pull request
 
-A pull request label `lane:<output>` turns on that one slow suite, as `full-ci` turns on all of
-them. `<output>` is one of the sixteen outputs the `full-ci` term gates. The label turns that
+A pull request label `lane:<output>` turns on that one slow suite. `<output>` is one of the
+sixteen outputs the lane terms gate. The label turns that
 output on where its paths matched. The sixteen are `daemon_go_tests`, `dispatch_browser`,
 `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
 `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
@@ -2310,11 +2312,21 @@ output on where its paths matched. The sixteen are `daemon_go_tests`, `dispatch_
 running the others. The result it needs is that of a test that only that suite runs, or of a
 `ci_check` naming that job; the pull request's body names that need. Each term names its own
 label, so the label that turns a job on is written beside it and nowhere else, and the paths term
-stays: a lane label never runs a suite its filter did not select. No such need asks for
-`full-ci`: keep it for a change to the Dispatch store's migrations before its approval, or for a
-person who asks for it. Between 19:40 and 21:35Z on 2026-11-26 the slow suites took 13,072 of
-the 24,967 pull-request runner-minutes, 9,981 of them under `full-ci`, and on Legion's branches
-819 of 9,384 went to a suite a `ci_check` of the issue named (dispatch://INFRA-3862).
+stays: a lane label never runs a suite its filter did not select. Between 19:40 and 21:35Z on
+2026-11-26 the slow suites took 13,072 of the 24,967 pull-request runner-minutes, and on Legion's
+branches 819 of 9,384 went to a suite a `ci_check` of the issue named (dispatch://INFRA-3862).
+
+No label runs every slow suite. No output carries a `full-ci` term any more, so that label turns
+on nothing on a pull request, and the two needs it
+was kept for are served otherwise. A change to the Dispatch store's migrations carries, before its
+approval, the `lane:<output>` label of each suite the changes job's log says the run held back
+(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whoever wants every
+slow suite on a head dispatches the workflow by hand instead: `gh workflow run ci.yaml --ref
+<branch>` selects by paths as a merge group does, and `-f every-job=true` runs every job
+(.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
+On 2026-11-30 the sixteen suites took 82,746 of the 172,422 pull-request runner-minutes, 31,803
+of them under `full-ci` on heads a later push replaced, and 57 open pull requests carried the
+label (dispatch://INFRA-6366).
 
 A label that names no such output - a misspelling, a job id such as `lane:envoy-go` where the
 output is `lane:envoy_go`, or an output that is not held back - turns on nothing and fails
@@ -2323,16 +2335,16 @@ a pull request held back with the label that would run it, so a misspelt label s
 job not run. Failing the run on such a label would fail every check of it for a typo and need a
 step of its own that reads the labels. GitHub compares the label without regard to case.
 
-A lane label is read as `full-ci` is, from the pull request the run's own event carries: it
+A lane label is read from the pull request the run's own event carries: it
 takes effect at the next push, reopen or ready-for-review, not when it is added, since this
 workflow takes no `labeled` trigger. On a head with no new commit to push, close the pull
-request and reopen it. Take it off once the run it was added for passes, as `full-ci`.
+request and reopen it. Take it off once the run it was added for passes.
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
 its own output, and every other output stays as an unlabelled pull request has it, but for
-dispatch_browser_pr: `lane:dispatch_browser` and `full-ci` each turn it off when the full lane's
-paths match, since the full lane covers that subset. `full-ci` turns all sixteen slow suites on,
-and the paths term still holds under both. A label naming no such output turns on nothing.
+dispatch_browser_pr: `lane:dispatch_browser` turns it off when the full lane's
+paths match, since the full lane covers that subset. The paths term still holds under a label. A
+label naming no such output, `full-ci` among them, turns on nothing.
 
 ## A large pull request runs its slow suites once, at the approved head
 
@@ -2427,7 +2439,7 @@ Two workflows make it:
     (ci_images.py's recipe_sha256), so any edit of it rebuilds the image and moves its row, and
     following does the same work with no second run of the suites at all.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
-    called workflow runs under its caller's event, and on pull_request_review the `full-ci` term
+    called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`github.event_name != 'pull_request' || …`) is true, so each takes its
     paths filter's verdict, as on a merge group. ci-router-outputs.test.sh holds a review run's
     outputs equal to a merge group's for the same paths verdicts. This file's own ci-ok judges
@@ -2531,14 +2543,14 @@ What it leaves as it was:
   (.github/scripts/runner-shutdown.sh), and under this caller each is named `approval / <job>`,
   so a job the platform killed in an approval-time run reads as a failure, not as cancelled.
   Re-run that run's failed jobs, and then each run that followed it.
-- `full-ci` and the lane labels decide nothing here: the approval's run selects by paths alone,
+- The lane labels decide nothing here: the approval's run selects by paths alone,
   as the queue does.
 
 ## Why envoy-go's build and checks come back on every push
 
 envoy-go's build and checks (envoy-go-build: the format and generated-code checks, the vets,
 the migration check and the build and pack of the envoy commands), split out so they come back
-on every push: no `full-ci` term, only the every-job one,
+on every push: no lane term, only the every-job one,
 `steps.scope.outputs.every_job && 'true'`.
 
 ## The two-build job builds the previous release and runs both halves against
@@ -2550,19 +2562,19 @@ gated like the other slow suites.
 ## The two-build job's Go step alone, behind a gate of its own
 
 The two-build job's Go step alone, behind a gate of its own (ci-job-dispatch-two-builds.yaml
-says why). The dispatch_two_builds output decides whether the job runs at all, the `full-ci` term with
+says why). The dispatch_two_builds output decides whether the job runs at all, the lane term with
 it, so this one carries only the every-job term.
 
-## Why the tool fallback proof carries no full-ci term
+## Why the tool fallback proof carries no label term
 
-The second source of every tool install, proved by driving it: no `full-ci` term, so the
+The second source of every tool install, proved by driving it: no label term, so the
 proof comes back on every change that selects it. It selects the arm64 half of that
 proof too, which drives the same action over the same manifest through the same helper
 and so reads the same files.
 
-## The paths filter's own verdict for every filter, before the `full-ci` term
+## The paths filter's own verdict for every filter, before the label term
 
-The paths filter's own verdict for every filter, before the `full-ci` term (`(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))`) rewrites
+The paths filter's own verdict for every filter, before the label term (`(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:<output>'))`) rewrites
 the outputs the slow suites run behind. On a pull request without that
 label each of those is `false` whether its paths matched or not, so a reader of the
 outputs alone cannot tell "the filter said no" from "the label is absent"; with this
@@ -2579,7 +2591,7 @@ A job a pull request held back did not run at this head, and ci-ok passes over i
 ci-ok.sh names it once more after its verdict, pass or fail, on a line of its own:
 `not run at this head: <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:<output> runs it here only for a need the pull request names)`,
 where `<output>` is the job's own `changes` output, so the line names the one label that runs it
-on a pull request and never `full-ci`
+on a pull request
 (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). The same lines
 go to the ci-ok job's summary, apart from the jobs that ran and passed, and all of them to one
 notice annotation, which GitHub shows on the pull request's checks beside ci-ok, so a green ci-ok
@@ -3241,7 +3253,7 @@ the merge queue, where it costs under a second.
 
 The dashboard's and the proof editor's lint, typecheck, unit tests, build and asset checks.
 They were split out of the browser suite (the dispatch-browser job), whose full lane - the one
-the merge queue, the nightly and a pull request labelled `full-ci` or `lane:dispatch_browser`
+the merge queue, the nightly and a pull request labelled `lane:dispatch_browser`
 run - is a slow suite, while these checks must come back on every push.
 No Postgres service and no Go, but contracts is built
 before the suites: one case of the dashboard's harness lane spawns Playwright, whose own
@@ -3269,7 +3281,7 @@ pull request, over the `@pr` rows (.github/ci-notes/ci.md#what-the-lane-input-re
 proves those rows and no more - it is not the run that proves the suite before main.
 dispatch-browser runs `full` - every project, the three `-alone` ones, the two-process job and
 the visual review - in the merge group, on a workflow_dispatch and on a pull request carrying
-`full-ci` or `lane:dispatch_browser`, replacing the subset. The merge group also runs the whole
+`lane:dispatch_browser`, replacing the subset. The merge group also runs the whole
 suite before it lands, and the nightly
 (.github/workflows/dispatch-browser-nightly.yaml, which calls the same file with the full
 lane, from main, under the job id dispatch-browser) runs it again on main's tip. A third lane,
@@ -3284,7 +3296,7 @@ engines (dispatch://INFRA-1443), and the two-process job installs Chromium whate
 `job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, and
 `<outer> / <caller> / <job>` where the caller is itself in a called workflow, as ci.yaml is under
 `.github/workflows/large-pr-lanes.yaml#approval`. An ordinary pull request's browser checks are
-`dispatch-browser-pr / shard (1)` and the like. Under `lane:dispatch_browser` or `full-ci`, the
+`dispatch-browser-pr / shard (1)` and the like. Under `lane:dispatch_browser`, the
 full lane supplies `dispatch-browser / shard (1)` instead. An approval-time run's checks are
 `approval / dispatch-browser / shard (1)`. A `ci_check` naming `dispatch-browser / merge`
 finds no run on a pull request without the label: the dispatch-browser job's own run concludes
@@ -3325,7 +3337,7 @@ the two-process job and the visual review over every row, and dispatch-reference
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
 Which lane a run gets is which caller runs: dispatch-browser-pr and dispatch-references on a
 pull request alone, and dispatch-browser wherever its `dispatch_browser` output is true, which
-a pull request gets only under `full-ci` or `lane:dispatch_browser`
+a pull request gets only under `lane:dispatch_browser`
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
 the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run, and on the references lane those three and the embedder job.
@@ -3374,7 +3386,7 @@ Pull requests alone: the merge queue's full lane already runs these rows, so a m
 would pay for them twice. The merge-group attempt term is the one every job of ci.yaml but
 ci-ok and pr-title carries; with the pull_request term it holds nothing back, and it is there
 because check-ci-filters.sh's rule 12 holds every job to it. Its `changes` output,
-dispatch_references, carries no `full-ci` or `lane:` term either: the job is no slow suite held
+dispatch_references, carries no `lane:` term either: the job is no slow suite held
 back on a pull request, and the merge queue's full lane runs the same rows whatever the labels.
 The `dispatch_references` filter selects it;
 .github/ci-notes/ci.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
@@ -3382,7 +3394,7 @@ says why that filter is narrower than what the job reads.
 
 Not beside the full lane: the `if:` also holds `needs.changes.outputs.dispatch_browser != 'true'`,
 so the preview runs only on a pull request whose own run does not run the dispatch-browser job.
-A pull request labelled `full-ci` or `lane:dispatch_browser` runs that job on the full lane,
+A pull request labelled `lane:dispatch_browser` runs that job on the full lane,
 whose `chromium` project holds every row of the `references` lane, and ci-ok needs it, so there
 the preview ran each of its rows a second time in the same run and reported the full lane's
 own failures again under a check that gates nothing. Measured over every pull-request run of
@@ -3575,6 +3587,134 @@ test image other than the Postgres service's image, which envoy-go-race-impossib
 its second Postgres.
 Standard runners on this public repository bill no money; the cost is runner concurrency and that
 wait.
+
+## What envoy-go-race-impossible runs in its plain run
+
+The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
+(.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
+measure no time, which the race job of each of these packages therefore cannot make, so envoy-go
+keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations, which the race
+runtime's own allocations would be counted into; the API's priorities read's four tests run over a
+corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy work, and the
+bound's test prints read times, which the detector stretches; and the documents package measures the
+heap a room keeps, which the detector's shadow memory and instrumentation move. Those are out of the
+race build altogether (//go:build !race), and the two render-reuse storms run fewer seeds and fewer
+edits under it (raceEnabled), so this is their full-size run. The API's two tests of the work of the
+walks of the list of terms read raceEnabled too: the race build walks each of their sizes and holds
+what each walk found, and the API's first line in the step counts each walk's statements in a build
+of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
+Postgres. The API's second line runs the four on the
+Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
+(DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
+pg_stat_statements, which a server loads only at its start, and the service starts on the one
+command line every Postgres service is held to, which preloads nothing. The four assert no time: the
+bound's test holds the answers of the reads it times, their shape under each plan (the statements,
+the round trips and the event probes) and each form's buffers on the generic plan against the plan
+for its values, and prints their times, which c-both-forms' step, outside CI, holds to the bound,
+and the other three hold answers, walks and buffer ratios on clones of the corpus the first of them
+builds once per test binary (storetest.OpenFrom), so they run in its go test, on the same server. On
+a four-CPU build pod (c4d-highmem-8, INFRA-5791), the bound's test
+(TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took 93.7 s for the corpus's build and its
+840 reads, TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 3.2 s,
+TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 42.2 s and
+TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for the package's run. The documents
+package's line runs under Go's cleanup detector (GODEBUG=checkfinalizers=1), as envoy-go-race-docs'
+run of the rest of it does, since it is the one package that registers a cleanup (ci_job_reads.py's
+CLEANUP_DETECTOR), and with -v, so its TestMain's count of services left alive prints. The rows of
+that run that measure time (the xid window tests, the xid rig, the API's issue-list bound and the
+auth service's restart storm) run alone in envoy-go-alone. The API's mention sender claim model is
+out of the race build too, and runs in a job of its own, envoy-go-claim-model; the API's source
+guards, and one_expression_guard_test.go beside them, carry that tag as well and are deliberately
+not here: they read the module's source, the text-check job runs their tests by name,
+and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those tests out of the
+step rather than have each of them run twice. The -run lists are derived in
+.github/scripts/ci_job_reads.py from the race lane's own packages and those files' //go:build !race
+and raceEnabled, so a test added to either and missing from the step fails the ci-filters job naming
+it. 10 minutes each is ample.
+
+## Why envoy-go-race-impossible starts a second Postgres
+
+The priorities read's four tests over its corpus of production's counts run on a Postgres that
+preloads pg_stat_statements (PG_STAT_STATEMENTS_TESTS in .github/scripts/ci_job_reads.py): the
+bound's test reads each statement's database time from it, and INFRA-5791's checks run the four
+on such a server. A server loads that module only at its start, and the job's Postgres service
+starts on the one command line .github/scripts/postgres-service-settings.sh --command prints,
+which check-workflow-files.sh's rule 7 holds every Postgres service to and which preloads
+nothing. So envoy-go-race-impossible's step "Start a Postgres that preloads pg_stat_statements"
+(.github/workflows/ci-job-envoy-go.yaml) starts one more Postgres, from the service's own image,
+which the runner already holds, on port 5433, with the settings those checks name, and holds it
+to preloading the module before the step "Test what the race build cannot run at all or at full
+size" runs the four on it. Its 3 minutes bound the seconds a server takes to start.
+
+## The CPU time of each envoy-go test binary
+
+Each Go job of `.github/workflows/ci-job-envoy-go.yaml` records, for each test binary its go tests
+run, the package, the wall seconds and the user and system CPU seconds, so that a job's time can be
+split by package and compared across the runners of one label, whose CPUs differ.
+
+The file's workflow-level `env:` sets GOFLAGS to
+`-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py`. go applies a GOFLAGS entry only to a
+command that takes the flag: `go test` and `go run` take `-exec` and run each binary through the
+wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it (go-cpu.test.sh's W12 holds
+this of go test, go run, go vet and go list). So that one line reaches every go test of the five
+jobs, among them those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), those
+the store-form count runs (`packages/envoy/scripts/backend-count.sh`) and those the skip counter's
+own test runs (`packages/envoy/scripts/database-skips.test.sh`), and no go test line changes: the
+pins of `.github/ci-gates/envoy-go.py` and the hashes
+`.github/scripts/audited_scripts.py` keeps of the audited scripts stay as they are. The wrapper runs
+the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then
+exits as the binary did; its header says what it passes on and what a row holds.
+`database-skips.test.sh` sets GOFLAGS itself at fourteen call sites, which run 23 times
+(control 1's loop over four packages runs two of them four times each, and the loop over the two
+variables, each unset and then empty, runs one four times), each replacing the job's, so it puts
+the job's `-exec=` entry first in each of them, and points GO_CPU_DIR at the job's directory.
+
+The CI filter engine refuses an env name outside `ENV_ALLOWED` around a go command it reduces or a step an exact entry pins, GOFLAGS among them, since most of its values change what go compiles or which tests run.
+It takes this one value (`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper hands the test binary its arguments unchanged, so the same tests run, which `.github/scripts/go-cpu.test.sh` holds the wrapper to.
+It takes the value only whole, and only in a workflow's or a job's `env:`.
+It takes it only for the steps of a ci.yaml job whose gate reads the wrapper, so that a change to the wrapper selects the job it runs in.
+`.github/ci-gates/envoy-go.py` reads the wrapper, so a change to the wrapper alone selects envoy-go, and the value is taken for the steps envoy-go runs.
+The grant is the job's, not the file's.
+`.github/workflows/ci.yaml` holds the envoy-go job beside every other job, and a file that two jobs call runs its steps for each of them.
+In such a file, the value is refused for the steps of each job whose gate does not read the wrapper.
+Another `-exec`, the value beside another entry and the value in a step's `env:` are refused.
+
+Two steps around each job's tests print what the rows add up to:
+
+- "Record the runner's facts and start its CPU sample" (`.github/actions/go-cpu-start`), right after
+  the cache restore, runs `go-cpu-runner.py start`. It prints one `go-cpu runner:` line (the CPU
+  parts and their counts, the CPUs the job may use, the memory, the kernel, a fixed SHA-256 probe on
+  one CPU and on all of them, the Go build cache's entries, GOFLAGS and the CPU model) and the raw
+  lscpu and /proc/cpuinfo in a collapsed group, keeps the same under
+  `$RUNNER_TEMP/go-test-events/cpu/runner/` with /proc/stat as the job's start, and leaves a sampler
+  appending /proc/stat's cpu line there every 2 s. envoy-go-alone starts no sampler
+  (`sampler: "false"`): its rows measure time on a runner nothing else loads, and the sampler would
+  be one more process there.
+- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), two steps before the
+  job's "Upload the go test events", runs `go-cpu-runner.py report`. It stops the sampler, keeps
+  /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
+  `go-cpu usage:` line, the CPU the whole machine used between the two steps, with the build cache
+  entries the job added and the CPU of the job's Postgres containers (the service, and
+  pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
+  runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
+  so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
+  "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
+  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
+
+The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
+too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
+`timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
+and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
+from failing the job or its tests, since no test result may depend on the record. Each job's
+`timeout-minutes` and `JOB_TIMEOUT_MINUTES` grew by those 3: the
+legs and envoy-go-skips from 35 to 38, envoy-go-race-impossible from 45 to 48, envoy-go-natslive from 50 to 53 and
+envoy-go-alone from 175 to 178. envoy-go-checks, which runs no go test, runs the same two steps, its
+report printing the usage line alone (`rows: "false"`, with no Postgres and no upload), and its
+limit went from 30 to 33.
+
+With `-exec` go caches no test result, so a go test that `-count=1` did not already keep from the
+cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a
+`-run`, to hold its expected-skip table to the package's tests, now runs the binary on each call.
 
 ## The envoy-infra module, its own workspace and its live tests
 
@@ -4553,3 +4693,48 @@ could replace those files (no such line in job 138205905583, run 45323050174). g
 fills in a job of its own, envoy-test, which restores first and then builds the listener and
 natsd as the envoy job does and the test binaries, so its entry still holds go-envoy's objects,
 built on its own entry, and the chmod step is gone. A run-time check would pass both jobs.
+
+## Why the CI results workflows are a pair, and why their jobs hold no private input
+
+.github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name one of its
+jobs, and each job uploads its report as one artifact of the run, named
+spec-report--<job id>--${{ github.run_attempt }} and kept 7 days. GitHub lists a run's artifacts
+for the run, not for an attempt, so naming the artifact for the attempt keeps a rerun that uploads
+nothing from leaving an earlier attempt's report to be read for it. Dispatch reads the run and the
+attempt's artifact by that name with its own GitHub App and writes each result itself: when the
+run completes, and, for a run the event missed, in its reconcile pass within those 7 days. It
+takes a run only of main's copy of the workflow: a push run of
+.github/workflows/ci-results-push.yaml whose referenced workflows name ci-results.yaml at
+refs/heads/main, or a scheduled run of ci-results.yaml on refs/heads/main. A branch's own copy is
+a file anyone who can push the branch can edit, so a run of it gives no result. That is why a push
+has a caller of its own: its one job calls
+cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so the steps that run the tests and
+upload the report are main's, run on the pushed commit. A local path would run the branch's own
+copy, and a call pinned to a commit SHA would name that SHA and not main. A pusher can still edit
+the caller on the branch, so Dispatch reads the caller at the run's commit and takes the run only
+where its one job has exactly the shape rule 27 (p) of .github/scripts/check-ci-filters.sh holds:
+the permission contents: read and the call, with no secrets:, with:, name: or if:. ci-results.yaml
+has no push trigger of its own, since a push run of it would run the branch's copy, and its
+schedule runs main's newest commit once a day.
+
+No job of the pair holds a private input. The first form of the workflow wrote each result from
+the job, through the secrets broker: it read the private values that path needs (the tailnet
+identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked
+each part of each value in the log before any step read one, joined the tailnet, and traded the
+job's GitHub ID token at the broker for a grant to write results. Its reasons held for that form:
+a push run runs the pushed branch's workflow files and code, and the log of a run of this public
+repository is public, so every value had to be masked, and rule 27 held each place a value could
+reach. .github/scripts/check-workflow-secrets.py refuses a repository secret for the same reason,
+that a push of any branch runs that branch's files: each stored secret lives in an Environment
+that admits main alone, which a push run of a branch cannot read, so the push could not carry the
+secret at all. With Dispatch reading the run, the private input stays on Dispatch's side, where no
+branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those
+reasons no longer apply. The mask, the script that checked and masked the secret, and the steps
+that joined the tailnet and wrote the results are gone. Rule 27 (q) refuses in either file a read
+of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the
+results action, and check-workflow-secrets.py passes over both files with no exemption.
+
+What stays the same: a branch's test code still runs in the job that writes the report, and can
+still print a false verdict, as it could when the job wrote its results through the broker. The
+commit, the job and the check of each result are read from GitHub's record of the run and from
+the files at its commit, never from the job.
