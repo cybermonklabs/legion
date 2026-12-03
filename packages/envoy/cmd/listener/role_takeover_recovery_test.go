@@ -189,10 +189,16 @@ func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) 
 		},
 	} {
 		t.Run(route.name, func(t *testing.T) {
-			rig := newRecoveryCrashRig(t)
-			const previous, loser, holder, role = "ses_recovery_losing_previous", "ses_recovery_losing_try", "ses_recovery_losing_holder", "recovery-losing-preparation"
+			cluster := testnats.StartCluster(t, 3)
+			rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+			const previous, loser, committedHolder, liveHolder, role = "ses_recovery_losing_previous", "ses_recovery_losing_try", "ses_recovery_losing_committed", "ses_recovery_losing_live", "recovery-losing-preparation"
 			rig.relayed(previous, answerDone)
 			rig.claim(rig.mux, previous, role)
+			waitFor(t, "the initial holder's claim", func() bool {
+				claim, err := rig.harness.registry.RoleClaim(t.Context(), role)
+				return err == nil && claim.HolderSessionID == previous
+			})
+			rig.relayed(loser, answerDone)
 			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
 				beforeClaimTry: func(_, _ string) error {
 					return errors.New("leave the preparation without a claim")
@@ -208,14 +214,65 @@ func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) 
 			if len(records) != 1 || !records[0].Record.Bound {
 				t.Fatalf("the losing preparation records are %+v, want one bound record", records)
 			}
-			receiver := rig.relayed(holder, answerDone)
-			rig.claim(rig.mux, holder, role)
+			losingAttempt, takeover := bus.TakeoverAttempt(records[0].Subject)
+			if !takeover {
+				t.Fatalf("the losing preparation subject is %q; want a takeover record", records[0].Subject)
+			}
+			if _, committed, err := rig.harness.registry.TakeoverClaim(t.Context(), role, losingAttempt, previous); err != nil || committed {
+				t.Fatalf("the losing preparation binding is committed=%t, err=%v; want no committed claim", committed, err)
+			}
+			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
+
+			rig.relayed(committedHolder, answerDone)
+			rig.claim(rig.mux, committedHolder, role)
+			committed, err := rig.harness.registry.RoleClaim(t.Context(), role)
+			if err != nil {
+				t.Fatalf("read the committed claim: %v", err)
+			}
+			if committed.HolderSessionID != committedHolder || committed.TakeoverPrevious != previous {
+				t.Fatalf("the committed claim is %+v; want %s taking over from %s", committed, committedHolder, previous)
+			}
+			records, err = rig.harness.client.TakeoverRecords(t.Context(), role)
+			if err != nil {
+				t.Fatalf("list the losing preparation and committed claim: %v", err)
+			}
+			var sawLosing, sawCommitted bool
+			for _, record := range records {
+				attempt, takeover := bus.TakeoverAttempt(record.Subject)
+				if !takeover {
+					t.Fatalf("the recovery record subject is %q; want a takeover record", record.Subject)
+				}
+				claim, bound, err := rig.harness.registry.TakeoverClaim(t.Context(), role, attempt, previous)
+				if err != nil {
+					t.Fatalf("read recovery binding for %s: %v", record.Subject, err)
+				}
+				if attempt == losingAttempt {
+					if bound {
+						t.Fatalf("the losing preparation %s is bound to %+v; want no claim", record.Subject, claim)
+					}
+					sawLosing = true
+					continue
+				}
+				if bound && claim.HolderSessionID == committedHolder && claim.ClaimedAt == committed.ClaimedAt {
+					sawCommitted = true
+				}
+			}
+			if !sawLosing || !sawCommitted {
+				t.Fatalf("the recovery records are %+v; want the losing preparation and %s's committed claim", records, committedHolder)
+			}
+
+			receiver := rig.relayed(liveHolder, answerDone)
+			rig.claim(rig.mux, liveHolder, role)
 			live, err := rig.harness.registry.RoleClaim(t.Context(), role)
 			if err != nil {
-				t.Fatalf("read the later committed claim: %v", err)
+				t.Fatalf("read the later live claim: %v", err)
 			}
-			if deadline, err := currentRecoveryDeadline(t.Context(), rig.cfg(), role, previous, live, time.Now()); err != nil || deadline.IsZero() {
-				t.Fatalf("the later committed claim has deadline=%s, err=%v; want its deadline despite the losing preparation", deadline, err)
+			if live.HolderSessionID != liveHolder || live.TakeoverPrevious != committedHolder {
+				t.Fatalf("the later live claim is %+v; want %s taking over from %s", live, liveHolder, committedHolder)
+			}
+			wantDeadline := time.UnixMilli(committed.ClaimedAt).Add(takeoverRecoveryWindow)
+			if deadline, err := currentRecoveryDeadline(t.Context(), rig.cfg(), role, previous, live, time.Now()); err != nil || !deadline.Equal(wantDeadline) {
+				t.Fatalf("the later committed claim has deadline=%s, err=%v; want %s despite the losing preparation", deadline, err, wantDeadline)
 			}
 			route.run(t, rig, receiver, role, previous)
 		})
