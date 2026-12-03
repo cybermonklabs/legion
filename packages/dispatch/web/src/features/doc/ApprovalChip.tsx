@@ -332,8 +332,6 @@ function RequestChangesDialog({
                   : "Could not request changes. Try again."}
             </p>
           )}
-          {/* The reason the submit refuses, on screen under the field it names, and the
-              description the button carries. */}
           {refusal === null ? null : (
             <p
               className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}

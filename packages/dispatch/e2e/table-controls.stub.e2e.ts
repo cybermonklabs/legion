@@ -597,45 +597,13 @@ async function expectDrawerNotSideways(drawer: Locator, where: string): Promise<
   await assertNoSidewaysScroll(controlRow(drawer), `${where}: the drawer's control bar`);
 }
 
-// SLOW(>=2s): the drawer opened, and six narrowings picked in it, at each of this project's widths.
-test("k-one-row: the drawer's header line is one line, its search box after its title and before its close button @phone @pr", async ({
-  page,
-  scene,
-}, testInfo) => {
-  // Six picks of the Filter panel at each width, each opening the panel and a field's popover
-  // and shutting both, so the row states a budget of its own as its siblings above do.
-  test.setTimeout(120_000);
-  const phone = isPhoneProject(testInfo);
-  for (const size of widthsOf(page, testInfo)) {
-    if (!phone) await page.setViewportSize(size);
-    const surface = await openSurface(page, "Inbox drawer", scene, { phone });
-    const where = `the Inbox drawer at ${size.width}x${size.height}`;
-    await expectOneHeaderLine(surface.root, `${where}, no narrowing on`, DRAWER_HEADER_LINE);
-    await expectDrawerNotSideways(surface.root, `${where}, no narrowing on`);
-    for (const [field, option] of INBOX_PICKS) {
-      await pickInboxField(page, field, option, surface.root);
-    }
-    await expect(surface.firstRow).toBeVisible();
-    // Filter counts the six picks before the line is measured under them, so a pick left off
-    // fails here rather than passing as a line measured under fewer.
-    await settledBar(
-      page,
-      "Inbox drawer",
-      surface.row,
-      INBOX_PICKS.length,
-      `${where}, six narrowings on`
-    );
-    await expectOneHeaderLine(surface.root, `${where}, six narrowings on`, DRAWER_HEADER_LINE);
-    await expectDrawerNotSideways(surface.root, `${where}, six narrowings on`);
-  }
-});
-
-// SLOW(>=2s): eight pages at each of this project's widths, each read with no narrowing and with six.
+// SLOW(>=2s): eight pages at each width with and without narrowings, including the Inbox header
+// checks and six Filter panel picks in the drawer at each width.
 test("k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr", async ({
   page,
   scene,
 }, testInfo) => {
-  test.setTimeout(320_000);
+  test.setTimeout(440_000);
   await test.step("each page draws one row of controls, with no stray controls above the first row", () =>
     expectSingleControlRow(page, scene, testInfo));
   const phone = isPhoneProject(testInfo);
@@ -646,6 +614,31 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
       await expectOneBarOn(page, name, scene, size, phone);
     }
   }
+
+  await test.step("the drawer's header line is one line, its search box after its title and before its close button", async () => {
+    for (const size of widthsOf(page, testInfo)) {
+      if (!phone) await page.setViewportSize(size);
+      const surface = await openSurface(page, "Inbox drawer", scene, { phone });
+      const where = `the Inbox drawer at ${size.width}x${size.height}`;
+      await expectOneHeaderLine(surface.root, `${where}, no narrowing on`, DRAWER_HEADER_LINE);
+      await expectDrawerNotSideways(surface.root, `${where}, no narrowing on`);
+      for (const [field, option] of INBOX_PICKS) {
+        await pickInboxField(page, field, option, surface.root);
+      }
+      await expect(surface.firstRow).toBeVisible();
+      // Filter counts the six picks before the line is measured under them, so a pick left off
+      // fails here rather than passing as a line measured under fewer.
+      await settledBar(
+        page,
+        "Inbox drawer",
+        surface.row,
+        INBOX_PICKS.length,
+        `${where}, six narrowings on`
+      );
+      await expectOneHeaderLine(surface.root, `${where}, six narrowings on`, DRAWER_HEADER_LINE);
+      await expectDrawerNotSideways(surface.root, `${where}, six narrowings on`);
+    }
+  });
 
   if (phone) return;
   await test.step("the Inbox's header line is one line, its search box after the h1 and before Answered by you", async () => {
