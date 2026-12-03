@@ -279,22 +279,6 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
     },
   },
   {
-    field: "excerpt",
-    what: "A quoted parent's body, under the dashboard's own name for it (`ReplyQuote`), which carries its tree beside it as `excerptTree`. A backlink's excerpt is an object whose `text` the contract trees (`GraphExcerptWithTrees`); the `excerpt` string of an artifact's references read (`ReferencedBy`) has no tree, and no page of the dashboard reads it.",
-    tree: {
-      file: "packages/dispatch/web/src/features/conversation/ReplyTurn.tsx",
-      written: "excerptTree",
-    },
-  },
-  {
-    field: "first_line",
-    what: "A candidate's first line, on the page that tells two items with one short id apart: the head of the stored text the candidate is, cut by the server, whose tree is `first_line_tree` in the refusal's hand-written shape (`IDCandidate`), for every candidate but a document's, whose first line is its file's name. The my-replies read sends a reply's `first_line` with no tree, and no page of the dashboard draws it.",
-    tree: {
-      file: "packages/dispatch/web/src/features/issue/ItemMatchList.tsx",
-      written: "first_line_tree",
-    },
-  },
-  {
     field: "heading",
     what: "A decision's heading: the words its writer put above the passage. The server sends no tree beside it; its tree is the first heading of the decision's `text_tree` (`decisionHeadingTree`).",
     tree: {
@@ -1037,13 +1021,21 @@ const STORED_PROSE_FIELDS = new Set([
 ]);
 
 /** The stored fields the dashboard's own controls and records also call their words by - a
- *  tab's, a menu item's or a filter's `label`, a picker row's `description`, and the `name` of a
- *  document, a project, a job or a group - so a member of one of these names is read as a stored
- *  text only on a value reached through a field of the contract that holds it
- *  (`ContractTexts.holders`; the test "reads exactly the fields of the contract that hold a
- *  label, a description or a name" lists them). Every other field is read as stored wherever it
- *  is written. */
-const UI_WORD_FIELDS: readonly string[] = ["description", "label", "name"];
+ *  tab's, a menu item's or a filter's `label`, a picker row's `description`, the `name` of a
+ *  document, a project, a job or a group, the `title` of an issue, a card, a column or a link,
+ *  the `value` of an input, a filter or a measured row, and the `answer` an ask's row holds as
+ *  an object - so a member of one of these names is read as a stored text only on a value
+ *  reached through a field of the contract that holds it (`ContractTexts.holders`; the test
+ *  "reads exactly the fields of the contract that hold one of the dashboard's own words" lists
+ *  them). Every other field is read as stored wherever it is written. */
+const UI_WORD_FIELDS: readonly string[] = [
+  "answer",
+  "description",
+  "label",
+  "name",
+  "title",
+  "value",
+];
 
 /** The fields of the contract a value holding one of `UI_WORD_FIELDS` is reached through. */
 const UI_WORD_HOLDERS = new Set(
@@ -3007,15 +2999,18 @@ describe("the walk reads the dashboard's source", () => {
     );
   });
 
-  test("reads exactly the fields of the contract that hold a label, a description or a name", () => {
+  test("reads exactly the fields of the contract that hold one of the dashboard's own words", () => {
     // A guard on the reading of the contract's holders, each field's whole set: a holder it
     // missed would leave that field read as a stored text on no value reached through it, and
     // one too many - a schema's own name, a key of an operation - would read it as one on any
     // value reached through a member so named.
     const holders: Readonly<Record<string, readonly string[]>> = {
+      answer: ["asks"],
       description: ["options", "priorities"],
       label: ["options"],
       name: ["linked_from", "links"],
+      title: ["rows"],
+      value: [],
     };
     const read: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
       UI_WORD_FIELDS.map((field) => [field, [...(CONTRACT_TEXTS.holders.get(field) ?? [])].sort()])
