@@ -318,8 +318,8 @@ func TestPodImageDriftReadsTheImageAPodWasBuiltFrom(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		s     *sandbox
-		image bool // whether podImageDrift answers that the pod was built on another image
-		shape bool // whether podShapeDrift names a drift, which a launch installing nothing replaces the pod for
+		image bool
+		shape bool
 	}{
 		"the shape a pod is built from now":                  {recorded(want), false, false},
 		"a recorded shape on another image":                  {recorded(shapeOn(nextImage, "1")), true, true},
