@@ -77,7 +77,7 @@ func seedFixtureRank(t testing.TB, pool store.TxPool, a *Admission) {
 		if err != nil {
 			return err
 		}
-		ask = rankAskOf(a.project, judged.line)
+		ask = rankAskOf(a.project, judged.line, record.OwnSlots(judged.issues, judged.slots))
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -94,9 +94,12 @@ func buildTestRank(t testing.TB, pool store.TxPool, a *Admission, ask intake.Ran
 	t.Helper()
 	answer, err := store.ReadOnly(context.Background(), pool, "build fixture's rank decision", func(ctx context.Context, tx pgx.Tx) (record.RankDecision, error) {
 		readAt := a.now()
-		byKey := make(map[string]testrank.Issue, len(ask.Returned)+len(ask.Starting))
-		for _, keys := range [][]string{ask.Returned, ask.Starting} {
+		byKey := make(map[string]testrank.Issue, len(ask.Returned)+len(ask.Starting)+len(ask.Holding))
+		for _, keys := range [][]string{ask.Returned, ask.Starting, ask.Holding} {
 			for _, key := range keys {
+				if _, known := byKey[key]; known {
+					continue
+				}
 				i, err := a.store.Issue(ctx, tx, key)
 				if err != nil {
 					return record.RankDecision{}, err

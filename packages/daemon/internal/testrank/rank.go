@@ -46,6 +46,21 @@ func PriorityDecision(ask intake.RankAsk, issue func(string) Issue) *record.Rank
 func Decision(ask intake.RankAsk, setting record.RankSetting, readAt time.Time, issue func(string) Issue) *record.RankDecision {
 	d := &record.RankDecision{Project: ask.Project, Setting: setting, ReadAt: readAt,
 		ReadSet: record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{ask.Project: 1}}}
+	d.Holders = make([]record.RankHolder, 0, len(ask.Holding))
+	byKey := make(map[string]Issue, len(ask.Returned)+len(ask.Starting)+len(ask.Holding))
+	input := func(key string) Issue {
+		if i, ok := byKey[key]; ok {
+			return i
+		}
+		i := Issue{}
+		if issue != nil {
+			i = issue(key)
+		}
+		i.Key = key
+		d.ReadSet.Issues[key] = i.Seq
+		byKey[key] = i
+		return i
+	}
 	bands := [...]record.RankBand{
 		{Band: record.P0.String()}, {Band: record.P1.String()}, {Band: record.P2.String()},
 		{Band: record.P3.String()}, {Band: record.BandNone},
@@ -56,13 +71,7 @@ func Decision(ask intake.RankAsk, setting record.RankSetting, readAt time.Time, 
 	for part, keys := range [][]string{ask.Returned, ask.Starting} {
 		issues := make([]Issue, 0, len(keys))
 		for _, key := range keys {
-			i := Issue{}
-			if issue != nil {
-				i = issue(key)
-			}
-			i.Key = key
-			d.ReadSet.Issues[key] = i.Seq
-			issues = append(issues, i)
+			issues = append(issues, input(key))
 		}
 		if part == 1 {
 			slices.SortFunc(issues, func(a, b Issue) int {
@@ -89,14 +98,35 @@ func Decision(ask intake.RankAsk, setting record.RankSetting, readAt time.Time, 
 			d.Bands = append(d.Bands, band)
 		}
 	}
+	for _, key := range ask.Holding {
+		i := input(key)
+		holder := record.RankHolder{Issue: key, Above: []string{}}
+		for _, band := range d.Bands {
+			for _, part := range [][]string{band.Returned, band.Starting} {
+				for _, key := range part {
+					if fixtureRanksAbove(input(key), i, setting) {
+						holder.Above = append(holder.Above, key)
+					}
+				}
+			}
+		}
+		d.Holders = append(d.Holders, holder)
+	}
 	return d
+}
+
+func fixtureRanksAbove(a, b Issue, setting record.RankSetting) bool {
+	if setting == record.PriorityFirst && a.Priority != b.Priority {
+		return b.Priority == record.NoPriority || a.Priority != record.NoPriority && a.Priority < b.Priority
+	}
+	return a.Rank < b.Rank
 }
 
 // Read models the board from the fixture's recorded issues, in a snapshot separate from
 // the rank fact. It is only for rigs with no Dispatch board of their own.
 func Read(ctx context.Context, pool store.TxPool, ask intake.RankAsk) (*record.RankDecision, error) {
 	return store.ReadOnly(ctx, pool, "read fixture delivery rank", func(ctx context.Context, tx pgx.Tx) (*record.RankDecision, error) {
-		keys := append(slices.Clip(ask.Returned), ask.Starting...)
+		keys := slices.Concat(ask.Returned, ask.Starting, ask.Holding)
 		issues, err := record.NewStore().IssuesByKey(ctx, tx, keys)
 		if err != nil {
 			return nil, err

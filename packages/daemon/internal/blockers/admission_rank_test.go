@@ -35,6 +35,8 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 	changed.Bands = []record.RankBand{{Band: "all", Returned: []string{second}, Starting: []string{first}}}
 	foreign := decision
 	foreign.Project = "OTHER"
+	extraHolder := decision
+	extraHolder.Holders = []record.RankHolder{{Issue: "LEGION-3", Above: []string{second}}}
 	// since is the start of the wait a judgement reports where no unread state is stored: taken
 	// from the stored decision (its deadline once expired, else its read), and zero with none.
 	for _, tc := range []struct {
@@ -48,6 +50,7 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 		{"stored unread", record.RankState{Decision: &decision, Unread: &unread}, unread.Reason, time.Time{}},
 		{"changed part", record.RankState{Decision: &changed}, "line changed", changed.ReadAt},
 		{"different project", record.RankState{Decision: &foreign}, "line changed", foreign.ReadAt},
+		{"extra holder", record.RankState{Decision: &extraHolder}, record.RankReasonHoldersChanged, extraHolder.ReadAt},
 		// A decision is expired at its deadline, the judgement's own moment here.
 		{"at expiry", record.RankState{Decision: &atExpiry}, "hidden inputs", now},
 		{"past expiry", record.RankState{Decision: &expired}, "hidden inputs", now.Add(-time.Second)},

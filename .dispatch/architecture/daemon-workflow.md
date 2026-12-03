@@ -7,12 +7,13 @@ This component is the issue-cap admission line, durable Dispatch and GitHub even
 `internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase` and `internal/signals`.
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
 
-The Dispatch client reads a delivery rank decision for the exact set of returned and starting issues.
+The Dispatch client reads a delivery rank decision for the exact sets of returned issues, starting issues and slot holders.
 An admission pass grants no slot or start from the line without a current decision.
 It records why the line is unread and asks for a read after the transaction commits, even for an empty line at boot.
 If a nonempty line stays unread longer than the stall notice period, admission checks for stalled trees without counting any entry as able to start.
 The reader calls Dispatch outside the transaction, then applies the answer as `RankDecisionRead`.
-Under the fact lock, admission checks the answer against the current line and every rank input it saw during the read.
+Under the fact lock, admission checks the answer against the current line and slot holders and every rank input it saw during the read.
+The holders and the inputs of their effective ranks are also rank inputs.
 Dispatch places new starts by each issue's own effective rank, not by its tree root's rank.
 Returned work stays oldest first within each band, and only an issue's own resolved P0 can start outside the cap.
 The reader logs failed and refused rank reads and backs off before retrying.

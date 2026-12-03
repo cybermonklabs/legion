@@ -2947,7 +2947,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if !facts.RankCurrent {
-		if err := a.needRank(ctx, tx, facts, line); err != nil {
+		if err := a.needRank(ctx, tx, facts, line, record.OwnSlots(issues, slots)); err != nil {
 			return 0, released, err
 		}
 		line = nil
@@ -3287,7 +3287,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		a.judged(read, rows, facts, line, dropped)
 		if !facts.RankCurrent {
-			if err := a.needRank(ctx, tx, facts, line); err != nil {
+			if err := a.needRank(ctx, tx, facts, line, record.OwnSlots(issues, slots)); err != nil {
 				return admitted, released, err
 			}
 			break

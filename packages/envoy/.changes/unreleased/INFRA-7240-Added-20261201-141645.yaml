@@ -5,6 +5,7 @@ body: |-
   `board_rank_alone` reports that it uses only board rank. No route writes the setting in this release.
 
   Dispatch serves a read-only delivery rank decision for a project's returned and starting issues.
+  The decision also lists which waiting line issues rank above each slot holder.
   It also stores the rank in Legion admission blocks and lists the latest blocks for a release check.
 time: 2026-12-01T14:16:45Z
 custom:

@@ -568,8 +568,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		view.Slot = &slot
 		projected.Issues[key] = view
 	}
-	// Each issue of the project carries its own and its tree root's Dispatch board ranks for
-	// the slots comparison. An issue listed only for a foreign claim carries neither.
+	// State reports each issue's own and tree root's Dispatch board ranks for this project.
+	// An issue listed only for a foreign claim carries neither.
 	ownByKey := make(map[string]record.Issue, len(own))
 	for _, issue := range own {
 		ownByKey[issue.Key] = issue

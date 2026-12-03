@@ -71,6 +71,42 @@ func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 		[]deliveryrank.BandEntries{{Band: "all", Returned: request.Returned, Starting: order}})
 }
 
+func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	key := brokerTestProject
+	waiter := rig.issue(t, key, "Waiting issue", map[string]any{"priority": 1})
+	low := rig.issue(t, key, "Lower holder", map[string]any{"priority": 3})
+	borrower := rig.issue(t, key, "Holder with higher inherited rank", map[string]any{"priority": 2})
+	hidden := rig.issue(t, privateTestProject, "Hidden holder lender", map[string]any{
+		"priority": 0, "blocked_by": []string{borrower},
+	})
+	rig.makePrivate(t)
+	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800003123 where key = $1`, hidden)
+	// The lower issue is both returned and holding; it must not be above itself.
+	request := deliveryRankRequest{
+		Returned: []string{low}, Starting: []string{waiter}, Holding: []string{borrower, low},
+	}
+	response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+key+"/delivery-rank", request)
+	got := requireDeliveryRank(t, response, key, deliveryrank.PriorityFirst, []deliveryrank.BandEntries{
+		{Band: "P1", Returned: []string{}, Starting: []string{waiter}},
+		{Band: "P3", Returned: []string{low}, Starting: []string{}},
+	})
+	want := []deliveryrank.Holder{{Issue: borrower, Above: []string{}}, {Issue: low, Above: []string{waiter}}}
+	if !reflect.DeepEqual(got.Holders, want) {
+		t.Errorf("holders = %+v, want %+v", got.Holders, want)
+	}
+	if !got.HiddenInputs || len(got.ReadSet.Issues) != 3 || len(got.ReadSet.Projects) != 1 ||
+		got.ReadSet.Issues[borrower] != int64(issueLastSeq(t, rig.database, borrower)) {
+		t.Errorf("read set = %+v, hidden = %t; want the three visible issues and one project, with hidden inputs", got.ReadSet, got.HiddenInputs)
+	}
+	for _, secret := range []string{hidden, privateTestProject, "Hidden holder lender", "800003123"} {
+		if strings.Contains(response.Body.String(), secret) {
+			t.Errorf("rank decision exposes %q: %s", secret, response.Body.String())
+		}
+	}
+}
+
 func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -90,6 +126,9 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+project+"/delivery-rank", request)
 	answer := requireDeliveryRank(t, response, project, deliveryrank.PriorityFirst,
 		[]deliveryrank.BandEntries{{Band: "P1", Returned: []string{}, Starting: []string{candidate}}})
+	if !reflect.DeepEqual(answer.Holders, []deliveryrank.Holder{}) {
+		t.Errorf("omitting holding must return an empty holders array, got %#v", answer.Holders)
+	}
 	if len(answer.ReadSet.Issues) != 34 || answer.ReadSet.Issues[previous] == 0 {
 		t.Fatalf("read set = %+v, want all 34 issues including the last dependent", answer.ReadSet)
 	}
@@ -140,6 +179,7 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 	for i := range tooMany {
 		tooMany[i] = key + "-" + strconv.Itoa(i+1)
 	}
+	rig.makePrivate(t)
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/projects/" + key + "/delivery-rank"
 		for _, test := range []struct {
@@ -152,6 +192,9 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 			{"bad key", `{"returned":["no key"],"starting":[]}`, "INVALID_BODY"},
 			{"within one part", fmt.Sprintf(`{"returned":[%q,%q],"starting":[]}`, issue, issue), "INVALID_BODY"},
 			{"across parts", fmt.Sprintf(`{"returned":[%q],"starting":[%q]}`, issue, issue), "INVALID_BODY"},
+			{"null holding", `{"returned":[],"starting":[],"holding":null}`, "INVALID_BODY"},
+			{"null uppercase holding", `{"returned":[],"starting":[],"HOLDING":null}`, "INVALID_BODY"},
+			{"duplicate holding", fmt.Sprintf(`{"returned":[],"starting":[],"holding":[%q,%q]}`, issue, issue), "INVALID_BODY"},
 		} {
 			t.Run(version+"/"+test.name, func(t *testing.T) {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(test.body))
@@ -163,14 +206,20 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 		assertRankRouteRefusal(t, rig.serve(brokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
 		assertRankRouteRefusal(t, rig.send(t, namingToken, http.MethodPost, path, valid), http.StatusForbidden, "PROJECT_SCOPE")
 		assertRankRouteRefusal(t, rig.asPerson(t, http.MethodPost, "/api/"+version+"/projects/NONE/delivery-rank", valid), http.StatusNotFound, "PROJECT_NOT_FOUND")
-		assertRankRouteRefusal(t, rig.asPerson(t, http.MethodPost, path, deliveryRankRequest{Returned: []string{}, Starting: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
-		unread := rig.asPerson(t, http.MethodPost, path, deliveryRankRequest{Returned: []string{foreign}, Starting: []string{issue}})
-		if unread.Code != http.StatusOK {
-			t.Fatalf("foreign candidate: %d %s", unread.Code, unread.Body.String())
+		assertRankRouteRefusal(t, rig.asPerson(t, http.MethodPost, path, deliveryRankRequest{Returned: []string{}, Starting: []string{}, Holding: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
+		unread := rig.send(t, scopedToken, http.MethodPost, path, deliveryRankRequest{Returned: []string{}, Starting: []string{issue}, Holding: []string{foreign}})
+		if unread.Code != http.StatusOK || strings.Contains(unread.Body.String(), foreign) {
+			t.Fatalf("foreign holder: %d %s", unread.Code, unread.Body.String())
 		}
 		out := decodeStrict[deliveryRankUnread](t, unread)
 		if out.Project != key || out.Unread.Code != deliveryrank.RankInputMissing || out.Unread.Reason == "" || out.ReadAt.IsZero() {
-			t.Fatalf("foreign candidate: %s", unread.Body.String())
+			t.Fatalf("foreign holder: %s", unread.Body.String())
+		}
+		duplicate := rig.send(t, scopedToken, http.MethodPost, path,
+			deliveryRankRequest{Returned: []string{}, Starting: []string{}, Holding: []string{foreign, foreign}})
+		assertRankRouteRefusal(t, duplicate, http.StatusBadRequest, "INVALID_BODY")
+		if strings.Contains(duplicate.Body.String(), foreign) {
+			t.Fatalf("duplicate refusal exposes the foreign holder: %s", duplicate.Body.String())
 		}
 	}
 }

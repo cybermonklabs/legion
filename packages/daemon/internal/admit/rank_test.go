@@ -75,8 +75,8 @@ func TestRankBootReadsBeforePromotingInDispatchOrder(t *testing.T) {
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &old})
 	assertSlots(t, pool, []record.Slot{{Issue: rankSecond, Index: 0, AdmittedAt: fixedNow}})
 	rankFact(t, pool, a, "next-pass", intake.ControllerTick{})
-	if got := rankAsk(t, a); !slices.Equal(got.Starting, []string{rankFirst}) {
-		t.Fatalf("ask after granting %s = %+v, want just %s", rankSecond, got, rankFirst)
+	if got := rankAsk(t, a); !slices.Equal(got.Starting, []string{rankFirst}) || !slices.Equal(got.Holding, []string{rankSecond}) {
+		t.Fatalf("ask after grant = %+v, want %s starting and %s holding", got, rankFirst, rankSecond)
 	}
 }
 
@@ -161,6 +161,96 @@ func TestRankDiscardsAnswersUnderTheFactLock(t *testing.T) {
 			}
 			if retry := rankAsk(t, a); retry.ID <= ask.ID || tc.name == "worker returns" && !slices.Equal(retry.Returned, []string{returning}) {
 				t.Fatalf("retry = %+v after ask %+v", retry, ask)
+			}
+		})
+	}
+}
+
+func TestRankHolderBoardMoveInvalidatesAnAnswerInFlightAndAfterAcceptance(t *testing.T) {
+	const holder = "LEGION-9"
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedQuietRoot(t, pool, holder, "C", phase.Implementing)
+	seedWaiting(t, pool, rankFirst, "A")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	if !slices.Equal(ask.Holding, []string{holder}) || !slices.Equal(ask.Starting, []string{rankFirst}) {
+		t.Fatalf("ask = %+v, want %s starting and %s holding", ask, rankFirst, holder)
+	}
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	move := func(id string, seq int64, rank string) {
+		row := issue(t, pool, holder)
+		rankFact(t, pool, a, id, intake.DispatchIssue{Key: holder, Seq: seq, Type: "issue.updated",
+			Status: row.DispatchStatus, Title: row.Title, Rank: rank, ResolvedRepo: row.Repo, HandedOver: handed}, a.engine)
+		if got := issue(t, pool, holder).Rank; got != rank {
+			t.Fatalf("holder rank after the event = %q, want %q", got, rank)
+		}
+	}
+	const reason = "A newer Dispatch observation changed " + holder + "."
+	move("move-during-read", answer.ReadSet.Issues[holder]+1, "D")
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || got.Unread.Reason != reason {
+		t.Fatalf("rank state after stale answer = %+v, unread %+v; want no decision and %q", got, got.Unread, reason)
+	}
+	retry := rankAsk(t, a)
+	fresh := buildTestRank(t, pool, a, retry, record.PriorityFirst)
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: retry, Answer: &fresh})
+	if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread != nil {
+		t.Fatalf("rank state = %+v, want a current decision", got)
+	}
+	move("move-after-read", fresh.ReadSet.Issues[holder]+1, "E")
+	if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread == nil || got.Unread.Reason != reason {
+		t.Fatalf("rank state after later holder fact = %+v, unread %+v; want retained decision and %q", got, got.Unread, reason)
+	}
+	if got := rankAsk(t, a); got.ID <= retry.ID || !slices.Equal(got.Holding, ask.Holding) || !slices.Equal(got.Starting, ask.Starting) {
+		t.Fatalf("new request = %+v, want the same line and holders as %+v", got, ask)
+	}
+	if holdsSlot(t, pool, rankFirst) || !holdsSlot(t, pool, holder) {
+		t.Fatalf("slots = %v, want %s alone", slots(t, pool), holder)
+	}
+}
+
+func TestRankDiscardsAnswersWithTheWrongHolders(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*record.RankDecision, func())
+	}{
+		{"missing", func(d *record.RankDecision, _ func()) { d.Holders = d.Holders[:1] }},
+		{"duplicate", func(d *record.RankDecision, _ func()) { d.Holders[1] = d.Holders[0] }},
+		{"different", func(d *record.RankDecision, _ func()) { d.Holders[1].Issue = "OTHER-5" }},
+		{"released while reading", func(_ *record.RankDecision, release func()) { release() }},
+		{"answer covers current holders but the request asked for others", func(d *record.RankDecision, release func()) {
+			release()
+			d.Holders = d.Holders[:1]
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const low, high = "LEGION-8", "LEGION-9"
+			pool, a := migratedPool(t), quiet(t, 3)
+			seedQuietRoot(t, pool, high, "D", phase.Implementing)
+			seedQuietRoot(t, pool, low, "C", phase.Implementing)
+			seedWaiting(t, pool, rankFirst, "A")
+			rankBoot(t, pool, a)
+			ask := rankAsk(t, a)
+			if !slices.Equal(ask.Holding, []string{low, high}) {
+				t.Fatalf("holding = %v, want sorted keys %s, %s", ask.Holding, low, high)
+			}
+			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+			tc.edit(&answer, func() {
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := a.store.ReleaseSlot(t.Context(), tx, high); err != nil {
+						t.Fatal(err)
+					}
+				})
+			})
+			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+			if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || got.Unread.Reason != record.RankReasonHoldersChanged {
+				t.Fatalf("rank state = %+v, unread %+v; want the holder mismatch", got, got.Unread)
+			}
+			if holdsSlot(t, pool, rankFirst) {
+				t.Fatalf("%s got a slot from the rejected answer", rankFirst)
+			}
+			if retry := rankAsk(t, a); retry.ID <= ask.ID || !slices.Equal(retry.Starting, ask.Starting) {
+				t.Fatalf("retry = %+v after answer to %+v, want the same line", retry, ask)
 			}
 		})
 	}

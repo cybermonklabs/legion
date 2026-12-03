@@ -48,9 +48,7 @@ func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) 
 type SlotsInputs struct {
 	// Cap is the project's admission cap.
 	Cap int
-	// Issues are the records the line was judged from: a holder, a member of the line and a tree
-	// root are each read from here, and a root they leave out from Facts.Roots. A holder's tree
-	// root gives both its rank and the priority that places the holder (SlotHolder.Priority).
+	// Issues are the records the line was judged from.
 	Issues []record.Issue
 	// Slots are the slots of the line's judgement; a slot whose issue Issues does not hold is no
 	// holder of this project's.
@@ -75,20 +73,13 @@ type SlotsInputs struct {
 // each holder by its key, with the state it is in and the time it entered it: the reading the
 // state serves as `admission.slots` and the tick notice carries as `slots`, and the state and time
 // each holder's `slot` carries. Each holder is read by slotHolderState, so the two callers read
-// one holder alike. The first slot-only waiter comes from the line's order. The comparison reads
-// local priority and the tree root's board rank for both waiter and holder, using Facts.Roots
-// when the root is not among the issues. A started parent awaiting its children without a slot
+// one holder alike. The first slot-only waiter comes from the line's order, and Dispatch's
+// decision says which holders rank below it. A started parent awaiting its children without a slot
 // counts as started work without a slot, not as waiting only for a slot.
 func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder) {
 	byKey := make(map[string]record.Issue, len(in.Issues))
 	for _, issue := range in.Issues {
 		byKey[issue.Key] = issue
-	}
-	rootOf := func(issue record.Issue) record.Issue {
-		if root, recorded := byKey[issue.Tree]; recorded {
-			return root
-		}
-		return in.Facts.Roots[issue.Tree]
 	}
 	stranded := make(map[claim.Token]bool, len(in.Stranded))
 	for _, stopped := range in.Stranded {
@@ -109,9 +100,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 			continue
 		}
 		state, since := slotHolderState(issue, slot, claimsOf[issue.Key], stranded, in.Rows, in.Facts)
-		root := rootOf(issue)
-		holder := record.SlotHolder{Issue: issue, Priority: record.PriorityOf(issue, root),
-			RootRank: root.Rank, State: state, Since: since}
+		holder := record.SlotHolder{Issue: issue, State: state, Since: since}
 		holders = append(holders, holder)
 		byHolder[issue.Key] = holder
 	}
@@ -126,9 +115,10 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	}
 	members := make([]record.SlotsLineMember, len(in.Line))
 	for i, entry := range in.Line {
-		root := rootOf(entry.Issue)
-		members[i] = record.SlotsLineMember{Entry: entry, Priority: record.PriorityOf(entry.Issue, root), RootRank: root.Rank,
-			HeldBack: len(LineWaitsOn(in.Rows, entry)) > 0, Blocked: blocked[entry.Issue.Key], Held: held[entry.Issue.Key]}
+		members[i] = record.SlotsLineMember{
+			Entry: entry, HeldBack: len(LineWaitsOn(in.Rows, entry)) > 0,
+			Blocked: blocked[entry.Issue.Key], Held: held[entry.Issue.Key],
+		}
 	}
 	var waitingParents []record.Issue
 	for _, issue := range in.Issues {
@@ -136,11 +126,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 			waitingParents = append(waitingParents, issue)
 		}
 	}
-	var setting record.RankSetting
-	if decision := in.Facts.RankState.Decision; decision != nil {
-		setting = decision.Setting
-	}
-	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, setting), byHolder
+	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, in.Facts.RankState.Decision), byHolder
 }
 
 // slotHolderState is the state issue, holding slot, stands in as the slots reading reads a holder,

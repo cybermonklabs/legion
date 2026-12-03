@@ -483,6 +483,8 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 		facts.RankReason = record.RankReasonLineChanged
 	case decision.Expired(facts.Now):
 		facts.RankReason = record.RankReasonExpired
+	case !decision.CoversHolders(slots):
+		facts.RankReason = record.RankReasonHoldersChanged
 	default:
 		if ordered, ok := record.OrderLine(line, *decision); ok {
 			line, facts.RankCurrent = ordered, true

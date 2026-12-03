@@ -48,16 +48,8 @@ func (f *slotsLine) hold(issue record.Issue) {
 	f.facts.Lifecycles[issue.Tree] = treelifecycle.Lifecycle{Tree: issue.Tree, Authority: treelifecycle.AuthorityWorkflow}
 }
 
-// The slots reading counts the holders below the first issue that waits for a slot in the line's
-// own order: by the band of the priority that places each first, and within one band by
-// its tree root's rank and then its own. The line is the one record.Waiting builds over the
-// records, and the reading is SlotsReading, the one the state and the tick both read.
-//
-// So a holder is placed by the priority that would place it in the line (record.PriorityOf): its
-// own, else its tree root's, read from the records or, where they leave the root out, from the
-// root's record the facts carry (record.LineFacts.Roots), which is where its tree root's rank is
-// read from too; else none, whose band stands after P3.
-func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) {
+// SlotsReading uses the decision's holder comparisons, not priority or board rank on the records.
+func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 	said := func(line []record.LineEntry) []string {
 		keys := make([]string, len(line))
 		for i, entry := range line {
@@ -69,7 +61,7 @@ func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) 
 		name  string
 		build func(f *slotsLine)
 		first string
-		want  int
+		below []string
 	}{
 		{
 			name: "a P0 first waiting issue ranked late and a P3 holder ranked early",
@@ -77,7 +69,7 @@ func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) 
 				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "y", record.P0))
 				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "b", record.P3))
 			},
-			first: "ACME-1", want: 1,
+			first: "ACME-1", below: []string{"ACME-2"},
 		},
 		{
 			name: "a P3 first waiting issue ranked early and a P0 holder ranked late",
@@ -85,7 +77,7 @@ func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) 
 				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "b", record.P3))
 				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "y", record.P0))
 			},
-			first: "ACME-1", want: 0,
+			first: "ACME-1",
 		},
 		{
 			name: "a holder with no priority of its own under a P0 tree root the records hold",
@@ -94,7 +86,7 @@ func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) 
 				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "y", record.P0))
 				f.hold(slotsIssue("ACME-3", "ACME-2", "in_progress", phase.Implementing, "c", record.NoPriority))
 			},
-			first: "ACME-1", want: 0,
+			first: "ACME-1",
 		},
 		{
 			name: "a holder with no priority of its own under a P0 tree root the records leave out",
@@ -103,7 +95,7 @@ func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) 
 				f.facts.Roots["ACME-2"] = slotsIssue("ACME-2", "ACME-2", "done", phase.Done, "y", record.P0)
 				f.hold(slotsIssue("ACME-3", "ACME-2", "in_progress", phase.Implementing, "c", record.NoPriority))
 			},
-			first: "ACME-1", want: 0,
+			first: "ACME-1",
 		},
 		{
 			name: "a holder with no priority on itself or its tree root ranked early",
@@ -111,7 +103,7 @@ func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) 
 				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "y", record.P3))
 				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "b", record.NoPriority))
 			},
-			first: "ACME-1", want: 1,
+			first: "ACME-1", below: []string{"ACME-2"},
 		},
 		{
 			name: "a first waiting issue with no priority of its own under a P0 tree root",
@@ -130,16 +122,16 @@ func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) 
 				// A P3 root at work, ranked early.
 				f.hold(slotsIssue("ACME-3", "ACME-3", "in_progress", phase.Implementing, "b", record.P3))
 			},
-			first: "ACME-2", want: 1,
+			first: "ACME-2", below: []string{"ACME-3"},
 		},
 		{
-			name: "one band on both sides, which falls to rank",
+			name: "the decision counts a holder whose own board rank is higher",
 			build: func(f *slotsLine) {
 				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "m", record.P1))
 				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "b", record.P1))
 				f.hold(slotsIssue("ACME-3", "ACME-3", "in_progress", phase.Implementing, "y", record.P1))
 			},
-			first: "ACME-1", want: 1,
+			first: "ACME-1", below: []string{"ACME-2"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,8 +140,13 @@ func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) 
 			tc.build(f)
 
 			line, _ := record.Waiting(f.issues, f.slots, f.facts)
+			d := &record.RankDecision{}
+			for _, key := range tc.below {
+				d.Holders = append(d.Holders, record.RankHolder{Issue: key, Above: []string{tc.first}})
+			}
+			f.facts.RankState.Decision = d
 			reading, _ := SlotsReading(SlotsInputs{Cap: 4, Issues: f.issues, Slots: f.slots, Facts: f.facts, Line: line})
-			if want := (record.BelowFirstWaiting{Count: tc.want, First: tc.first}); reading.BelowFirstWaiting != want {
+			if want := (record.BelowFirstWaiting{Count: len(tc.below), First: tc.first}); reading.BelowFirstWaiting != want {
 				t.Errorf("belowFirstWaiting = %+v, want %+v (the line %v, the slots %v)",
 					reading.BelowFirstWaiting, want, said(line), f.slots)
 			}

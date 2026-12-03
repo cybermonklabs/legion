@@ -63,6 +63,10 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 				{Band: "P0", Starting: []string{"LEGION-20"}},
 				{Band: "none", Returned: []string{"LEGION-10", "LEGION-12", "LEGION-40"}, Starting: []string{"LEGION-11"}},
 			},
+			Holders: []record.RankHolder{
+				{Issue: "LEGION-10", Above: []string{"LEGION-20", "LEGION-40"}},
+				{Issue: "LEGION-40", Above: []string{"LEGION-20"}},
+			},
 		}},
 	}
 

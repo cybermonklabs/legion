@@ -243,6 +243,21 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		}
 		return records.PutIssue(ctx, tx, root("ACME-5", "todo", phase.Admitted, "g"))
 	})
+	seed("Dispatch's decision", func(tx pgx.Tx) error {
+		d := &record.RankDecision{
+			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
+			Bands: []record.RankBand{{Band: "none", Returned: []string{"ACME-7", "ACME-6"}, Starting: []string{"ACME-5"}}},
+			Holders: []record.RankHolder{
+				{Issue: "ACME-1", Above: []string{}},
+				{Issue: "ACME-2", Above: []string{"ACME-6"}},
+				{Issue: "ACME-3", Above: []string{"ACME-6"}},
+				{Issue: "ACME-4", Above: []string{"ACME-6"}},
+				{Issue: "ACME-8", Above: []string{}},
+				{Issue: "ACME-9", Above: []string{}},
+			},
+		}
+		return records.PutRankState(ctx, tx, slotsProject, record.RankState{Decision: d})
+	})
 	generation, err := st.MintController(ctx, projectToken, []byte("capability"))
 	if err != nil {
 		t.Fatalf("mint the controller capability: %v", err)

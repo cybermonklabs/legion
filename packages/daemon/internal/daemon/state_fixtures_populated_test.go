@@ -812,7 +812,17 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 	// The daemon runs a workflow, so its store holds state events (seeding.published).
 	s.published(c.cfg.Project, at(22, 9, 17, 30))
 	// The answered P0 precedes the P1 root and the root without a priority.
-	s.ranked(c.cfg.Project, at(22, 9, 17, 30),
+	// LEGION-210 inherits LEGION-211's rank because it is its unfinished prerequisite.
+	s.ranked(c.cfg.Project, at(22, 9, 17, 30), []record.RankHolder{
+		{Issue: "LEGION-208", Above: []string{"LEGION-212", "LEGION-211"}},
+		{Issue: "LEGION-210", Above: []string{"LEGION-212"}},
+		{Issue: "LEGION-212", Above: []string{}},
+		{Issue: "LEGION-218", Above: []string{"LEGION-212", "LEGION-211"}},
+		{Issue: "LEGION-219", Above: []string{"LEGION-212", "LEGION-211"}},
+		{Issue: "LEGION-220", Above: []string{"LEGION-212", "LEGION-211"}},
+		{Issue: "LEGION-240", Above: []string{"LEGION-212", "LEGION-211"}},
+		{Issue: "LEGION-241", Above: []string{"LEGION-212", "LEGION-211"}},
+	},
 		record.RankBand{Band: "P0", Returned: []string{"LEGION-212"}},
 		record.RankBand{Band: "P1", Starting: []string{"LEGION-211"}},
 		record.RankBand{Band: "none", Starting: []string{"LEGION-216"}})

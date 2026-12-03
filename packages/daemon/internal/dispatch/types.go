@@ -16,8 +16,8 @@ import (
 // Client is the Dispatch surface the daemon needs. It exposes only reads and writes the daemon owns.
 type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
-	// DeliveryRank reads Dispatch's decision for exactly the returned and starting keys.
-	DeliveryRank(ctx context.Context, project string, returned, starting []string) (DeliveryRankAnswer, error)
+	// DeliveryRank reads Dispatch's decision for exactly the given line and slot holders.
+	DeliveryRank(ctx context.Context, project string, returned, starting, holding []string) (DeliveryRankAnswer, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
@@ -811,14 +811,15 @@ type DeliveryRankAnswer struct {
 	Unread   *RankUnread
 }
 
-// RankDecision is Dispatch's ordering of the exact returned and starting keys.
+// RankDecision is Dispatch's ordering of the exact line and its comparison with the holders.
 type RankDecision struct {
-	Project      string      `json:"project"`
-	Setting      string      `json:"rank_order"`
-	Bands        []RankBand  `json:"bands"`
-	ReadSet      RankReadSet `json:"read_set"`
-	HiddenInputs bool        `json:"hidden_inputs"`
-	ReadAt       time.Time   `json:"read_at"`
+	Project      string       `json:"project"`
+	Setting      string       `json:"rank_order"`
+	Bands        []RankBand   `json:"bands"`
+	Holders      []RankHolder `json:"holders"`
+	ReadSet      RankReadSet  `json:"read_set"`
+	HiddenInputs bool         `json:"hidden_inputs"`
+	ReadAt       time.Time    `json:"read_at"`
 }
 
 // RankBand carries the ordered returned and starting parts of a band.
@@ -826,6 +827,12 @@ type RankBand struct {
 	Band     string   `json:"band"`
 	Returned []string `json:"returned"`
 	Starting []string `json:"starting"`
+}
+
+// RankHolder lists the line keys that rank strictly above a holder.
+type RankHolder struct {
+	Issue string   `json:"issue"`
+	Above []string `json:"above"`
 }
 
 // RankReadSet carries the sequences Dispatch read for visible inputs.

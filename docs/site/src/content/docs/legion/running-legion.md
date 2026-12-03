@@ -1770,11 +1770,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `wait only for a slot` counts no such parent, since its next start waits on its open children.
 
   The last sentence names the first issue of the waiting line that waits for a slot and for nothing else.
-  The daemon compares that issue with holders by resolved priority, then tree root board rank across trees or issue board rank within a tree.
-  If Dispatch did not send a resolution, the daemon uses the issue's own priority or its tree root's.
-  An issue with no priority ranks after P3 in this comparison.
-  Under board rank alone, the comparison skips priority.
-  Dispatch's decision orders the waiting line but does not place holders.
+  A holder counts when that issue ranks above it in Dispatch's delivery rank decision.
+  A holder with no order against that issue does not count.
   It reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.

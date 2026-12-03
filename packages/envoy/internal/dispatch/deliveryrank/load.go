@@ -6,14 +6,13 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// MaxCandidates is the combined number of returned and starting keys a caller may ask for.
+// MaxCandidates is the combined number of returned, starting and holding keys a caller may ask for.
 const MaxCandidates = 2000
 
 const maxClosure = 5000
@@ -42,47 +41,46 @@ type Loaded struct {
 	hiddenInputs bool
 }
 
-// Load reads the ranking inputs for the exact returned and starting keys. The
+// Load reads the ranking inputs for the exact returned, starting and holding keys. The
 // caller opens tx with pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}.
 // The caller also validates the key syntax, uniqueness and MaxCandidates. A nil
 // visibility rule covers only public projects. Hidden inputs still affect rank.
-func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting []string, visible func(project string, private bool) bool) (Loaded, error) {
-	return load(ctx, tx, project, returned, starting, visible, maxClosure)
+func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(project string, private bool) bool) (Loaded, error) {
+	return load(ctx, tx, project, returned, starting, holding, visible, maxClosure)
 }
 
-func load(ctx context.Context, tx pgx.Tx, project string, returned, starting []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
-	if len(returned)+len(starting) > MaxCandidates {
+func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
+	if len(returned)+len(starting)+len(holding) > MaxCandidates {
 		return Loaded{}, ErrTooManyCandidates
 	}
-	keys := slices.Concat(returned, starting)
-	var found []string
+	// A holder can also be in the line. Read each issue only once.
+	keys := make([]string, 0, len(returned)+len(starting)+len(holding))
+	seen := make(map[string]bool, cap(keys))
+	for _, part := range [][]string{returned, starting, holding} {
+		for _, key := range part {
+			if !seen[key] {
+				keys = append(keys, key)
+				seen[key] = true
+			}
+		}
+	}
+	var found int
 	var setting string
 	var private bool
 	var seq int64
 	err := tx.QueryRow(ctx, `
 		select `+SettingColumn+`, p.visibility = 'private', p.last_seq,
-		       array(select i.key from issues i where i.project_key = p.key and i.key = any($2))
+		       (select count(*) from issues i where i.project_key = p.key and i.key = any($2))
 		from projects p where p.key = $1
 	`, project, keys).Scan(&setting, &private, &seq, &found)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
-	if len(found) != len(keys) || errors.Is(err, pgx.ErrNoRows) {
-		present := make(map[string]bool, len(found))
-		for _, key := range found {
-			present[key] = true
-		}
-		missing := make([]string, 0, len(keys)-len(found))
-		for _, key := range keys {
-			if !present[key] {
-				missing = append(missing, key)
-			}
-		}
-		reason := "the requested project was not found"
-		if len(missing) != 0 {
-			reason = "not issues of the requested project: " + strings.Join(missing, ", ")
-		}
-		return unread(RankInputMissing, reason), nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		return unread(RankInputMissing, "the requested project was not found"), nil
+	}
+	if found != len(keys) {
+		return unread(RankInputMissing, "one or more requested issues were not found in the requested project"), nil
 	}
 	mode, err := ParseSetting(setting)
 	if err != nil {

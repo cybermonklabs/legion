@@ -151,17 +151,21 @@ func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []
 }
 
 // DeliveryRank asks Dispatch for one decision without writing a row or appending an event.
-func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting []string) (DeliveryRankAnswer, error) {
+func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting, holding []string) (DeliveryRankAnswer, error) {
 	if returned == nil {
 		returned = []string{}
 	}
 	if starting == nil {
 		starting = []string{}
 	}
+	if holding == nil {
+		holding = []string{}
+	}
 	body := struct {
 		Returned []string `json:"returned"`
 		Starting []string `json:"starting"`
-	}{returned, starting}
+		Holding  []string `json:"holding"`
+	}{returned, starting, holding}
 	var response deliveryRankResponse
 	path := "/api/v1/projects/" + url.PathEscape(project) + "/delivery-rank"
 	if err := c.request(ctx, http.MethodPost, path, body, &response); err != nil {

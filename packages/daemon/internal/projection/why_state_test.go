@@ -76,6 +76,11 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		rank: record.RankState{Decision: &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
 			Bands: []record.RankBand{{Band: "none", Starting: []string{"LEGION-200", "LEGION-201"}}},
+			Holders: []record.RankHolder{
+				{Issue: "LEGION-100", Above: []string{}},
+				{Issue: "LEGION-500", Above: []string{}},
+				{Issue: "LEGION-501", Above: []string{}},
+			},
 		}},
 		issues: []record.Issue{
 			// The tree whose work has stopped: its architect's claim is stranded, and its child

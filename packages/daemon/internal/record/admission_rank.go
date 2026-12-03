@@ -18,15 +18,34 @@ const (
 	BoardRankAlone RankSetting = "board_rank_alone"
 )
 
-// RankDecision is Dispatch's ordering of exactly the keys the daemon asked about.
+// RankDecision is Dispatch's ordering of the exact line and its comparison with the holders.
 type RankDecision struct {
-	Project      string      `json:"project"`
-	Setting      RankSetting `json:"rank_order"`
-	Bands        []RankBand  `json:"bands"`
-	ReadSet      RankReadSet `json:"read_set"`
-	HiddenInputs bool        `json:"hidden_inputs"`
-	ReadAt       time.Time   `json:"read_at"`
-	RequestedAt  time.Time   `json:"requested_at"` // The daemon's clock at the start of the request.
+	Project      string       `json:"project"`
+	Setting      RankSetting  `json:"rank_order"`
+	Bands        []RankBand   `json:"bands"`
+	Holders      []RankHolder `json:"holders"`
+	ReadSet      RankReadSet  `json:"read_set"`
+	HiddenInputs bool         `json:"hidden_inputs"`
+	ReadAt       time.Time    `json:"read_at"`
+	RequestedAt  time.Time    `json:"requested_at"` // The daemon's clock at the start of the request.
+}
+
+// CoversHolders reports whether the decision lists each of the project's current holders once.
+func (d RankDecision) CoversHolders(slots []Slot) bool {
+	if len(d.Holders) != len(slots) {
+		return false
+	}
+	remaining := make(map[string]struct{}, len(slots))
+	for _, slot := range slots {
+		remaining[slot.Issue] = struct{}{}
+	}
+	for _, holder := range d.Holders {
+		if _, found := remaining[holder.Issue]; !found {
+			return false
+		}
+		delete(remaining, holder.Issue)
+	}
+	return true
 }
 
 // Deadline returns the request start time plus HiddenRankTTL for a decision
@@ -55,6 +74,12 @@ type RankBand struct {
 	Band     string   `json:"band"`
 	Returned []string `json:"returned"`
 	Starting []string `json:"starting"`
+}
+
+// RankHolder lists the line keys that rank strictly above a holder.
+type RankHolder struct {
+	Issue string   `json:"issue"`
+	Above []string `json:"above"`
 }
 
 // RankReadSet gives the last sequence Dispatch read for each visible input.
@@ -87,6 +112,8 @@ const (
 	RankReasonExpired = "The delivery rank decision expired because it depends on hidden inputs."
 	// RankReasonLineChanged is a stored decision that does not cover the line it is applied to.
 	RankReasonLineChanged = "The line changed since Dispatch read its delivery rank decision."
+	// RankReasonHoldersChanged is a decision that does not cover the current slot holders.
+	RankReasonHoldersChanged = "Dispatch's delivery rank decision does not match the current slot holders."
 	// RankReasonNoDecision is a line judged with neither a decision nor an unread state stored.
 	RankReasonNoDecision = "No delivery rank decision has been read since the daemon started."
 )

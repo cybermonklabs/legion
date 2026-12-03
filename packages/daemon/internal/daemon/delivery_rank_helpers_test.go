@@ -19,8 +19,8 @@ import (
 )
 
 // fixtureRank is the test board's default, with no rank inherited from blocked issues.
-func fixtureRank(project string, returned, starting []string, issue func(string) dispatch.IssueSummary) *dispatch.RankDecision {
-	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting}
+func fixtureRank(project string, returned, starting, holding []string, issue func(string) dispatch.IssueSummary) *dispatch.RankDecision {
+	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding}
 	var lookup func(string) testrank.Issue
 	if issue != nil {
 		lookup = func(key string) testrank.Issue {
@@ -38,8 +38,12 @@ func fixtureRank(project string, returned, starting []string, issue func(string)
 	for i, band := range decision.Bands {
 		bands[i] = dispatch.RankBand(band)
 	}
+	holders := make([]dispatch.RankHolder, len(decision.Holders))
+	for i, holder := range decision.Holders {
+		holders[i] = dispatch.RankHolder(holder)
+	}
 	return &dispatch.RankDecision{
-		Project: decision.Project, Setting: string(decision.Setting), Bands: bands,
+		Project: decision.Project, Setting: string(decision.Setting), Bands: bands, Holders: holders,
 		ReadSet:      dispatch.RankReadSet(decision.ReadSet),
 		HiddenInputs: decision.HiddenInputs, ReadAt: decision.ReadAt,
 	}
@@ -50,7 +54,21 @@ func fixtureRank(project string, returned, starting []string, issue func(string)
 func seedFixtureRank(t *testing.T, pool *store.Pool, project string, returned, starting []string) {
 	t.Helper()
 	ctx := t.Context()
-	decision, err := testrank.Read(ctx, pool, intake.RankAsk{Project: project, Returned: returned, Starting: starting})
+	holding, err := store.ReadOnly(ctx, pool, "read fixture slot holders", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		issues, err := record.NewStore().SlottedIssues(ctx, tx, project)
+		if err != nil {
+			return nil, err
+		}
+		keys := make([]string, 0, len(issues))
+		for _, issue := range issues {
+			keys = append(keys, issue.Key)
+		}
+		return keys, nil
+	})
+	if err != nil {
+		t.Fatalf("read fixture slot holders: %v", err)
+	}
+	decision, err := testrank.Read(ctx, pool, intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding})
 	if err != nil {
 		t.Fatalf("read the initial fixture rank: %v", err)
 	}
@@ -81,14 +99,14 @@ func serveFixtureRank(t *testing.T, w http.ResponseWriter, r *http.Request, proj
 	if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/"+project+"/delivery-rank" {
 		return false
 	}
-	var ask struct{ Returned, Starting []string }
+	var ask struct{ Returned, Starting, Holding []string }
 	if err := json.NewDecoder(r.Body).Decode(&ask); err != nil {
 		t.Errorf("read the rank request: %v", err)
 		w.WriteHeader(http.StatusBadRequest)
 		return true
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(fixtureRank(project, ask.Returned, ask.Starting, issue)); err != nil && !clientGone(r, err) {
+	if err := json.NewEncoder(w).Encode(fixtureRank(project, ask.Returned, ask.Starting, ask.Holding, issue)); err != nil && !clientGone(r, err) {
 		t.Errorf("write the rank decision: %v", err)
 	}
 	return true
@@ -109,48 +127,48 @@ func (b *liveDispatch) rankIssue(key string) dispatch.IssueSummary {
 	return out
 }
 
-func rankFromListing(project string, returned, starting []string, listed []dispatch.IssueSummary) dispatch.DeliveryRankAnswer {
+func rankFromListing(project string, returned, starting, holding []string, listed []dispatch.IssueSummary) dispatch.DeliveryRankAnswer {
 	byKey := make(map[string]dispatch.IssueSummary, len(listed))
 	for _, issue := range listed {
 		byKey[issue.Key] = issue
 	}
-	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, func(key string) dispatch.IssueSummary {
+	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, func(key string) dispatch.IssueSummary {
 		return byKey[key]
 	})}
 }
 
-func (d *chainDispatch) DeliveryRank(_ context.Context, project string, returned, starting []string) (dispatch.DeliveryRankAnswer, error) {
-	return rankFromListing(project, returned, starting, d.listed), nil
+func (d *chainDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
+	return rankFromListing(project, returned, starting, holding, d.listed), nil
 }
 
-func (d *listingDispatch) DeliveryRank(_ context.Context, project string, returned, starting []string) (dispatch.DeliveryRankAnswer, error) {
-	return rankFromListing(project, returned, starting, d.summaries), nil
+func (d *listingDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
+	return rankFromListing(project, returned, starting, holding, d.summaries), nil
 }
 
-func (d *pilotDispatch) DeliveryRank(_ context.Context, project string, returned, starting []string) (dispatch.DeliveryRankAnswer, error) {
-	return rankFromListing(project, returned, starting, d.summaries), nil
+func (d *pilotDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
+	return rankFromListing(project, returned, starting, holding, d.summaries), nil
 }
 
-func (d *filteringDispatch) DeliveryRank(_ context.Context, project string, returned, starting []string) (dispatch.DeliveryRankAnswer, error) {
-	return rankFromListing(project, returned, starting, d.summaries), nil
+func (d *filteringDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
+	return rankFromListing(project, returned, starting, holding, d.summaries), nil
 }
 
-func (d *bootClaimDispatch) DeliveryRank(_ context.Context, project string, returned, starting []string) (dispatch.DeliveryRankAnswer, error) {
+func (d *bootClaimDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return rankFromListing(project, returned, starting, d.listing), nil
+	return rankFromListing(project, returned, starting, holding, d.listing), nil
 }
 
-func (d *tickDispatch) DeliveryRank(_ context.Context, project string, returned, starting []string) (dispatch.DeliveryRankAnswer, error) {
+func (d *tickDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return rankFromListing(project, returned, starting, d.summaries), nil
+	return rankFromListing(project, returned, starting, holding, d.summaries), nil
 }
 
-func (d *repositoryDispatch) DeliveryRank(_ context.Context, project string, returned, starting []string) (dispatch.DeliveryRankAnswer, error) {
+func (d *repositoryDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding []string) (dispatch.DeliveryRankAnswer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return rankFromListing(project, returned, starting, d.listed), nil
+	return rankFromListing(project, returned, starting, holding, d.listed), nil
 }
 
 // drainFixtureRank runs the reader's fact path for tests that do not run the daemon loop.
@@ -159,7 +177,7 @@ func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client
 	ctx := store.ForConcurrentWorker(t.Context())
 	if err := testrank.Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
 		requestedAt := time.Now()
-		answer, err := client.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting)
+		answer, err := client.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding)
 		if err != nil {
 			return nil, err
 		}

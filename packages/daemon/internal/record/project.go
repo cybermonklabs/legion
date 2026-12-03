@@ -17,7 +17,7 @@ import (
 )
 
 // RankLess compares Dispatch board ranks as bytes, then breaks ties by issue key.
-// The returned-by-rank rule and slots reading use this comparison.
+// Only the returned-by-rank rule uses this comparison.
 func RankLess(a, b Issue) bool {
 	if a.Rank == b.Rank {
 		return a.Key < b.Key

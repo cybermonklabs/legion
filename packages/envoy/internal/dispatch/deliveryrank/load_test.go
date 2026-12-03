@@ -62,11 +62,11 @@ func TestLoad(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			starting := []string{tc.key}
-			loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, tc.visible)
+			loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, tc.visible)
 			if err != nil || loaded.Unread != nil {
 				t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
 			}
-			answer := BuildAnswer("CORE", nil, starting, loaded)
+			answer := BuildAnswer("CORE", nil, starting, nil, loaded)
 			if answer.Setting != PriorityFirst || len(answer.Bands) != 1 || answer.Bands[0].Band != tc.band {
 				t.Fatalf("got setting %q and bands %v, want priority_first and %q", answer.Setting, answer.Bands, tc.band)
 			}
@@ -77,40 +77,59 @@ func TestLoad(t *testing.T) {
 	}
 	t.Run("wrong project and absent key", func(t *testing.T) {
 		returned, starting := []string{"PUB-1", "CORE-1"}, []string{"CORE-999"}
-		loaded, err := Load(t.Context(), snapshot(t, db), "CORE", returned, starting, nil)
+		loaded, err := Load(t.Context(), snapshot(t, db), "CORE", returned, starting, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer := BuildAnswer("CORE", returned, starting, loaded)
+		answer := BuildAnswer("CORE", returned, starting, nil, loaded)
 		assertUnread(t, answer, RankInputMissing)
-		if want := "not issues of the requested project: PUB-1, CORE-999"; answer.Unread.Reason != want {
+		if want := "one or more requested issues were not found in the requested project"; answer.Unread.Reason != want {
 			t.Fatalf("unread reason = %q, want %q", answer.Unread.Reason, want)
+		}
+	})
+	t.Run("waiter has no order against holder with an incomparable lender", func(t *testing.T) {
+		seed(t, db, `update projects set rank_order = 'board_rank_alone' where key = 'PRIV'`)
+		defer seed(t, db, `update projects set rank_order = null where key = 'PRIV'`)
+		starting, holding := []string{"CORE-3"}, []string{"CORE-7"}
+		loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, holding, nil)
+		if err != nil || loaded.Unread != nil {
+			t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
+		}
+		waiter, holder := loaded.candidates["CORE-3"].Effective, loaded.candidates["CORE-7"].Effective
+		if Above(waiter, holder) || Above(holder, waiter) {
+			t.Fatalf("the waiter and holder must be incomparable: waiter %+v, holder %+v", waiter, holder)
+		}
+		answer := BuildAnswer("CORE", nil, starting, holding, loaded)
+		if len(answer.Holders) != 1 || answer.Holders[0].Above == nil || len(answer.Holders[0].Above) != 0 ||
+			!answer.HiddenInputs || !maps.Equal(answer.ReadSet.Issues, map[string]int64{"CORE-3": 13, "CORE-7": 17}) ||
+			!maps.Equal(answer.ReadSet.Projects, map[string]int64{"CORE": 50}) {
+			t.Fatalf("want one incomparable holder, with its private lender hidden: %+v", answer)
 		}
 	})
 	t.Run("closure counts unique issues and refuses above limit", func(t *testing.T) {
 		seed(t, db, `insert into issue_links (issue_key, kind, target_key) values ('CORE-3', 'blocked_by', 'CORE-1')`)
-		starting := []string{"CORE-1"}
+		holding := []string{"CORE-1"}
 		tx := snapshot(t, db)
-		atLimit, err := load(t.Context(), tx, "CORE", nil, starting, nil, 2)
+		atLimit, err := load(t.Context(), tx, "CORE", nil, nil, holding, nil, 2)
 		if err != nil || atLimit.Unread != nil {
 			t.Fatalf("two closure issues through three links: unread = %+v, error = %v", atLimit.Unread, err)
 		}
-		pastLimit, err := load(t.Context(), tx, "CORE", nil, starting, nil, 1)
+		pastLimit, err := load(t.Context(), tx, "CORE", nil, nil, holding, nil, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertUnread(t, BuildAnswer("CORE", nil, starting, pastLimit), RankBound)
+		assertUnread(t, BuildAnswer("CORE", nil, nil, holding, pastLimit), RankBound)
 	})
 	t.Run("setting comes from the snapshot", func(t *testing.T) {
 		tx := snapshot(t, db)
 		starting := []string{"CORE-7"}
 		read := func(tx pgx.Tx, setting Setting, band Band) {
 			t.Helper()
-			loaded, err := Load(t.Context(), tx, "CORE", nil, starting, nil)
+			loaded, err := Load(t.Context(), tx, "CORE", nil, starting, nil, nil)
 			if err != nil || loaded.Unread != nil {
 				t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
 			}
-			answer := BuildAnswer("CORE", nil, starting, loaded)
+			answer := BuildAnswer("CORE", nil, starting, nil, loaded)
 			if loaded.Setting != setting || len(answer.Bands) != 1 || answer.Bands[0].Band != band {
 				t.Fatalf("got setting %q and bands %v, want %q and %q", loaded.Setting, answer.Bands, setting, band)
 			}
@@ -152,11 +171,11 @@ func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 				seed(t, db, tc.extraLink)
 			}
 			starting := []string{tc.key}
-			loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil)
+			loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := BuildAnswer("CORE", nil, starting, loaded)
+			answer := BuildAnswer("CORE", nil, starting, nil, loaded)
 			if tc.issues == 0 {
 				assertUnread(t, answer, RankBound)
 				if strings.Contains(answer.Unread.Reason, "CORE-") {
@@ -184,11 +203,11 @@ func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
 	`, maxClosure+1)
 
 	starting := []string{"CORE-1"}
-	loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil)
+	loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer := BuildAnswer("CORE", nil, starting, loaded)
+	answer := BuildAnswer("CORE", nil, starting, nil, loaded)
 	assertUnread(t, answer, RankBound)
 	if got := answer.Unread.Reason; got != "the dependency closure exceeds the delivery rank issue limit" {
 		t.Fatalf("closure refusal reason = %q, want the issue limit reason", got)
@@ -197,7 +216,7 @@ func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
 
 func TestLoadCandidateLimit(t *testing.T) {
 	t.Run("combined count is checked before the database read", func(t *testing.T) {
-		loaded, err := Load(t.Context(), nil, "CORE", make([]string, MaxCandidates), []string{"CORE-1"}, nil)
+		loaded, err := Load(t.Context(), nil, "CORE", make([]string, MaxCandidates), nil, []string{"CORE-1"}, nil)
 		if !errors.Is(err, ErrTooManyCandidates) || loaded.Unread != nil {
 			t.Fatalf("Load: unread = %+v, error = %v, want caller error", loaded.Unread, err)
 		}

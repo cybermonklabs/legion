@@ -448,15 +448,13 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 // issue waits for a slot where it is a member of the line, in either part, that holds no slot,
 // that no wait holds back (blockers.LineWaitsOn gives it nothing) and that stands in neither
 // admission.blocked nor admission.held, and the first is the first such member in the
-// line's own order. A holder ranks below it where it comes after it in record.RankLess order over
-// its tree root's rank and then its own, so a child is placed by its tree root first. Each row's
-// ranks are chosen so the count it wants differs from the count of a reading that took the wrong
-// member as first, or compared the holders' own ranks alone.
+// line's own order. A holder ranks below the waiter only when Dispatch lists the waiter above it.
 func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		build func(f *slotsFixture)
 		want  record.BelowFirstWaiting
+		below []string
 	}{
 		{
 			name: "a returned issue first",
@@ -469,7 +467,8 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.hold(slotsRoot("ACME-23", "in_progress", phase.Implementing, "z"), slotsBefore(180))
 				f.add(slotsRoot("ACME-24", "todo", phase.Admitted, "u"))
 			},
-			want: record.BelowFirstWaiting{Count: 2, First: "ACME-20"},
+			want:  record.BelowFirstWaiting{Count: 2, First: "ACME-20"},
+			below: []string{"ACME-22", "ACME-23"},
 		},
 		{
 			name: "reading (a) empty and a first-phase child waiting for the cap first",
@@ -481,7 +480,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.hold(slotsChild("ACME-32", "ACME-30", "in_progress", phase.Implementing, "q"), slotsBefore(180))
 				f.hold(slotsRoot("ACME-33", "in_progress", phase.Implementing, "a"), slotsBefore(180))
 				f.hold(slotsRoot("ACME-34", "in_progress", phase.Implementing, "x"), slotsBefore(180))
-				// A tree ranked above, whose child's own rank is after the waiting child's.
+				// A child whose own rank is below the waiting child's even if its root is above.
 				f.hold(slotsRoot("ACME-36", "in_progress", phase.Implementing, "c"), slotsBefore(180))
 				f.hold(slotsChild("ACME-35", "ACME-36", "in_progress", phase.Implementing, "z"), slotsBefore(180))
 				// A returned member a link holds back, and a root waiting for its tree.
@@ -492,7 +491,8 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.waitsOn("ACME-37", "ACME-93", "in_progress")
 				f.add(slotsRoot("ACME-39", "todo", phase.Admitted, "s"))
 			},
-			want: record.BelowFirstWaiting{Count: 2, First: "ACME-31"},
+			want:  record.BelowFirstWaiting{Count: 3, First: "ACME-31"},
+			below: []string{"ACME-32", "ACME-34", "ACME-35"},
 		},
 		{
 			name: "reading (a) empty and a queued root waiting for the cap first",
@@ -504,7 +504,8 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.hold(slotsRoot("ACME-45", "in_progress", phase.Admitted, "n"), slotsBefore(180))
 				f.add(slotsChild("ACME-46", "ACME-45", "todo", phase.Admitted, "o"))
 			},
-			want: record.BelowFirstWaiting{Count: 3, First: "ACME-41"},
+			want:  record.BelowFirstWaiting{Count: 3, First: "ACME-41"},
+			below: []string{"ACME-43", "ACME-44", "ACME-45"},
 		},
 		{
 			name: "a line whose first member a link holds back, so the next member is first",
@@ -516,7 +517,8 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.hold(slotsRoot("ACME-54", "in_progress", phase.Implementing, "f"), slotsBefore(180))
 				f.hold(slotsRoot("ACME-55", "in_progress", phase.Implementing, "k"), slotsBefore(180))
 			},
-			want: record.BelowFirstWaiting{Count: 1, First: "ACME-52"},
+			want:  record.BelowFirstWaiting{Count: 1, First: "ACME-52"},
+			below: []string{"ACME-55"},
 		},
 		{
 			name: "Dispatch picks the first waiter and board rank alone skips priority in the comparison",
@@ -533,7 +535,8 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 					Bands: []record.RankBand{{Band: record.BandAll, Starting: []string{"ACME-72", "ACME-71"}}},
 				}}
 			},
-			want: record.BelowFirstWaiting{Count: 1, First: "ACME-72"},
+			want:  record.BelowFirstWaiting{Count: 1, First: "ACME-72"},
+			below: []string{"ACME-73"},
 		},
 		{
 			name: "no issue waits, so the count is zero and the line names none",
@@ -549,6 +552,16 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &slotsFixture{cap: 8}
 			tc.build(f)
+			if f.store.rank.Decision == nil {
+				f.store.rank.Decision = &record.RankDecision{Project: slotsProject, Setting: record.PriorityFirst, ReadAt: slotsAt}
+			}
+			for _, slot := range f.store.slots {
+				holder := record.RankHolder{Issue: slot.Issue, Above: []string{}}
+				if slices.Contains(tc.below, slot.Issue) {
+					holder.Above = append(holder.Above, tc.want.First)
+				}
+				f.store.rank.Decision.Holders = append(f.store.rank.Decision.Holders, holder)
+			}
 			state := f.project(t)
 			if tc.want.First != "" {
 				if view := state.Issues[tc.want.First].WaitingLine; view == nil || (view.HoldsSlot != nil && *view.HoldsSlot) {

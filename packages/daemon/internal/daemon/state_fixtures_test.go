@@ -420,12 +420,12 @@ func (s *seeding) published(project string, at time.Time) {
 	})
 }
 
-// ranked seeds the last decision Dispatch returned for the fixture's waiting line.
-func (s *seeding) ranked(project string, readAt time.Time, bands ...record.RankBand) {
+// ranked seeds the last decision Dispatch returned for the fixture's waiting line and holders.
+func (s *seeding) ranked(project string, readAt time.Time, holders []record.RankHolder, bands ...record.RankBand) {
 	s.t.Helper()
 	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
-			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands,
+			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, Holders: holders,
 		}})
 	})
 }

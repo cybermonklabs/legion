@@ -156,15 +156,22 @@ func TestBuildAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		setting Setting
 		want    []BandEntries
+		holders []Holder
 	}{
 		{PriorityFirst, []BandEntries{
 			{P0, []string{}, []string{"CORE-4"}},
 			{P1, []string{"CORE-3", "CORE-1"}, []string{"CORE-5", "CORE-2"}},
 			{P3, []string{"CORE-6"}, []string{}},
 			{Unprioritized, []string{}, []string{"CORE-7"}},
+		}, []Holder{
+			{Issue: "CORE-6", Above: []string{"CORE-4", "CORE-3", "CORE-1", "CORE-5", "CORE-2"}},
+			{Issue: "CORE-4", Above: []string{}},
 		}},
 		{BoardRankAlone, []BandEntries{
 			{All, []string{"CORE-3", "CORE-6", "CORE-1"}, []string{"CORE-4", "CORE-5", "CORE-2", "CORE-7"}},
+		}, []Holder{
+			{Issue: "CORE-6", Above: []string{"CORE-3", "CORE-1", "CORE-4", "CORE-5", "CORE-2"}},
+			{Issue: "CORE-4", Above: []string{"CORE-3", "CORE-1"}},
 		}},
 	} {
 		t.Run(string(tc.setting), func(t *testing.T) {
@@ -183,16 +190,16 @@ func TestBuildAnswer(t *testing.T) {
 				data.candidates[base.Issue] = Candidate{base, Effective{base}}
 			}
 			got := BuildAnswer("CORE", []string{"CORE-3", "CORE-6", "CORE-1"},
-				[]string{"CORE-2", "CORE-7", "CORE-5", "CORE-4"}, data)
-			want := Answer{Project: "CORE", Setting: tc.setting, Bands: tc.want, ReadSet: data.readSet, HiddenInputs: true}
+				[]string{"CORE-2", "CORE-7", "CORE-5", "CORE-4"}, []string{"CORE-6", "CORE-4"}, data)
+			want := Answer{Project: "CORE", Setting: tc.setting, Bands: tc.want, Holders: tc.holders, ReadSet: data.readSet, HiddenInputs: true}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("BuildAnswer = %+v, want %+v", got, want)
 			}
 		})
 	}
-	t.Run("empty input has no bands", func(t *testing.T) {
-		if got := BuildAnswer("CORE", nil, nil, Loaded{Setting: BoardRankAlone}); got.Bands == nil || len(got.Bands) != 0 {
-			t.Fatalf("BuildAnswer = %+v, want an empty slice of bands", got)
+	t.Run("empty input has no bands or holders", func(t *testing.T) {
+		if got := BuildAnswer("CORE", nil, nil, nil, Loaded{Setting: BoardRankAlone}); got.Bands == nil || len(got.Bands) != 0 || got.Holders == nil || len(got.Holders) != 0 {
+			t.Fatalf("BuildAnswer = %+v, want empty slices of bands and holders", got)
 		}
 	})
 }

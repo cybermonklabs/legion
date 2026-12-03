@@ -40,6 +40,7 @@ func (a *Admission) TakeRankAsk() (intake.RankAsk, bool) {
 	r.outstanding, r.pending = r.pending, intake.RankAsk{}
 	ask := r.outstanding
 	ask.Returned, ask.Starting = slices.Clone(ask.Returned), slices.Clone(ask.Starting)
+	ask.Holding = slices.Clone(ask.Holding)
 	return ask, true
 }
 
@@ -80,9 +81,9 @@ func (r *rankReads) serial() uint64 {
 	return r.next
 }
 
-func (a *Admission) askRank(ctx context.Context, line []record.LineEntry) {
+func (a *Admission) askRank(ctx context.Context, line []record.LineEntry, slots []record.Slot) {
 	r := &a.rank
-	ask := rankAskOf(a.project, line)
+	ask := rankAskOf(a.project, line, slots)
 	ask.ID = r.serial()
 	afterCommit(ctx, func() {
 		r.mu.Lock()
@@ -98,10 +99,10 @@ func (a *Admission) askRank(ctx context.Context, line []record.LineEntry) {
 	})
 }
 
-// rankAskOf is the ask that has Dispatch rank line, project's waiting line: its keys by the part
-// each stands in, in the line's order. It carries no ID.
-func rankAskOf(project string, line []record.LineEntry) intake.RankAsk {
-	ask := intake.RankAsk{Project: project}
+// rankAskOf lists the waiting line by part and the project's slot holders by key.
+// It carries no ID.
+func rankAskOf(project string, line []record.LineEntry, slots []record.Slot) intake.RankAsk {
+	ask := intake.RankAsk{Project: project, Holding: holderKeys(slots)}
 	for _, entry := range line {
 		if entry.Part == record.PartReturned {
 			ask.Returned = append(ask.Returned, entry.Issue.Key)
@@ -110,6 +111,15 @@ func rankAskOf(project string, line []record.LineEntry) intake.RankAsk {
 		}
 	}
 	return ask
+}
+
+func holderKeys(slots []record.Slot) []string {
+	keys := make([]string, 0, len(slots))
+	for _, slot := range slots {
+		keys = append(keys, slot.Issue)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 func (a *Admission) putRankUnread(ctx context.Context, tx pgx.Tx, state record.RankState, reason string) error {
@@ -147,11 +157,11 @@ func (a *Admission) putRankState(ctx context.Context, tx pgx.Tx, state record.Ra
 	return nil
 }
 
-func (a *Admission) needRank(ctx context.Context, tx pgx.Tx, facts record.LineFacts, line []record.LineEntry) error {
+func (a *Admission) needRank(ctx context.Context, tx pgx.Tx, facts record.LineFacts, line []record.LineEntry, slots []record.Slot) error {
 	if err := a.putRankUnread(ctx, tx, facts.RankState, facts.RankReason); err != nil {
 		return err
 	}
-	a.askRank(ctx, line)
+	a.askRank(ctx, line, slots)
 	return nil
 }
 
@@ -282,8 +292,11 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		if err != nil {
 			return false, err
 		}
+		slots := record.OwnSlots(judged.issues, judged.slots)
 		if _, exact := record.OrderLine(judged.line, *answer); !exact || !askedForLine(ask, judged.line) {
 			reason = "Dispatch's delivery rank decision does not match the current line and its bands."
+		} else if !answer.CoversHolders(slots) || !askedForHolders(ask, answer.Holders) {
+			reason = record.RankReasonHoldersChanged
 		} else {
 			for _, input := range journal {
 				if reason = input.change(answer.ReadSet); reason != "" {
@@ -339,6 +352,19 @@ func askedForLine(ask intake.RankAsk, line []record.LineEntry) bool {
 	}
 	for _, key := range ask.Starting {
 		if parts[key] != record.PartStarting {
+			return false
+		}
+	}
+	return true
+}
+
+func askedForHolders(ask intake.RankAsk, holders []record.RankHolder) bool {
+	if len(ask.Holding) != len(holders) {
+		return false
+	}
+	// The ask is sorted and CoversHolders has already checked the answer's uniqueness.
+	for _, holder := range holders {
+		if _, found := slices.BinarySearch(ask.Holding, holder.Issue); !found {
 			return false
 		}
 	}

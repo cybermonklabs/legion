@@ -2,6 +2,7 @@ package record
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,7 +20,7 @@ type StateCount struct {
 // and which issue that is. An issue that waits for a slot is a member of the waiting line that
 // holds no slot, that no wait holds back (blockers.LineWaitsOn gives it nothing), and that stands
 // in neither admission.blocked nor admission.held. The first is selected in waiting line order.
-// The comparison uses the daemon's priority and board rank, not Dispatch's effective rank.
+// A holder counts only when Dispatch's decision lists the first waiter above it.
 type BelowFirstWaiting struct {
 	Count int `json:"count"`
 	// First is the key of the first issue that waits for a slot, "" where none waits.
@@ -41,8 +42,7 @@ type SlotsReading struct {
 	// P0 is how many of the holders are P0: the holders admission treats as P0, which start and
 	// hold their slot outside the cap (Issue.StartsNow). It is counted by SlotHolders.Add, which
 	// counts HoldersOf's P0 into `admission.p0Holders`, so the two numbers are one count of one
-	// record. The priority used by the slots comparison can include a tree root's priority
-	// and does not decide whether a holder counts as P0 here.
+	// record.
 	P0      int        `json:"p0"`
 	Working StateCount `json:"working"`
 	Stopped StateCount `json:"stopped"`
@@ -63,26 +63,19 @@ type SlotsReading struct {
 	Line string `json:"line"`
 }
 
-// SlotsLineMember is a waiting line entry, its local priority and tree root's board rank,
-// and the holds that prevent it from waiting for a slot alone.
+// SlotsLineMember is a waiting line entry and the holds that prevent it from waiting only for a slot.
 type SlotsLineMember struct {
 	Entry    LineEntry
-	Priority Priority
-	RootRank string
 	HeldBack bool
 	Blocked  bool
 	Held     bool
 }
 
-// SlotHolder is an issue holding a slot, with its local priority and tree root's board rank
-// for the comparison, and its state and the time it entered it.
+// SlotHolder is an issue holding a slot, with its state and the time it entered it.
 type SlotHolder struct {
 	Issue Issue
-	// Priority comes from PriorityOf, not from a Dispatch band.
-	Priority Priority
-	RootRank string
-	State    HolderState
-	Since    *time.Time
+	State HolderState
+	Since *time.Time
 }
 
 // SlotsReadingOf is the slots reading of a project whose admission cap is cap, whose slot holders
@@ -102,9 +95,9 @@ type SlotHolder struct {
 // (reading (b)) and never one that waits only for a slot (reading (a)): its next start waits on its
 // open children.
 //
-// A holder is counted below the first issue that waits for a slot where that issue comes
-// before it in the comparison (rankedIssue.before).
-func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waitingParents []Issue, setting RankSetting) SlotsReading {
+// A holder counts below the first issue that waits for a slot only if the decision lists
+// that issue above it.
+func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waitingParents []Issue, decision *RankDecision) SlotsReading {
 	reading := SlotsReading{InUse: len(holders), Cap: cap}
 	counts := map[HolderState]*StateCount{
 		HolderWorking: &reading.Working, HolderStopped: &reading.Stopped, HolderPerson: &reading.Person,
@@ -143,10 +136,18 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 	}
 	if first != nil {
 		reading.BelowFirstWaiting.First = first.Entry.Issue.Key
-		waiting := rankedIssue{issue: first.Entry.Issue, priority: first.Priority, rootRank: first.RootRank}
-		for _, holder := range holders {
-			if waiting.before(rankedIssue{issue: holder.Issue, priority: holder.Priority, rootRank: holder.RootRank}, setting) {
-				reading.BelowFirstWaiting.Count++
+		if decision != nil {
+			firstKey := first.Entry.Issue.Key
+			above := make(map[string]bool)
+			for _, holder := range decision.Holders {
+				if slices.Contains(holder.Above, firstKey) {
+					above[holder.Issue] = true
+				}
+			}
+			for _, holder := range holders {
+				if above[holder.Issue.Key] {
+					reading.BelowFirstWaiting.Count++
+				}
 			}
 		}
 	}
@@ -162,29 +163,6 @@ func (c *StateCount) add(at *time.Time) {
 		utc := at.UTC()
 		c.Oldest = &utc
 	}
-}
-
-// rankedIssue holds the fields the slots comparison reads.
-type rankedIssue struct {
-	issue    Issue
-	priority Priority
-	rootRank string
-}
-
-// before compares the daemon's resolved priority (PriorityOf) and board rank, not Dispatch's
-// effective rank: the holders are not in Dispatch's decision. With board rank alone, it skips
-// priority. It compares each tree root's board rank and key across trees and each issue's
-// board rank and key within a tree.
-func (r rankedIssue) before(other rankedIssue, setting RankSetting) bool {
-	if setting != BoardRankAlone {
-		if band, otherBand := r.priority.band(), other.priority.band(); band != otherBand {
-			return band < otherBand
-		}
-	}
-	if r.issue.Tree != other.issue.Tree {
-		return RankLess(Issue{Key: r.issue.Tree, Rank: r.rootRank}, Issue{Key: other.issue.Tree, Rank: other.rootRank})
-	}
-	return RankLess(r.issue, other.issue)
 }
 
 // slotsLineMinute is how the slots line prints a time: UTC, to the minute.

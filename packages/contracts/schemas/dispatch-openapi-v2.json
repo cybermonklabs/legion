@@ -20018,7 +20018,7 @@
     },
     "/api/v2/projects/{key}/delivery-rank": {
       "post": {
-        "description": "Read the delivery rank of up to 2000 issues of this project from one snapshot. Both arrays are required. Each issue key must be valid and occur only once. Within a band, returned keys keep their request order and precede starting keys. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
+        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding defaults to an empty array. A key must be valid and may appear only once in the line and once in holding. Within a band, returned keys keep their request order and precede starting keys. For each holder, the decision lists the line keys that rank above it in line order. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
         "operationId": "postApiV2ProjectsByKeyDeliveryRank",
         "parameters": [
           {
@@ -31093,6 +31093,12 @@
           "hidden_inputs": {
             "type": "boolean"
           },
+          "holders": {
+            "items": {
+              "$ref": "#/components/schemas/Holder"
+            },
+            "type": "array"
+          },
           "project": {
             "type": "string"
           },
@@ -31115,6 +31121,7 @@
           "project",
           "rank_order",
           "bands",
+          "holders",
           "read_set",
           "hidden_inputs",
           "read_at"
@@ -31123,6 +31130,12 @@
       },
       "DeliveryRankRequest": {
         "properties": {
+          "holding": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "returned": {
             "items": {
               "type": "string"
@@ -33515,6 +33528,25 @@
         },
         "required": [
           "duration"
+        ],
+        "type": "object"
+      },
+      "Holder": {
+        "additionalProperties": false,
+        "properties": {
+          "above": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue",
+          "above"
         ],
         "type": "object"
       },
