@@ -31,7 +31,16 @@ type seedSent struct{ key, body string }
 // whose transaction committed before its answer was lost is, and the repeat under its key makes
 // nothing: it is answered 409 KEY_COMMITTED, or a replayed 201 reading ANSWER_NOT_KEPT, and
 // neither answer carries what the write made. The seed goes on, and reads the issue's key and
-// document, or the comment's id, back from the stand-in's lists.
+// document, or the comment's id, back from the stand-in's lists (both issue and comment creates
+// are exercised under KEY_COMMITTED and replayed 201 ANSWER_NOT_KEPT, the latter being both ok
+// and landed).
+//
+// The pre-seeded row runs seed once first against the stand-in so GET /api/v1/issues lists the
+// earlier run's issues ahead of the second run's, then lands the second run's first issue create
+// and verifies the second run records only its own newly created issues and never the earlier
+// run's. The ambiguous-list row returns the created issue twice on GET /api/v1/issues, so the
+// landed read-back refuses the list with more than one match and stops the seed before recording
+// any issue or creating later ones.
 //
 // The other rows answer every project create 409 with one code, since under a key a 409 is not
 // always the project there already. KEY_COMMITTED (the create landed) and PROJECT_EXISTS let the
@@ -58,21 +67,31 @@ func TestALoadSeedWriteRefusedServiceBusyIsSentAgainUnderItsKey(t *testing.T) {
 		// route with, a 409 KEY_COMMITTED or a replayed 201 ANSWER_NOT_KEPT: that first request
 		// made its object before its 503, and the repeat makes nothing.
 		landed string
+		// preseed runs seed once against the stand-in before the measured run so the stand-in's
+		// lists hold an earlier run's issues and comments ahead of the second run's.
+		preseed bool
+		// dupList makes GET /api/v1/issues return every matching issue twice so a landed issue
+		// read-back sees an ambiguous list and stops the seed.
+		dupList bool
 	}{
-		{"the project create", "POST /api/v1/projects", len(projects), "", false, ""},
-		{"the issue create", "POST /api/v1/issues", len(projects), "", false, ""},
-		{"the comment", "POST /api/v1/issues/{key}/comments", len(projects) * comments, "", false, ""},
-		{"the project create still in flight", "POST /api/v1/projects", 1, contracts.IdempotencyKeyInFlight, true, ""},
-		{"the project create already committed", "POST /api/v1/projects", len(projects), contracts.IdempotencyKeyCommitted, false, ""},
-		{"the project already there", "POST /api/v1/projects", len(projects), "PROJECT_EXISTS", false, ""},
-		{"the issue create that landed, answered KEY_COMMITTED", "POST /api/v1/issues", len(projects), "", false, contracts.IdempotencyKeyCommitted},
-		{"the comment that landed, answered KEY_COMMITTED", "POST /api/v1/issues/{key}/comments", len(projects) * comments, "", false, contracts.IdempotencyKeyCommitted},
-		{"the issue create that landed, answered ANSWER_NOT_KEPT", "POST /api/v1/issues", len(projects), "", false, contracts.IdempotencyAnswerNotKept},
+		{"the project create", "POST /api/v1/projects", len(projects), "", false, "", false, false},
+		{"the issue create", "POST /api/v1/issues", len(projects), "", false, "", false, false},
+		{"the comment", "POST /api/v1/issues/{key}/comments", len(projects) * comments, "", false, "", false, false},
+		{"the project create still in flight", "POST /api/v1/projects", 1, contracts.IdempotencyKeyInFlight, true, "", false, false},
+		{"the project create already committed", "POST /api/v1/projects", len(projects), contracts.IdempotencyKeyCommitted, false, "", false, false},
+		{"the project already there", "POST /api/v1/projects", len(projects), "PROJECT_EXISTS", false, "", false, false},
+		{"the issue create that landed, answered KEY_COMMITTED", "POST /api/v1/issues", len(projects), "", false, contracts.IdempotencyKeyCommitted, false, false},
+		{"the comment that landed, answered KEY_COMMITTED", "POST /api/v1/issues/{key}/comments", len(projects) * comments, "", false, contracts.IdempotencyKeyCommitted, false, false},
+		{"the issue create that landed, answered ANSWER_NOT_KEPT", "POST /api/v1/issues", len(projects), "", false, contracts.IdempotencyAnswerNotKept, false, false},
+		{"the comment that landed, answered ANSWER_NOT_KEPT", "POST /api/v1/issues/{key}/comments", len(projects) * comments, "", false, contracts.IdempotencyAnswerNotKept, false, false},
+		{"the issue create that landed after an earlier run", "POST /api/v1/issues", len(projects), "", false, contracts.IdempotencyKeyCommitted, true, false},
+		{"the issue create that landed on an ambiguous list", "POST /api/v1/issues", len(projects), "", false, contracts.IdempotencyKeyCommitted, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var mu sync.Mutex
 			var sent []seedSent
+			injecting := !tc.preseed
 			made := 0
 			issued := map[string]int{} // the issues the stand-in made in each project
 			// issues is every issue the stand-in made, and commented each issue's comments, as
@@ -114,7 +133,7 @@ func TestALoadSeedWriteRefusedServiceBusyIsSentAgainUnderItsKey(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
-				if r.Pattern == tc.route {
+				if injecting && r.Pattern == tc.route {
 					key := r.Header.Get(contracts.IdempotencyKeyHeader)
 					sent = append(sent, seedSent{key: key, body: string(body)})
 					switch {
@@ -153,6 +172,9 @@ func TestALoadSeedWriteRefusedServiceBusyIsSentAgainUnderItsKey(t *testing.T) {
 					for _, issue := range issues {
 						if issue["project"] == r.URL.Query().Get("project") {
 							rows = append(rows, issue)
+							if tc.dupList {
+								rows = append(rows, issue)
+							}
 						}
 					}
 				} else {
@@ -170,7 +192,27 @@ func TestALoadSeedWriteRefusedServiceBusyIsSentAgainUnderItsKey(t *testing.T) {
 			}
 			srv := httptest.NewServer(mux)
 			defer srv.Close()
-			sf, err := seed(context.Background(), newAPI(srv.URL, "token", 4), projects, comments, 1)
+			client := newAPI(srv.URL, "token", 4)
+			priorCount := 0
+			priorKeys := map[string]bool{}
+			if tc.preseed {
+				prior, err := seed(context.Background(), client, projects, comments, 1)
+				if err != nil {
+					t.Fatalf("the earlier seed stopped: %v", err)
+				}
+				mu.Lock()
+				priorCount = len(issues)
+				for _, is := range prior.Issues {
+					priorKeys[is.Key] = true
+				}
+				for _, issue := range issues {
+					priorKeys[issue["key"]] = true
+				}
+				issued = map[string]int{}
+				injecting = true
+				mu.Unlock()
+			}
+			sf, err := seed(context.Background(), client, projects, comments, 1)
 			mu.Lock()
 			defer mu.Unlock()
 			if tc.stops {
@@ -179,6 +221,21 @@ func TestALoadSeedWriteRefusedServiceBusyIsSentAgainUnderItsKey(t *testing.T) {
 				}
 				if len(issued) != 0 {
 					t.Errorf("the seed created issues %v after a project create that had not finished", issued)
+				}
+				return
+			}
+			if tc.dupList {
+				if err == nil || !strings.Contains(err.Error(), "more than one") {
+					t.Fatalf("the seed did not stop on an ambiguous issue list: %v", err)
+				}
+				if len(sf.Issues) != 0 {
+					t.Errorf("the seed recorded issues %v after an ambiguous list", sf.Issues)
+				}
+				if len(commented) != 0 {
+					t.Errorf("the seed created comments %v after an ambiguous list", commented)
+				}
+				if issued[projects[1].key] != 0 {
+					t.Errorf("the seed created %d issues in %s after stopping on an ambiguous list", issued[projects[1].key], projects[1].key)
 				}
 				return
 			}
@@ -195,15 +252,19 @@ func TestALoadSeedWriteRefusedServiceBusyIsSentAgainUnderItsKey(t *testing.T) {
 			}
 			// What the seed recorded is what the stand-in made: each issue under its key and
 			// document, and the ids of its comments, each made once.
+			runIssues := issues[priorCount:]
 			unrecorded := map[string]map[string]string{}
-			for _, issue := range issues {
+			for _, issue := range runIssues {
 				unrecorded[issue["key"]] = issue
 			}
 			for _, is := range sf.Issues {
+				if priorKeys[is.Key] {
+					t.Errorf("the seed recorded issue %s from the earlier run instead of its own", is.Key)
+				}
 				issue, ok := unrecorded[is.Key]
 				delete(unrecorded, is.Key)
 				if !ok || issue["project"] != is.Project || issue["primary_artifact_id"] != is.ArtifactID {
-					t.Errorf("the seed recorded issue %s of %s with document %s, which the stand-in did not make once: %v", is.Key, is.Project, is.ArtifactID, issues)
+					t.Errorf("the seed recorded issue %s of %s with document %s, which the stand-in did not make once: %v", is.Key, is.Project, is.ArtifactID, runIssues)
 					continue
 				}
 				var ids []string
@@ -256,6 +317,57 @@ func TestALoadSeedWriteRefusedServiceBusyIsSentAgainUnderItsKey(t *testing.T) {
 			}
 			if len(keyOf) != tc.writes || len(keys) != tc.writes {
 				t.Errorf("%d writes of %s were sent under %d keys, want %d writes under as many keys: %v", len(keyOf), tc.route, len(keys), tc.writes, keys)
+			}
+		})
+	}
+}
+
+// TestLoopWriterReadBackRefusesAmbiguousList checks that loopWriter.readBack refuses a GET list
+// with more than one element matching the written object's field, returning "" and an error
+// naming "more than one" rather than taking the first element.
+func TestLoopWriterReadBackRefusesAmbiguousList(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		send loopSend
+		rows []map[string]string
+	}{
+		{
+			name: "issue",
+			send: loopSend{kind: loopKindIssue, url: "/api/v1/issues", match: "title", body: map[string]any{"title": "dup (proposal 0000)"}},
+			rows: []map[string]string{
+				{"key": "LOOP-1", "title": "dup (proposal 0000)"},
+				{"key": "LOOP-2", "title": "dup (proposal 0000)"},
+			},
+		},
+		{
+			name: "artifact",
+			send: loopSend{kind: loopKindPart, url: "/api/v1/issues/LOOP-1/artifacts", match: "name", body: map[string]any{"name": "part-001.md"}},
+			rows: []map[string]string{
+				{"id": "art-1", "name": "part-001.md"},
+				{"id": "art-2", "name": "part-001.md"},
+			},
+		},
+		{
+			name: "comment",
+			send: loopSend{kind: loopKindThread, url: "/api/v1/issues/LOOP-1/comments", match: "body", body: map[string]any{"body": "REQ-0000-000000.000 text"}},
+			rows: []map[string]string{
+				{"id": "cmt-1", "body": "REQ-0000-000000.000 text"},
+				{"id": "cmt-2", "body": "REQ-0000-000000.000 text"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(tc.rows)
+			}))
+			defer srv.Close()
+			w := &loopWriter{api: newAPI(srv.URL, "token", 4), project: "LOOP"}
+			got, err := w.readBack(context.Background(), tc.send)
+			if got != "" || err == nil || !strings.Contains(err.Error(), "more than one") {
+				t.Fatalf("readBack(%s) = (%q, %v), want (\"\", error naming \"more than one\")", tc.name, got, err)
 			}
 		})
 	}

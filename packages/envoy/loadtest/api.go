@@ -383,11 +383,12 @@ func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, bo
 	}
 }
 
-// findListed GETs path, a route that answers a JSON array of objects, and answers the strings
-// that fields name in its first element whose field match is the string want and each of fields a
-// string; nil when no element is. A keyed write that landed with no answer to give
-// (callResult.landed) made its object all the same, and its route's own list holds it, under a
-// field the write set that no other element of that list holds.
+// findListed GETs path, a route that answers a JSON array of objects, and returns the strings
+// that fields name in the sole element whose field match is the string want when each of fields
+// decodes as a string, nil, nil when no element matches (or that sole element lacks a string
+// field), and an error when more than one element matches want, so an ambiguous list never names
+// an object of another run. A keyed write that landed with no answer to give (callResult.landed)
+// made its object all the same, and its route's own list holds it under a field the write set.
 func (a *api) findListed(ctx context.Context, path, match, want string, fields ...string) ([]string, error) {
 	res := a.callRetry(ctx, "GET", path, who{}, nil)
 	if !res.ok() {
@@ -397,21 +398,29 @@ func (a *api) findListed(ctx context.Context, path, match, want string, fields .
 	if err := json.Unmarshal(res.body, &rows); err != nil {
 		return nil, fmt.Errorf("GET %s: %w", path, err)
 	}
-next:
+	var matched map[string]json.RawMessage
+	matches := 0
 	for _, row := range rows {
 		var got string
 		if json.Unmarshal(row[match], &got) != nil || got != want {
 			continue
 		}
-		found := make([]string, len(fields))
-		for i, field := range fields {
-			if json.Unmarshal(row[field], &found[i]) != nil {
-				continue next
-			}
+		matches++
+		if matches > 1 {
+			return nil, fmt.Errorf("GET %s lists more than one element whose %s is %q", path, match, want)
 		}
-		return found, nil
+		matched = row
 	}
-	return nil, nil
+	if matches == 0 {
+		return nil, nil
+	}
+	found := make([]string, len(fields))
+	for i, field := range fields {
+		if json.Unmarshal(matched[field], &found[i]) != nil {
+			return nil, nil
+		}
+	}
+	return found, nil
 }
 
 // sessionActor is a write's actor body field for a session id, the form a request body and

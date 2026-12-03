@@ -525,8 +525,9 @@ func (w *loopWriter) send(ctx context.Context, s loopSend) (string, bool, error)
 
 // readBack finds what a landed write made in the list the GET of its own route answers - the
 // project's issues for an issue create, the issue's documents or comments for theirs, each of
-// which holds every object of its kind - as the element whose field s.match holds what s.body
-// holds under s.match: its key for an issue, else its id; "" when no element is.
+// which holds every object of its kind - as the sole element whose field s.match holds what
+// s.body holds under s.match: its key for an issue, else its id; "", nil when no element matches,
+// and "", err when the GET fails or more than one element matches.
 func (w *loopWriter) readBack(ctx context.Context, s loopSend) (string, error) {
 	path, id := s.url, "id"
 	if s.kind == loopKindIssue {

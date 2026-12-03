@@ -234,7 +234,7 @@ func seedIssueWith(ctx context.Context, a *api, run, sess, project string, proje
 	}
 	placeholder := fmt.Sprintf("%s-%d", project, n)
 	spec, quotes := specMarkdown(r, placeholder, size, big)
-	title := fmt.Sprintf("Load issue %s %s", placeholder, sentence(r, 5))
+	title := fmt.Sprintf("Load issue %s (%s) %s", placeholder, run, sentence(r, 5))
 	res := a.callRetryKeyed(ctx, "POST", "/api/v1/issues", who{}, map[string]any{
 		"project": project, "title": title,
 		"spec": spec, "force": true, "actor": sessionActor(sess),
@@ -260,7 +260,7 @@ func seedIssueWith(ctx context.Context, a *api, run, sess, project string, proje
 	commentsURL := "/api/v1/issues/" + is.Key + "/comments"
 	for c := range comments {
 		anchored := c%2 == 1
-		body := fmt.Sprintf("Seed comment %d: %s", c, sentence(r, 25))
+		body := fmt.Sprintf("Seed comment %d (%s): %s", c, run, sentence(r, 25))
 		payload := map[string]any{"body": body, "actor": sessionActor(sess)}
 		if anchored {
 			payload["anchor"] = map[string]any{"artifact": "spec", "quote": quotes[r.IntN(len(quotes))]}
@@ -293,9 +293,11 @@ func seedIssueWith(ctx context.Context, a *api, run, sess, project string, proje
 
 // seedReadBack reads back what a seed create that landed with no answer to give made
 // (callResult.landed): Dispatch ran it and kept no copy of its answer, so the fields the seed
-// records of it (fields) come from its route's own list at path, in the element whose field
-// match holds want, which the seed gave this create alone. The create is there, so a read that
-// fails or finds no such element stops the seed: it cannot name what it made.
+// records of it (fields) come from its route's own list at path, in the sole element whose field
+// match holds want. Each create's matched value carries this run's fresh id (seedRun) beside its
+// placeholder or comment index, so an earlier run onto the same project does not share it, and
+// findListed refuses a list with more than one match. The create is there, so a read that fails,
+// finds no such element, or finds more than one stops the seed: it cannot name what it made.
 func seedReadBack(ctx context.Context, a *api, create string, res callResult, path, match, want string, fields ...string) ([]string, error) {
 	found, err := a.findListed(ctx, path, match, want, fields...)
 	if err == nil && (found == nil || slices.Contains(found, "")) {
