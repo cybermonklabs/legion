@@ -32,9 +32,10 @@ const previousReleaseReviewInsert = `
 // as the releases before the two migrations write them. The earlier releases write the first
 // three, naming the version of the review they carried, which can itself be a carry. The later
 // ones write the second of them too, as restoreReason in docs/approval_carry.go, and add the other
-// two (restoreCarriedReason, and carriedReasonPrefix with the carry cases' changes and
-// carriedReasonEnd). Each takes the number as text, so that a row can name one past integer's
-// range or one with a leading zero.
+// three (restoreCarriedReason, carriedReasonPrefix with the carry cases' changes and
+// carriedReasonEnd, and the same with carriedChainReasonEnd where the approval carried had been
+// carried itself). Each takes the number as text, so that a row can name one past integer's range
+// or one with a leading zero.
 func answeredCarry(version any) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: the answer to a decision block was the whole change since it.", version)
 }
@@ -58,20 +59,30 @@ func casesCarry(version any, changes string) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: %s, were the whole change since it.", version, changes)
 }
 
+// chainCasesCarry is casesCarry where the approval of version had been carried to version
+// carriedTo, the version the changes are compared with (carriedChainReasonEnd).
+func chainCasesCarry(version any, changes string, carriedTo any) string {
+	return fmt.Sprintf("Carried forward from the approval of version %v: %s, were the whole change since version %v, which that approval was carried to.", version, changes, carriedTo)
+}
+
 // attributesChange is the change of the one carry case the later releases write,
-// attributeRemovalCase's.
-const attributesChange = "the server-owned attributes of its ask blocks, which hold no answer"
+// attributeRemovalCase's, and checkMarksChange the change of the case the newest of them adds,
+// checkMarksCase's.
+const (
+	attributesChange = "the server-owned attributes of its ask blocks, which hold no answer"
+	checkMarksChange = "the marks its check blocks gained, subject or program, where the approved blocks held neither"
+)
 
 // TestTheCarryBackFillMarksOnlyDispatchsCarries holds the two migrations of carries_version to
 // the rule: a review is a carry when it is an approval, its reason is one of the sentences
 // Dispatch writes when it carries an approval, naming N below the review's own version - the
 // three of the earlier releases and the restore of a carried version's text whole, and the carry
-// cases' form by its opening and its end around any changes - and the same document holds an
-// approval at version N by an actor of the same kind and id. It carries the version the person
-// approved, however many carries stand between, which the rule finds by walking the reasons:
-// where one of that actor's approvals at N is no carry, a person's own approval of N among them,
-// the walk ends at N, and where each is a carry, it goes on from the reason of the newest in
-// docs.ReviewOrder. Every other review carries none.
+// cases' form by its opening and either of its two ends around any changes - and the same
+// document holds an approval at version N by an actor of the same kind and id. It carries the
+// version the person approved, however many carries stand between, which the rule finds by
+// walking the reasons: where one of that actor's approvals at N is no carry, a person's own
+// approval of N among them, the walk ends at N, and where each is a carry, it goes on from the
+// reason of the newest in docs.ReviewOrder. Every other review carries none.
 //
 // The database is migrated through the migration before the column's, the store of the release
 // before, and holds one issue's documents, versions and reviews as that release writes them: each
@@ -265,6 +276,16 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 			{2, "approved", alice, new(casesCarry(1, attributesChange)), new(1)},
 			{3, "approved", alice, new(restoredCarry(1, 2)), new(1)},
 		}},
+		{"the carry cases' form after a carry, naming the version the person approved and the version it was carried to", 3, []review{
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(casesCarry(1, checkMarksChange)), new(1)},
+			{3, "approved", alice, new(chainCasesCarry(1, attributesChange, 2)), new(1)},
+		}},
+		{"the carry cases' form after a carry, naming the version it was carried to with a leading zero", 3, []review{
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(casesCarry(1, checkMarksChange)), new(1)},
+			{3, "approved", alice, new(chainCasesCarry(1, attributesChange, "02")), nil},
+		}},
 		{"the restore of a carried version's text naming its version with a leading zero", 3, []review{
 			{1, "approved", alice, new("Approved."), nil},
 			{2, "approved", alice, new(casesCarry(1, attributesChange)), new(1)},
@@ -431,13 +452,15 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 	// names no carries_version, and the trigger fills the row by the same rule, each carry of a
 	// chain with the version the person approved, read from the chain's reasons. This release's
 	// insert names the column, and a null it names stays null whatever the reason says.
-	after := document("after", 3)
+	after := document("after", 4)
 	write(previousReleaseReviewInsert, "after the migrations, the release before's plain approval of version 1", after,
 		review{1, "approved", alice, new("Approved."), nil})
 	write(previousReleaseReviewInsert, "after the migrations, the release before's carry of version 1 to version 2", after,
 		review{2, "approved", alice, new(answeredCarry(1)), new(1)})
 	write(previousReleaseReviewInsert, "after the migrations, the release before's carry of version 2 to version 3", after,
 		review{3, "approved", alice, new(unchangedCarry(2)), new(1)})
+	write(previousReleaseReviewInsert, "after the migrations, the release before's carry of the carry cases from the approval of version 1, carried to version 3, to version 4", after,
+		review{4, "approved", alice, new(chainCasesCarry(1, checkMarksChange, 3)), new(1)})
 	write(`
 		insert into artifact_reviews (id, artifact_id, version, state, kind, actor, reason, ask_id, carries_version)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, null)`,
