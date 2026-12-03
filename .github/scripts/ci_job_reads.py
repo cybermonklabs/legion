@@ -495,8 +495,9 @@ TEST_FIXTURES_SRC = "packages/test-fixtures/src/**"
 # The test job's run of the live proofs' libraries, cited by its step id: the root package.json's
 # test:e2e-lib (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), which every runner
 # uses, under bun_test_run.py, which keeps its JUnit report. It leaves out
-# scripts/e2e/lib/nats-image.test.ts, whose one run is lint's (no filter gates lint), so the
-# natsfloor build that file starts is no read of this job.
+# scripts/e2e/lib/nats-image.test.ts and scripts/e2e/lib/worker-tar.test.ts: lint runs both on
+# every run (no filter gates lint), so the natsfloor build nats-image.test.ts starts is not a
+# read of this job.
 E2E_LIB_TESTS = "e2e-lib-tests"
 
 
@@ -2786,6 +2787,22 @@ SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispat
 # The step that waits for the script harnesses a job queued through .github/scripts/harness-pool.sh
 # and is the verdict on them; envoy-go-checks, the test job and envoy-session-stall each have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
+# The two steps that open and close a job's CPU record, in each Go job of ENVOY_GO_FILE and in
+# envoy-go-checks (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary).
+GO_CPU_START = "Record the runner's facts and start its CPU sample"
+GO_CPU_REPORT = "Report the CPU time of each test binary"
+
+
+def go_cpu_reads(job, workflow=""):
+    """The CPU record's two actions, and the script both run, in `job`'s two steps of them."""
+    start, report = at(job, GO_CPU_START, workflow), at(job, GO_CPU_REPORT, workflow)
+    return reads(
+        (".github/actions/go-cpu-start/**", start),
+        (".github/actions/go-cpu-report/**", report),
+        (".github/scripts/go-cpu-runner.py", f"{start} and {report} run it through their actions"),
+    )
+
+
 # The check that no migration a database may have run is edited without its replaces line: a
 # script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
 # stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
@@ -2907,6 +2924,7 @@ GUIDE_LAYOUT_READS = reads(
     ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
+    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
 )

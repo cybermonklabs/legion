@@ -19,10 +19,11 @@ dynamic func cutBatchResults.Query sites=1 writes=
 dynamic func cutTx.Exec sites=1 writes=
 dynamic func cutTx.Query sites=1 writes=
 dynamic func cutTx.QueryRow sites=1 writes=
-dynamic func deletedKeys sites=1 writes=
 dynamic func lockOwnerRows sites=2 writes=
 dynamic func lockOwnersAt sites=3 writes=
-dynamic func rewriteRepoRenameLine sites=1 writes=
+dynamic func readSearchItems sites=1 writes=
+dynamic func returnedKeys sites=1 writes=
+dynamic func rewriteRepoRenameLine sites=3 writes=
 dynamic func tryMachineLoginApprovals sites=1 writes=
 owner decl revokeSessionsSQL sites=1 writes=user_sessions
 owner func DPoPProofs.CheckAndSetDPoPProofUsed sites=1 writes=dpop_proofs

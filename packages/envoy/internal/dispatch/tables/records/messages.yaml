@@ -29,6 +29,11 @@ triggers:
     - name: messages_search
       function: messages_search
       owner: posts
+    - name: messages_search_items_queue
+      function: messages_search_items_queue
+      owner: search
+      writes:
+        - search_items_queue
     - name: messages_search_term_queue
       function: messages_search_term_queue
       owner: search
@@ -48,6 +53,7 @@ functions:
     - block_grammar_owe
     - item_blocks_owe
     - messages_search
+    - messages_search_items_queue
     - messages_search_term_queue
     - refs_forms_owe
     - refs_grammar_owe

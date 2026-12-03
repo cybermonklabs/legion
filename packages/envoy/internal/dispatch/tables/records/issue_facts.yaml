@@ -1,0 +1,17 @@
+table: issue_facts
+owner: legion
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: issue_facts_changed
+      function: issue_facts_changed
+      owner: deploys
+      writes:
+        - delivery_changes_pending
+      notifies:
+        - delivery_changes
+functions:
+    - delivery_change_log_pending
+    - issue_facts_changed
+written_by: []

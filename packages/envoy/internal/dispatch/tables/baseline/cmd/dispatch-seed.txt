@@ -26,6 +26,8 @@ owner func seedRun.writeProjects sites=2 writes=people,projects
 owner func seedRun.writeSessionMention sites=1 writes=refs
 owner func transitionAsk sites=2 writes=asks
 place decl owedWorkCounts sites=1 writes=
+place decl searchItemsOwed sites=1 writes=
+place decl searchItemsQueueTable sites=1 writes=
 place decl searchTermStatsBeforeSnapshotsPrelude sites=3 writes=search_term_stats,search_term_totals
 place decl searchTermTotalsSnapshotColumn sites=1 writes=
 place func buildEverySearchTermStats sites=1 writes=
@@ -36,7 +38,7 @@ place func refreshSearchTermStatsBeforeSnapshots sites=2 writes=
 place func refuseFilledDatabase sites=2 writes=
 place func searchTermStatsProjects sites=1 writes=
 place func seedRun.buildTermStatistics sites=1 writes=
-place func seedRun.checkNoOwedWork sites=1 writes=
+place func seedRun.checkNoOwedWork sites=2 writes=
 place func seedRun.commentsCarryAnswers sites=1 writes=
 place func seedRun.embeddedRows sites=1 writes=
 place func seedRun.ownerLastSeqs sites=1 writes=
@@ -45,8 +47,10 @@ place func seedRun.reportDistributions sites=17 writes=
 place func seedRun.reportSubjects sites=3 writes=
 place func seedRun.reportWords sites=1 writes=
 place func seedRun.rowCounts sites=1 writes=
+place func seedRun.schemaCarriesSearchItems sites=1 writes=
 place func seedRun.settleEventCounters sites=5 writes=artifacts,issues,projects
 place func seedRun.settleOwedWork sites=1 writes=block_grammar_owed
+place func seedRun.settleSearchItems sites=1 writes=
 place func seedRun.statusMovePayloads sites=1 writes=
 place func seedRun.vacuum sites=1 writes=
 place func seedRun.writeArchitecture sites=4 writes=architecture_snapshots,architecture_sources,component_depends,components

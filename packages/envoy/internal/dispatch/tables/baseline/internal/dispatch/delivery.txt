@@ -36,6 +36,7 @@ place decl headStoredAtQuery sites=1 writes=
 place decl headsAttributedQuery sites=1 writes=
 place decl headsStoredAtCommit sites=1 writes=
 place decl landingQuery sites=1 writes=
+place decl lockChangesStatement sites=1 writes=
 place decl mergeInQuery sites=1 writes=
 place decl mergeOfIssueQuery sites=1 writes=
 place decl mergedPullRequestOfQuery sites=1 writes=
@@ -44,6 +45,7 @@ place decl pullRequestsWaitingAtQuery sites=1 writes=
 place decl resolveSessionTitlesQuery sites=1 writes=
 place decl runJobsFailedForRunsQuery sites=1 writes=
 place decl runJobsNamedForRunsQuery sites=1 writes=
+place decl sessionGroupByID sites=1 writes=
 place func AdvanceBackfillProgress sites=1 writes=delivery_reconcile_progress
 place func Attributor.AttributePullRequests sites=1 writes=
 place func Attributor.HeadAttributedTo sites=1 writes=
@@ -54,19 +56,19 @@ place func Attributor.LinkedPullRequests sites=1 writes=
 place func Attributor.ResolvedCandidates sites=1 writes=
 place func Attributor.resolveAttributionCandidates sites=1 writes=
 place func Branches.CommitHolds sites=2 writes=commit_holds
-place func ChangeAt sites=1 writes=
+place func ChangesHead sites=1 writes=
 place func ChangesSince sites=1 writes=
 place func CountUnfetchablePullRequests sites=1 writes=
 place func CountUnownedP0 sites=1 writes=
 place func CreateSessionGroup sites=2 writes=delivery_session_group_members,delivery_session_groups
 place func CurrentDeploys sites=1 writes=
+place func CursorLost sites=1 writes=
 place func DeletePullRequest sites=1 writes=delivery_pull_requests
-place func DeleteSessionGroup sites=1 writes=delivery_session_groups
+place func DeleteSessionGroup sites=2 writes=delivery_session_groups
 place func ForgetAttributionInputs sites=1 writes=delivery_pull_requests
 place func GetSettings sites=1 writes=
 place func HeadStoredAt sites=1 writes=
 place func IssueAncestors sites=1 writes=
-place func LatestChangeSeq sites=1 writes=
 place func ListPartialPullRequests sites=1 writes=
 place func ListPopulationSessionIDs sites=1 writes=
 place func ListPullRequestsInWindow sites=1 writes=
@@ -107,7 +109,7 @@ place func StoreAttributionInputs sites=1 writes=delivery_pull_requests
 place func UpdateSessionGroup sites=3 writes=delivery_session_group_members,delivery_session_groups
 place func UpsertPullRequest sites=1 writes=delivery_pull_requests
 place func UpsertRun sites=1 writes=delivery_runs
-place func UpsertRunJobs sites=2 writes=delivery_run_jobs,delivery_runs
+place func UpsertRunJobs sites=1 writes=delivery_run_jobs,delivery_runs
 place func WindowReconcile.Refresh sites=1 writes=
 place func WindowReconcile.headRow sites=1 writes=
 place func WindowReconcile.markApprovalsUnread sites=1 writes=
@@ -122,6 +124,7 @@ place func WindowReconcile.writePull sites=4 writes=pull_request_reviews,pull_re
 place func attributionCitedHeld sites=1 writes=
 place func collectJobsByRun sites=1 writes=
 place func currentDeploy sites=1 writes=
+place func drainOneBatch sites=1 writes=delivery_changes,delivery_changes_pending
 place func firstShipCompletion sites=1 writes=
 place func getSessionGroup sites=1 writes=
 place func headForRefresh sites=1 writes=
@@ -147,6 +150,7 @@ place func liveCheckIssues sites=1 writes=
 place func lockDeployRepository sites=1 writes=
 place func lockSessionGroups sites=1 writes=
 place func notifyFencedReviewRead sites=1 writes=
+place func queueLockChanges sites=1 writes=
 place func readBackfillProgress sites=1 writes=
 place func readBranchCommit sites=1 writes=
 place func readMerged sites=1 writes=
@@ -162,5 +166,6 @@ place func refuseTakenName sites=1 writes=
 place func upsertHeadRow sites=1 writes=
 place func upsertHeadUnderCanonicalName sites=1 writes=pull_request_heads
 place func writeBranchCommit sites=1 writes=branch_commits
+place func writeSessionGroup sites=2 writes=
 place func writeWindowFacts sites=1 writes=
 place func writeWindowReview sites=1 writes=pull_request_reviews

@@ -304,11 +304,22 @@ linters:
             - '!${config-path}/internal/dispatch/graphcensus/sizing_replay.go'
             - '!${config-path}/internal/dispatch/legion/apply.go'
             - '!${config-path}/internal/dispatch/legion/cursor.go'
+            - '!${config-path}/internal/dispatch/legion/legionbench/cmd/drive.go'
+            - '!${config-path}/internal/dispatch/legion/legionbench/cmd/wait.go'
+            - '!${config-path}/internal/dispatch/legion/legionbench/delivery.go'
+            - '!${config-path}/internal/dispatch/legion/legionbench/infra.go'
             - '!${config-path}/internal/dispatch/legion/metrics/population.go'
             - '!${config-path}/internal/dispatch/legion/state_message.go'
             - '!${config-path}/internal/dispatch/legion/store.go'
+            - '!${config-path}/internal/dispatch/legionfacts/consumer.go'
+            - '!${config-path}/internal/dispatch/legionfacts/facts.go'
+            - '!${config-path}/internal/dispatch/legionfacts/feeds.go'
+            - '!${config-path}/internal/dispatch/legionfacts/independent/cmd/main.go'
             - '!${config-path}/internal/dispatch/legionfacts/independent/independent.go'
             - '!${config-path}/internal/dispatch/legionfacts/independent/read.go'
+            - '!${config-path}/internal/dispatch/legionfacts/scope.go'
+            - '!${config-path}/internal/dispatch/legionfacts/store.go'
+            - '!${config-path}/internal/dispatch/legionfacts/workflow_feed.go'
             - '!${config-path}/internal/dispatch/outbox/copyrule/copyrule.go'
             - '!${config-path}/internal/dispatch/pmdoc/schemanodes/schemanodes.go'
             - '!${config-path}/internal/dispatch/refs/ask_blocks.go'
@@ -360,9 +371,10 @@ linters:
         text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
         path: _test\.go$
       # dispatch://INFRA-7179 deletes cireconcile, the redeliver sweep and the window's cistore reads.
+      # The verdict App setting uses the listener's shared setting alias reader.
       - path: ^cmd/dispatch/cireconcile\.go$
         linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore|envconf)'
       - path: ^cmd/dispatch/cireconcile\.go$
         linters: [forbidigo]
         text: ^use of `[^`]*\.(Connection|JS)`

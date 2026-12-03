@@ -7,6 +7,7 @@ triggers: []
 functions: []
 written_by:
     - delivery_change_log
+    - delivery_changes_drain
     - delivery_pull_requests_changed
     - delivery_run_jobs_changed
     - delivery_runs_changed

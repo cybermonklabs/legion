@@ -2,4 +2,6 @@ place func population.readEvents sites=1 writes=
 place func population.readHandoffs sites=1 writes=
 place func population.readIssues sites=1 writes=
 place func population.readObservations sites=1 writes=
+place func population.readPlans sites=1 writes=
+place func population.readRuns sites=1 writes=
 place func population.readTitles sites=1 writes=

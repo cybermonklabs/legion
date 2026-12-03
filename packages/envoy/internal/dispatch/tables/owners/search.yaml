@@ -3,6 +3,7 @@ functions:
   - artifact_versions_document_search
   - asks_search_term_queue
   - comments_search_term_queue
+  - document_search_items_queue
   - document_search_term_queue
   - embeddings_enqueue
   - embeddings_enqueue_issue
@@ -11,7 +12,9 @@ functions:
   - embeddings_label_project_key
   - embeddings_owner_project_key
   - issue_embedding_text
+  - issues_search_items_queue
   - issues_search_term_queue
+  - messages_search_items_queue
   - messages_search_term_queue
   - search_coverage_artifact_versions_refresh
   - search_coverage_artifacts_refresh
@@ -23,6 +26,7 @@ functions:
   - search_coverage_issues_refresh
   - search_coverage_truncated
   - search_document_text
+  - search_items_queue_by_id
   - search_text
   - search_vector
   - title_lexemes

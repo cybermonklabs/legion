@@ -9,9 +9,9 @@ dynamic func closureBudget.QueryRow sites=1 writes=
 dynamic func goingItemText sites=1 writes=
 dynamic func judgeSpecWriter sites=1 writes=
 dynamic func latestIssueEventActor sites=1 writes=
-dynamic func legionBoardPopulation.readIssues sites=1 writes=
+dynamic func legionBoardPopulation.describe sites=1 writes=
 dynamic func legionIssueBefore sites=1 writes=
-dynamic func legionManagedStatus sites=1 writes=
+dynamic func legionManagedStatusBy sites=1 writes=
 dynamic func legionManagedStatusOfRow sites=1 writes=
 dynamic func listedArtifacts sites=1 writes=
 dynamic func loadTreeIssues sites=1 writes=
@@ -41,6 +41,7 @@ dynamic func server.attachAskStates sites=1 writes=
 dynamic func server.beginSearchScan sites=2 writes=
 dynamic func server.blockReferenceNode sites=1 writes=
 dynamic func server.claimCommentDeliveryAttempt sites=2 writes=
+dynamic func server.claimLegionManagedStatus sites=1 writes=
 dynamic func server.claimQueuedMention sites=1 writes=
 dynamic func server.clearDeletedPostBody sites=1 writes=
 dynamic func server.completeSubscriptionRemoval sites=1 writes=
@@ -389,7 +390,6 @@ place func attachItemAuthors sites=1 writes=
 place func attachTreeIssues sites=1 writes=
 place func bindRequestKeyRecovery sites=1 writes=request_keys
 place func checkInboxDismissAgentRoots sites=1 writes=
-place func claimLegionManagedStatus sites=2 writes=
 place func claimedCommentDelivery.standDown sites=1 writes=
 place func claimedCommentDelivery.take sites=1 writes=comment_deliveries
 place func claimingSession sites=1 writes=
@@ -424,9 +424,10 @@ place func lastEventThrough sites=1 writes=
 place func lastProjectRank sites=1 writes=
 place func latestIssueEventActor sites=1 writes=
 place func latestVersionNumber sites=1 writes=
+place func legionBoardPopulation.describe sites=1 writes=
 place func legionBoardPopulation.readIssues sites=1 writes=
 place func legionIssueBefore sites=2 writes=
-place func legionManagedStatus sites=1 writes=
+place func legionManagedStatusBy sites=1 writes=
 place func legionManagedStatusOfRow sites=1 writes=
 place func legionWalkSQL sites=1 writes=
 place func listedArtifacts sites=1 writes=
@@ -541,6 +542,7 @@ place func server.blockReferences sites=1 writes=
 place func server.broadcastSummaries sites=1 writes=
 place func server.checkBlocksOf sites=1 writes=
 place func server.claimCommentDeliveryAttempt sites=3 writes=
+place func server.claimLegionManagedStatus sites=2 writes=
 place func server.claimQueuedMention sites=1 writes=
 place func server.claimRequestKey sites=4 writes=request_keys
 place func server.claimWrite sites=1 writes=

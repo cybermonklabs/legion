@@ -39,6 +39,11 @@ triggers:
     - name: comments_search
       function: comments_search
       owner: posts
+    - name: comments_search_items_queue
+      function: search_items_queue_by_id
+      owner: search
+      writes:
+        - search_items_queue
     - name: comments_search_term_queue
       function: comments_search_term_queue
       owner: search
@@ -67,6 +72,7 @@ functions:
     - item_blocks_owe
     - refs_forms_owe
     - refs_grammar_owe
+    - search_items_queue_by_id
     - search_text
     - search_vector
     - user_threads_comment

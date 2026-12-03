@@ -8,9 +8,13 @@
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
-// writes leave owed, so a Dispatch server started on the seeded database rewrites nothing. A
-// server that rewrote it would make the two sides of a before-and-after measurement two different
-// data sets.
+// writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
+// and the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue).
+// The document search trigger writes document_search as the seed writes each version. A
+// Dispatch server that rewrote this data at boot would make the two sides of a before-and-after
+// measurement read different data. The first boot still starts passes the seed does not settle,
+// including the decisions step's first phase, the keyword fill, the text tree fill, the refs
+// forms index and the first coverage recount.
 //
 // Usage:
 //

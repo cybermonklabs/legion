@@ -14,3 +14,6 @@ The `asks` package for follower bookkeeping belongs to `dispatch-asks`, fraction
 `identity.Refusal` in `dispatch-identity` names an identity error's code from the platform's API code list (`api/apicode`).
 A `/api/v2` route, served from the first `legion-envoy` release that carries pull request #4274, answers it.
 `WriteError` answers it outside the API's routes under the name and status `/api/v1` gives it, and `/api/v1` is deprecated from that release.
+
+`model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
+`model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.

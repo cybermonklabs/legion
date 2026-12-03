@@ -1,2 +1,2 @@
-place func Table.Read sites=1 writes=
-place func Table.StoreTrees sites=1 writes=text_trees
+place func Table.ReadKeys sites=1 writes=
+place func Table.StoreModeTrees sites=1 writes=text_trees

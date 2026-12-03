@@ -55,6 +55,11 @@ triggers:
     - name: asks_search
       function: asks_search
       owner: asks
+    - name: asks_search_items_queue
+      function: search_items_queue_by_id
+      owner: search
+      writes:
+        - search_items_queue
     - name: asks_search_term_queue
       function: asks_search_term_queue
       owner: search
@@ -80,6 +85,7 @@ functions:
     - refs_forms_owe
     - refs_grammar_owe
     - refs_grammar_owe_ask_scope
+    - search_items_queue_by_id
     - search_text
     - search_vector
     - user_threads_ask

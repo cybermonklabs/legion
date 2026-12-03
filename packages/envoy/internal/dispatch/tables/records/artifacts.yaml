@@ -7,6 +7,11 @@ triggers:
     - name: artifacts_ref_key
       function: artifacts_ref_key
       owner: documents
+    - name: artifacts_search_items_queue
+      function: search_items_queue_by_id
+      owner: search
+      writes:
+        - search_items_queue
     - name: search_coverage_artifacts_rows
       function: search_coverage_artifacts_refresh
       owner: search
@@ -27,6 +32,7 @@ functions:
     - search_coverage_issue_inputs
     - search_coverage_issue_refresh
     - search_coverage_truncated
+    - search_items_queue_by_id
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
     reason: >-

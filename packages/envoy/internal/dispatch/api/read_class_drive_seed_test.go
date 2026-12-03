@@ -203,7 +203,9 @@ func driveWaitForWork(ctx context.Context, work *backgroundWork) error {
 // it must be.
 func (w *driveWorld) mintTokens(t *testing.T) {
 	t.Helper()
-	answer := ciphertokentest.NarrowedAnswers(t, w.caller.jkt, driveSession, time.Now().Add(time.Hour).Unix())["machine-login"]
+	// The narrowed token expires past the run (pastTheRun), staged state: one that lapsed in the
+	// middle of the run would be refused as expired.
+	answer := ciphertokentest.NarrowedAnswers(t, w.caller.jkt, driveSession, time.Now().Add(pastTheRun).Unix())["machine-login"]
 	if answer.Person != drivePerson || answer.AsOf != "" {
 		t.Fatalf("the golden machine-login answer names %q with the cut %q, want %s and no cut", answer.Person, answer.AsOf, drivePerson)
 	}
@@ -241,20 +243,23 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 	}
 }
 
-// startPersonalPair leaves P's personal tokens with the last uses a personal pair needs: the
-// read-only token's none, so the read-only request makes its last-use write (agentTokenUse, at
-// most once a minute), and the writer's now, so the writer's request, sent within that minute,
-// makes none. Both answers then read one state: the read-only request's own write is under each,
-// and the writer's request writes nothing a token list (GET /api/v1/me/agent-tokens) shows. It
-// writes through the untraced store, before the window opens.
+// startPersonalPair leaves P's read-only token with no last use, so the read-only request makes
+// its last-use write (agentTokenUse), and P's writer with one staged past the run (runLeft), so
+// the writer's request makes none however late in the run it comes and no row of the drive checks
+// agentTokenUse's minute. Both answers then read one state: the read-only request's own write is
+// under each, and the writer's request writes nothing a token list (GET /api/v1/me/agent-tokens)
+// shows. It writes through the untraced store, before the window opens.
 func (w *driveWorld) startPersonalPair(t *testing.T) {
 	t.Helper()
-	for _, statement := range []string{
-		`update agent_read_tokens set last_used_at = null where owner = $1`,
-		`update agent_tokens set last_used_at = now() where owner = $1`,
+	for _, statement := range []struct {
+		text string
+		args []any
+	}{
+		{`update agent_read_tokens set last_used_at = null where owner = $1`, []any{drivePerson}},
+		{`update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, []any{drivePerson, runLeft(t).Seconds()}},
 	} {
-		if _, err := w.raw.Pool.Exec(context.Background(), statement, drivePerson); err != nil {
-			t.Fatalf("set the last use of %s's personal tokens (%s): %v", drivePerson, statement, err)
+		if _, err := w.raw.Pool.Exec(context.Background(), statement.text, statement.args...); err != nil {
+			t.Fatalf("set the last use of %s's personal tokens (%s): %v", drivePerson, statement.text, err)
 		}
 	}
 }
@@ -512,11 +517,11 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.values["nearCopy"] = nearCopy
 
 	// The pre-check's prose: a document no other test or world of this process has shown. A write
-	// stores the tree of every text it writes in the latest mode, and only a read of a version
-	// stores a tree in the version mode, so the pre-check's read of this version is where its tree
-	// first reaches the table. The text is this world's own: the display cache is the process's,
-	// keyed by the text's sum (pmdoc.HeldDisplayTree), and a read of a text another world has
-	// shown takes the tree from it and stores none.
+	// stores the tree of a document's text in the latest mode (and of a body in the body mode), and
+	// only a read of a version stores a tree in the version mode, so the pre-check's read of this
+	// version is where its tree first reaches the table. The text is this world's own: the
+	// display cache is the process's, keyed by the text's sum (pmdoc.HeldDisplayTree), and a read
+	// of a text another world has shown takes the tree from it and stores none.
 	prose := uploadDocument(t, w.rig.handler, owner, "prose.md", "# Prose\n\nProse no other test of this process has shown: "+uuid.NewString()+".\n")
 	w.values["prose"] = prose.Artifact.ID
 

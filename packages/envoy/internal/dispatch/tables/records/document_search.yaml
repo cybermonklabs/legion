@@ -4,12 +4,18 @@ class: projection
 lifecycle: lasting
 as_of: cut-read
 triggers:
+    - name: document_search_items_queue
+      function: document_search_items_queue
+      owner: search
+      writes:
+        - search_items_queue
     - name: document_search_term_queue
       function: document_search_term_queue
       owner: search
       writes:
         - search_term_queue
 functions:
+    - document_search_items_queue
     - document_search_term_queue
 over_census_limit: true
 measured:

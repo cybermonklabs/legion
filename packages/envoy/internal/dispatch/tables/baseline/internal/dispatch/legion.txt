@@ -1,3 +1,4 @@
+dynamic func insertObservations sites=1 writes=
 dynamic func readHandoffIssues sites=1 writes=
 dynamic func readPosition sites=2 writes=
 dynamic func readSessionIssues sites=1 writes=
@@ -8,11 +9,13 @@ place func Intake.applyBatch sites=3 writes=legion_event_cursors,legion_event_pa
 place func ListSettings sites=1 writes=
 place func NotifyRead sites=1 writes=
 place func PruneReads sites=1 writes=legion_reads
+place func QueueLockObservations sites=1 writes=
 place func ReadCurrent sites=1 writes=
 place func ReadIssue sites=1 writes=
 place func endHold sites=1 writes=legion_event_cursors
 place func heldParts sites=1 writes=
 place func holdPart sites=1 writes=legion_event_parts
+place func insertObservations sites=2 writes=
 place func lockCursor sites=1 writes=legion_event_cursors
 place func owe sites=1 writes=legion_event_cursors
 place func readHandoffIssues sites=3 writes=
