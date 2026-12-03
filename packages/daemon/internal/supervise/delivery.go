@@ -2573,6 +2573,12 @@ const (
 // it and the task it was made for is still pending at the generation it was made at. A send that
 // is not goes on as it was (leftEditsUnchanged), and its outcome is fenced as ever; the claim is
 // written with its record, and the next prompt it is sent names the commits.
+//
+// The new id takes the mark of a task sent again to a process a read found running
+// (EndedWork.SentAgain), as rewritePending and takeBackPending move it: the task is the same one,
+// and the prompt composed here says again that it is sent again (Delivery.message). The claim goes
+// with the task in the one write below, so the mark and the id the task takes are written
+// together, and a write that fails leaves both in memory for the next decision to write.
 func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string, adoptionErr error) (next Delivery, prompt string, outcome leftEditsOutcome) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -2605,9 +2611,13 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 			"delivery", send.id, "pending", pendingID(p), "editsCommits", commits)
 		return Delivery{}, "", leftEditsUnchanged
 	}
+	was := send.id
 	next = *p
-	next.ID = rotateTaskID(p.ID)
+	next.ID = rotateTaskID(was)
 	*m.claim.Pending = next
+	if m.claim.EndedWork.SentAgain == was {
+		m.claim.EndedWork.SentAgain = next.ID
+	}
 	if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
 		if m.refusal != nil {
 			m.refusal.adoptionErr = adoptionErr
@@ -2616,7 +2626,6 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 		m.log.Warn("supervise: the claim that records the commits the adoption left the edits in, and its task under a new id, were not written; they are written again at the next decision",
 			"delivery", next.ID, "error", err)
 	}
-	was := send.id
 	if m.heldSend == was {
 		m.heldSend = next.ID
 	}

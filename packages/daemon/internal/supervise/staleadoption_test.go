@@ -535,6 +535,49 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 	})
 }
 
+// A task sent again to a process a read found running (EndedWork.SentAgain) keeps that mark when
+// the adoption of that send brings a stale working copy up to date: leftEdits gives the task a
+// new id, and the mark moves to that id with it, in memory and in the store, so the prompt says
+// both that the task is sent again and where the edits went. The send follows a death judged of
+// the process whose take-back landed and whose relaunch was refused, as in
+// TestARunningReadTellsNothingOfTheDeathItEnded, over a task of a phase, which adopts.
+//
+// The negative control is leftEdits rotating the task's id without moving the mark: the prompt
+// then goes without the sentence of a task sent again, and the mark names an id no task holds.
+func TestATaskSentAgainKeepsItsMarkWhenItsAdoptionNamesAStaleCommit(t *testing.T) {
+	const task = "implement the plan"
+	h := pacedHarness(t, wakeRate, func(d *Deps) {
+		d.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+			return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+		}
+	})
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	refusedRelaunchKeepsTheProcess(t, h)
+	readRunning(t, h)
+	before := h.pending().ID
+	if e := h.store.load(h.token).EndedWork; e.SentAgain != before {
+		t.Fatalf("the read left the stored record %+v, want it naming the task %s sent again", e, before)
+	}
+
+	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+	sent := len(h.prompts())
+	h.must(StreamTurnEnd{Claim: h.token})
+	got, p := h.wantPrompts(sent + 1)[sent], h.pending()
+	want := sentAgainTask + task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+	if p.ID == before || got.DeliveryID != p.ID || got.Message != want {
+		t.Fatalf("the running process was sent %q under %s, the task pending under %s (was %s); want\n%q\nunder the task's new id",
+			got.Message, got.DeliveryID, p.ID, before, want)
+	}
+	for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+		if c.EndedWork.SentAgain != p.ID {
+			t.Fatalf("%s marks %q sent again, want the task's new id %s", whose, c.EndedWork.SentAgain, p.ID)
+		}
+	}
+}
+
 // The role is told where a stale adoption left its edits in the next task it takes, whatever
 // became of the task whose adoption left them. That task's adoption names the commit, and no
 // prompt of it reaches the agent — the prompt is lost on the way — before the task is gone: the
