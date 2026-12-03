@@ -1501,20 +1501,25 @@ func TestADefineOfARewritesOriginalGetsTheSideQuestion(t *testing.T) {
 }
 
 // A `dispatch://` reference in an ask's question is words of the ask's own text as it is written
-// and as the card draws it, an issue's as its key and its title, in its place among the question's
-// words: a selection of either gets the side question, though the issue's title is no words of the
-// ask's own where no reference draws it.
+// and as the card draws it, an issue's as its key alone, in its place among the question's words:
+// a selection of either gets the side question. The issue's title is drawn nowhere, so neither it
+// alone nor the words across the reference with the title after the key are words of the ask's
+// own: a selection of them is defined from the record alone, with no side question.
 func TestADefineOfAReferenceTakesItAsWrittenAndAsTheCardDrawsIt(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.ask("Ship it? It waits on dispatch://" + rig.issue + " first.")
-	for _, words := range []string{
-		"dispatch://" + rig.issue,
-		"Rewrite issue",
-		"waits on " + rig.issue + " Rewrite issue first.",
+	for _, test := range []struct {
+		words string
+		asked bool
+	}{
+		{"dispatch://" + rig.issue, true},
+		{"waits on " + rig.issue + " first.", true},
+		{"Rewrite issue", false},
+		{"waits on " + rig.issue + " Rewrite issue first.", false},
 	} {
-		if _, asked := rig.defineAsks(map[string]any{"ask_id": askID, "words": []string{words}}); !asked {
-			t.Errorf("a Define of %q sent no side question", words)
+		if _, asked := rig.defineAsks(map[string]any{"ask_id": askID, "words": []string{test.words}}); asked != test.asked {
+			t.Errorf("a Define of %q sent a side question: %v, want %v", test.words, asked, test.asked)
 		}
 	}
 }

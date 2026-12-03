@@ -38,6 +38,7 @@ import {
   type Surface,
   seedProject,
   seedSurface,
+  selectJoinedWords,
   selectWords,
   TESTER,
   tester,
@@ -501,44 +502,49 @@ test("an anchored ask's quote offers no Define and d over it sends no definition
   }
 });
 
-/** The title of the issue the question's `Ref:` line names (`REF_LINE`), which the card draws in
- *  place of the reference, after the issue's key: words the question holds only as it is drawn. */
+/** The title of the issue the question's `Ref:` line names (`REF_LINE`), which the card draws
+ *  nowhere: in place of the reference it draws the issue's status mark, which has no words, and
+ *  the issue's key. */
 const REFERENCED_TITLE = "Mirror cutover";
 
 // SLOW(>=2s): a seed, a page and a definition.
-test("Define of the title a question's reference is drawn as answers beside the words, and the asking agent gets them", async ({
+test("Define of words across a question's reference, which the card draws as the issue's key with no title, answers beside the words, and the asking agent gets them", async ({
   browser,
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane", { title: REFERENCED_TITLE });
-  // The question's `Ref:` line names the question's own issue.
+  // The question's `Ref:` line names the question's own issue. As it is written it holds
+  // `Ref: dispatch://<key>`; only as the card draws it does `Ref:` stand before the key.
   expect(REF_LINE).toBe(`Ref: dispatch://${seeded.issueKey}`);
+  const drawn = `Ref: ${seeded.issueKey}`;
   await setLiveSessions([TESTER]);
-  await setModelRules([defineRule(REFERENCED_TITLE, MEANING, [])]);
+  await setModelRules([defineRule(drawn, MEANING, [])]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
-    await expect(hand.question).toContainText(`${seeded.issueKey} ${REFERENCED_TITLE}`);
+    await expect(hand.question).toContainText(drawn);
+    await expect(hand.question).not.toContainText(REFERENCED_TITLE);
     const defined = nextDefinition(page);
     await hand.grab();
-    await selectWords(hand.question, REFERENCED_TITLE);
+    // The drawn words run from the text before the reference, past its status mark, into its key.
+    await selectJoinedWords(hand.question, drawn);
     await page.keyboard.press("d");
     const response = await defined;
     expect(response.status(), await response.text()).toBe(201);
     expect(response.request().postDataJSON()).toEqual({
       ask_id: seeded.askId,
-      words: [REFERENCED_TITLE],
+      words: [drawn],
     });
     const { id } = (await response.json()) as { id: string };
     await expect(popover(page)).toContainText(MEANING);
 
-    // The title is the ask's own words as the card draws them: its side question carries them to
-    // the asking agent.
+    // The words are the ask's own as the card draws them: its side question carries them to the
+    // asking agent.
     const asked = await sideQuestions();
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatchObject({ actor: { kind: "system" }, id, mode: "btw" });
-    expect(asked[0]?.body).toContain(REFERENCED_TITLE);
+    expect(asked[0]?.body).toContain(drawn);
     expect(asked[0]?.body).toContain(SIDE_QUESTION);
   } finally {
     await alice.close();

@@ -23,7 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"failure why the model gave none. The selections the ask's own text holds also send the session that asked it one " +
 			"side question, what it means by those words, when Envoy reads that session live and its host advertises btw. " +
 			"That text is the ask's question and options, and a rewrite's original question and options, each as stored and " +
-			"as shown, a dispatch:// reference also as the card draws it (an issue's as its key and its title), each run of " +
+			"as shown, a dispatch:// reference also as the card draws it (an issue's as its key), each run of " +
 			"white space read as one space; a decision block's is the block's own question and options, never the rest of " +
 			"its document. A selection that text does not hold gets the record's definition alone, and a Define none of whose " +
 			"selections it holds sends no side question. The side question is a frame from Dispatch whose message id is " +

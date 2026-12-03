@@ -324,6 +324,44 @@ export async function selectWords(scope: Locator, words: string): Promise<void> 
   }, words);
 }
 
+/** Selects `words` inside `scope` as a reader's drag across its elements would: the first
+ *  reading of them in the scope's text nodes joined in order, each run of white space in `words`
+ *  matching one run of white space there, so they may start in one node and end in another past
+ *  an element that draws no text, such as an issue reference's status mark. Tells the page the
+ *  selection changed; nothing here moves the focus. */
+export async function selectJoinedWords(scope: Locator, words: string): Promise<void> {
+  await scope.evaluate((root, wanted) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const runs: { node: Node; start: number; end: number }[] = [];
+    let text = "";
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const start = text.length;
+      text += node.textContent ?? "";
+      runs.push({ end: text.length, node, start });
+    }
+    const pattern = wanted
+      .trim()
+      .split(/\s+/u)
+      .map((word) => word.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
+      .join("\\s+");
+    const found = new RegExp(pattern, "u").exec(text);
+    const index = found?.index ?? -1;
+    const end = index + (found?.[0].length ?? 0);
+    const first = runs.find((run) => run.start <= index && index < run.end);
+    const last = runs.find((run) => run.start < end && end <= run.end);
+    if (found === null || first === undefined || last === undefined) {
+      throw new Error(`no text under the scope holds ${JSON.stringify(wanted)}`);
+    }
+    const range = document.createRange();
+    range.setStart(first.node, index - first.start);
+    range.setEnd(last.node, end - last.start);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  }, words);
+}
+
 /** A rewrite's answer as the component's schema reads it: the wording, the options and the
  *  choice. An option is its label and description alone: the server keeps each option's own id,
  *  and compares a rewrite's options with the record's by their number, order and labels. */

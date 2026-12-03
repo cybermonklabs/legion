@@ -400,7 +400,8 @@ func heldWords(own string, words []string) []string {
 // question is the block's as its document holds it), and never the rest of its document. The
 // issue's title is no part of it. Each part is held as it is kept, as it is shown (shownText), and,
 // where it shows a `dispatch://` reference, as the card draws it (referenceNames,
-// drawnReferences), for person, who reads the card.
+// drawnReferences), for person, who reads the card: an issue's reference as the issue's key, its
+// title nowhere.
 func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person model.Actor) (string, error) {
 	wording := where.block
 	if wording == nil {
@@ -438,13 +439,15 @@ func wordingParts(parts []string, wording model.TextWording) []string {
 }
 
 // referenceNames is the words a card draws in place of each `dispatch://` reference that shown
-// shows, by the reference as it is written: the name the server reads for its target, which the
-// page's batched reference read answers too (referenceTargets, refs.TargetNames), an issue's after
-// its key, as the card draws an issue's reference (the page's RefLink and useReferenceLabel). The
-// names are read for person, so a target person may not see is no name. A reference with no name
-// keeps the words written: a party's, one the grammar reads as no target (parseRequestRef), one
-// whose target is gone, and each past the first referenceTargetsMax distinct ones, the most one
-// read names. Texts that show no reference cost no query.
+// shows, by the reference as it is written, as the page's RefLink draws a bare reference: a
+// reference to an issue as the issue's key, after the issue's status mark, which has no words, and
+// with its title drawn nowhere; any other as the name the server reads for its target, which the
+// page's batched reference read answers too (referenceTargets, refs.TargetNames,
+// useReferenceLabel). The names are read for person, so a target person may not see is no name. A
+// reference with no name keeps the words written: a party's, one the grammar reads as no target
+// (parseRequestRef), one whose target is gone or has no name, and each past the first
+// referenceTargetsMax distinct ones, the most one read names. Texts that show no reference cost
+// no query.
 func (s *server) referenceNames(ctx context.Context, person model.Actor, shown []string) (map[string]string, error) {
 	var (
 		written []string
@@ -475,7 +478,7 @@ func (s *server) referenceNames(ctx context.Context, person model.Actor, shown [
 		switch {
 		case target.Gone || target.Name == "":
 		case target.Kind == "issue":
-			names[written[index]] = parsed[index].ID + " " + target.Name
+			names[written[index]] = parsed[index].ID
 		default:
 			names[written[index]] = target.Name
 		}
