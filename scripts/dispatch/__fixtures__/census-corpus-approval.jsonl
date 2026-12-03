@@ -1,0 +1,2 @@
+{"unit":"project-artifacts/ACME","texts":[{"id":"approval/doc-1","group":"approval-reason","markdown":"Approved once the census names its cut."}],"versions":[{"artifact":"doc-1","number":1}],"requests":1,"at":1764700000000,"ms":400}
+{"unit":"issue-artifacts/ACME-1","texts":[{"id":"approval/doc-1","group":"approval-reason","markdown":"Approved once the census names its cut."}],"versions":[{"artifact":"doc-1","number":1}],"requests":1,"at":1764700001000,"ms":300}

@@ -57,20 +57,62 @@
 //   - **Go cannot read it** - the display read gave no tree Go's own schema holds. ReadForDisplay
 //     never refuses, so this stands for a tree `Node.JSON` would not write, and is a defect too.
 //
-// A *group* is where the text is stored: a comment's body, an issue message's body, an ask's
-// question, an option's label or description, an answer's text, a resolution's reason, a
-// document's approval reason, an architecture component's prose, or a document version.
+// A *group* is where the text is stored: a comment's body and an issue message's body, each now or
+// before an edit; an ask's question and an option's label or description, each now or before an
+// edit; an answer's text, the current one or an earlier one; a resolution's reason; a document's
+// approval reason, and every review's reason; an architecture component's prose; an issue's
+// reason for touching no component; a priority's description; a check result's observed text; a
+// string of a handoff's body; a document's head, its newest version as a reader is shown it now;
+// or a document version.
+//
+// ## What it reads
+//
+// A unit is one read of one list or one item (every page of it, where it pages). The units run in
+// passes, each planned from what the units before it recorded:
+//
+//   - each project's issues (`project-issues/<KEY>`, which also give each issue's own reason for
+//     touching no component), its components' prose (`project-architecture/<KEY>`) and its
+//     documents (`project-artifacts/<KEY>`: each approval's reason, every version, and which
+//     documents belong to no issue, which were given a review and which issues hold a Verification
+//     document); and once a run, every priority's description (`priorities`);
+//   - each issue's comments, messages, asks, documents and handoffs' bodies
+//     (`issue-comments/<KEY>`, `issue-messages/<KEY>`, `issue-asks/<KEY>`, `issue-artifacts/<KEY>`,
+//     `issue-handoffs/<KEY>`); each project document of no issue's comments and asks, which no
+//     issue's list holds (`artifact-comments/<id>`, `artifact-asks/<id>`); and the observed text
+//     of every check result of each issue holding a Verification document (`issue-results/<KEY>`),
+//     read at a cut a minute back, where the route reads nothing from GitHub and writes nothing;
+//   - each listed ask's earlier wordings and every answer but its current one (`ask-history/<id>`),
+//     every body an edit replaced of each listed comment and message an edit changed
+//     (`comment-history/<id>`, `message-history/<id>`), and every review's reason of each document
+//     given a review (`artifact-reviews/<id>`), the earlier ones its approval no longer shows;
+//   - every version of every document a list named (`version/<id>/<n>`), the newest of each read
+//     once more as the document's head (`head/<id>`), which a reader is shown in the latest mode.
+//
+// DISPLAY_TREE_FIELDS maps every display tree the server's answers carry to the group that reads
+// the stored text it is drawn from, or names why the census reads none: a broadcast's body, which
+// only the person scope lists; a tree drawn from no stored text, such as a search hit's snippet; a
+// copy or a cut of a text the census reads at its source, such as an event's texts; or a field that
+// is no display tree. A deleted post's earlier bodies are outside the census too: the history read
+// answers each of them empty.
 //
 // ## Running it
 //
 //   bun scripts/dispatch/display-read-census.ts                   # read, then class and report
 //   bun scripts/dispatch/display-read-census.ts --json            # the same run as one object
+//   bun scripts/dispatch/display-read-census.ts --fetch-only      # read production, then stop
 //   bun scripts/dispatch/display-read-census.ts --no-fetch        # class the corpus already read
 //   bun scripts/dispatch/display-read-census.ts --check-no-stored-text FILE...
 //
-// The corpus doubles as the resume file: each unit of work (one list, one version) is appended as
-// one JSONL line as it lands, and a pass that dies after an hour skips every unit already in it.
-// INFRA-172's first pass lost 689 requests to an outage and was discarded; this one continues.
+// `--project KEY`, repeatable, reads those projects alone; `--work DIR` is the scratch directory
+// (`$TMPDIR/display-read-census` by default) and `--corpus FILE` the corpus (`corpus.jsonl` in it);
+// `--rate N` sends fewer than 5 requests a second.
+//
+// The corpus doubles as the resume file: each unit is appended as one JSONL line as it lands, and
+// a pass that dies after an hour reads again only what it has not read. A unit is done once its
+// newest line holds no `error`. A unit the server would not answer is recorded with its error and
+// stays to be read, so the next run over the same corpus reads it again; `--fetch-only` exits 1
+// and prints `census: <n> units failed` while any unit's newest line failed, and exits 0 once none
+// has. INFRA-172's first pass lost 689 requests to an outage and was discarded; this one continues.
 import {
   appendFileSync,
   closeSync,
@@ -84,6 +126,10 @@ import {
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
+import {
+  HANDOFF_BODIES_MAX_IDS,
+  POST_HISTORY_PAGE_LIMIT,
+} from "../../packages/contracts/src/dispatch-api-constants";
 import { outage } from "../../packages/contracts/src/http-status";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
@@ -117,7 +163,13 @@ export const GROUPS = [
   "ask-answer",
   "ask-resolution",
   "approval-reason",
+  "review-reason",
   "component-prose",
+  "components-reason",
+  "priority-description",
+  "result-observed",
+  "handoff-field",
+  "document-head",
   "document-version",
 ] as const;
 
@@ -135,11 +187,244 @@ export const CLASSES = [
 
 export type TextClass = (typeof CLASSES)[number];
 
-/** A document version is held to the editing engine in the version mode; every other stored text
- * to the read-only engine in the latest mode. */
+/** A past document version is held to the editing engine in the version mode; every other stored
+ * text, a document's head among them, to the read-only engine in the latest mode. */
 export function readingMode(group: Group): "latest" | "version" {
   return group === "document-version" ? "version" : "latest";
 }
+
+/** Why the census reads no stored text of a display tree the server's answers carry. */
+export const BOUNDARIES = [
+  /** The text is listed only under the person scope, which a role's credential does not hold. */
+  "person scope",
+  /** The server draws the tree from a text it makes on the read, which nothing stores. */
+  "no stored text",
+  /** The tree is drawn from a copy or a cut of a stored text the census reads where it is stored. */
+  "a copy of a source the census reads",
+  /** The property matches the inventory's pattern and holds no tree at all. */
+  "not a display tree",
+] as const;
+
+export type Boundary = (typeof BOUNDARIES)[number];
+
+/** Where one display tree stands in the census: the group that reads the stored text the server
+ * draws it from, or the boundary it stands outside; each with where the server takes it from. */
+export type DisplayTreeField =
+  | { readonly group: Group; readonly source: string }
+  | { readonly boundary: Boundary; readonly source: string };
+
+/**
+ * Every (schema, property) pair of the server's committed OpenAPI document,
+ * packages/contracts/schemas/dispatch-openapi.json, whose property matches `(^|_)trees?$`, each
+ * placed by the server code that fills it. The census test fails on a pair this table does not
+ * map and on a pair the document no longer holds, so a display tree the server gains is placed
+ * here before the census is run again.
+ */
+export const DISPLAY_TREE_FIELDS: Readonly<Record<string, DisplayTreeField>> = {
+  "AcceptSuggestionResponse.body_tree": {
+    group: "comment",
+    source: "the accepted suggestion's comment (acceptedComment embeds shapedComment)",
+  },
+  "ArchitectureComponentRead.prose_tree": {
+    group: "component-prose",
+    source: "a component's prose, GET /api/v1/projects/{key}/architecture",
+  },
+  "ArchitectureTreeNoneRead.reason_tree": {
+    group: "components-reason",
+    source: "a Not architectural row's reason: its issue's components.reason, in the issue list",
+  },
+  "ArtifactApprovalWithTrees.reason_tree": {
+    group: "approval-reason",
+    source: "the reason the document's latest review gave, on each document list",
+  },
+  "ArtifactReviewRead.reason_tree": {
+    group: "review-reason",
+    source: "every review's reason, GET /api/v1/artifacts/{id}/reviews",
+  },
+  "ArtifactText.markdown_tree": {
+    group: "document-head",
+    source:
+      "a document's head, drawn in the latest mode (artifactText): its newest version's stored " +
+      "markdown, read as `head/<id>` beside that version; an unsettled head is typing no version " +
+      "holds yet",
+  },
+  "ArtifactVersionText.markdown_tree": {
+    group: "document-version",
+    source: "a version's stored markdown, GET /api/v1/artifacts/{id}/versions/{n}",
+  },
+  "AskAnswerWithTrees.selected_trees": {
+    boundary: "a copy of a source the census reads",
+    source:
+      "each label an answer chose: the whole label of an option the ask held when it was answered " +
+      "(registerChosenLabels), now or before an edit",
+  },
+  "AskAnswerWithTrees.text_tree": {
+    group: "ask-answer",
+    source:
+      "an answer's text: the current one on each ask list, the earlier ones in GET /api/v1/asks/{id}",
+  },
+  "AskEditPreviousWithTrees.question_tree": {
+    group: "ask-question",
+    source: "the question an edit replaced, GET /api/v1/asks/{id}'s edits",
+  },
+  "AskOptionWithTrees.description_tree": {
+    group: "ask-option-description",
+    source:
+      "an option's description: on each ask list, and before an edit in GET /api/v1/asks/{id}",
+  },
+  "AskOptionWithTrees.label_tree": {
+    group: "ask-option-label",
+    source: "an option's label: on each ask list, and before an edit in GET /api/v1/asks/{id}",
+  },
+  "AskResolutionWithTrees.reason_tree": {
+    group: "ask-resolution",
+    source: "why an ask needs no answer, on each ask list",
+  },
+  "AskThreadRow.question_tree": {
+    group: "ask-question",
+    source: "a thread page's ask (askThreadRow embeds shapedAsk): the ask's own question",
+  },
+  "AskWithTrees.question_tree": {
+    group: "ask-question",
+    source: "an ask's question, on each ask list",
+  },
+  "BlockPinRead.text_tree": {
+    boundary: "a copy of a source the census reads",
+    source: "the text a pinned version held of a block: a cut of that version, a post or an ask",
+  },
+  "BroadcastCreated.body_tree": {
+    boundary: "person scope",
+    source: "a broadcast's body, stored with no issue key and listed under the person scope alone",
+  },
+  "BroadcastRead.body_tree": {
+    boundary: "person scope",
+    source: "a broadcast's body, stored with no issue key and listed under the person scope alone",
+  },
+  "BroadcastSummary.body_tree": {
+    boundary: "person scope",
+    source: "a broadcast's body, stored with no issue key and listed under the person scope alone",
+  },
+  "CheckBlock.text_tree": {
+    boundary: "a copy of a source the census reads",
+    source: "a check block's content, cut from the Verification document's version",
+  },
+  "CheckResult.observed_tree": {
+    group: "result-observed",
+    source: "a check result's observed text, GET /api/v1/issues/{key}/results",
+  },
+  "CommentWithTrees.body_tree": {
+    group: "comment",
+    source:
+      "a comment's body, on an issue's or a document's comment list; its earlier bodies, GET " +
+      "/api/v1/comments/{id}/history",
+  },
+  "CommentWriteResponse.body_tree": {
+    group: "comment",
+    source: "a comment write's answer (commentWriteResponse embeds shapedComment)",
+  },
+  "Decision.text_tree": {
+    boundary: "a copy of a source the census reads",
+    source: "a decision's blocks, cut from the decisions document's version",
+  },
+  "Event.trees": {
+    boundary: "a copy of a source the census reads",
+    source:
+      "an event payload's copy of a comment's, a suggestion's or a message's body or of an ask's " +
+      "texts (event_trees.go), which differs from its source only by the cut at 32,000 UTF-16 units",
+  },
+  "GraphExcerptWithTrees.text_tree": {
+    boundary: "a copy of a source the census reads",
+    source: "an edge's excerpt: the head of a block's or an item's text, or a name",
+  },
+  "GraphNodeRead.text_tree": {
+    boundary: "a copy of a source the census reads",
+    source: "a reference read's node: a block's whole current text, cut from its document or post",
+  },
+  "Handoff.field_trees": {
+    group: "handoff-field",
+    source: "each string of a handoff's body (shapeHandoffBody)",
+  },
+  "HandoffBody.field_trees": {
+    group: "handoff-field",
+    source: "each string of a handoff's body, GET /api/v1/issues/{key}/handoffs/bodies",
+  },
+  "InboxRow.question_tree": {
+    group: "ask-question",
+    source: "an Inbox row's ask (inboxAsk embeds shapedAsk): the ask's own question",
+  },
+  "IssueAskRow.question_tree": {
+    group: "ask-question",
+    source: "a row of an issue's ask list (issueAskRow embeds shapedAsk)",
+  },
+  "IssueDetails.components_reason_tree": {
+    group: "components-reason",
+    source: "the issue's components.reason, in the issue list",
+  },
+  "IssueOpenAsk.question_tree": {
+    group: "ask-question",
+    source: "an issue's open ask (issueOpenAsk embeds shapedAsk)",
+  },
+  "LegionBoardCard.tree": {
+    boundary: "not a display tree",
+    source: "the name of the card's Legion tree, a string (legion_board.go)",
+  },
+  "LegionBoardHeader.trees": {
+    boundary: "not a display tree",
+    source: "how many Legion trees the board holds, an integer (legion_board.go)",
+  },
+  "MessageReplyResult.body_tree": {
+    group: "message",
+    source: "a message write's answer (replyRead embeds shapedMessage)",
+  },
+  "MessageWithTrees.body_tree": {
+    group: "message",
+    source:
+      "an issue message's body, GET /api/v1/issues/{key}/messages; its earlier bodies, GET " +
+      "/api/v1/messages/{id}/history",
+  },
+  "MyAnswerReply.body_tree": {
+    group: "comment",
+    source: "a reply on an ask, which is a comment on its issue's or its document's comment list",
+  },
+  "MyAnswerRow.question_tree": {
+    group: "ask-question",
+    source: "the question of the ask answered: the ask's own question (answers.go)",
+  },
+  "MyReplyRow.subject_tree": {
+    boundary: "a copy of a source the census reads",
+    source: "an Inbox thread's subject: its root post's first line (refs.FirstLine)",
+  },
+  "Priority.description_tree": {
+    group: "priority-description",
+    source: "a priority's description, GET /api/v1/priorities",
+  },
+  "PriorityRow.description_tree": {
+    group: "priority-description",
+    source: "a priority's description, GET /api/v1/priorities",
+  },
+  "ReferenceLink.name_tree": {
+    boundary: "a copy of a source the census reads",
+    source:
+      "the head of a comment's, an ask's or a message's text as the graph read cuts it; a " +
+      "document's name or an issue's title is drawn as its characters, not from this tree",
+  },
+  "ReferenceTarget.text_tree": {
+    boundary: "a copy of a source the census reads",
+    source: "a reference's block text, cut from its document, post or ask",
+  },
+  "ReplyBlockWithTrees.text_tree": {
+    boundary: "a copy of a source the census reads",
+    source: "the excerpt a reply stored of the block it answers",
+  },
+  "RequirementCoverage.text_tree": {
+    boundary: "a copy of a source the census reads",
+    source: "a requirement block's content, cut from the spec's version",
+  },
+  "SearchResult.snippet_tree": {
+    boundary: "no stored text",
+    source: "a search hit's snippet, drawn with its match marked (pmdoc.DisplaySnippetJSON)",
+  },
+};
 
 type DispatchConfig = Pick<ActiveDispatchConfig, "url" | "credential">;
 
@@ -158,13 +443,25 @@ interface VersionRef {
 }
 
 /** One unit of reading: what it found, so a resumed pass needs none of its requests again. */
-interface UnitRecord {
+export interface UnitRecord {
   readonly unit: string;
   readonly texts: readonly StoredText[];
   /** The issue keys a project's issue list gave. */
   readonly issues?: readonly string[];
   /** The versions a document list named. */
   readonly versions?: readonly VersionRef[];
+  /** The documents a project's document list named that belong to no issue, whose comments and
+   * asks no issue's list holds. */
+  readonly unlinked?: readonly string[];
+  /** The documents a document list named that were given a review. */
+  readonly reviewed?: readonly string[];
+  /** The issues a project's document list named as holding a Verification document. */
+  readonly verified?: readonly string[];
+  /** The asks an ask list gave. */
+  readonly asks?: readonly string[];
+  /** The comments and the messages a list gave that an edit changed. */
+  readonly editedComments?: readonly string[];
+  readonly editedMessages?: readonly string[];
   /** Why the unit holds nothing, for a unit the server would not answer. */
   readonly error?: string;
   /** Requests the unit spent, failed attempts included. */
@@ -249,9 +546,12 @@ function text(id: string, group: Group, markdown: unknown): StoredText[] {
   return typeof markdown === "string" && markdown !== "" ? [{ id, group, markdown }] : [];
 }
 
+/** A comment or a message, as a list gives it. */
 interface ApiComment {
   readonly id: string;
   readonly body?: string;
+  /** When an edit last changed the post, absent or null on a post never edited. */
+  readonly edited_at?: string | null;
 }
 
 interface ApiMessageThread {
@@ -259,56 +559,185 @@ interface ApiMessageThread {
   readonly replies?: readonly ApiComment[];
 }
 
+interface ApiAskOption {
+  /** Absent or null on an option an edit replaced before options carried ids. */
+  readonly id?: string | null;
+  readonly label?: string;
+  readonly description?: string;
+}
+
+interface ApiAskAnswer {
+  readonly text?: string | null;
+  readonly at?: string;
+}
+
 interface ApiAsk {
   readonly id: string;
   readonly question?: string;
-  readonly options?: readonly { id?: string; label?: string; description?: string }[] | null;
-  readonly answer?: { text?: string | null } | null;
+  readonly options?: readonly ApiAskOption[] | null;
+  readonly answer?: ApiAskAnswer | null;
   readonly resolution?: { reason?: string } | null;
+}
+
+/** GET /api/v1/asks/{id}: the ask, the content each edit replaced and every answer it was
+ * given, each list oldest first. */
+interface ApiAskRead {
+  readonly ask?: ApiAsk | null;
+  readonly edits?:
+    | readonly {
+        readonly previous?: {
+          readonly question?: string;
+          readonly options?: readonly ApiAskOption[] | null;
+        };
+      }[]
+    | null;
+  readonly answers?: readonly ApiAskAnswer[] | null;
 }
 
 interface ApiArtifact {
   readonly id: string;
+  /** Null on a project's document that belongs to no issue. */
+  readonly issue_key?: string | null;
   /** `doc` is the markdown document; a `file` or an `image` holds bytes no reader parses, and
    * its version route answers those bytes rather than JSON. */
   readonly kind?: string;
+  /** `verification` on the document an issue created as verification.md. */
+  readonly role?: string;
   readonly versions?: readonly { number: number }[] | null;
-  readonly approval?: { reason?: string | null } | null;
+  /** A document's approval; `at` is when its latest review was given, null on a document never
+   * given one. */
+  readonly approval?: { reason?: string | null; at?: string | null } | null;
+}
+
+interface ApiIssue {
+  readonly key: string;
+  readonly components?: {
+    readonly mode?: string;
+    readonly reason?: string | null;
+    readonly inherited_from?: string | null;
+  } | null;
 }
 
 interface ApiComponentTree {
   readonly components?: readonly { id?: string; prose?: string }[] | null;
 }
 
+/** A page of GET /api/v1/comments/{id}/history or /messages/{id}/history: the bodies edits
+ * replaced, newest first. */
+interface ApiPostHistory {
+  readonly entries?: readonly { readonly body?: string; readonly edited_at: string }[] | null;
+}
+
+/** GET /api/v1/issues/{key}/results: the Verification document's checks, each with the results
+ * recorded against it. */
+interface ApiIssueChecks {
+  readonly checks?:
+    | readonly { readonly results?: readonly { id: string; observed?: string }[] | null }[]
+    | null;
+}
+
+/** GET /api/v1/issues/{key}/handoffs/bodies: the bodies of the ids asked, in the order asked, and
+ * the ids it left for a later request. */
+interface ApiHandoffBodies {
+  readonly bodies?: readonly { readonly id: string; readonly body?: string | null }[] | null;
+  readonly left?: readonly string[] | null;
+}
+
 export function commentTexts(comments: readonly ApiComment[]): StoredText[] {
   return comments.flatMap((comment) => text(`comment/${comment.id}`, "comment", comment.body));
 }
 
-export function messageTexts(threads: readonly ApiMessageThread[]): StoredText[] {
+/** The ids of the posts an edit changed, whose earlier bodies a history unit reads. */
+function editedPosts(posts: readonly ApiComment[]): string[] {
+  return posts.filter((post) => typeof post.edited_at === "string").map((post) => post.id);
+}
+
+function threadMessages(threads: readonly ApiMessageThread[]): ApiComment[] {
   return threads.flatMap((thread) =>
-    [thread.message, ...(thread.replies ?? [])].flatMap((message) =>
-      message === undefined ? [] : text(`message/${message.id}`, "message", message.body)
-    )
+    [thread.message, ...(thread.replies ?? [])].filter((message) => message !== undefined)
   );
+}
+
+export function messageTexts(threads: readonly ApiMessageThread[]): StoredText[] {
+  return threadMessages(threads).flatMap((message) =>
+    text(`message/${message.id}`, "message", message.body)
+  );
+}
+
+/** Each option's label and description, under `<prefix>/option/<option id, else its index>`. */
+function optionTexts(
+  prefix: string,
+  options: readonly ApiAskOption[] | null | undefined
+): StoredText[] {
+  return (options ?? []).flatMap((option, index) => {
+    const name = option.id ?? String(index);
+    return [
+      ...text(`${prefix}/option/${name}/label`, "ask-option-label", option.label),
+      ...text(`${prefix}/option/${name}/description`, "ask-option-description", option.description),
+    ];
+  });
 }
 
 export function askTexts(asks: readonly ApiAsk[]): StoredText[] {
   return asks.flatMap((ask) => [
     ...text(`ask/${ask.id}/question`, "ask-question", ask.question),
-    ...(ask.options ?? []).flatMap((option, index) => {
-      const name = option.id ?? String(index);
-      return [
-        ...text(`ask/${ask.id}/option/${name}/label`, "ask-option-label", option.label),
-        ...text(
-          `ask/${ask.id}/option/${name}/description`,
-          "ask-option-description",
-          option.description
-        ),
-      ];
-    }),
+    ...optionTexts(`ask/${ask.id}`, ask.options),
     ...text(`ask/${ask.id}/answer`, "ask-answer", ask.answer?.text),
     ...text(`ask/${ask.id}/resolution`, "ask-resolution", ask.resolution?.reason),
   ]);
+}
+
+/**
+ * The texts of one ask that no ask list carries (GET /api/v1/asks/{id}): the question and the
+ * options each edit replaced, and every answer it was given but its current one, each named by
+ * its place in the read's list, oldest first from 0. The current answer is the one askTexts reads
+ * from the list as `ask/<id>/answer`, and is the read's answer given at the ask's own answer's
+ * time with its text (api's chosen_label_trees_test.go holds the two as one answer), so no answer
+ * is read twice.
+ */
+export function askHistoryTexts(id: string, read: ApiAskRead): StoredText[] {
+  const current = read.ask?.answer;
+  const isCurrent = (answer: ApiAskAnswer): boolean =>
+    current != null &&
+    answer.text === current.text &&
+    answer.at !== undefined &&
+    current.at !== undefined &&
+    Date.parse(answer.at) === Date.parse(current.at);
+  return [
+    ...(read.edits ?? []).flatMap((edit, n) => [
+      ...text(`ask/${id}/edit/${n}/question`, "ask-question", edit.previous?.question),
+      ...optionTexts(`ask/${id}/edit/${n}`, edit.previous?.options),
+    ]),
+    ...(read.answers ?? []).flatMap((answer, n) =>
+      isCurrent(answer) ? [] : text(`ask/${id}/answers/${n}`, "ask-answer", answer.text)
+    ),
+  ];
+}
+
+/**
+ * Every string a handoff's body holds, each read as the server reads it for the handoff's card
+ * (api's shapeHandoffBody): each field of a JSON object that is a string, and each string of its
+ * `proof` list, named by its JSON Pointer (a `~` in a field's name written `~0`, a `/` written
+ * `~1`); and a body that is no JSON object, whole. A value that is no string has no tree.
+ */
+export function handoffTexts(id: string, body: string | null | undefined): StoredText[] {
+  if (typeof body !== "string") return [];
+  let fields: unknown;
+  try {
+    fields = JSON.parse(body);
+  } catch {
+    fields = undefined;
+  }
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) {
+    return text(`handoff/${id}`, "handoff-field", body);
+  }
+  return Object.entries(fields).flatMap(([name, value]) => {
+    const pointer = `handoff/${id}/${name.replaceAll("~", "~0").replaceAll("/", "~1")}`;
+    if (name === "proof" && Array.isArray(value)) {
+      return value.flatMap((entry, index) => text(`${pointer}/${index}`, "handoff-field", entry));
+    }
+    return text(pointer, "handoff-field", value);
+  });
 }
 
 export function approvalTexts(artifacts: readonly ApiArtifact[]): StoredText[] {
@@ -334,6 +763,14 @@ export function artifactVersions(artifacts: readonly ApiArtifact[]): VersionRef[
         number: version.number,
       }))
     );
+}
+
+/** The documents of a list that were given a review, whose every review's reason a review unit
+ * reads: the approval's `at` is the latest review's time, null where none was given. */
+function reviewedDocuments(artifacts: readonly ApiArtifact[]): string[] {
+  return artifacts
+    .filter((artifact) => typeof artifact.approval?.at === "string")
+    .map((artifact) => artifact.id);
 }
 
 // --- reading production ---------------------------------------------------------------------
@@ -413,43 +850,47 @@ export async function get<T>(
  * the corpus records and what the report adds up. */
 let requests = 0;
 
-/** One unit of work: its name, and the reads that fill it, counting its own requests. */
-interface Unit {
+/** One read of Dispatch as a unit makes it: the JSON answer to a GET of `path`, an outage tried
+ * again (get). A unit is handed it, so a test answers a unit's reads without the network. */
+export type Read = <T>(path: string) => Promise<T>;
+
+/** One unit of work: its name, and the reads that fill it. */
+export interface Unit {
   readonly unit: string;
-  read(
-    config: DispatchConfig,
-    rate: Rate,
-    spend: Spend
-  ): Promise<Omit<UnitRecord, "unit" | "requests" | "at" | "ms">>;
+  read(get: Read): Promise<Omit<UnitRecord, "unit" | "requests" | "at" | "ms">>;
 }
 
-function projectUnits(project: string): Unit[] {
+export function projectUnits(project: string): Unit[] {
   const encoded = encodeURIComponent(project);
   return [
     {
       unit: `project-issues/${project}`,
-      async read(config, rate, spend) {
+      async read(get) {
         // Deliberately unpaged: without limit or offset the route answers every issue in one
         // array, where offset paging repeats and skips issues while others write (INFRA-172).
-        const issues = await get<{ key: string }[]>(
-          config,
-          `/api/v1/issues?project=${encoded}`,
-          rate,
-          spend
-        );
-        return { texts: [], issues: issues.map((issue) => issue.key) };
+        const issues = await get<ApiIssue[]>(`/api/v1/issues?project=${encoded}`);
+        return {
+          // An issue's reason for touching no component, which its read and the architecture's
+          // Not architectural rows draw. An issue that inherits the mode from an ancestor of its
+          // project draws that ancestor's reason, which is read under the ancestor's own key.
+          texts: issues.flatMap((issue) =>
+            issue.components?.mode === "none" && issue.components.inherited_from == null
+              ? text(
+                  `issue/${issue.key}/components-reason`,
+                  "components-reason",
+                  issue.components.reason
+                )
+              : []
+          ),
+          issues: issues.map((issue) => issue.key),
+        };
       },
     },
     {
       unit: `project-architecture/${project}`,
-      async read(config, rate, spend) {
+      async read(get) {
         try {
-          const tree = await get<ApiComponentTree>(
-            config,
-            `/api/v1/projects/${encoded}/architecture`,
-            rate,
-            spend
-          );
+          const tree = await get<ApiComponentTree>(`/api/v1/projects/${encoded}/architecture`);
           return { texts: componentTexts(tree, project) };
         } catch (error) {
           // A project with no architecture source is 404 SOURCE_NOT_FOUND: it stores no component
@@ -461,93 +902,244 @@ function projectUnits(project: string): Unit[] {
     },
     {
       unit: `project-artifacts/${project}`,
-      async read(config, rate, spend) {
-        const artifacts = await get<ApiArtifact[]>(
-          config,
-          `/api/v1/projects/${encoded}/artifacts`,
-          rate,
-          spend
-        );
-        return { texts: approvalTexts(artifacts), versions: artifactVersions(artifacts) };
-      },
-    },
-  ];
-}
-
-function issueUnits(key: string): Unit[] {
-  const encoded = encodeURIComponent(key);
-  return [
-    {
-      unit: `issue-comments/${key}`,
-      async read(config, rate, spend) {
-        const comments = await get<ApiComment[] | null>(
-          config,
-          `/api/v1/issues/${encoded}/comments`,
-          rate,
-          spend
-        );
-        return { texts: commentTexts(comments ?? []) };
-      },
-    },
-    {
-      unit: `issue-messages/${key}`,
-      async read(config, rate, spend) {
-        const threads = await get<ApiMessageThread[] | null>(
-          config,
-          `/api/v1/issues/${encoded}/messages`,
-          rate,
-          spend
-        );
-        return { texts: messageTexts(threads ?? []) };
-      },
-    },
-    {
-      unit: `issue-asks/${key}`,
-      async read(config, rate, spend) {
-        const asks = await get<ApiAsk[] | null>(
-          config,
-          `/api/v1/issues/${encoded}/asks`,
-          rate,
-          spend
-        );
-        return { texts: askTexts(asks ?? []) };
-      },
-    },
-    {
-      unit: `issue-artifacts/${key}`,
-      async read(config, rate, spend) {
-        const artifacts = await get<ApiArtifact[] | null>(
-          config,
-          `/api/v1/issues/${encoded}/artifacts`,
-          rate,
-          spend
-        );
+      async read(get) {
+        // Every document of the project, an issue's among them; one of no issue is listed here
+        // alone, and its comments and asks by no issue's list.
+        const artifacts = await get<ApiArtifact[]>(`/api/v1/projects/${encoded}/artifacts`);
         return {
-          texts: approvalTexts(artifacts ?? []),
-          versions: artifactVersions(artifacts ?? []),
+          texts: approvalTexts(artifacts),
+          versions: artifactVersions(artifacts),
+          unlinked: artifacts
+            .filter((artifact) => artifact.issue_key == null)
+            .map((artifact) => artifact.id),
+          reviewed: reviewedDocuments(artifacts),
+          verified: [
+            ...new Set(
+              artifacts.flatMap((artifact) =>
+                artifact.role === "verification" && typeof artifact.issue_key === "string"
+                  ? [artifact.issue_key]
+                  : []
+              )
+            ),
+          ],
         };
       },
     },
   ];
 }
 
-function versionUnit(version: VersionRef): Unit {
+/** Every live priority's description, read once a run: a priority belongs to no project. */
+export const prioritiesUnit: Unit = {
+  unit: "priorities",
+  async read(get) {
+    const read = await get<{ priorities?: readonly { id: string; description?: string }[] | null }>(
+      "/api/v1/priorities"
+    );
+    return {
+      texts: (read.priorities ?? []).flatMap((priority) =>
+        text(`priority/${priority.id}/description`, "priority-description", priority.description)
+      ),
+    };
+  },
+};
+
+export function issueUnits(key: string): Unit[] {
+  const encoded = encodeURIComponent(key);
+  return [
+    {
+      unit: `issue-comments/${key}`,
+      async read(get) {
+        // The comments anchored in the issue's documents and the replies on its asks among them.
+        const comments =
+          (await get<ApiComment[] | null>(`/api/v1/issues/${encoded}/comments`)) ?? [];
+        return { texts: commentTexts(comments), editedComments: editedPosts(comments) };
+      },
+    },
+    {
+      unit: `issue-messages/${key}`,
+      async read(get) {
+        const threads =
+          (await get<ApiMessageThread[] | null>(`/api/v1/issues/${encoded}/messages`)) ?? [];
+        return {
+          texts: messageTexts(threads),
+          editedMessages: editedPosts(threadMessages(threads)),
+        };
+      },
+    },
+    {
+      unit: `issue-asks/${key}`,
+      async read(get) {
+        const asks = (await get<ApiAsk[] | null>(`/api/v1/issues/${encoded}/asks`)) ?? [];
+        return { texts: askTexts(asks), asks: asks.map((ask) => ask.id) };
+      },
+    },
+    {
+      unit: `issue-artifacts/${key}`,
+      async read(get) {
+        const artifacts =
+          (await get<ApiArtifact[] | null>(`/api/v1/issues/${encoded}/artifacts`)) ?? [];
+        return {
+          texts: approvalTexts(artifacts),
+          versions: artifactVersions(artifacts),
+          reviewed: reviewedDocuments(artifacts),
+        };
+      },
+    },
+    {
+      unit: `issue-handoffs/${key}`,
+      async read(get) {
+        // The list carries no body. The bodies route answers at most HANDOFF_BODIES_MAX_IDS ids
+        // at a time, always the first it is asked, and names in `left` each id whose body would
+        // have taken its answer past its size, for the next request.
+        const handoffs =
+          (await get<{ id: string }[] | null>(`/api/v1/issues/${encoded}/handoffs`)) ?? [];
+        let left = handoffs.map((handoff) => handoff.id);
+        const texts: StoredText[] = [];
+        while (left.length > 0) {
+          const asked = left.slice(0, HANDOFF_BODIES_MAX_IDS);
+          const answer = await get<ApiHandoffBodies>(
+            `/api/v1/issues/${encoded}/handoffs/bodies?ids=${asked.join(",")}`
+          );
+          const bodies = answer.bodies ?? [];
+          if (bodies.length === 0) {
+            throw new Error(
+              `the handoff bodies of ${key} answered none of the ${asked.length} ids asked`
+            );
+          }
+          texts.push(...bodies.flatMap((body) => handoffTexts(body.id, body.body)));
+          left = [...(answer.left ?? []), ...left.slice(asked.length)];
+        }
+        return { texts };
+      },
+    },
+  ];
+}
+
+/** The comments and the asks of a project's document that belongs to no issue. */
+export function documentUnits(id: string): Unit[] {
+  return [
+    {
+      unit: `artifact-comments/${id}`,
+      async read(get) {
+        const comments = (await get<ApiComment[] | null>(`/api/v1/artifacts/${id}/comments`)) ?? [];
+        return { texts: commentTexts(comments), editedComments: editedPosts(comments) };
+      },
+    },
+    {
+      unit: `artifact-asks/${id}`,
+      async read(get) {
+        const asks = (await get<ApiAsk[] | null>(`/api/v1/artifacts/${id}/asks`)) ?? [];
+        return { texts: askTexts(asks), asks: asks.map((ask) => ask.id) };
+      },
+    },
+  ];
+}
+
+/** How far before the read the results read's cut stands: far enough that no skew of this host's
+ * clock puts the cut after the database's now, which the route refuses (400 INVALID_AS_OF). */
+export const RESULTS_CUT_LAG_MS = 60_000;
+
+/**
+ * Every check result's observed text of an issue holding a Verification document, each result
+ * recorded against one of the document's checks, from any issue. It is read at a cut: a present
+ * read compares every check with GitHub, and a writer's credential stores what it read there, an
+ * issue's events among it, where a read at a cut reads nothing from GitHub, writes nothing and
+ * derives no result from a check run, which no row stores. A result recorded in the minute before
+ * the read is left out. `now` is the clock the cut is taken from.
+ */
+export function resultsUnit(key: string, now: () => number = Date.now): Unit {
   return {
-    unit: `version/${version.artifact}/${version.number}`,
-    async read(config, rate, spend) {
-      // /versions/{n} is the stored markdown; /text renders the live tree again (INFRA-172).
-      const read = await get<{ markdown?: string }>(
-        config,
-        `/api/v1/artifacts/${version.artifact}/versions/${version.number}`,
-        rate,
-        spend
+    unit: `issue-results/${key}`,
+    async read(get) {
+      const cut = new Date(now() - RESULTS_CUT_LAG_MS).toISOString();
+      const read = await get<ApiIssueChecks>(
+        `/api/v1/issues/${encodeURIComponent(key)}/results?as_of=${encodeURIComponent(cut)}`
       );
       return {
-        texts: text(
-          `version/${version.artifact}/${version.number}`,
-          "document-version",
-          read.markdown
+        texts: (read.checks ?? []).flatMap((check) =>
+          (check.results ?? []).flatMap((result) =>
+            text(`result/${result.id}`, "result-observed", result.observed)
+          )
         ),
+      };
+    },
+  };
+}
+
+/** Every review's reason of a document given a review, the earlier ones among them, which its
+ * approval no longer shows. */
+export function reviewsUnit(id: string): Unit {
+  return {
+    unit: `artifact-reviews/${id}`,
+    async read(get) {
+      const reviews =
+        (await get<{ id: string; reason?: string | null }[] | null>(
+          `/api/v1/artifacts/${id}/reviews`
+        )) ?? [];
+      return {
+        texts: reviews.flatMap((review) =>
+          text(`review/${review.id}`, "review-reason", review.reason)
+        ),
+      };
+    },
+  };
+}
+
+export function askHistoryUnit(id: string): Unit {
+  return {
+    unit: `ask-history/${id}`,
+    async read(get) {
+      return { texts: askHistoryTexts(id, await get<ApiAskRead>(`/api/v1/asks/${id}`)) };
+    },
+  };
+}
+
+/**
+ * Every body an edit replaced of one comment or message, read page by page, newest first: a
+ * full page of POST_HISTORY_PAGE_LIMIT rows may have older rows, which `?before=` its oldest
+ * row's time answers. Each is named by its place in that order over every page, from 0.
+ */
+export function postHistoryUnit(kind: "comment" | "message", id: string): Unit {
+  return {
+    unit: `${kind}-history/${id}`,
+    async read(get) {
+      const path = `/api/v1/${kind}s/${id}/history`;
+      const bodies: (string | undefined)[] = [];
+      let page = await get<ApiPostHistory>(path);
+      for (;;) {
+        const entries = page.entries ?? [];
+        bodies.push(...entries.map((entry) => entry.body));
+        if (entries.length < POST_HISTORY_PAGE_LIMIT) break;
+        const oldest = entries[entries.length - 1].edited_at;
+        page = await get<ApiPostHistory>(`${path}?before=${encodeURIComponent(oldest)}`);
+      }
+      return { texts: bodies.flatMap((body, n) => text(`${kind}/${id}/history/${n}`, kind, body)) };
+    },
+  };
+}
+
+/**
+ * One version's stored markdown, read in the version mode. The newest version of its document is
+ * also the document's head, which a reader is shown in the latest mode (api's artifactText), so
+ * that version's text is read a second time, as `head/<id>`, in that mode.
+ */
+export function versionUnit(version: VersionRef, newest: boolean): Unit {
+  return {
+    unit: `version/${version.artifact}/${version.number}`,
+    async read(get) {
+      // /versions/{n} is the stored markdown; /text renders the live tree again (INFRA-172).
+      const read = await get<{ markdown?: string }>(
+        `/api/v1/artifacts/${version.artifact}/versions/${version.number}`
+      );
+      return {
+        texts: [
+          ...text(
+            `version/${version.artifact}/${version.number}`,
+            "document-version",
+            read.markdown
+          ),
+          ...(newest ? text(`head/${version.artifact}`, "document-head", read.markdown) : []),
+        ],
       };
     },
   };
@@ -556,7 +1148,7 @@ function versionUnit(version: VersionRef): Unit {
 /** What a unit's record says once its texts are on disk: enough to resume, to plan the units it
  * named and to count the run, and no stored text, which a pass of this size should not hold in
  * memory and never needs twice. */
-type UnitSummary = Omit<UnitRecord, "texts">;
+export type UnitSummary = Omit<UnitRecord, "texts">;
 
 /**
  * Reads a JSONL file one line at a time, holding one line rather than the file: the corpus and
@@ -603,16 +1195,21 @@ export function* storedTexts(path: string): Generator<StoredText> {
   }
 }
 
-/** The corpus file, which is the resume file: one unit a line, appended as it lands. */
-class Corpus {
-  readonly done = new Map<string, UnitSummary>();
+/** The corpus file, which is the resume file: one unit a line, appended as it lands. A unit is
+ * done once its newest line holds no `error`; a unit whose newest line failed is read again. */
+export class Corpus {
+  /** Every line's summary, in the order the lines were written, failed attempts included: what
+   * the report counts the run's requests and time over. */
+  readonly records: UnitSummary[] = [];
+  /** Each unit's newest line, which says whether the unit is done. */
+  readonly newest = new Map<string, UnitSummary>();
 
   constructor(readonly path: string) {
     mkdirSync(dirname(path), { recursive: true });
     try {
       for (const line of jsonLines<UnitRecord>(path)) {
         const { texts: _texts, ...summary } = line;
-        this.done.set(summary.unit, summary);
+        this.keep(summary);
       }
     } catch (error) {
       // A corpus not written yet is an empty one; anything else is the operator's to see.
@@ -622,12 +1219,32 @@ class Corpus {
 
   record(unit: UnitRecord): void {
     const { texts: _texts, ...summary } = unit;
-    this.done.set(summary.unit, summary);
+    this.keep(summary);
     appendFileSync(this.path, `${JSON.stringify(unit)}\n`);
+  }
+
+  /** The units of `units` still to read: each with no line yet, and each whose newest line
+   * failed. */
+  pending(units: readonly Unit[]): Unit[] {
+    return units.filter((unit) => {
+      const newest = this.newest.get(unit.unit);
+      return newest === undefined || newest.error !== undefined;
+    });
+  }
+
+  /** How many units' newest line failed. */
+  failed(): number {
+    return [...this.newest.values()].filter((unit) => unit.error !== undefined).length;
+  }
+
+  private keep(summary: UnitSummary): void {
+    this.records.push(summary);
+    this.newest.set(summary.unit, summary);
   }
 }
 
-/** Runs every unit not already in the corpus, `IN_FLIGHT` at a time at the run's rate. */
+/** Runs every unit of `units` the corpus has still to read, `IN_FLIGHT` at a time at the run's
+ * rate. */
 async function readUnits(
   config: DispatchConfig,
   corpus: Corpus,
@@ -635,7 +1252,7 @@ async function readUnits(
   rate: Rate,
   label: string
 ): Promise<void> {
-  const pending = units.filter((unit) => !corpus.done.has(unit.unit));
+  const pending = corpus.pending(units);
   console.error(`${label}: ${pending.length} of ${units.length} units left to read`);
   let next = 0;
   let done = 0;
@@ -646,7 +1263,7 @@ async function readUnits(
       const spend: Spend = { requests: 0 };
       const opened = Date.now();
       try {
-        const read = await unit.read(config, rate, spend);
+        const read = await unit.read(<T>(path: string) => get<T>(config, path, rate, spend));
         corpus.record({
           unit: unit.unit,
           requests: spend.requests,
@@ -679,16 +1296,46 @@ async function readUnits(
   await Promise.all(Array.from({ length: Math.min(IN_FLIGHT, pending.length) }, reader));
 }
 
-function recordedIssues(corpus: Corpus, projects: readonly string[]): string[] {
-  return projects.flatMap((project) => [
-    ...(corpus.done.get(`project-issues/${project}`)?.issues ?? []),
-  ]);
+/** The ids one field of the units' records names, each once, in the order the units hold them. */
+function recorded(
+  units: readonly UnitSummary[],
+  field: "unlinked" | "reviewed" | "verified" | "asks" | "editedComments" | "editedMessages"
+): string[] {
+  return [...new Set(units.flatMap((unit) => unit[field] ?? []))];
+}
+
+/** The units the project units' records name: every unit of each issue of `projects`, the comment
+ * and ask units of each document of no issue, and the results unit of each issue holding a
+ * Verification document. */
+export function unitsNamedByProjects(
+  units: readonly UnitSummary[],
+  projects: readonly string[]
+): Unit[] {
+  const issues = projects.flatMap(
+    (project) => units.find((unit) => unit.unit === `project-issues/${project}`)?.issues ?? []
+  );
+  return [
+    ...issues.flatMap((key) => issueUnits(key)),
+    ...recorded(units, "unlinked").flatMap((id) => documentUnits(id)),
+    ...recorded(units, "verified").map((key) => resultsUnit(key)),
+  ];
+}
+
+/** The units the issue and document lists' records name: the history of each ask listed and of
+ * each comment and message an edit changed, and the reviews of each document given one. */
+export function unitsNamedByLists(units: readonly UnitSummary[]): Unit[] {
+  return [
+    ...recorded(units, "asks").map((id) => askHistoryUnit(id)),
+    ...recorded(units, "editedComments").map((id) => postHistoryUnit("comment", id)),
+    ...recorded(units, "editedMessages").map((id) => postHistoryUnit("message", id)),
+    ...recorded(units, "reviewed").map((id) => reviewsUnit(id)),
+  ];
 }
 
 function recordedVersions(corpus: Corpus): VersionRef[] {
   const seen = new Set<string>();
   const all: VersionRef[] = [];
-  for (const unit of corpus.done.values()) {
+  for (const unit of corpus.newest.values()) {
     for (const version of unit.versions ?? []) {
       const key = `${version.artifact}/${version.number}`;
       if (seen.has(key)) continue;
@@ -728,19 +1375,46 @@ export function versionOrder(versions: readonly VersionRef[]): VersionRef[] {
   return ordered;
 }
 
+/** Reads the corpus in its four passes, each planned from the corpus as the pass before it left
+ * it: so a resumed run plans every later unit from the units an earlier run read. */
 async function readCorpus(
   config: DispatchConfig,
   corpus: Corpus,
   projects: readonly string[],
   rate: Rate
 ): Promise<void> {
-  await readUnits(config, corpus, projects.flatMap(projectUnits), rate, "projects");
-  const issues = recordedIssues(corpus, projects);
-  await readUnits(config, corpus, issues.flatMap(issueUnits), rate, "issues");
   await readUnits(
     config,
     corpus,
-    versionOrder(recordedVersions(corpus)).map(versionUnit),
+    [...projects.flatMap((project) => projectUnits(project)), prioritiesUnit],
+    rate,
+    "projects"
+  );
+  await readUnits(
+    config,
+    corpus,
+    unitsNamedByProjects([...corpus.newest.values()], projects),
+    rate,
+    "issues and documents"
+  );
+  await readUnits(
+    config,
+    corpus,
+    unitsNamedByLists([...corpus.newest.values()]),
+    rate,
+    "histories and reviews"
+  );
+  const versions = recordedVersions(corpus);
+  const newest = new Map<string, number>();
+  for (const version of versions) {
+    newest.set(version.artifact, Math.max(newest.get(version.artifact) ?? 0, version.number));
+  }
+  await readUnits(
+    config,
+    corpus,
+    versionOrder(versions).map((version) =>
+      versionUnit(version, newest.get(version.artifact) === version.number)
+    ),
     rate,
     "versions"
   );
@@ -1100,12 +1774,15 @@ export async function classifyCorpus(corpus: string, work: string): Promise<Clas
 // --- the report ---------------------------------------------------------------------------------
 
 /** Each class's count and its split by group, in the order the classes are declared, so a run
- * with nothing in a class still prints that class as zero. */
+ * with nothing in a class still prints that class as zero. `spent` is every record of the
+ * corpus in the order it was written, so the requests and the time count every attempt, and a
+ * unit counts as failed only where its newest record failed. */
 export function censusReport(
   classed: readonly { id: string; group: Group; class: TextClass }[],
   spent: readonly UnitSummary[],
   classSeconds: number
 ): CensusReport {
+  const newest = new Map(spent.map((unit) => [unit.unit, unit]));
   const classes = CLASSES.map((name) => {
     const rows = classed.filter((row) => row.class === name);
     const groups: Partial<Record<Group, number>> = {};
@@ -1126,7 +1803,7 @@ export function censusReport(
         ? 0
         : (Math.max(...ends) - Math.min(...spent.map((unit) => unit.at - unit.ms))) / 1000,
     classSeconds,
-    failedUnits: spent.filter((unit) => unit.error !== undefined).length,
+    failedUnits: [...newest.values()].filter((unit) => unit.error !== undefined).length,
     classes,
     groups: GROUPS.map((group) => ({
       group,
@@ -1324,16 +2001,20 @@ async function main(options: RunOptions): Promise<number> {
     await readCorpus(config, corpus, projects, rate);
   }
   if (options.fetchOnly) {
-    const spent = [...corpus.done.values()];
     console.error(
-      `census: ${spent.length} units, ` +
-        `${spent.reduce((total, unit) => total + unit.requests, 0)} requests, in ${options.corpus}`
+      `census: ${corpus.newest.size} units, ` +
+        `${corpus.records.reduce((total, unit) => total + unit.requests, 0)} requests, in ${options.corpus}`
     );
-    return 0;
+    // A unit the server would not answer stays to be read: the same run over the same corpus
+    // reads each again, and the fetch is whole only once none is left.
+    const failed = corpus.failed();
+    if (failed === 0) return 0;
+    console.error(`census: ${failed} units failed`);
+    return 1;
   }
   const started = Date.now();
   const classed = await classifyCorpus(options.corpus, options.work);
-  const report = censusReport(classed, [...corpus.done.values()], (Date.now() - started) / 1000);
+  const report = censusReport(classed, corpus.records, (Date.now() - started) / 1000);
   // One object and nothing else on stdout under --json, so a program can read the whole of it.
   if (options.json) console.log(JSON.stringify(report));
   else printReport(report);

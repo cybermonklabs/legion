@@ -1,0 +1,7 @@
+[
+  { "id": "doc-1", "issue_key": "ACME-1" },
+  { "id": "doc-2", "issue_key": "ACME-1" },
+  { "id": "doc-3", "issue_key": "ACME-1" },
+  { "id": "doc-4", "issue_key": null },
+  { "id": "doc-5", "issue_key": null }
+]

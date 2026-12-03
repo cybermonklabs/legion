@@ -42,7 +42,9 @@ GATE = gate("test", "test", runs=[
                                                   "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#keyedLayer` import it by path"),
     ("packages/contracts/schemas/dispatch-openapi.json", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` and "
                                                          "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import "
-                                                         "packages/envoy-client/test/route-answers.ts, whose `packages/envoy-client/test/route-answers.ts#document` reads it"),
+                                                         "packages/envoy-client/test/route-answers.ts, whose `packages/envoy-client/test/route-answers.ts#document` reads it; "
+                                                         "`scripts/dispatch/__tests__/display-read-census.test.ts#OPENAPI` reads it, "
+                                                         f"which {at('test', 'Test the Dispatch census script')} runs"),
     ("scripts/dispatch/**", at("test", "Test the Dispatch census script")),
     ("scripts/approval-eval/**", at("test", "Test the approval-eval statistics")),
     ("scripts/search-measure/**", f"{at('test', 'Test the search-measure helpers')}: pg_test.py imports pg.py; stream_test.py imports harvest.py, load_fixture.py, corpus.py, dispatch_read.py and pg.py; measure_test.py runs run_search.py and analyze.py against a stand-in Dispatch; quality_set_test.py checks score_set.py and the frozen-set reader; quality_run_test.py checks saved runs against a stand-in Dispatch; quality_score_test.py checks measures, comparisons and item exclusions; quality_judge_test.py checks judge prompts, gateway calls and judgments versions; quality_outcome_test.py checks the production command, baseline comparisons and date exclusions; quality_gate_test.py checks both modes, verdict thresholds, rank losses and record history"),

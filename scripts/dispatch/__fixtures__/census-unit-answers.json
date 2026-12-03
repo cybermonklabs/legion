@@ -1,0 +1,243 @@
+{
+  "why": "One answer of each route a unit kind the census fix added reads, in the shape production answers it, with every id, key, login and text replaced by a neutral one, and only the fields the census reads and the fields that name the row kept. In each, the only stored text is in the field the new kind reads, or the texts beside it are ones another kind reads.",
+  "issues": [
+    {
+      "key": "ACME-1",
+      "title": "Census the stored texts",
+      "status": "in_progress",
+      "parent": null,
+      "components": {
+        "mode": "none",
+        "ids": [],
+        "unknown": [],
+        "reason": "A script change that touches no component of the model.",
+        "inherited_from": null
+      }
+    },
+    {
+      "key": "ACME-2",
+      "title": "A child of the census",
+      "status": "todo",
+      "parent": "ACME-1",
+      "components": {
+        "mode": "none",
+        "ids": [],
+        "unknown": [],
+        "reason": "A script change that touches no component of the model.",
+        "inherited_from": "ACME-1"
+      }
+    },
+    {
+      "key": "ACME-3",
+      "title": "An issue on a component",
+      "status": "todo",
+      "parent": null,
+      "components": {
+        "mode": "explicit",
+        "ids": ["census"],
+        "unknown": [],
+        "reason": null,
+        "inherited_from": null
+      }
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "doc-1",
+      "issue_key": "ACME-1",
+      "kind": "doc",
+      "slug": "verification-md",
+      "role": "verification",
+      "versions": [{ "number": 1 }, { "number": 2 }],
+      "approval": {
+        "state": "approved",
+        "latest_version": 2,
+        "version": 2,
+        "at": "2026-11-18T06:28:54.236795Z",
+        "by": { "kind": "user", "id": "person-1" },
+        "reason": null
+      }
+    },
+    {
+      "id": "doc-2",
+      "issue_key": null,
+      "kind": "doc",
+      "slug": "notes-md",
+      "versions": [{ "number": 1 }],
+      "approval": { "state": "draft", "latest_version": 1 }
+    }
+  ],
+  "artifact-comments": [
+    {
+      "id": "comment-3",
+      "issue_key": null,
+      "artifact_id": "doc-2",
+      "ask_id": null,
+      "author": { "kind": "session", "id": "session-1" },
+      "body": "A comment on a document of no issue.",
+      "created_at": "2026-11-21T09:00:00.000000Z",
+      "edited_at": "2026-11-21T09:05:00.000000Z",
+      "deleted_at": null,
+      "deleted_by": null
+    }
+  ],
+  "artifact-asks": [
+    {
+      "id": "ask-2",
+      "issue_key": null,
+      "artifact_id": "doc-2",
+      "kind": "question",
+      "state": "open",
+      "question": "Does this document need a section of its own?",
+      "options": [{ "id": "b1", "label": "Yes" }],
+      "multiple": false,
+      "urgency": "low",
+      "answer": null,
+      "resolution": null,
+      "edited_at": null
+    }
+  ],
+  "priorities": {
+    "priorities": [
+      {
+        "id": "priority-1",
+        "title": "Priority one",
+        "description": "Every stored text is read the way the browser reads it.",
+        "owner": "person-1",
+        "rank": "M",
+        "state": "live",
+        "made_at": "2026-11-01T00:00:00.000000Z",
+        "made_by": { "kind": "user", "id": "person-1" },
+        "work": {
+          "by_status": {},
+          "claimed": 0,
+          "open_asks": 0,
+          "closed_last_7_days": 0,
+          "newest_event_at": null
+        }
+      }
+    ],
+    "work_under_no_priority": { "count": 0, "issues": [], "by_project": {} },
+    "priority_work_parked": { "count": 0, "issues": [], "by_priority": {} }
+  },
+  "reviews": [
+    {
+      "id": "review-2",
+      "artifact_id": "doc-1",
+      "version": 2,
+      "state": "approved",
+      "kind": "person",
+      "reason": null,
+      "actor": { "kind": "user", "id": "person-1" },
+      "ask_id": "ask-3",
+      "content_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+      "content_sha256_source": "insert",
+      "created_at": "2026-11-18T06:28:54.236795Z"
+    },
+    {
+      "id": "review-1",
+      "artifact_id": "doc-1",
+      "version": 1,
+      "state": "changes_requested",
+      "kind": "person",
+      "reason": "Name the cut each read is taken at.",
+      "actor": { "kind": "user", "id": "person-1" },
+      "ask_id": "ask-4",
+      "content_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "content_sha256_source": "insert",
+      "created_at": "2026-11-17T07:47:24.805295Z"
+    }
+  ],
+  "results": {
+    "issue": "ACME-1",
+    "verification_artifact_id": "doc-1",
+    "checks": [
+      {
+        "artifact_id": "doc-1",
+        "block_id": "check-1",
+        "issue_key": "ACME-1",
+        "ref": "dispatch://ACME-1/artifact/verification-md#b-check-1",
+        "when": "before_merge",
+        "surface": "cli",
+        "run": "bun test scripts/dispatch",
+        "negative_control": "the test fails at the base",
+        "text": "The census reads every result's observed text.",
+        "results": [
+          {
+            "id": "result-1",
+            "check_block_id": "check-1",
+            "check_issue_key": "ACME-1",
+            "check_version": 2,
+            "issue_key": "ACME-1",
+            "role": "tester",
+            "surface": "cli",
+            "run": "bun test scripts/dispatch",
+            "observed": "Every row passed, and the census read 3 results.",
+            "verdict": "pass",
+            "failed": 0,
+            "skipped": 0,
+            "excluded": 0,
+            "screenshots": [],
+            "created_at": "2026-11-22T10:00:00.000000Z"
+          }
+        ]
+      }
+    ]
+  },
+  "handoffs": [
+    {
+      "id": "handoff-1",
+      "issue_key": "ACME-1",
+      "phase": "implement",
+      "version": 1,
+      "author": { "kind": "session", "id": "session-1" },
+      "created_at": "2026-11-28T23:44:20.932945Z"
+    }
+  ],
+  "handoff-bodies": {
+    "bodies": [
+      {
+        "id": "handoff-1",
+        "body": "{\n  \"schemaVersion\": 1,\n  \"note\": \"The census reads each handoff's fields.\",\n  \"proof\": [\"bun test scripts/dispatch passed\", 3]\n}"
+      }
+    ],
+    "left": []
+  },
+  "message-threads": [
+    {
+      "message": {
+        "id": "message-1",
+        "issue_key": "ACME-1",
+        "author": { "kind": "user", "id": "person-1" },
+        "body": "Read the census once it is done.",
+        "created_at": "2026-11-23T08:00:00.000000Z",
+        "edited_at": "2026-11-23T08:10:00.000000Z",
+        "deleted_at": null,
+        "deleted_by": null
+      },
+      "replies": [
+        {
+          "id": "message-2",
+          "issue_key": "ACME-1",
+          "author": { "kind": "session", "id": "session-1" },
+          "body": "It is done.",
+          "created_at": "2026-11-23T09:00:00.000000Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null
+        }
+      ]
+    }
+  ],
+  "message-history": {
+    "deleted_at": null,
+    "deleted_by": null,
+    "entries": [
+      {
+        "body": "Read the census.",
+        "edited_by": { "kind": "user", "id": "person-1" },
+        "edited_at": "2026-11-23T08:10:00.000000Z"
+      }
+    ]
+  }
+}
