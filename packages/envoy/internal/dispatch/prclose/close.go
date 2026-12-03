@@ -89,8 +89,8 @@ func (c *Closer) ClosePass(ctx context.Context, now time.Time) error {
 
 func (p *pass) try(ctx context.Context, row candidate) error {
 	key := strings.ToLower(row.repo)
-	// An attempt can still need repair or cleanup even without the write grant.
-	if token, known := p.tokens[key]; row.attempt.id == 0 && known && token == "" {
+	// A stored closed head can still need repair without the write grant.
+	if token, known := p.tokens[key]; known && token == "" && row.storedHeadState != "closed" {
 		p.missing++
 		return nil
 	}
@@ -135,16 +135,6 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 		return p.githubRefusal(ctx, row, "read the pull request", errors.New("GitHub did not return a pull request"))
 	}
-	// A fork, including one whose repository GitHub no longer names, is outside R1 and R2.
-	if head.FromFork() {
-		p.forks++
-		slog.DebugContext(ctx, "dispatch pull request close: fork", "repo", row.repo, "number", row.number, "head_repo", head.HeadRepository)
-		return p.abandonAttempt(ctx, row)
-	}
-	if head.Locked || head.BaseArchived {
-		p.unwritable++
-		return p.abandonAttempt(ctx, row)
-	}
 	if !strings.EqualFold(head.Repo, row.repo) || head.Number != row.number {
 		p.rejudged++
 		return nil
@@ -156,32 +146,48 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	if head.URL != "" {
 		row.url = head.URL
 	}
-	// Recover a POST whose answer was lost before re-judging. On idle retries its
-	// comment may explain a new updated_at.
-	probed := row.attempt.id != 0 && row.attempt.commentID == nil
 	commentURL := ""
-	if probed {
-		comment, err := p.findCloseComment(ctx, row, owner, repo)
-		if err != nil {
-			return p.githubRefusal(ctx, row, "find the close comment", err)
+	if row.attempt.id != 0 {
+		var ok bool
+		commentURL, ok, err = p.recoverComment(ctx, &row, owner, repo)
+		if err != nil || !ok {
+			return err
 		}
-		if comment.ID != 0 {
-			if err := p.recordComment(ctx, &row, comment); err != nil {
-				return err
+		switch head.State {
+		case "closed":
+			if row.attempt.closeSent && row.attempt.commentID != nil {
+				return p.finish(ctx, row, commentURL)
 			}
-			commentURL = comment.HTMLURL
+			return p.dropAttempt(ctx, row.attempt.id)
+		case "merged":
+			return p.dropAttempt(ctx, row.attempt.id)
 		}
+	}
+	// A fork, including one whose repository GitHub no longer names, is outside R1 and R2.
+	if head.FromFork() {
+		p.forks++
+		slog.DebugContext(ctx, "dispatch pull request close: fork", "repo", row.repo, "number", row.number, "head_repo", head.HeadRepository)
+		if row.attempt.id == 0 {
+			return p.recordUnwritable(ctx, &row, startDropped)
+		}
+		return p.abandonAttempt(ctx, row)
 	}
 	if head.IssueKey == nil || *head.IssueKey != row.issue {
 		p.rejudged++
 		return p.abandonAttempt(ctx, row)
 	}
-	if head.State == "closed" && row.attempt.commentID != nil {
-		// A completed GitHub close belongs to its original entry, even if the issue has moved.
-		if row.rule != ruleIdle {
-			row.status = row.rule
+	if head.Locked || head.BaseArchived {
+		p.unwritable++
+		if row.attempt.id != 0 {
+			return p.markRefused(ctx, row.attempt.id, false)
 		}
-		return p.finish(ctx, row, commentURL)
+		if head.State != "open" {
+			return nil
+		}
+		if row.rule == ruleIdle && row.acceptFreshTime(head.EventAt, p.now) {
+			row.idleSince, row.enteredAt = head.EventAt, *head.EventAt
+		}
+		return p.recordUnwritable(ctx, &row, startRefused)
 	}
 	if head.State != "open" || !row.acceptFreshTime(head.EventAt, p.now) {
 		p.rejudged++
@@ -205,37 +211,37 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	if err != nil || token == "" {
 		return err
 	}
-	inserted := false
 	if row.attempt.id == 0 {
+		var inserted bool
 		ok, inserted, err = p.recordAttempt(ctx, &row)
 		if err != nil || !ok {
 			return err
 		}
-	}
-	if row.attempt.commentID == nil {
-		var comment githubapp.IssueComment
-		if !probed && !inserted {
-			comment, err = p.findCloseComment(ctx, row, owner, repo)
-			if err != nil {
-				return p.githubRefusal(ctx, row, "find the close comment", err)
+		if !inserted {
+			commentURL, ok, err = p.recoverComment(ctx, &row, owner, repo)
+			if err != nil || !ok {
+				return err
 			}
 		}
-		if comment.ID == 0 {
-			comment, err = p.github.CreateIssueComment(ctx, token, owner, repo, row.number, row.commentBody())
-			if err != nil {
-				return p.githubWriteRefusal(ctx, row, "post the close comment", err)
-			}
-			if err := checkCommentReceipt(comment); err != nil {
-				return p.githubRefusal(ctx, row, "read the close comment receipt", err)
-			}
+	}
+	if row.attempt.commentID == nil {
+		comment, err := p.github.CreateIssueComment(ctx, token, owner, repo, row.number, row.commentBody())
+		if err != nil {
+			return p.githubWriteRefusal(ctx, row, "post the close comment", err, false)
+		}
+		if err := checkCommentReceipt(comment); err != nil {
+			return p.githubRefusal(ctx, row, "read the close comment receipt", err)
 		}
 		if err := p.recordComment(ctx, &row, comment); err != nil {
 			return err
 		}
 		commentURL = comment.HTMLURL
 	}
+	if err := p.markCloseSent(ctx, row.attempt.id); err != nil {
+		return err
+	}
 	if err := p.github.ClosePullRequest(ctx, token, owner, repo, row.number); err != nil {
-		return p.githubWriteRefusal(ctx, row, "close the pull request", err)
+		return p.githubWriteRefusal(ctx, row, "close the pull request", err, true)
 	}
 	return p.finish(ctx, row, commentURL)
 }
@@ -334,7 +340,7 @@ func (p *pass) githubRefusal(ctx context.Context, row candidate, operation strin
 }
 
 // githubWriteRefusal defers a retry only when GitHub refused a write with a non-limit status.
-func (p *pass) githubWriteRefusal(ctx context.Context, row candidate, operation string, err error) error {
+func (p *pass) githubWriteRefusal(ctx context.Context, row candidate, operation string, err error, closeRefused bool) error {
 	if limit := p.githubRefusal(ctx, row, operation, err); limit != nil {
 		return limit
 	}
@@ -342,8 +348,7 @@ func (p *pass) githubWriteRefusal(ctx context.Context, row candidate, operation 
 	if !errors.As(err, &status) {
 		return nil
 	}
-	_, err = p.pool.Exec(ctx, `update pull_request_closes set refused_at = now() where id = $1`, row.attempt.id)
-	return err
+	return p.markRefused(ctx, row.attempt.id, closeRefused)
 }
 
 func (p *pass) finish(ctx context.Context, row candidate, commentURL string) error {

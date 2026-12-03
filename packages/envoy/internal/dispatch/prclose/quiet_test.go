@@ -28,8 +28,8 @@ func quietClosePass(t *testing.T, pulls int) []string {
 		if n%2 != 0 {
 			// Reopened pull request whose done entry has already closed it.
 			r.move(key, "done", old, false)
-			r.exec(`insert into pull_request_closes (repo, number, issue_key, rule, entered_at, comment_id, commented_at, closed_at)
-				values ($1, $2, $3, 'done', $4, $2::integer, $4, $4)`, testRepo, n, key, old)
+			r.exec(`insert into pull_request_closes (repo, number, issue_key, rule, status, entered_at, comment_id, commented_at, close_sent_at, closed_at)
+				values ($1, $2, $3, 'done', 'done', $4, $2::integer, $4, $4, $4)`, testRepo, n, key, old)
 		} else {
 			// Old enough for an idle close, but the issue does not advance a priority.
 			r.move(key, "in_progress", old, true)

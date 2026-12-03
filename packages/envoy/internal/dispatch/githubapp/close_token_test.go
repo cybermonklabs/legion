@@ -156,7 +156,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	// Classify every exported method, not just names containing Token: CheckSource and
 	// ListInstallationRepositoriesByID mint indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
-		"AppIdentity": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
+		"AppIdentity": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
 		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
 		"CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true,

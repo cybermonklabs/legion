@@ -58,13 +58,18 @@ func newRulesRig(t *testing.T) *rulesRig {
 	t.Helper()
 	pool := storetest.Open(t).Pool
 	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull), comments: make(map[int][]rulesComment)}
+	return &rulesRig{t: t, ctx: t.Context(), pool: pool, broker: events.NewBroker(),
+		github: fake, client: newRulesClient(t, fake), envoy: registry(t, ""), now: time.Now().UTC().Truncate(time.Second)}
+}
+
+func newRulesClient(t *testing.T, fake *rulesGitHub) *githubapp.Client {
+	t.Helper()
 	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
 	key, err := fixtureKey()
 	must(t, err)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: key}, server.URL, githubapp.WithHTTPClient(server.Client()))
 	must(t, err)
-	return &rulesRig{t: t, ctx: t.Context(), pool: pool, broker: events.NewBroker(),
-		github: fake, client: client, envoy: registry(t, ""), now: time.Now().UTC().Truncate(time.Second)}
+	return client
 }
 
 func (r *rulesRig) exec(sql string, args ...any) {

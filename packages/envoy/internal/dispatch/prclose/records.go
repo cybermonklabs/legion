@@ -35,31 +35,58 @@ type attempt struct {
 	attemptedAt time.Time
 	commentID   *int64
 	commentedAt *time.Time
+	status      string
+	closeSent   bool
+}
+
+type attemptStart string
+
+const (
+	startReady   attemptStart = ""
+	startRefused attemptStart = "refused"
+	startDropped attemptStart = "dropped"
+)
+
+func (c *Closer) insertAttempt(ctx context.Context, row *candidate, start attemptStart) error {
+	err := c.pool.QueryRow(ctx, `
+		insert into pull_request_closes (repo, number, issue_key, rule, entry_event, idle_since, entered_at, status, refused_at, dropped_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, case when $9 = 'refused' then now() end, case when $9 = 'dropped' then now() end)
+		on conflict (repo, number, issue_key, rule, entry_event, idle_since) do nothing
+		returning id, attempted_at`,
+		row.repo, row.number, row.issue, row.rule, row.entryEvent, row.idleSince, row.enteredAt, row.status, string(start),
+	).Scan(&row.attempt.id, &row.attempt.attemptedAt)
+	if err == nil {
+		row.attempt.status = row.status
+	}
+	return err
+}
+
+func (c *Closer) recordUnwritable(ctx context.Context, row *candidate, start attemptStart) error {
+	err := c.insertAttempt(ctx, row, start)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
 }
 
 // recordAttempt gives each entry a stable marker before any GitHub write (R3, R4).
 // It reports whether the attempt can continue and whether this call inserted the row.
 func (c *Closer) recordAttempt(ctx context.Context, row *candidate) (eligible, inserted bool, err error) {
-	err = c.pool.QueryRow(ctx, `
-		insert into pull_request_closes (repo, number, issue_key, rule, entry_event, idle_since, entered_at)
-		values ($1, $2, $3, $4, $5, $6, $7)
-		on conflict (repo, number, rule, entry_event, idle_since) do nothing
-		returning id, attempted_at`, row.repo, row.number, row.issue, row.rule, row.entryEvent, row.idleSince, row.enteredAt,
-	).Scan(&row.attempt.id, &row.attempt.attemptedAt)
+	err = c.insertAttempt(ctx, row, startReady)
 	if err == nil {
 		return true, true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, false, err
 	}
-	var issue string
 	var finished bool
 	err = c.pool.QueryRow(ctx, `
-		select id, issue_key, entered_at, attempted_at, comment_id, commented_at, closed_at is not null or dropped_at is not null
-		from pull_request_closes where repo = $1 and number = $2 and rule = $3
-			and entry_event is not distinct from $4 and idle_since is not distinct from $5`, row.repo, row.number, row.rule, row.entryEvent, row.idleSince,
-	).Scan(&row.attempt.id, &issue, &row.enteredAt, &row.attempt.attemptedAt, &row.attempt.commentID, &row.attempt.commentedAt, &finished)
-	return err == nil && !finished && issue == row.issue, false, err
+		select id, status, entered_at, attempted_at, comment_id, commented_at, closed_at is not null or dropped_at is not null
+		from pull_request_closes where repo = $1 and number = $2 and issue_key = $3 and rule = $4
+			and entry_event is not distinct from $5 and idle_since is not distinct from $6`,
+		row.repo, row.number, row.issue, row.rule, row.entryEvent, row.idleSince,
+	).Scan(&row.attempt.id, &row.attempt.status, &row.enteredAt, &row.attempt.attemptedAt, &row.attempt.commentID, &row.attempt.commentedAt, &finished)
+	return err == nil && !finished, false, err
 }
 
 func (row candidate) marker() string {
@@ -72,13 +99,47 @@ func (c *Closer) abandonAttempt(ctx context.Context, row candidate) error {
 		return nil
 	}
 	if row.attempt.commentID != nil {
-		_, err := c.pool.Exec(ctx, `
-			update pull_request_closes set dropped_at = now() where id = $1 and closed_at is null and dropped_at is null`,
-			row.attempt.id)
-		return err
+		return c.dropAttempt(ctx, row.attempt.id)
 	}
 	_, err := c.pool.Exec(ctx, `delete from pull_request_closes where id = $1 and comment_id is null and closed_at is null`, row.attempt.id)
 	return err
+}
+
+func (c *Closer) dropAttempt(ctx context.Context, id int64) error {
+	_, err := c.pool.Exec(ctx, `
+		update pull_request_closes set dropped_at = now() where id = $1 and closed_at is null and dropped_at is null`, id)
+	return err
+}
+
+func (c *Closer) markCloseSent(ctx context.Context, id int64) error {
+	_, err := c.pool.Exec(ctx, `update pull_request_closes set close_sent_at = now() where id = $1`, id)
+	return err
+}
+
+func (c *Closer) markRefused(ctx context.Context, id int64, closeRefused bool) error {
+	_, err := c.pool.Exec(ctx, `
+		update pull_request_closes set refused_at = now(), close_sent_at = case when $2 then null else close_sent_at end
+		where id = $1`, id, closeRefused)
+	return err
+}
+
+// recoverComment records a POST whose answer was lost. Its timestamp can explain
+// an idle pull request's new updated_at. A failed search stops this attempt.
+func (p *pass) recoverComment(ctx context.Context, row *candidate, owner, repo string) (url string, ok bool, err error) {
+	if row.attempt.commentID != nil {
+		return "", true, nil
+	}
+	comment, err := p.findCloseComment(ctx, *row, owner, repo)
+	if err != nil {
+		return "", false, p.githubRefusal(ctx, *row, "find the close comment", err)
+	}
+	if comment.ID == 0 {
+		return "", true, nil
+	}
+	if err := p.recordComment(ctx, row, comment); err != nil {
+		return "", false, err
+	}
+	return comment.HTMLURL, true, nil
 }
 
 // markerSearchSlack allows for the database clock in attempted_at and GitHub's whole-second
@@ -176,7 +237,7 @@ func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL stri
 		IssueKey: &row.issue, Type: PullRequestClosedEventType,
 		Actor: model.Actor{Kind: "system", ID: "pull-request-close"},
 		Payload: IssuePullRequestClosedEventPayload{
-			Repo: row.repo, Number: row.number, URL: row.url, Rule: row.rule, Status: row.status, Since: row.enteredAt.UTC(),
+			Repo: row.repo, Number: row.number, URL: row.url, Rule: row.rule, Status: row.attempt.status, Since: row.enteredAt.UTC(),
 			CommentID: *row.attempt.commentID, CommentURL: commentURL,
 		},
 	})

@@ -680,7 +680,7 @@ var repoRenameLines = []repoRenameLine{
 		fields: "pull_request_closes.repo",
 		steps: func(r repoRename) []repoRenameStep {
 			return []repoRenameStep{
-				collisionsOn(r, "pull_request_closes", []string{"number", "rule"}, []string{"entry_event", "idle_since"}),
+				collisionsOn(r, "pull_request_closes", []string{"number", "issue_key", "rule"}, []string{"entry_event", "idle_since"}),
 				nameWrite(r, "pull_request_closes", "repo"),
 			}
 		},
