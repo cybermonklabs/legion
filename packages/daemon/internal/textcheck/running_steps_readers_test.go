@@ -80,10 +80,13 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// askAgain, owedAskClause, conflictNoticesAtLaunch).
 	{file: "internal/workflow/merge_forward.go", fn: "agentTask"}: {calls: 1, tests: []string{
 		"TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest"}},
-	// The role of a held task's own step at the phase the hold is from, which its held notice names
-	// and a retry of its hold starts again, whatever other task works a step of the same phase.
+	// The role of a held task's own step at the phase the hold is from, which its held notice names,
+	// a retry of its hold starts again and a retry naming a claim holds to that claim
+	// (Engine.heldStepMovedRefusal, past the refusal of a plan's own hold), whatever other task
+	// works a step of the same phase.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
-		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
+		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold",
+		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
 	// The stopped task's step where the issue stands, and the steps at the phase the stop moves
 	// from, so the stop ends the stopped task's own step alone.
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 2, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},

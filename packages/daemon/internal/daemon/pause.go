@@ -329,7 +329,13 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	if err != nil || !taken {
 		return made, err
 	}
-	row, err := record.NewOutboxRow(c.Issue, workflow.PauseWakeRow(*issue, c.Role, held.ID), at)
+	// The launch is owed to the claim the stop stopped, which the start names where it is not the
+	// role's own token: a start naming none would reach that token (record.SuperviseRequest.ClaimOf).
+	wake := workflow.PauseWakeRow(*issue, c.Role, held.ID)
+	if wake.Claim, err = record.SuperviseClaimNamed(p.token, c.Issue, c.Role, c.Token); err != nil {
+		return made, &supervise.RowRefusedError{Rule: supervise.RulePauseStop, Err: err}
+	}
+	row, err := record.NewOutboxRow(c.Issue, wake, at)
 	if err != nil {
 		// A row the outbox refuses to build is the stop's own records refused in Go, which the
 		// same stop meets again: the claim write it ends reads it as refused (supervise's rule).
@@ -689,9 +695,11 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 //     transaction;
 //   - failed or retired, or no machine at all: the stop row ends `failed`.
 //
-// The claim is the one of the role on the row's issue, or, on a row keyed by the project, of the
-// issue its payload names (record.SuperviseRequest.Issue, pause.StopKey): a claim of another
-// project's issue. Each line the executor writes names the claim's issue.
+// The claim is the one the row names (record.SuperviseRequest.Claim), and for a row that names
+// none its role's own token (record.SuperviseRequest.ClaimOf), of the row's issue, or, on a row
+// keyed by the project, of the issue its payload names (record.SuperviseRequest.Issue,
+// pause.StopKey): a claim of another project's issue. Each line the executor writes names the
+// claim's issue.
 func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.trees == nil {
 		return errors.New("pause stop executor has no store")
@@ -705,7 +713,7 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		r.pauseStopEnded(row, issue, payload.Role, held.ID)
 		return nil
 	}
-	token, err := claim.NewToken(r.project, issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}

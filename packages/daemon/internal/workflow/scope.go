@@ -49,12 +49,13 @@ func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks)
 func waitsByTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // hookReachesTaskAlone is the one rule of whom a work-back hook that s's task's returns fired
-// prompts (hookWorker): where s's plan holds a choice of tasks, the agents of s's task alone, each
-// at the claim of its own step of the task, and no role the task has no step of, since the role's
-// phases row, and its own claim, can name an agent of another task: at the hook of a task, Legion
-// prompts only the agents of that task. A plan of one task prompts each role the hook names at the
-// claim its phases row names, as a run with no plan rows does: the same roles at the same claims,
-// and only the words that name its task differ (taskLabel, taskSentence).
+// prompts (hookReaches): where s's plan holds a choice of tasks, only the roles that work a phase
+// of s's task's line (taskWorks), and no role the task has no step of, since the role's phases row
+// can name an agent of another task: at the hook of a task, Legion prompts only the roles of that
+// task. A plan of one task prompts each role the hook names, as a run with no plan rows does: the
+// same roles, and only the words that name its task differ (taskLabel, taskSentence). Each prompt
+// names the claim of the worker on its role's step, the claim the role's phases row names
+// (fireHook, workerNamed), whatever the plan's count of tasks.
 func hookReachesTaskAlone(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // heldSummary is what a held notice of s's task says of the step it holds (heldTaskSummary): its

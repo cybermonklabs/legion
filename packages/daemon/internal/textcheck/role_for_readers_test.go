@@ -68,8 +68,10 @@ type roleForReader struct {
 // the issues beneath it, and Engine.retroAgentRole, which names the agent of the retro after a
 // close by the retro's phase alone, the implementer, never the architect, even for an issue that
 // closes at admitted), or answers RoleFor's role for every phase but step to the readers this
-// list holds (record's roleAt, and record.RunningOf, read through record.Issue.RunningAt), or never
-// reads admitted at all because a check before it refuses that
+// list holds (record's roleAt, and record.RunningOf, read through record.Issue.RunningAt), or reads
+// the phase a held issue's retry restores only past the refusal of a plan's own hold, which is the
+// one hold an issue at admitted takes (heldStepRole, for the retry of a named claim), or
+// never reads admitted at all because a check before it refuses that
 // phase, which is what each named test holds it to. A parent's wait on its open children
 // (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of its readers runs only
 // past record.OpenChildHolds, which refuses admitted, or on the start a hold kept, which is never
@@ -123,7 +125,9 @@ var roleForReaders = map[readerSite]roleForReader{
 	// (Engine.goBack), which is never admitted's.
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 1, test: "TestParentWaitsHoldsEveryPhaseStart"},
 	// The role of the held step at the phase the hold is from, a held task's own step there first
-	// (RunningAt); a held phase is never admitted.
+	// (RunningAt); a held phase is never admitted, and the retry of a named claim reads it
+	// (Engine.heldStepMovedRefusal) only past the refusal of a plan's own hold, the one hold an issue
+	// at admitted takes.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}:       {calls: 2, test: "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 2, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
 	// The role of a task's first step, which a stopped task starts again at, and the role of the

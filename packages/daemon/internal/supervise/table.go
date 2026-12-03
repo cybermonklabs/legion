@@ -726,7 +726,12 @@ type RequestStop struct {
 // the root's included. It is the workflow's own decision and is not put to TreeClosable — the
 // workflow still holds the issue record of the tree it is closing, which is the very record
 // TreeClosable refuses on, so asking would refuse exactly the closes it is entitled to make.
-type RequestTreeClose struct{ Claim claim.Token }
+type RequestTreeClose struct {
+	Claim claim.Token
+	// OnlyUnlaunched refuses with ErrNotUnlaunched unless the claim is still queued
+	// without a locator. A refused spawn uses this to retire a claim it did not launch.
+	OnlyUnlaunched bool
+}
 
 // RequestIssueClose is the workflow closing a child issue as done (workflow's leave): the claim
 // ends as a tree close ends it, keeping its whole session - the id, which the volume reaping reads

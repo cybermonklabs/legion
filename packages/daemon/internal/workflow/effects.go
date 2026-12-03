@@ -773,6 +773,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			work, marks.roundNamed = namingTheReviewRound(work, role, at, row), true
 		}
 	}
+	marks.workers = workers
 	return e.started(ctx, tx, s, role, work, row.Entry, marks)
 }
 
@@ -914,6 +915,10 @@ type startMarks struct {
 	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
 	// operator's own request brings (restart).
 	reasserts bool
+	// workers is the issue's phases rows where the caller read them in this fact (the ready of a
+	// claim, sendOwedEntry), from which the start reads the claim of the worker it names
+	// (workerNamed), nil for a start that reads them itself.
+	workers *stepWorkers
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -929,7 +934,8 @@ type startMarks struct {
 // worker to work on the change, which is exactly what the cap counts. The issue carries the
 // phase the transition wrote on it, so the rule reads the phase the start is for. Whether the
 // start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
-// leaves unmarked.
+// leaves unmarked. The start names the claim of the worker on role's step (workerNamed), which
+// the executor reaches where it is not the role's own token.
 //
 // One of the six is called from outside the engine's own transitions: sendOwedEntry, which
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
@@ -946,7 +952,11 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
-	return startOrOwe(ctx, tx, e.store, s.issue.Key, startRequest(s, role, task, entry, marks), e.now(), move)
+	worker, err := e.workerNamed(ctx, tx, s.issue, role, marks.workers)
+	if err != nil {
+		return err
+	}
+	return startOrOwe(ctx, tx, e.store, s.issue.Key, startRequest(s, role, worker, task, entry, marks), e.now(), move)
 }
 
 // startRequest is the start of role's worker on s's step, at entry, with task and the marks of its
@@ -954,10 +964,11 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // ready of a claim level with its entry enqueues as it is (readyWorkerTask). It names the plan task
 // whose step it starts (record.SuperviseRequest.PlanTask) for every start of a run with plan rows,
 // and none for a run with none (the task pullRequestTask answers), which is what
-// Store.EnqueueStart matches a pending start by.
-func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
+// Store.EnqueueStart matches a pending start by; and worker, the claim of the worker on role's step
+// as its caller names it (claimNamed: none for the role's own token), which the executor reaches.
+func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession}

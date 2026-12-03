@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -438,4 +440,68 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", tree)
 	m.claim.Tree, m.claim.TreeEpoch = tree, 0
 	return m.persist(ctx)
+}
+
+// ErrStepLeft is a machine's refusal of a request whose reading of the record no longer holds
+// under the machine's lock (Standing): the claim it read as the worker on a role's step works it no
+// more. Nothing of the claim changed.
+var ErrStepLeft = errors.New("the record no longer asks this claim for the step the request was made for")
+
+// ErrNotUnlaunched is the refusal of a guarded close when the claim is not queued without a locator.
+var ErrNotUnlaunched = errors.New("the claim is not queued without a locator")
+
+// standingKey is the context key Standing puts a request's standing under.
+type standingKey struct{}
+
+// standing is a request's reading of the record (Standing), and whether its first act passed it.
+type standing struct {
+	stands func(context.Context) (bool, error)
+	mu     sync.Mutex
+	passed bool
+}
+
+// Standing is ctx carrying stands, the check that a claim still works the role's step.
+// The route reads the worker before taking any lock. The machine checks that reading again
+// before acting and returns ErrStepLeft if it no longer holds. It normally checks under its lock.
+//
+// The first act that passes commits the request. Later acts of that request do not check again,
+// so a move after that act cannot leave the request half done. For a suspension that cancels a
+// start in flight, the check at the cancel commits the request before it takes the lock (Handle,
+// startCancelled). If the suspension cancels no start, it checks again under the lock.
+func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
+	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
+}
+
+// judgeStanding judges the standing ctx carries for an act on the claim token (Standing), and
+// answers nil for a ctx that carries none. pass is whether this judgment is one under a machine's
+// lock, which commits the request once it holds.
+func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
+	s, ok := ctx.Value(standingKey{}).(*standing)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.passed {
+		return nil
+	}
+	holds, err := s.stands(ctx)
+	if err != nil {
+		return fmt.Errorf("supervise: read again what the request on %s was made on: %w", token, err)
+	}
+	if !holds {
+		return fmt.Errorf("supervise: claim %s: %w", token, ErrStepLeft)
+	}
+	s.passed = pass
+	return nil
+}
+
+// startCancelled passes the standing ctx carries (Standing): its request's suspension cancelled a
+// start in flight on a judgment that held, so later acts do not check the standing again.
+func startCancelled(ctx context.Context) {
+	if s, ok := ctx.Value(standingKey{}).(*standing); ok {
+		s.mu.Lock()
+		s.passed = true
+		s.mu.Unlock()
+	}
 }

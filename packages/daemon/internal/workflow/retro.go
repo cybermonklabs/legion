@@ -241,8 +241,12 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation,
-		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
+	agent, err := claimNamed(issue, plan.role, plan.agent)
+	if err != nil {
+		return fmt.Errorf("the retro's agent %s of %s: %w", plan.agent, issue.Key, err)
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: agent,
+		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its

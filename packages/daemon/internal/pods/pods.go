@@ -357,10 +357,11 @@ type IdleView struct {
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
-	// message whose claim, the one record.WorkerClaim gives its role, is no claim this pod
-	// answers: such a claim comes back only by a start or a resume, the operator's or the
-	// controller's, which brings a pod of its own (store's idleWaitingRow). The rule reads only
-	// whether there is one, so the store reads only that.
+	// message whose claim is no claim this pod answers, the claim the daemon's executor delivers
+	// it to: the claim the row names, else its role's own (record.ClaimOrOwn). Such a claim comes
+	// back only by a start or a resume, the operator's or the controller's, which brings a pod of
+	// its own (store's idleWaitingRow). The rule reads only whether there is one, so the store
+	// reads only that.
 	Waiting bool
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
