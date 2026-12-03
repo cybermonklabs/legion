@@ -177,15 +177,16 @@ func sweepComparable(body []byte) []byte {
 // the control's answer for the missing id (sweepJudge.control).
 var sweepNoMarker = func() map[string]string {
 	const (
-		index     = "the route index, which register builds in memory from the route table (routeIndex): no row"
-		constants = "constants of the server (limits.go, the document package's block schema, the going catalogue): no row"
-		caller    = "the caller itself, resolved from its credential (whoami): identity, no project's content"
-		people    = "the people table (people), a class of no policy: identity, no project's content"
-		tokens    = "the caller's own personal tokens (agent_tokens), a class of no policy: identity, no project's content"
-		broker    = "the secrets broker's answer, which the route relays (agentSecretsRelay): Dispatch stores no row of it"
-		machinery = "the server's machinery (dashboard_builds, ci_reconcile_passes), a class of no policy: no project's content"
-		settings  = "a deployment setting, one row of the deployment's own: no project's content"
-		counts    = "counts of related checks over the projects the reader sees, by kind and outcome, which name no item: " +
+		index      = "the route index, which register builds in memory from the route table (routeIndex): no row"
+		constants  = "constants of the server (limits.go, the document package's block schema, the going catalogue): no row"
+		caller     = "the caller itself, resolved from its credential (whoami): identity, no project's content"
+		people     = "the people table (people), a class of no policy: identity, no project's content"
+		tokens     = "the caller's own personal tokens (agent_tokens), a class of no policy: identity, no project's content"
+		broker     = "the secrets broker's answer, which the route relays (agentSecretsRelay): Dispatch stores no row of it"
+		machinery  = "the server's machinery (dashboard_builds, ci_reconcile_passes), a class of no policy: no project's content"
+		settings   = "a deployment setting, one row of the deployment's own: no project's content"
+		configured = "the server's own configuration (configuredNewIssue, Deps.Answerer): no row"
+		counts     = "counts of related checks over the projects the reader sees, by kind and outcome, which name no item: " +
 			"spec R3's comparison of answers with and without the hidden rows holds them"
 		coverage = "counts of search coverage over the items the reader sees, by kind, which name no item: " +
 			"spec R3's comparison of answers with and without the hidden rows holds them"
@@ -220,9 +221,9 @@ var sweepNoMarker = func() map[string]string {
 		"GET /api/v2/dashboard-builds":           machinery,
 		"GET /api/v1/ci-reconcile/passes":        machinery,
 		"GET /api/v2/ci-reconcile-passes":        machinery,
-		"GET /api/v1/settings/new-issue":         settings,
-		"GET /api/v2/settings/new-issue":         settings,
-		"GET /api/v2/settings/text-model":        settings,
+		"GET /api/v1/settings/new-issue":         configured,
+		"GET /api/v2/settings/new-issue":         configured,
+		"GET /api/v2/settings/text-model":        configured,
 		"GET /api/v1/settings/delivery": settings + "; the deploy repository it names is masked as a value every reader reads " +
 			"(sweepPublic)",
 		"GET /api/v2/settings/delivery": settings + "; the deploy repository it names is masked as a value every reader reads " +
@@ -855,10 +856,11 @@ func sweepSentValues(send sweepSend) []string {
 
 // sweepMask is text with each value of sent of three characters or more that stands as a whole
 // token (no letter, digit, '_' or '-' beside it) put as <sent>, longest first, so a marker the
-// request itself named is not read as one its answer gave.
+// request itself named is not read as one its answer gave. Values of one length are sorted by
+// their text, so each value sent twice stands beside itself and is masked once.
 func sweepMask(text string, sent []string) string {
 	values := slices.Clone(sent)
-	sort.Slice(values, func(a, b int) bool { return len(values[a]) > len(values[b]) })
+	slices.SortFunc(values, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b)) })
 	for _, value := range slices.Compact(values) {
 		if len(value) >= 3 {
 			text = sweepMaskValue(text, value)

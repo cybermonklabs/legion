@@ -160,7 +160,7 @@ func sweepV1BodyTarget(mount string, body any, twin bool) (any, string) {
 	}
 }
 
-// sweepV1ExtraWrites builds the request builders for the 40 /api/v1 write mounts outside
+// sweepV1ExtraWrites builds the request builders for the /api/v1 write mounts outside
 // sessionActorWrites and sweepBothVersionWrites.
 func sweepV1ExtraWrites() map[string]sweepRequest {
 	req := map[string]sweepRequest{}

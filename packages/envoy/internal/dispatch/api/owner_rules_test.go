@@ -60,8 +60,9 @@ func (r *ownerRulesTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 // transaction nor a *store.Pool: the third arm of store.AsOwnerIn.
 type ownerRulesBeginner struct{ *store.Pool }
 
-// ownerRulesOperation is one owner operation the test makes through the request store: rule is the
-// rule a helper's call names, and the statement the lookups' operation sends names its own.
+// ownerRulesOperation is one owner operation the test makes through the request store: name says
+// which, and run makes it on request, under the rule its helper's call names; the statement the
+// lookups' operation sends names its own.
 type ownerRulesOperation struct {
 	name string
 	run  func(ctx context.Context, request *store.Store) error

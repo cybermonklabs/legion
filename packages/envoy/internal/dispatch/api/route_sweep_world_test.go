@@ -1,16 +1,18 @@
 package api
 
 // route_sweep_world_test.go is the world TestNoRouteGivesAReaderAPrivateProjectItMayNotSee reads
-// (INFRA-7328, plan A2): two seeded templates, the five readers of spec R2 and the control
+// (INFRA-7328, plan A2): three seeded templates, the five readers of spec R2 and the control
 // credentials, and every item the sweep reads, each with the statement that answers whether a
 // viewer reads it.
 //
-// The world is built on the row-security world's people (seedRLSPeople) in two keyed templates.
+// The world is built on the row-security world's people (seedRLSPeople) in three keyed templates.
 // sweep-visible holds what every reader may read, and the private project HUSH, so both worlds
 // hold a private project and run the policies' same path (AnyPrivate). sweep-full is a file copy of
 // sweep-visible with the hidden rows added (storetest.OpenFromTemplate), so each visible row has
 // one id in both: the private project TGT with one item of each kind R2 names, and the items whose
-// row-security rule has a part of the item's own beside its project's. Each seed writes through
+// row-security rule has a part of the item's own beside its project's. sweep-stripped is a file
+// copy of sweep-full with TGT's rows and every item no reader may read deleted
+// (seedSweepStrippedTemplate), for the comparison of spec R3. Each seed writes through
 // the API a server built on the template serves, and fills the projections (search, backlinks,
 // embeddings) before the template closes. A world is a clone of one template with a server of its
 // own, whose clock is a clocktest.Fake set to one moment for every world of the test binary.
@@ -201,13 +203,10 @@ type sweepHiddenRows struct {
 }
 
 // sweepSeeded is what each template's seed made, read by every world once storetest made the
-// template (its sync.Once orders the seed's writes before every read), and how long each seed
-// took, its server's shutdown included.
+// template (its sync.Once orders the seed's writes before every read).
 var sweepSeeded struct {
 	visible sweepVisibleRows
 	hidden  sweepHiddenRows
-	mu      sync.Mutex
-	took    map[string]time.Duration
 }
 
 // sweepClockAt is the moment the server's clock of every world of the test binary stands at: the
@@ -719,8 +718,9 @@ type sweepControlReads struct {
 }
 
 // controlReads is each control credential with the items it is the control of: rlsOwner's browser
-// reads every hidden item, her token listing TGT and TGT's daemon TGT's issue, and
-// sweepTargetSession's token TGT's issue and its own session's projects.
+// reads every hidden item, her token listing TGT and TGT's daemon TGT's issue,
+// sweepTargetSession's token TGT's issue and its own session's projects, and TGT's results token
+// TGT's issue.
 func (w *sweepWorld) controlReads() []sweepControlReads {
 	target := w.targetItems()
 	everything := make([]sweepItem, 0, len(sweepItemKinds)+len(sweepClassRules))
@@ -825,22 +825,16 @@ func seedSweepTemplate(t *testing.T, key, databaseURL string, migrate bool, seed
 	if !seeded {
 		return errors.New("its seed failed: the subtest \"seed the " + key + " template\" says why")
 	}
-	took := time.Since(began)
-	sweepSeeded.mu.Lock()
-	if sweepSeeded.took == nil {
-		sweepSeeded.took = map[string]time.Duration{}
-	}
-	sweepSeeded.took[key] = took
-	sweepSeeded.mu.Unlock()
-	t.Logf("seeded the %s template in %s, its server's shutdown included", key, took.Round(time.Millisecond))
+	t.Logf("seeded the %s template in %s, its server's shutdown included", key, time.Since(began).Round(time.Millisecond))
 	return nil
 }
 
 // seedSweepStrippedTemplate makes sweep-stripped from a file copy of sweep-full: it deletes every
 // row of project TGT and every item no reader may read as the owner (stripSweepHidden), refreshes
 // search coverage counts from the kept rows, and verifies that every kept issue's updated_at,
-// last_seq and last_event_at stayed fixed. It logs, per table, each remaining row matching
-// sweepTargetRows, every one of which must be a row the readers may read.
+// last_seq and last_event_at stayed fixed. It logs, per table, how many rows matching
+// sweepTargetRows remain, the rows the doc comment of stripSweepHidden names; the comparison
+// of the two worlds, not this log, judges what a reader is answered from them.
 func seedSweepStrippedTemplate(t *testing.T, databaseURL string) error {
 	t.Helper()
 	began := time.Now()
@@ -855,14 +849,7 @@ func seedSweepStrippedTemplate(t *testing.T, databaseURL string) error {
 	if !stripped {
 		return errors.New("its seed failed: the subtest \"seed the " + sweepStrippedTemplate + " template\" says why")
 	}
-	took := time.Since(began)
-	sweepSeeded.mu.Lock()
-	if sweepSeeded.took == nil {
-		sweepSeeded.took = map[string]time.Duration{}
-	}
-	sweepSeeded.took[sweepStrippedTemplate] = took
-	sweepSeeded.mu.Unlock()
-	t.Logf("seeded the %s template in %s", sweepStrippedTemplate, took.Round(time.Millisecond))
+	t.Logf("seeded the %s template in %s", sweepStrippedTemplate, time.Since(began).Round(time.Millisecond))
 	return nil
 }
 
@@ -1358,8 +1345,8 @@ func stripSweepHidden(t *testing.T, database *store.Store) {
 		}
 	}
 
-	// Log, per table, every row still matching sweepTargetRows (`\mTGT\M|wombat`) after the strip.
-	// Every remaining row must be one the five readers may read (listed in the doc comment above).
+	// Log, per table, how many rows still match sweepTargetRows (`\mTGT\M|wombat`) after the strip:
+	// the rows that intentionally stay (the doc comment above lists them). The log asserts nothing.
 	var residualTables []string
 	for _, table := range slices.Sorted(maps.Keys(tableCols)) {
 		var count int

@@ -18,9 +18,9 @@ import (
 )
 
 // writeScope is what a mutating route's write belongs to, which is what lets one check decide a
-// caller whose credential names one project (project_scope.go). Unlike most of a route's caller
-// rule (callerRule), which describes a check its handler still makes, this is the enforcement
-// point itself: register wraps every mutating route in it.
+// caller whose credential names one project (project_scope.go). Like a route's caller rule
+// (callerRule), which the router enforces (gateCallerRule), it is an enforcement point: register
+// wraps every mutating route in it.
 type writeScope string
 
 const (

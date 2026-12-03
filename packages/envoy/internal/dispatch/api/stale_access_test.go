@@ -72,7 +72,8 @@ type staleFixture struct {
 // staleFixtures are the three fixtures of plan C5: the removal of a direct listing
 // (access.RemovePrincipal) and of a group membership (access.PutGroup), each the reader's only
 // grant to a private project, and a full member whom a public project's list does not name made
-// limited with the statement the base's tests make it with (session_sight_sends_test.go).
+// limited by an update of the member_kind of her people row, the column session_sight_sends_test.go
+// changes too, with no event and no write of the access package.
 func staleFixtures() []staleFixture {
 	listReader := func(t *testing.T, w *staleWorld) {
 		w.accessWrite(t, "list "+staleReader+" on "+rlsHush, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
@@ -512,8 +513,8 @@ func (w *staleWorld) requireStillStored(t *testing.T) {
 	}
 }
 
-// requireNoExportRoute fails t for each route of the table, and each pattern the server mounted,
-// that names an export, and logs that none does: spec R5 reads no export because Dispatch serves
+// requireNoExportRoute fails t for each route a route file declares (routeRegistry), and each
+// pattern the server mounted, that names an export, and logs that none does: spec R5 reads no export because Dispatch serves
 // none, and a route that exports would need its own read here.
 func requireNoExportRoute(t *testing.T, mounted []string) {
 	t.Helper()
@@ -527,7 +528,7 @@ func requireNoExportRoute(t *testing.T, mounted []string) {
 			t.Errorf("%s names an export: R5's reads hold no export, so it needs a read of its own", pattern)
 		}
 	}
-	t.Logf("no route exports: none of the %d routes of the table and the %d patterns the server mounted names an export", len(routeRegistry), len(mounted))
+	t.Logf("no route exports: none of the %d routes the route files declare and the %d patterns the server mounted names an export", len(routeRegistry), len(mounted))
 }
 
 // TestARevokedReaderSeesNothingThroughAStaleProjection (spec R5, check c-d-stale): a reader who

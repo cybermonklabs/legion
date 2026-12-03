@@ -14,7 +14,8 @@ import { readTable } from "./lib/reference.ts";
  *  `legion-envoy` version), so the pages name it by the pull request it carries. */
 const V2_FIRST_RELEASE = "the first `legion-envoy` release that carries pull request #4274";
 
-/** Who may call a route, by the table's auth value (`routeAuth` in the source). */
+/** Who may call a route, by the auth value each route's caller rule renders (`callerRule.auth` in
+ *  the source). */
 const CALLERS: Record<string, { label: string; meaning: string }> = {
   public: { label: "Anyone", meaning: "no credential is needed." },
   any: {
@@ -27,8 +28,8 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
   },
 };
 
-/** What each OAuth scope a Dispatch credential can hold lets it do (each route's `OAuthScopes` in
- *  the source, `model.ScopePerson`, `model.ScopeApprove` and `model.ScopeP0`). `satisfies` ties the entries to
+/** What each OAuth scope a Dispatch credential can hold lets it do (the scopes each route's caller
+ *  rule renders, `callerRule.scopes` in the source, `model.ScopePerson`, `model.ScopeApprove` and `model.ScopeP0`). `satisfies` ties the entries to
  *  `DISPATCH_SCOPES`: a scope added there with no entry here fails the typecheck. */
 const SCOPES = {
   person:

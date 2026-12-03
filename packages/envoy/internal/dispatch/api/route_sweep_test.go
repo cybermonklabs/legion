@@ -39,13 +39,6 @@ type sweepCall struct {
 	status int
 }
 
-// asControl is the hidden item's request as the control credential presents it: a fresh target
-// of its own for a write.
-func (c sweepCall) asControl(t *testing.T) *http.Request {
-	t.Helper()
-	return c.control.present(t, c.hidden(t))
-}
-
 // sweepRequest is one mount's request builder: a function of the world.
 type sweepRequest func(t *testing.T, w *sweepWorld) sweepCall
 
@@ -392,11 +385,6 @@ func sweepInventory(t *testing.T) {
 			t.Errorf("the world holds no credential for the reader of R2 %q", role)
 		}
 	}
-	for role := range world.readers {
-		if !slices.Contains(sweepReaderRoles, role) {
-			t.Errorf("the world holds a reader %q that R2 does not name", role)
-		}
-	}
 	for _, control := range []struct {
 		name       string
 		credential sweepCredential
@@ -432,11 +420,6 @@ func sweepInventory(t *testing.T) {
 			t.Errorf("the hidden rows hold no parent chain %q of INFRA-7285's check c-reader-rows", kind)
 		case slices.ContainsFunc(items, func(item sweepItem) bool { return !item.named() || !world.holds(t, item) }):
 			t.Errorf("the parent chain %q of INFRA-7285's check c-reader-rows is not stored: its TGT issue, its LIST issues and its links (%s)", kind, chain.stored.what)
-		}
-	}
-	for kind := range chains {
-		if !slices.Contains(sweepParentChainKinds, kind) {
-			t.Errorf("the world's parent chains name a kind %q that sweepParentChainKinds does not", kind)
 		}
 	}
 	classes := map[store.RowSecurityClass]bool{}

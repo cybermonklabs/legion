@@ -24,9 +24,9 @@
 -- statement (store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole lists it).
 -- CREATE FUNCTION writes pg_proc and CREATE TRIGGER pg_trigger alone (pgmigrate's catalog-only
 -- kinds): no row is read, rewritten or refused, and the census answers 0. A release whose
--- cmd/dispatch listens on the channel hears the notice; one that does not (main before
--- INFRA-6668's merge) hears nothing, and a notice no process listens for does nothing. So a
--- rollback is an image rollback alone, which leaves the trigger in place.
+-- cmd/dispatch listens on the channel hears the notice; one whose cmd/dispatch does not hears
+-- nothing, and a notice no process listens for does nothing. So a rollback is an image rollback
+-- alone, which leaves the triggers in place.
 
 create function public.announce_member_kind_changed() returns trigger
 language plpgsql
