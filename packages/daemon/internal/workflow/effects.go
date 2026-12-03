@@ -721,7 +721,11 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	if err := e.sendOwedEntry(ctx, tx, s, role, row, nil, startMarks{}); err != nil {
 		return err
 	}
-	return e.holdSentWorker(ctx, tx, s.issue, s.plan, role, nil)
+	worker, err := e.stepWorker(ctx, tx, s.issue, s.plan, role, nil)
+	if err != nil {
+		return err
+	}
+	return e.holdSentWorker(ctx, tx, s.issue, s.plan, role, worker, nil)
 }
 
 // sendOwedEntry is the send SendOwedEntry makes before its hold, and the one the ready of a launch

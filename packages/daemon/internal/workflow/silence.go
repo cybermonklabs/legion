@@ -227,8 +227,13 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 		}
 	}
 	// A held worker that stopped as its hold says is up between turns with no task, so the work
-	// goes with the hold, by the rule of every start (holdSentWorker).
-	if err := e.holdSentWorker(ctx, tx, issue, s.plan, fact.Role, nil); err != nil {
+	// goes with the hold, by the rule of every start (holdSentWorker), to the worker of the step of
+	// s's task (stepWorker).
+	worker, err := e.stepWorker(ctx, tx, s.issue, s.plan, fact.Role, nil)
+	if err != nil {
+		return err
+	}
+	if err := e.holdSentWorker(ctx, tx, issue, s.plan, fact.Role, worker, nil); err != nil {
 		return err
 	}
 	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, row.Entry, given))

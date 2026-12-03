@@ -353,17 +353,19 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // earlier hold reached, and a worker a move starts, which the move's hold (mergeForwardOnEntry) and
 // its launch's ready each hold once, both reaching the launch's one session. The asked role is
 // never held (heldWorker), and a pull request that is not open holds nobody
-// (record.OpenMergeForward). workers is the issue's phases rows where the caller read them (the
-// ready's, claimReady), nil for none, which the hold then reads where it needs them: the claim of
-// the worker on role's step, the task its agent holds (agentTask) and the hold (holdStartedWorker)
-// each take that one read. The pull request is that of the task whose running step role's agent
-// holds (agentTask, over the claim of the worker on role's step, on stored, the plan of issue's
-// run: the plan of the scope of the task its caller sends, and claimReady's one read), not that of
-// the task that merges, read as its row alone among each task's (record.Store.TaskPullRequestRows),
-// since nothing here writes it back. The hold is read on the scope of that task (scopeOrStanding,
-// noPlanScope for a run with no plan rows), so it reaches the claim of that task's step of role
-// (holdStartedWorker).
-func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, workers *stepWorkers) error {
+// (record.OpenMergeForward). token is the claim of the worker the caller sends: the ready's claim
+// (claimReady, readyWorks), or the worker of the step of the scope it sends (SendOwedEntry,
+// repairSilence, stepWorker); "" reads the claim the role's phases row names. workers is the issue's
+// phases rows where the caller read them (the ready's, claimReady), nil for none, which the hold
+// then reads where it needs them: the task the agent of token holds (agentTask) and the hold
+// (holdStartedWorker) each take that one read. The pull request is that of the task whose step the
+// agent of token holds (agentTask, on stored, the plan of issue's run: the plan of the scope of the
+// task its caller sends, and claimReady's one read), not that of the task that merges, read as its
+// row alone among each task's (record.Store.TaskPullRequestRows), since nothing here writes it
+// back. The hold is read on the scope of that task (scopeOrStanding, noPlanScope for a run with no
+// plan rows), so it reaches the claim of that task's step of role (holdStartedWorker).
+func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
+	workers *stepWorkers) error {
 	if !record.InWorkflow(issue) {
 		return nil
 	}
@@ -372,8 +374,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if worker, reaches := record.MergeForwardWorker(record.MergeForwardHold, record.StandsAt(issue)); !reaches || worker != role {
 		return nil
 	}
-	var token claim.Token
-	if stored != nil {
+	if stored != nil && token == "" {
 		if workers == nil {
 			read, err := e.workersOf(ctx, tx, issue)
 			if err != nil {
@@ -978,11 +979,13 @@ func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequ
 // keys it: the task whose running step the agent of token holds (record.Issue.StepOfAgent, the
 // agent read as factAgent reads a fact's claim of role, a held step among them). An agent that
 // holds no running step - an implementer whose ask is owed, or whose claim failed, while its task
-// stands at a later step - is read on the task of the step whose entry wrote its claim on role's
-// phases row (record.PhaseRow.StepTask, the step record.WorkerClaim reads that claim from), else
-// on the task that merges (record.StoredPlan.MergingTask). workers is the issue's phases rows
-// where the caller read them: the ready's (claimReady), which the conflict notice and the ask take
-// from it, the hold's (holdSentWorker) and the move into merging's (askMergerAtEntry). It is nil
+// stands at a later step - is read, where claims go by task (claimsByTask: a plan of several
+// tasks), on the first task whose step of role the plan names that agent for (taskWorker); else on
+// the task of the step whose entry wrote its claim on role's phases row (record.PhaseRow.StepTask,
+// the step record.WorkerClaim reads that claim from), else on the task that merges
+// (record.StoredPlan.MergingTask). workers is the issue's phases rows where the caller read them:
+// the ready's (claimReady), which the conflict notice and the ask take from it, the hold's
+// (holdSentWorker) and the move into merging's (askMergerAtEntry). It is nil
 // for none, from the failure's clause (owedAskClause) and the end of a row of the ask
 // (MergeForwardAskEnded), and agentTask then reads the rows itself, only for an agent that holds
 // no running step. stored is the plan of issue's run, which the caller read: the plan of the scope
@@ -998,6 +1001,19 @@ func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.
 	}
 	if step, ok := issue.StepOfAgent(factAgent(role, token)); ok {
 		return step.Task, nil
+	}
+	if want := factClaim(issue, role, token); want != "" && claimsByTask(stored) {
+		for _, task := range stored.Tasks {
+			of := issue
+			of.ViewTask = task.Task
+			worker, ok, err := taskWorker(of, stored, role)
+			if err != nil {
+				return "", err
+			}
+			if ok && worker == want {
+				return task.Task, nil
+			}
+		}
 	}
 	var rows []record.PhaseRow
 	if workers != nil {
