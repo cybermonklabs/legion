@@ -40,6 +40,9 @@ var (
 	issueClaimList = sqlList(issueClaimTypes)
 )
 
+// IssueStateList is the literal SQL list named in the partial index events_issue_state's predicate.
+func IssueStateList() string { return issueStateList }
+
 // issuesShadowVersionText is the text of a version of artifact_versions aliased v
 // (versions.TextOf), which issuesShadow's search reads of the primary document, built once.
 var issuesShadowVersionText = versions.TextOf("v")
