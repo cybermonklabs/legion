@@ -17,7 +17,8 @@ import (
 )
 
 // stepChecker is a role the deployment defines: no phase of Legion's is its, so a step of it runs
-// as the phase step, and the plan rows name it as the issue's running role (record.Issue.StepRole).
+// as the phase step, and the plan rows name it as the role of the issue's running step
+// (record.Issue.Running).
 const stepChecker claim.Role = "checker"
 
 // seedCheckerStep writes key's plan `implementer checker` at generation, of the type
@@ -58,7 +59,7 @@ func openBackstops(t *testing.T, pool *store.Pool, key string) []string {
 }
 
 // The release of an issue's pod arms the backstop of the worker of the issue's open phase, and at
-// step that worker is the role of the running step, read with the issue (workflow.OpenRoleOf):
+// step that worker is the role of the running step, read with the issue (workflow.OpenWorkers):
 // the released checker of an issue at step 2 of `implementer checker` gets the backstop, and the
 // released implementer of the step before it gets none. The checker's claim must serve the
 // issue's current run, as a phase worker's must: one serving an earlier run gets none. The issue
@@ -113,7 +114,7 @@ func TestTheReleaseOfAPodAtStepArmsTheDeploymentRolesBackstop(t *testing.T) {
 }
 
 // A pause's stop arms the backstop of the worker of the issue's open phase, and at step that
-// worker is the role of the running step, read with the issue (workflow.OpenRoleOf), which the
+// worker is the role of the running step, read with the issue (workflow.OpenWorkers), which the
 // phase alone does not name. With the task of `implementer checker` at the checker's step 2, the
 // stopped checker gets the backstop and the stopped implementer gets none.
 func TestAPauseStopAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
@@ -141,40 +142,5 @@ func TestAPauseStopAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
 	}
 	if armed, want := openBackstops(t, r.pool, pauseIssue), []string{string(stepChecker)}; !slices.Equal(armed, want) {
 		t.Fatalf("the pause's stops of %s at step 2 armed the backstops of %v, want %v, the role of the running step", pauseIssue, armed, want)
-	}
-}
-
-// The pod start gate puts first the worker of the issue's open phase among the starts no request
-// raised (supervise.Deps.PhaseRole, workflowRuntime.phaseRole), and at step that worker is the role
-// of the running step, read with the issue, which the phase alone does not name: the checker with
-// the task of `implementer checker` at step 2. The control is the issue at implementing, whose
-// implementer the phase names.
-func TestPhaseRoleAnswersTheRoleOfTheRunningStep(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	for _, tc := range []struct {
-		name  string
-		phase phase.Phase
-		want  claim.Role
-	}{
-		{"the task at the checker's step 2", phase.Step, stepChecker},
-		{"the control: implementing", phase.Implementing, claim.RoleImplementer},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: key, Title: "Workflow", Phase: tc.phase, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-			if tc.phase == phase.Step {
-				seedCheckerStep(t, pool, records, key, 2)
-			}
-			got, err := (&workflowRuntime{pool: pool, records: records}).phaseRole(context.Background(), key)
-			if err != nil {
-				t.Fatalf("phaseRole: %v", err)
-			}
-			if got != tc.want {
-				t.Fatalf("phaseRole of %s (%s) = %q, want %q, the worker of its open phase", key, tc.name, got, tc.want)
-			}
-		})
 	}
 }
