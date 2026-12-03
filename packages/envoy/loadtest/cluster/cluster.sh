@@ -168,7 +168,8 @@
 #                     [--typing-rate 5] [--typing-docs 20]]
 #       The reset from dispatch_replay (refused without it), the bundle into the runner, then
 #       loadgen run -allow-foreign -source replay at rate 1 over the sub-window, then the step's
-#       after-work and loadgen codepaths beside the outage (see the historical readings below).
+#       after-work and loadgen codepaths beside the outage (historical replay readings:
+#       dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md).
 #       The residual <run>/replay-residual.md combines replay-residual.md's lines with the seed
 #       check's anchors by placement rule and sign-flipped versions from <run>/replay-manifest.json.
 #       --typing adds browser typing (below).
@@ -502,7 +503,8 @@
 #   pods: create, get, list, watch, delete
 #   pods/exec: create
 #   pods/log: get
-#   persistentvolumeclaims, jobs.batch: get, list, delete
+#   jobs.batch: create, get, list, delete
+#   persistentvolumeclaims: get, list, delete
 #   replicasets.apps: get, list
 # down names these kinds one by one (never `kubectl get all`, which requires listing kinds such as
 # replicationcontrollers and daemonsets that the load-test Role may not hold).

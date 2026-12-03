@@ -99,6 +99,7 @@ func TestLoadgenUsageErrors(t *testing.T) {
 		{[]string{"run", "-token=" + secret}, "-token-file"},
 		{[]string{"run", "-pg=postgres://user:" + secret + "@localhost/dispatch"}, "-pg-file"},
 		{[]string{"run", "-events=" + secret}, "-events"},
+		{[]string{"run", "-heap-samples=" + secret}, "-heap-samples"},
 		{[]string{"run", "-" + secret}, "flag provided but not defined"},
 	} {
 		var stdout, stderr bytes.Buffer

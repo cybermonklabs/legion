@@ -279,20 +279,17 @@ The executables accept both `--help` and `-h`. For the generator examples, run t
 
 ## Tests
 
-Run the Go unit tests from the Envoy module, and the shell tests from the repository root:
+Run the tests from `packages/envoy`, as CI does. The cluster and VM tests run one part at a time; `--parts` lists them.
 
 ```bash
-(
-  cd packages/envoy &&
-  go test ./loadtest/ &&
-  go test ./loadtest/browsertype/
-)
-bash packages/envoy/loadtest/common.test.sh
-bash packages/envoy/loadtest/run-step.test.sh
-bash packages/envoy/loadtest/answers-check.test.sh
-bash packages/envoy/loadtest/cluster/cluster.test.sh --parts
-bash packages/envoy/loadtest/cluster/cluster.test.sh <part>
-bash packages/envoy/loadtest/vm/vm.test.sh --parts
-bash packages/envoy/loadtest/vm/vm.test.sh <part>
-bash packages/envoy/loadtest/vm/sample.test.sh
+cd packages/envoy
+go test ./loadtest/...
+bash loadtest/common.test.sh
+bash loadtest/run-step.test.sh
+bash loadtest/answers-check.test.sh
+bash loadtest/cluster/cluster.test.sh --parts
+bash loadtest/cluster/cluster.test.sh <part>
+bash loadtest/vm/vm.test.sh --parts
+bash loadtest/vm/vm.test.sh <part>
+bash loadtest/vm/sample.test.sh
 ```

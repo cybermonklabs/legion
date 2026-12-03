@@ -153,18 +153,24 @@ func safeFlagDiagnostic(text string) string {
 	case strings.HasPrefix(text, "flag provided but not defined: -"):
 		return "flag provided but not defined (argument not printed); see -h"
 	}
-	for _, prefix := range []string{"invalid value ", "invalid boolean value "} {
-		value, ok := strings.CutPrefix(text, prefix)
+	// Go words a bad value "invalid value %q for flag -NAME: ..." and a bad boolean
+	// "invalid boolean value %q for -NAME: ...".
+	for _, form := range []struct{ prefix, before string }{
+		{"invalid value ", " for flag -"},
+		{"invalid boolean value ", " for -"},
+	} {
+		value, ok := strings.CutPrefix(text, form.prefix)
 		if !ok {
 			continue
 		}
 		quoted, err := strconv.QuotedPrefix(value)
-		if err == nil {
-			// The quoted value ends before the registered flag's name.
-			tail, ok := strings.CutPrefix(value[len(quoted):], " for flag -")
-			if name, _, found := strings.Cut(tail, ": "); ok && found {
-				return "invalid value for -" + name + " (value not printed); see -h"
-			}
+		if err != nil {
+			break
+		}
+		// The quoted value ends before the registered flag's name.
+		tail, ok := strings.CutPrefix(value[len(quoted):], form.before)
+		if name, _, found := strings.Cut(tail, ": "); ok && found {
+			return "invalid value for -" + name + " (value not printed); see -h"
 		}
 	}
 	return "invalid flag syntax (argument not printed); see -h"

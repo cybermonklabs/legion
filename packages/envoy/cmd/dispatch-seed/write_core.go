@@ -140,8 +140,7 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 			}
 			var closedAt *time.Time
 			if issue.Status == "done" {
-				at := issue.CreatedAt.Add(seedSpan / 10)
-				closedAt = &at
+				closedAt = new(issue.CreatedAt.Add(seedSpan / 10))
 			}
 			rows = append(rows, []any{
 				issue.Key, project, issue.Number,

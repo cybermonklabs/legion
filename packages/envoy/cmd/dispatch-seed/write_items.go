@@ -117,8 +117,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				given := r.askAnswer(ask, options)
 				answer = &given
 			case "resolved":
-				value := fmt.Sprintf(`{"reason":%q,"by":%s}`, r.plan.vocabulary.phrase(r.random, 4), seedActor)
-				resolution = &value
+				resolution = new(fmt.Sprintf(`{"reason":%q,"by":%s}`, r.plan.vocabulary.phrase(r.random, 4), seedActor))
 			}
 			optionsJSON, err := json.Marshal(options)
 			if err != nil {
@@ -130,8 +129,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				if err != nil {
 					return fmt.Errorf("ask %s: encode its answer: %w", ask.ID, err)
 				}
-				value := string(encoded)
-				answerJSON = &value
+				answerJSON = new(string(encoded))
 			}
 			if _, err := tx.Exec(ctx, `
 				insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
@@ -413,8 +411,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				answers = &r.plan.comments[comment.RepliesTo].ID
 			}
 			if comment.Edited {
-				at := comment.CreatedAt.Add(time.Hour)
-				editedAt = &at
+				editedAt = new(comment.CreatedAt.Add(time.Hour))
 			}
 			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
 				comment.CreatedAt, askID, repliesTo, editedAt}
