@@ -76,7 +76,7 @@ func (s *server) queueForUnknownSession(
 	}
 	// The copy goes to the session's own subject, so its frame is what that session may read
 	// (encodeFrame), as a send's is.
-	frame, err := s.encodeFrame(ctx, pending.frame, "session:"+pending.resolved.attemptSessionID, pending.resolved.attemptSessionID)
+	frame, err := s.encodeFrame(ctx, pending.frame, "", pending.resolved.attemptSessionID)
 	if err != nil {
 		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, err)}
 	}

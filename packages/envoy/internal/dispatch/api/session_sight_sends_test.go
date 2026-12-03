@@ -11,6 +11,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -393,14 +394,19 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 // sightReadFailer is a tracer that, armed, fails the next read of a session's sight
 // (access.SessionSightSQL) before it is sent, as a dropped connection would, by handing pgx a
 // context that is already done; every other statement passes. reads counts the reads of a sight
-// it saw, and failed the ones it failed.
+// it saw, and failed the ones it failed. While frames is set, the sight it fails is a frame
+// reader's instead: the read of the persons a session is tied to (deliverymask.Readers).
 type sightReadFailer struct {
-	armed         atomic.Bool
+	armed, frames atomic.Bool
 	reads, failed atomic.Int32
 }
 
 func (f *sightReadFailer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL != access.SessionSightSQL {
+	sight := data.SQL == access.SessionSightSQL
+	if f.frames.Load() {
+		sight = strings.Contains(data.SQL, "from session_owners where session_id = $1")
+	}
+	if !sight {
 		return ctx
 	}
 	f.reads.Add(1)
@@ -421,8 +427,10 @@ func (f *sightReadFailer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQue
 // read of whether sendsOutside sees rlsOpen fails once, as a dropped connection would
 // (sightReadFailer), on the system store the sight is read on: a try of the sender's take-over
 // loop (takeoverRetry.retry) fails under sightUnreadPrefix and the next try sends; a message's
-// lane sends on its second read; and the copy Dispatch queues for a session no listener knows is
-// queued on its second read too, once its sender's tries have found no live session.
+// lane sends on its second read; the copy Dispatch queues for a session no listener knows is
+// queued on its second read too, once its sender's tries have found no live session; and a try
+// whose read of what its frame's reader may learn of fails sends nothing, and the next try sends
+// the frame masked (frameUnreadFailure).
 func TestASendWhoseSightReadFailsIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	failer := &sightReadFailer{}
@@ -483,6 +491,60 @@ func TestASendWhoseSightReadFailsIsTriedAgain(t *testing.T) {
 			len(published) != 1 || published[0].Topic != contracts.LegacyAgentSubject(sendsUnknown) {
 			t.Fatalf("a queued copy whose first read of its session's sight failed: attempt %s %q after %d reads of the sight, published %+v; want it queued once on the second read",
 				state, failure, read, published)
+		}
+	})
+	t.Run("a frame's read of what its reader may learn of", func(t *testing.T) {
+		// A frame to sendsOutside of a comment that mentions sendsHidden, which rlsMember, the
+		// person sendsOutside is tied to, does not see: its first read of that fails, so the try
+		// sends nothing, and the next sends the frame with sendsHidden's mention unpinned.
+		session, issue := sendsOutside, w.issue[rlsOpen]
+		target := ResolvedMention{Target: "session:" + session, Delivery: "btw", SessionID: &session}
+		frame := outboundFrame{
+			Event: model.Event{IssueKey: &issue, Type: "comment.created", Payload: map[string]any{"mentions": []any{
+				map[string]any{"target": "session:" + sendsHidden, "delivery": "btw", "session_id": sendsHidden},
+			}}},
+			Delivery: map[string]any{"attempt": 1, "mode": "btw"},
+		}
+		ctx := store.WithSystemWork(t.Context())
+		before := len(w.listener.sends)
+		var tries []sendOutcome
+		failer.frames.Store(true)
+		defer failer.frames.Store(false)
+		failer.armed.Store(true)
+		takeover := w.served.newTakeoverRetry()
+		if err := takeover.retry(ctx, func() string {
+			try := w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m2:btw", nil, contracts.ExpectsReplyOptional, frame, false)
+			tries = append(tries, try)
+			return try.failure
+		}, nil); err != nil {
+			t.Fatalf("the sender's tries: %v", err)
+		}
+		if len(tries) != 2 || !strings.HasPrefix(tries[0].failure, sightUnreadPrefix) || tries[0].envelopeID != nil ||
+			tries[1].failure != "" || tries[1].envelopeID == nil {
+			t.Fatalf("a frame whose first read of what its reader may learn of failed tried %+v; want a first try failed for a later one to outlast, and a second that sent", tries)
+		}
+		w.listener.Lock()
+		sent := slices.Clone(w.listener.sends[before:])
+		w.listener.Unlock()
+		if len(sent) != 1 || sent[0].target != sendsOutside {
+			t.Fatalf("the listener was sent %d frames after the failed read, want one to %s", len(sent), sendsOutside)
+		}
+		var carried string
+		var got struct {
+			Event struct {
+				Payload struct {
+					Mentions []model.Mention `json:"mentions"`
+				} `json:"payload"`
+			} `json:"event"`
+		}
+		if err := json.Unmarshal(sent[0].frame, &carried); err != nil {
+			t.Fatalf("decode the payload of the send: %v", err)
+		}
+		if err := json.Unmarshal([]byte(carried), &got); err != nil {
+			t.Fatalf("decode the frame: %v", err)
+		}
+		if mentions := got.Event.Payload.Mentions; len(mentions) != 1 || mentions[0].SessionID != nil {
+			t.Fatalf("the frame sent once its read answered carries the mentions %+v, want %s's unpinned", mentions, sendsHidden)
 		}
 	})
 }

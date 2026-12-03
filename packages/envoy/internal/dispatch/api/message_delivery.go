@@ -683,7 +683,6 @@ func finishPendingMessageDelivery(
 			message, "message.created", message.Author, thread.payload(message, model.ReferenceChanges{}),
 		),
 		Delivery: map[string]any{"attempt": pending.attempt, "mode": pending.resolved.Delivery},
-		issueKey: message.IssueKey,
 	}
 	pending.message = message
 	return tx.Commit(ctx)

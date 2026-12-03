@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -19,11 +18,8 @@ import (
 // more (mayHide): once for each batch, fallback pass and handover whose copies name a session other
 // than their own reader.
 //
-// Who reads a copy is its subject's (deliverymask.Reader), and which sessions that reader may not learn of
-// is the rule deliverymask.Readers holds, which the api's own frames are masked by too: a subject
-// many sessions may read, the owner's topic family and a role's kept lane among them, carries a
-// session truly only where every reader that may read it sees that session, and a session's own
-// subject, a role forward to its holder among them, carries what that session sees.
+// Who reads a copy is its subject's (deliverymask.Reader), and which sessions that reader may not
+// learn of is deliverymask.Readers' rule, which the api's own frames are masked by too.
 //
 // A message.accepted of a hidden session is no copy at all (deliverymask.MaskPayload's drop), and
 // that is a guard: no route publishes such an event today, since only a direct message is accepted,
@@ -159,12 +155,10 @@ func (m *copyMasks) prepare(ctx context.Context, copies []maskedCopy) error {
 			return err
 		}
 		for reader, sessions := range wanted {
-			sessions = slices.Compact(slices.Sorted(slices.Values(sessions)))
 			hidden, err := m.readers.Hidden(ctx, reader, sessions)
 			if err != nil {
 				return err
 			}
-			wanted[reader] = sessions
 			if m.hidden[reader] == nil {
 				m.hidden[reader] = map[string]bool{}
 			}

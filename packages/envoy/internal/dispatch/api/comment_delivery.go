@@ -168,14 +168,15 @@ func (s *server) sendResolvedDelivery(
 	if target.SessionID == nil {
 		return sendOutcome{failure: deliverymask.NoLiveSessionPrefix}
 	}
-	encoded, err := s.encodeFrame(ctx, frame, route, *target.SessionID)
+	role := routeRole(route)
+	encoded, err := s.encodeFrame(ctx, frame, role, *target.SessionID)
 	if err != nil {
 		return sendOutcome{failure: frameUnreadFailure(*target.SessionID, err)}
 	}
 	input := listenerSendInput(
 		*target.SessionID, target.Delivery, body, idempotencyKey, urgency, wanted, encoded, connectedOnly,
 	)
-	input.Role = routeRole(route)
+	input.Role = role
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrReceiptTimeout) {
 		return sendOutcome{failure: receiptTimeoutText}
@@ -876,8 +877,6 @@ func (s *server) deliverResolvedCommentMention(
 			"comment_id": stored.ID,
 			"target":     target.Target,
 		},
-		issueKey:   stored.IssueKey,
-		artifactID: stored.ArtifactID,
 	}
 	// The key is the mention's: its target and the mode the comment recorded on it, never the
 	// mode of this attempt (model.CommentMentionIdempotencyKey), so a second frame of this
