@@ -4,6 +4,7 @@ package main
 //ci:reads packages/envoy/** TestNoRuleIsWrittenWithoutAFile walks packages/envoy through tables.TreePackages and tables.LintPackages, and reads packages/envoy/go.mod and cmd/dispatch-modules/baseline.txt; TestWriteKeepsEveryLineOutsideItsMarkers copies packages/envoy/.golangci-boundaries.yml into its fixture.
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -140,6 +141,11 @@ func TestAModuleOwnsOnlyItsEventsFile(t *testing.T) {
 		}
 		if after := outputs(t, other); !maps.Equal(before, after) {
 			t.Errorf("write with asks claiming %s changed its outputs", claim)
+		}
+		for _, args := range [][]string{{"check"}, {"check", "--exact"}} {
+			if status, stderr := runCommand(t, other, args...); status != 1 || !strings.Contains(stderr, fmt.Sprintf("%q", claim)) {
+				t.Errorf("%v with asks claiming %s exits %d: %s; want 1, naming the claim", args, claim, status, stderr)
+			}
 		}
 	}
 }
@@ -424,8 +430,12 @@ func TestWriteRunsOnlyFromPackagesEnvoy(t *testing.T) {
 		{"no go.mod", envoyTree + "/go.mod", []string{"write"}, 1, "go.mod is absent"},
 		{"no notes", notesDir, []string{"write"}, 1, "../../.dispatch/architecture is absent"},
 		{"no command", "", nil, 2, "no command"},
-		{"an unknown command", "", []string{"check"}, 2, `unknown command "check"`},
+		{"an unknown command", "", []string{"zzunknown"}, 2, `unknown command "zzunknown"`},
 		{"an argument to write", "", []string{"write", "extra"}, 2, "write takes no argument"},
+		{"an argument to check but --exact", "", []string{"check", "--fast"}, 2, "check takes no argument but --exact"},
+		{"an argument to patterns", "", []string{"patterns", "extra"}, 2, "patterns takes no argument"},
+		{"check without go.mod", envoyTree + "/go.mod", []string{"check"}, 1, "go.mod is absent"},
+		{"patterns without notes", notesDir, []string{"patterns"}, 1, "../../.dispatch/architecture is absent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

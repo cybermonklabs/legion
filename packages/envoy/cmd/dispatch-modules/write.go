@@ -58,6 +58,11 @@ func writeOutputs(repo repository) ([]output, error) {
 	if err != nil {
 		return nil, err
 	}
+	return outputsOf(repo, m)
+}
+
+// outputsOf prints the model into write's three outputs, writing nothing.
+func outputsOf(repo repository, m *model) ([]output, error) {
 	data, err := os.ReadFile(filepath.Join(repo.envoy, lintFile))
 	if err != nil {
 		return nil, err

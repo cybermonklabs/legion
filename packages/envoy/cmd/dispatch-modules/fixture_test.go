@@ -112,9 +112,17 @@ func putFiles(t *testing.T, root string, files map[string]string) {
 // and its standard error.
 func runCommand(t *testing.T, root string, args ...string) (int, string) {
 	t.Helper()
+	status, _, stderr := runCommandOutput(t, root, args...)
+	return status, stderr
+}
+
+// runCommandOutput runs the command line from the fixture's packages/envoy and returns its exit
+// status, its standard output and its standard error.
+func runCommandOutput(t *testing.T, root string, args ...string) (int, string, string) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	status := run(filepath.Join(root, envoyTree), args, &stdout, &stderr)
-	return status, stderr.String()
+	return status, stdout.String(), stderr.String()
 }
 
 // mustWrite runs write in the fixture, fails the test where it fails, and returns the rules it

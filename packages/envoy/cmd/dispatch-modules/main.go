@@ -1,13 +1,26 @@
 // Command dispatch-modules makes Dispatch's lint of the module order from the module notes under
-// .dispatch/architecture. Run it from packages/envoy:
+// .dispatch/architecture, and holds the committed lint to them. Run it from packages/envoy:
 //
 //	go run ./cmd/dispatch-modules write
+//	go run ./cmd/dispatch-modules check [--exact]
+//	go run ./cmd/dispatch-modules patterns
 //
 // write prints the depguard rules that the module notes and the source tree make, and an exclusion
 // for each line of cmd/dispatch-modules/baseline.txt, between the marker comments of
 // .golangci-boundaries.yml; writes internal/dispatch/tables/lint-packages.txt whole; and rewrites
 // baseline.txt with its lines sorted. It changes no byte of .golangci-boundaries.yml outside the
 // markers.
+//
+// check writes nothing. It fails on the notes' order problems; on a Go file that does not parse or
+// that no module holds; where the committed list and write's cover different packages that the
+// lint must load; where the committed sections decide a file otherwise than write's rules and
+// exclusions; and on a refused import that no line of the baseline holds. It prints a warning, which
+// leaves its status as it is, for what a move leaves and the next write drops. check --exact also
+// fails where a byte of a generated section, of the list or of the sorted baseline differs from
+// write's.
+//
+// patterns prints each pattern of the committed lint-packages.txt that covers a package that go's
+// ... wildcard loads, in the list's order: the lint's input.
 package main
 
 import (
@@ -23,13 +36,18 @@ import (
 const usage = `usage: go run ./cmd/dispatch-modules <command>, from packages/envoy
 
 commands:
-  write  print the module rules and the baseline's exclusions into .golangci-boundaries.yml,
-         write internal/dispatch/tables/lint-packages.txt, and sort cmd/dispatch-modules/baseline.txt
+  write           print the module rules and the baseline's exclusions into .golangci-boundaries.yml,
+                  write internal/dispatch/tables/lint-packages.txt, and sort cmd/dispatch-modules/baseline.txt
+  check [--exact] compare what the committed outputs decide with what write makes, writing nothing;
+                  --exact also compares their bytes
+  patterns        print the patterns of internal/dispatch/tables/lint-packages.txt that cover a package
 `
 
 // commands are the subcommands, each run with the working directory and its own arguments.
 var commands = map[string]func(dir string, args []string, stdout io.Writer) error{
-	"write": runWrite,
+	"write":    runWrite,
+	"check":    runCheck,
+	"patterns": runPatterns,
 }
 
 // errUsage is a command line that names no command or a wrong one.

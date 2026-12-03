@@ -44,14 +44,15 @@ type model struct {
 	Baseline []baselineLine
 	// Patterns are the patterns of lint-packages.txt, from tables.LintPackages.
 	Patterns []string
+
+	generator *generator
 }
 
 // buildModel reads the repository and makes write's model. It refuses a note set that the reader
 // refuses or that has an order problem, a baseline that its parser refuses, and a set of rules
 // that depguard would not read as written.
 func buildModel(repo repository) (*model, error) {
-	fsys := os.DirFS(repo.root)
-	set, err := tables.ReadModules(fsys)
+	set, err := tables.ReadModules(os.DirFS(repo.root))
 	if err != nil {
 		return nil, fmt.Errorf("read the module notes: %w", err)
 	}
@@ -62,6 +63,15 @@ func buildModel(repo repository) (*model, error) {
 		}
 		return nil, fmt.Errorf("the module notes break the module order:\n%s", strings.Join(messages, "\n"))
 	}
+	return makeModel(repo, set)
+}
+
+// makeModel makes write's model from the module notes that set holds, whatever their order
+// problems, so that check can name those problems and still compare the outputs with it. It
+// refuses a baseline that its parser refuses and a set of rules that depguard would not read as
+// written.
+func makeModel(repo repository, set *tables.Set) (*model, error) {
+	fsys := os.DirFS(repo.root)
 	modules := map[string]bool{}
 	for _, m := range set.Modules {
 		modules[m.ID] = true
@@ -86,7 +96,7 @@ func buildModel(repo repository) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &model{Rules: rules, Exclusions: g.exclusions(baseline), Baseline: baseline, Patterns: patterns}, nil
+	return &model{Rules: rules, Exclusions: g.exclusions(baseline), Baseline: baseline, Patterns: patterns, generator: g}, nil
 }
 
 // generator makes the rules from the module notes and the source tree.
@@ -498,41 +508,61 @@ func (g *generator) importPath(dir string) string {
 	return g.modulePath
 }
 
-// listProblems names a rule with no positive files entry, which depguard would match to every
-// file, and each entry of a list that sorts under a prefix entry of the same list: depguard tests
-// only the greatest sorted entry at or below an import, so the entry under the prefix would stop
-// the prefix from matching each import that sorts after it.
+// listProblems names a rule with no positive files entry, which depguard matches to every file,
+// and each entry of a list that sorts under a prefix entry of the same list: depguard tests only
+// the greatest sorted entry at or below an import, so the entry under the prefix stops the prefix
+// from matching each import that sorts after it.
 func listProblems(r rule) []error {
 	var problems []error
 	if !slices.ContainsFunc(r.Files, func(entry string) bool { return !strings.HasPrefix(entry, "!") }) {
-		problems = append(problems, fmt.Errorf("the rule %s would have no positive files entry, and depguard would match it to every file", r.Name))
+		problems = append(problems, fmt.Errorf("the rule %s has no positive files entry, and depguard matches such a rule to every file", r.Name))
 	}
 	for _, list := range []struct {
 		name    string
 		entries []string
 	}{{"deny", r.Deny}, {"allow", r.Allow}} {
-		var prefixes []string
-		for _, entry := range list.entries {
-			switch {
-			case entry == gostd:
-				tops, err := stdTops()
-				if err != nil {
-					problems = append(problems, err)
-				}
-				prefixes = append(prefixes, tops...)
-			case !strings.HasSuffix(entry, "$"):
-				prefixes = append(prefixes, entry)
-			}
+		prefixes, err := prefixEntries(list.entries)
+		if err != nil {
+			problems = append(problems, err)
 		}
 		for _, entry := range list.entries {
-			for _, prefix := range prefixes {
-				if entry != prefix && entry != gostd && strings.HasPrefix(strings.TrimSuffix(entry, "$"), prefix) {
-					problems = append(problems, fmt.Errorf("the rule %s: the entry %s of its %s list sorts under its prefix entry %s, so depguard would stop testing the prefix for each import that sorts after the entry", r.Name, entry, list.name, prefix))
-				}
+			for _, prefix := range prefixesOver(entry, prefixes) {
+				problems = append(problems, fmt.Errorf("the rule %s: the entry %s of its %s list sorts under its prefix entry %s, so depguard stops testing the prefix for each import that sorts after the entry", r.Name, entry, list.name, prefix))
 			}
 		}
 	}
 	return problems
+}
+
+// prefixEntries are the prefix entries of a list as depguard reads them: each entry that does not
+// end in $, with $gostd as the standard library's top directories.
+func prefixEntries(entries []string) ([]string, error) {
+	var prefixes []string
+	for _, entry := range entries {
+		switch {
+		case entry == gostd:
+			tops, err := stdTops()
+			if err != nil {
+				return prefixes, err
+			}
+			prefixes = append(prefixes, tops...)
+		case !strings.HasSuffix(entry, "$"):
+			prefixes = append(prefixes, entry)
+		}
+	}
+	return prefixes, nil
+}
+
+// prefixesOver gives each prefix entry of prefixes, other than entry itself, that entry sorts
+// under.
+func prefixesOver(entry string, prefixes []string) []string {
+	var over []string
+	for _, prefix := range prefixes {
+		if entry != prefix && entry != gostd && strings.HasPrefix(strings.TrimSuffix(entry, "$"), prefix) {
+			over = append(over, prefix)
+		}
+	}
+	return over
 }
 
 // filesEntry is a claim's files entry: **/<dir>/{**/,}*.go for a directory, **/<dir>/*.go for the
