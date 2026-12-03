@@ -207,6 +207,15 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockLegionObservations()
 	case &SearchItems:
 		return LockSearchItems()
+	case &PullRequestLinkRead:
+		number, err := strconv.Atoi(in["number"])
+		must(t, err)
+		if statement.SQL == pullRequestLinkReadsSQL {
+			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
+		}
+		return LockPullRequestLinkRead(in["repo"], number)
+	case &MergeWindowPostBudget:
+		return LockMergeWindowPostBudget(in["installation"])
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
@@ -253,6 +262,8 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 				name += "/write"
 			} else if row == &DeliveryChangeLog && statement.SQL == "" {
 				name += "/trigger-function"
+			} else if statement.SQL == pullRequestLinkReadsSQL {
+				name += "/park"
 			}
 			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, statement, want) })
 		}

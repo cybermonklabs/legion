@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -158,6 +159,35 @@ func LockLegionObservations() Take {
 }
 
 func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
+
+// LockPullRequestLinkRead excludes parking for this pull request before a head write.
+func LockPullRequestLinkRead(repo string, number int) Take {
+	key := pullRequestLinkReadIdentity(strings.ToLower(repo), int64(number))
+	return take(&PullRequestLinkRead, Exclusive, Transaction, key, repo, number)
+}
+
+// LockPullRequestLinkReads takes the park's candidate keys in one statement. PostgreSQL
+// deduplicates and orders the hashes, not the inputs used by the tracker.
+func LockPullRequestLinkReads(repo string, numbers []int64) Take {
+	lowerRepo := strings.ToLower(repo)
+	keys := make([]string, len(numbers))
+	for i, number := range numbers {
+		keys[i] = pullRequestLinkReadIdentity(lowerRepo, number)
+	}
+	return Take{
+		row: &PullRequestLinkRead, statement: Statement{Exclusive, Transaction, pullRequestLinkReadsSQL},
+		keys: keys, args: []any{repo, numbers},
+	}
+}
+
+func pullRequestLinkReadIdentity(lowerRepo string, number int64) string {
+	var buf [20]byte
+	return lowerRepo + "#" + string(strconv.AppendInt(buf[:0], number, 10))
+}
+
+func LockMergeWindowPostBudget(installation string) Take {
+	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostNamespace, installation)
+}
 
 func LockConditionalEditQueue(artifact string) Take {
 	return take(&ConditionalEditQueue, Exclusive, Transaction, artifact, ConditionalEditQueueNamespace, artifact)

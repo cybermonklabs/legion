@@ -47,3 +47,7 @@ delivery-change-log|exclusive|transaction||advisory|6900|0|2|ExclusiveLock
 legion-observations|exclusive|transaction||advisory|6901|0|2|ExclusiveLock
 # captured at fbf8cf6f (internal/dispatch/store/search_items.go:362)
 search-items|exclusive|transaction||advisory|2499027460|0|2|ExclusiveLock
+# captured at 0983ec2c6 (internal/dispatch/delivery/pull_request_heads.go)
+pull-request-link-read|exclusive|transaction|repo=Example/ACME;number=20|advisory|1626219083|1291453616|1|ExclusiveLock
+# captured at 0983ec2c6 (internal/dispatch/mergewindow/evaluator_state.go)
+merge-window-post-budget|exclusive|transaction|installation=installation-42|advisory|1297568340|191876914|2|ExclusiveLock

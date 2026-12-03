@@ -330,4 +330,19 @@ select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0) \g /dev/null
 \echo '# captured at fbf8cf6f (internal/dispatch/store/search_items.go:362)'
 select 'search-items', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+
+-- 0983ec2c6 internal/dispatch/delivery/pull_request_heads.go and window_reconcile.go
+begin;
+select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower('Example/ACME') || '#' || number::text, 0))
+from (values (20::bigint)) pr(number) \g /dev/null
+\echo '# captured at 0983ec2c6 (internal/dispatch/delivery/pull_request_heads.go)'
+select 'pull-request-link-read', 'exclusive', 'transaction', 'repo=Example/ACME;number=20', * from fixture_advisory_locks;
+rollback;
+
+-- 0983ec2c6 internal/dispatch/mergewindow/evaluator_state.go
+begin;
+select pg_advisory_xact_lock(0x4d575254,hashtext('installation-42')) \g /dev/null
+\echo '# captured at 0983ec2c6 (internal/dispatch/mergewindow/evaluator_state.go)'
+select 'merge-window-post-budget', 'exclusive', 'transaction', 'installation=installation-42', * from fixture_advisory_locks;
+rollback;
 \endif

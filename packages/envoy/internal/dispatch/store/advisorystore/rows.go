@@ -49,7 +49,10 @@ const (
 
 type InputTransform uint8
 
-const LowerBTrim InputTransform = 1 // PostgreSQL lower(btrim(input))
+const (
+	LowerBTrim             InputTransform = iota + 1 // PostgreSQL lower(btrim(input))
+	LowerRepoAndPullNumber                           // PostgreSQL lower(repo) || '#' || number::text
+)
 
 // Key has one bigint part, or two int4 parts when Second is nonzero.
 type Key struct {
@@ -99,6 +102,7 @@ const (
 	ProjectCopiesNamespace        int32 = 0x434F5059
 	LeaseNamespace                int32 = 0x4C4F4F50
 	RepoRenameNamespace           int32 = 0x524E414D
+	MergeWindowPostNamespace      int32 = 0x4d575254
 	DecisionStepKey               int64 = 0x4444454349534E53
 	FilesBackfillKey              int64 = 0x4c45_4749_4f4e_3532
 	ProcessRegistryKey            int64 = 0x4450524F43524547
@@ -167,6 +171,16 @@ const (
 	DeliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
+)
+
+const (
+	pullRequestLinkReadKey  = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+	pullRequestLinkReadSQL  = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
+	pullRequestLinkReadsSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct ` + pullRequestLinkReadKey + ` as key
+		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
 )
 
 const (
@@ -362,6 +376,24 @@ var (
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, searchItemsSQL}},
 	}
+	PullRequestLinkRead = Row{
+		Name: "pull-request-link-read", Key: single(KeyPart{Form: ExtendedHashInput, Text: "pull-request-link-read:", Transform: LowerRepoAndPullNumber}),
+		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "A pull request's head write against parking its owed link read, even when one of the rows does not exist.",
+		Why:           "The head writer and the park must read after the other commits. The park takes distinct keys in hash order before locking any owed row.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "0983ec2c6",
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}},
+	}
+	MergeWindowPostBudget = Row{
+		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostNamespace)), hashInput("")),
+		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The rolling check-write budget for one GitHub App installation.",
+		Why:           "Repositories and write tokens can share an installation. Each reservation counts attempts and claims a slot in one transaction before HTTP.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "0983ec2c6",
+		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
+	}
 )
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -372,7 +404,7 @@ var Rows = []*Row{
 	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
-	&LegionObservations, &SearchItems,
+	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
