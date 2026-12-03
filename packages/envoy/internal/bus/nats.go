@@ -57,7 +57,7 @@ type connectOpts struct {
 	beforeRequestWait           func(loss <-chan struct{})
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
-	watchWentOn                 func()
+	seams                       clientSeams
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
 	silentCutDetection          bool
@@ -610,10 +610,9 @@ type Client struct {
 	// (WithReconnectWaitTick, export_test.go) to know a publish is inside that wait, or to act at
 	// the moment the wait ends.
 	reconnectWaitTick func()
-	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
-	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
-	// event in that moment.
-	afterInstall func(*nats.Conn)
+	// seams holds the client's test seams that only the testhooks build declares and reads
+	// (clientSeams in testhooks.go); the production build's clientSeams is struct{}.
+	seams clientSeams
 	// beforeRequestFlush, when not nil, runs on the goroutine that flushes a Request's publish,
 	// right before that flush begins, while the wait for the request's answer runs beside it
 	// (window.request). It is nil outside tests: a test sets it (WithBeforeRequestFlush,
@@ -646,12 +645,6 @@ type Client struct {
 	// of the request's timeout and its flush it settles first, so the order of the two is the
 	// test's and not the scheduler's.
 	requestExpiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
-	// watchWentOn, when not nil, runs on the goroutine of a connection watch (connWatch.lost,
-	// connWatch.bound) each time a connection event it woke on left its request unlost, once it
-	// has taken the channel it waits on next. It is nil outside tests: a test sets it
-	// (WithWatchWentOn, export_test.go) to land the reconnect that follows a disconnect there,
-	// the moment a watch that took its next channel only after its read of the connection missed.
-	watchWentOn func()
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.
@@ -1068,7 +1061,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		beforeRequestWait:           opts.beforeRequestWait,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
-		watchWentOn:                 opts.watchWentOn,
+		seams:                       opts.seams,
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		keepClock:                   opts.keepClock,

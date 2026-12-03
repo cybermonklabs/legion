@@ -20,9 +20,8 @@ const testSettingsTaken = true
 // testSettingRows are dispatchd-test's own rows of the settings table, the end-to-end tests'
 // settings, which init appends after the rows every build reads: `dispatchd-test settings` prints
 // them last, in this order, and the production build prints none of them. testSettingNames lists
-// the same names, in the same order, for the production build's refusal. The rows a build from
-// before the testhooks tag printed come first, in that build's order, and the rows it did not hold
-// follow them (TestTheTestSettingRowsAreTheRefusedNames).
+// the same names, in the same order, for the production build's refusal
+// (TestTheTestSettingRowsAreTheRefusedNames).
 var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for a build from before that tag, which mounted the hooks and took those settings only with it. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists."},

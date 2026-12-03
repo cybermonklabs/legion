@@ -560,23 +560,21 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 }
 
 // dispatchd-test's own rows of the settings table (testSettingRows, which its init appends), the
-// names the production build refuses (testSettingNames) and the DISPATCH_TEST_* settings written
-// out for the tests, the base's and then the later ones (everyTestSettingName), are one list: the
-// production build refuses exactly what dispatchd-test takes, and dispatchd-test takes every
-// setting the base took. The table ends with those rows, the base's first and in the base's order,
-// so `dispatchd-test settings` prints the base's test rows as the base printed them, and then the
-// later ones.
+// names the production build refuses (testSettingNames) and the settings written out for the tests
+// (dispatchdTestSettingNames) are one list, in one order: the production build refuses exactly what
+// dispatchd-test takes. The table ends with those rows, so `dispatchd-test settings` prints them
+// after the rows every build reads.
 func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	t.Parallel()
 	var rows []string
 	for _, row := range testSettingRows {
 		rows = append(rows, row.Name)
 	}
-	want := everyTestSettingName()
+	want := dispatchdTestSettingNames
 	for _, mismatch := range nameMismatches("the testhooks rows", rows, "testSettingNames", testSettingNames) {
 		t.Error(mismatch)
 	}
-	for _, mismatch := range nameMismatches("testSettingNames", testSettingNames, "the base's settings and the later ones", want) {
+	for _, mismatch := range nameMismatches("testSettingNames", testSettingNames, "dispatchdTestSettingNames", want) {
 		t.Error(mismatch)
 	}
 	if len(settings) < len(rows) {
@@ -587,7 +585,7 @@ func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 		tail = append(tail, row.Name)
 	}
 	if !slices.Equal(tail, want) {
-		t.Errorf("the settings table ends with %q, want the base's DISPATCH_TEST_* rows in the base's order and then the later ones, %q", tail, want)
+		t.Errorf("the settings table ends with %q, want dispatchd-test's rows in dispatchdTestSettingNames' order, %q", tail, want)
 	}
 }
 

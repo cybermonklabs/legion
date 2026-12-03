@@ -47,7 +47,7 @@ func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *te
 			for _, up := range row.before {
 				c.noteConnection(nc, up)
 			}
-			c.afterInstall = func(installed *nats.Conn) {
+			c.seams.afterInstall = func(installed *nats.Conn) {
 				for _, up := range row.after {
 					c.noteConnection(installed, up)
 				}

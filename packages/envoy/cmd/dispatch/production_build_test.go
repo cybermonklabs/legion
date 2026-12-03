@@ -16,13 +16,12 @@ import (
 )
 
 // The production build, the one with no testhooks tag, refuses to start with any of
-// dispatchd-test's settings, the base's DISPATCH_TEST_* settings (baseTestSettingNames) and the
-// later ones (laterTestSettingNames), naming it by its name; a setting of no build that only looks
-// like one (the tests' DISPATCH_TEST_DATABASE_URL, dispatch-ui's DISPATCH_TEST_BUILD) is never
-// read, so it is not refused either.
+// dispatchd-test's settings (dispatchdTestSettingNames), naming it by its name; a setting of no
+// build that only looks like one (the tests' DISPATCH_TEST_DATABASE_URL, dispatch-ui's
+// DISPATCH_TEST_BUILD) is never read, so it is not refused either.
 func TestTheProductionBuildRefusesEachTestSetting(t *testing.T) {
 	t.Parallel()
-	for _, name := range everyTestSettingName() {
+	for _, name := range dispatchdTestSettingNames {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			want := name + " is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it"

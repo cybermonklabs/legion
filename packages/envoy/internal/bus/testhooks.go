@@ -64,20 +64,35 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	return func() { severResetHook.Store(previous) }
 }
 
+// clientSeams is a client's test seams: hooks a test sets on one client to act at a moment of its
+// work. Only this build declares them; the production build's clientSeams is struct{}, so neither
+// the state nor a setter of it is in that build.
+type clientSeams struct {
+	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
+	// mu (afterInstallForTest). A test sets it to deliver a connection event in that moment.
+	afterInstall func(*nats.Conn)
+	// watchWentOn, when not nil, runs on the goroutine of a connection watch (connWatch.lost,
+	// connWatch.bound) each time a connection event it woke on left its request unlost, once it
+	// has taken the channel it waits on next. A test sets it (WithWatchWentOn,
+	// export_hooks_test.go) to land the reconnect that follows a disconnect there, the moment a
+	// watch that took its next channel only after its read of the connection missed.
+	watchWentOn func()
+}
+
 // afterInstallForTest runs the client's afterInstall test hook, when one is set, once an install
 // has set the connected flag and let go of c.mu: the moment a connection event can land after the
-// install. Nothing outside a test sets it. The production build's twin does nothing.
+// install. The production build's twin does nothing.
 func (c *Client) afterInstallForTest(nc *nats.Conn) {
-	if c.afterInstall != nil {
-		c.afterInstall(nc)
+	if c.seams.afterInstall != nil {
+		c.seams.afterInstall(nc)
 	}
 }
 
 // watchWentOnForTest runs the client's watchWentOn test hook, when one is set, on a watch that
-// has taken its next channel after an event that left its request unlost (lost, bound). Nothing
-// outside a test sets it. The production build's twin does nothing.
+// has taken its next channel after an event that left its request unlost (lost, bound). The
+// production build's twin does nothing.
 func (c *Client) watchWentOnForTest() {
-	if c.watchWentOn != nil {
-		c.watchWentOn()
+	if c.seams.watchWentOn != nil {
+		c.seams.watchWentOn()
 	}
 }

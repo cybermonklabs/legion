@@ -136,12 +136,12 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 	envGetter(map[string]string{"DISPATCH_NOT_A_SETTING": "x"}).get("DISPATCH_NOT_A_SETTING")
 }
 
-// baseTestSettingNames is every DISPATCH_TEST_* setting of the base in its table's order, written
-// out here rather than read from testSettingNames: the production build refuses each
+// dispatchdTestSettingNames is every setting only dispatchd-test takes, in its table's order,
+// written out here rather than read from testSettingNames: the production build refuses each
 // (TestTheProductionBuildRefusesEachTestSetting) and dispatchd-test takes each
 // (TestTheTestSettingRowsAreTheRefusedNames), so a name dropped from the list the code reads fails
-// both. The settings dispatchd-test's table holds beside the base's are laterTestSettingNames.
-var baseTestSettingNames = []string{
+// both.
+var dispatchdTestSettingNames = []string{
 	"DISPATCH_TEST_HOOKS",
 	"DISPATCH_TEST_SETTLE_DELAY",
 	"DISPATCH_TEST_MARK_WAIT",
@@ -168,23 +168,11 @@ var baseTestSettingNames = []string{
 	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
 	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT",
 	"DISPATCH_TEST_HTTP_DRAIN",
-}
-
-// laterTestSettingNames is every DISPATCH_TEST_* setting dispatchd-test's table holds that the
-// base's did not, in the table's order, written out here as baseTestSettingNames is and for the
-// same two tests: the table lists the base's rows first, then these.
-var laterTestSettingNames = []string{
 	"DISPATCH_TEST_CI_RECONCILE_AT_START",
 	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF",
 	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
 	"DISPATCH_TEST_RATE_READING_BEFORE_RESET",
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
-}
-
-// everyTestSettingName is the base's DISPATCH_TEST_* settings and then the later ones: every
-// setting only dispatchd-test takes, in the order its table lists them.
-func everyTestSettingName() []string {
-	return slices.Concat(baseTestSettingNames, laterTestSettingNames)
 }
 
 func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
