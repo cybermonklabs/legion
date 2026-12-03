@@ -5224,6 +5224,28 @@ It reads `${proc_root:-/proc}` (a test points `proc_root` at a proc root of its 
 A proc root that lists no process, and a `find` that failed, that a signal ended or that is too old for `-files0-from`, are reported through `fail`, naming them, with 2, also from an `EXIT` trap after `exit 0`; a working directory of another user's process, or of one that ended during the walk, is no complaint ([`proc_walk_complaint`](#libprocess-treesh)).
 `lib/leftovers.test.ts` holds each, and the reading of each of the three places a process names its run
 
+## lib/operator-dispatch.ts
+
+The operator's Dispatch, as a command run from the operator's shell resolves it.
+[`forward-count.sh`](#forward-countsh), its one caller, runs it before it reads anything else, with a bearer file in a private directory of its own `mktemp -d`.
+
+```sh
+bun scripts/e2e/lib/operator-dispatch.ts <bearer file>     # → {"file","url"}, the bearer in <bearer file>
+```
+
+It resolves Dispatch with the checkout's `packages/envoy-client` as every command does, so no script keeps its own copy of the which-file or the same-server rule:
+the envoy.json `envoyConfigPath("command")` chooses (`ENVOY_CONFIG_FILE`, which the operator's own session sets, then a named omp profile's `PI_CODING_AGENT_DIR`, and `CLAUDE_CONFIG_DIR` only under `CLAUDE_CODE_CHILD_SESSION=1` (a Claude Code shell), then `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`), the working directory's `.envoy/envoy.json`, and `dispatchSettings` over the environment as it is at the call (`DISPATCH_URL`, `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN`;
+a file's `dispatch.token` goes only with the server written beside it, and a `!` token runs).
+With Dispatch on it prints one JSON line, `{"file","url"}`, the envoy.json's path and the URL, and writes the bearer to `<bearer file>`, which it creates owner-only (0600) and never over a file already there.
+When nothing configures Dispatch or a file turns it off, it prints `{"file","notice"}`, the notice saying why, writes no file and exits 0.
+A relative path the rule would use, a file that cannot be read, a URL or token that does not resolve, a credential that is the secrets broker's rather than a bearer, or a bearer file it cannot create makes it print `{"error"}`, naming it and never the token, and exit 1;
+without `<bearer file>` it exits 2 with its usage on stderr.
+No line it prints carries the bearer, so an agent that runs it puts none in its transcript.
+A checkout's `.opencode/envoy.json`, which is not read, is named on stderr with its rename while the working directory has no `.envoy/envoy.json`.
+`forward-count.sh` reads the URL from the JSON line, prints the notice or the error as its `UNKNOWN` line, and removes its private directory, bearer file and all, at its exit.
+The entry imports the checkout's `packages/envoy-client`, so the checkout's dependencies must be installed (`bun install`).
+`lib/operator-dispatch.test.ts` holds it: the which-file and same-server rule, the notice, the broker's refusal, and the bearer file's mode and its refusal to write over a file already there.
+
 ## lib/workflow.sh
 
 The vocabulary of a stage proof that drives Dispatch issues through the Go daemon's workflow with real agents:
