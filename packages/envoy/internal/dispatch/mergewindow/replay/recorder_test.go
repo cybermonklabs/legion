@@ -757,3 +757,24 @@ func TestRecorderConcurrencyProducesIdenticalRecord(t *testing.T) {
 		}
 	}
 }
+
+// TestRecorderClampsAStartAfterItsCompletion: GitHub gives a skipped run a completion before its
+// start; the record holds the completion as the start, and a run that ends after it starts is kept.
+func TestRecorderClampsAStartAfterItsCompletion(t *testing.T) {
+	start := time.Date(2026, 6, 1, 9, 0, 9, 0, time.UTC)
+	end := start.Add(-9 * time.Second)
+	run := CheckRun{ID: 7, Name: "ci", StartedAt: start, CompletedAt: &end}
+	was, clamped := startNoLaterThanEnd(&run)
+	if !clamped || !was.Equal(start) || !run.StartedAt.Equal(end) {
+		t.Fatalf("clamped %v, was %s, start %s: want the start %s moved to the completion %s", clamped, was, run.StartedAt, start, end)
+	}
+	later := start.Add(time.Minute)
+	ok := CheckRun{ID: 8, Name: "ci", StartedAt: start, CompletedAt: &later}
+	if _, clamped := startNoLaterThanEnd(&ok); clamped || !ok.StartedAt.Equal(start) {
+		t.Fatalf("a run that ends after it starts was changed: clamped %v, start %s", clamped, ok.StartedAt)
+	}
+	running := CheckRun{ID: 9, Name: "ci", StartedAt: start}
+	if _, clamped := startNoLaterThanEnd(&running); clamped {
+		t.Fatal("a run still going was changed")
+	}
+}

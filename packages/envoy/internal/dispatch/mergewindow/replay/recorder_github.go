@@ -1307,6 +1307,12 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 		}
 		for k, sha := range batch {
 			runs, err := headRuns(sha, names, res.repo[fmt.Sprintf("c%d", k)])
+			for j := range runs {
+				if was, clamped := startNoLaterThanEnd(&runs[j]); clamped {
+					r.note("the run %d of %s at %s completed at %s, before the %s GitHub gives as its start: its start is recorded as its completion",
+						runs[j].ID, runs[j].Name, short(sha), stamp(*runs[j].CompletedAt), stamp(was))
+				}
+			}
 			if err != nil {
 				unread(sha, err)
 				continue
@@ -1327,6 +1333,18 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 		p.pull.Checks = slices.CompactFunc(p.pull.Checks, func(a, b CheckRun) bool { return a.ID == b.ID && a.Head == b.Head })
 	}
 	return nil
+}
+
+// startNoLaterThanEnd sets run's start to its completion where GitHub gives a completion before the
+// start (a few seconds, on a skipped run, in a sample read; the record would fail its own
+// validation), and answers the start it gave. The completion is the fact the replay acts on, and a
+// run starts no later than it ends.
+func startNoLaterThanEnd(run *CheckRun) (was time.Time, clamped bool) {
+	if run.CompletedAt == nil || !run.CompletedAt.Before(run.StartedAt) {
+		return run.StartedAt, false
+	}
+	was, run.StartedAt = run.StartedAt, *run.CompletedAt
+	return was, true
 }
 
 // headRuns is the runs of the required checks at sha from GitHub's answer for it: each run that
