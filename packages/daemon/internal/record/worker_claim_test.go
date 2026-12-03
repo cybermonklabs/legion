@@ -14,7 +14,9 @@ import (
 // The claim of a role's worker is the claim its row names while that row runs a step of the
 // issue's plan: a keyed agent on its second step works the tester's step in the claim it started
 // on its first. Every other row gives the role's own token: a row a new generation cleared, a row
-// of the release before with no claim on it, and a role with no row at all.
+// of the release before with no claim on it, a row naming another project's claim (a row of that
+// project's issue on a shared database, whose claim this daemon does not run), and a role with no
+// row at all.
 func TestWorkerClaimIsTheClaimOfTheRolesStep(t *testing.T) {
 	t.Parallel()
 	const keyed claim.Token = "legion-legion-infra-12-implementer"
@@ -30,6 +32,8 @@ func TestWorkerClaimIsTheClaimOfTheRolesStep(t *testing.T) {
 			rows: []PhaseRow{{Role: claim.RoleTester, Claim: keyed}}},
 		{name: "a row of the release before, whose entry no completion wrote a claim on", want: own,
 			rows: []PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 3}}},
+		{name: "a row naming another project's claim", want: own,
+			rows: []PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: "legion-acme-infra-12-tester"}}},
 		{name: "no row of the role", want: own,
 			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: keyed}}},
 	} {
