@@ -105,13 +105,13 @@ For each gated step, once every child is filed:
 
 An approval is pinned to its version: a new one closes that step and the daemon tells you and
 each phase holder. Five keep it: the approver's later answer to an ask block (one added since
-too), at a browser or with an approve-scope credential; the approved text restored exactly, with
-no ask block decided since; a change only of readings in decisions or answered asks, server-owned
+too), at a browser or by an approve-scope credential; the approved text restored exactly, each ask
+block agreeing with its ask; a change only of readings in decisions or answered asks, server-owned
 ask attributes or the decisions step's `## Decisions` write; `subject` or `program` marks added
 to a check approved with neither; and, after a reopen, the approved text with only the questions
 the close withdrew open again. Dispatch records an `approved` review and the daemon sends
 `design-approved`: request nothing unless `read_record`'s `gatedSteps` reads the step `waiting`.
-A close's own version keeps none: the approval reads stale until the reopen's.
+A close's own version keeps none: the approval is stale until the reopen's.
 
 Edit an approved spec only where its Summary, a requirement, a check, the scope or a settled
 decision changes: put the problem to the person as an ask block at the end of the section it
