@@ -921,7 +921,9 @@ def step(symbol, files, match="exact"):
 
 step("SKIP_COUNTER_STEP", "ci-job-envoy-go.yaml")
 step("POOL_WAIT_STEP", "ci-job-test.yaml")
-step("GO_CPU_RECORD_STEP", "ci-job-test.yaml")
+step("GH_READ_STEP", "ci-job-test.yaml")
+step("DISPATCH_BROWSER_RUN_READS_STEP", "ci-job-test.yaml")
+step("HARNESS_POOL_STEP", "ci-job-test.yaml")
 step("FORCED_ORDER_STEP", "ci-job-envoy-go-race.yaml")
 step("UPLOAD_EVENTS_STEP", "ci-job-envoy-go.yaml")
 step("CHECK_EVENTS_STEP", "ci-job-envoy-go.yaml")
@@ -2291,6 +2293,11 @@ kept_expect "a passing skip counter case line missing from the head fails" 1 'co
 kept_skip_ranks="$work/kept-skip-ranks"
 kept_stage "$kept_skip_ranks" 93001 "$skip_h" "$skip_h" "$kept_base"
 kept_stage "$kept_skip_ranks" 93002 143658820420 143658820420 "$kept_changed_skip_harness"
+skip_step='Test the database skip counter'
+for run in 93001 93002; do
+  k_change "$kept_skip_ranks/jobs-$run-all-p1.json" --arg name "$skip_step" \
+    ".jobs[0].steps += [{name:\$name, conclusion:\"success\"}]"
+done
 kept_direct="$work/kept-direct-verdict"
 cp -R "$kept_skip_ranks" "$kept_direct"
 log="$kept_direct/logs/143658820420.txt"
@@ -2310,10 +2317,15 @@ printf '%s\n' \
 kept_read "$kept_direct" "$kept_changed_skip_harness"
 kept_expect "exit code zero and a later step's failure do not fail the direct harness" 0 '0 failure(s)'
 cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
-k_change "$kept_direct/jobs-93002-all-p1.json" \
-  '.jobs[0] |= (.conclusion="failure" | .steps += [{name:"Test the database skip counter", conclusion:"failure"}])'
+k_change "$kept_direct/jobs-93002-all-p1.json" --arg name "$skip_step" \
+  ".jobs[0] |= (.conclusion=\"failure\" | (.steps[] | select(.name==\$name)).conclusion=\"failure\")"
 kept_read "$kept_direct" "$kept_changed_skip_harness"
 kept_expect "the direct harness fails on its step conclusion even with no log error" 1 "harness $skip_harness did not pass"
+k_change "$kept_direct/jobs-93002-all-p1.json" --arg name "$skip_step" \
+  ".jobs[0] |= (.conclusion=\"success\" | .steps |= map(select(.name!=\$name)))"
+kept_read "$kept_direct" "$kept_changed_skip_harness"
+check "a known direct harness with no named step conclusion fails by name" \
+  "$(is "$status:$err" "1:go_cpu_record.py kept: head run 93002: harness $skip_harness: its step \"$skip_step\" has no conclusion")"
 
 description='control 4: the same run without --timeout passes'
 log="$kept_skip_ranks/logs/$skip_h.txt"
@@ -2420,9 +2432,7 @@ mv "$log.new" "$log"
 kept_read "$kept_variant" "$kept_changed_shell"
 kept_expect "a changed harness not run at head fails by name" 1 'no job ran harness .github/scripts/go_cpu_record.test.sh'
 
-# Serve the CPU reader's verdicts as a direct step of test, with the router still in its pool.
-k_change "$kept_variant/jobs-93002-all-p1.json" \
-  '.jobs[0].steps += [{name: "Test the Go CPU record\u0027s reader", conclusion: "success"}]'
+# Serve the CPU reader's verdicts under a direct header, although it now runs in the pool.
 direct_log="$log"
 awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
     print $1 " ##[group]Run .github/scripts/go_cpu_record.test.sh"
@@ -2433,13 +2443,8 @@ awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
   keep && /##\[endgroup\]/ { exit }
   keep { print }' "$kept_shell/logs/$shell_job.txt" >> "$direct_log"
 kept_read "$kept_variant" "$kept_changed_shell"
-check "kept reads the CPU reader's direct step in test alongside the pooled router harness" \
-  "$(is "$status:$(pick 'kept jobs' run=93002 job)" '0:test / test')"
-grep -vF 'PASS: four runs exit 2' "$direct_log" > "$direct_log.new"
-mv "$direct_log.new" "$direct_log"
-kept_read "$kept_variant" "$kept_changed_shell"
-kept_expect "a pooled base verdict missing from the direct step fails by name" 1 \
-  '.github/scripts/go_cpu_record.test.sh::four runs exit 2:1: absent'
+check "an unknown direct harness step fails by name" \
+  "$(is "$status:$err" '1:go_cpu_record.py kept: head run 93002: harness .github/scripts/go_cpu_record.test.sh: its direct step "Run .github/scripts/go_cpu_record.test.sh" is not one kept knows, so its conclusion is unread')"
 
 kept_variant="$work/kept-skipped-base-test-job"
 cp -R "$kept_shell" "$kept_variant"

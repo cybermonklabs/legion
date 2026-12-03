@@ -7,4 +7,5 @@ GATE = harness("go_cpu_record_test", "Test the Go CPU record's reader", f"{SCRIP
     (f"{SCRIPTS}/testdata/go-cpu/**", "the harness's fixtures: the runs, the jobs pages, the log excerpts and the artifacts its stand-in gh serves"),
     (".github/workflows/ci-job-envoy-go.yaml", "case R0 checks the reader's Postgres job names and step names against this workflow"),
     (".github/workflows/ci-job-envoy-go-race.yaml", "case R0 checks the reader's forced-order step name against this workflow"),
+    (".github/workflows/ci-job-test.yaml", "case R0 checks the reader's step names in the test job against this workflow"),
 ])

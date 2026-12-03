@@ -236,7 +236,8 @@ arm, or a failed method check; it prints no named rows in those cases.
 `kept --base-runs ID... --head-run ID... --base-sha B --head-sha H [--root DIR]` compares
 each head run separately against each base job: Go tests (including subtests and their execution
 ranks), the skip counter's control cases, and passing proof and changed shell harness cases.
-A changed harness run directly as a step must pass even if every case from the base still passes.
+A changed harness run directly as a step must have a successful conclusion under its known step
+name and no failure in its log, even if every case from the base still passes.
 Invocation and test names match across runs despite generated filenames, UUIDs, a test name's
 reference to its own run's commit, and a loopback port (`127.0.0.1:<port>`) in a test's name; a
 changed shell harness case's words match despite a `mktemp` path (`/tmp/tmp.<10 characters>`).
@@ -2058,13 +2059,17 @@ CALLOUT_PROOF = "scripts/callout-check.sh"
 RACE_LEG_SIX = "envoy-go-race / envoy-go-race (leg 6)"
 TEST_JOB = "test / test"
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
-GO_CPU_RECORD_STEP = "Test the Go CPU record's reader"
+GH_READ_STEP = "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)"
+DISPATCH_BROWSER_RUN_READS_STEP = "Test the browser lane's run reads"
+HARNESS_POOL_STEP = "Test the harness pool"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
 FORCED_ORDER_STEP = "Test forced-order.sh's refusals"
 DIRECT_HARNESS_STEPS = {
     SKIP_HARNESS: SKIP_COUNTER_STEP,
     FORCED_HARNESS: FORCED_ORDER_STEP,
-    ".github/scripts/go_cpu_record.test.sh": GO_CPU_RECORD_STEP,
+    ".github/scripts/gh-read.test.sh": GH_READ_STEP,
+    ".github/scripts/dispatch-browser-run-reads.test.sh": DISPATCH_BROWSER_RUN_READS_STEP,
+    ".github/scripts/harness-pool.test.sh": HARNESS_POOL_STEP,
 }
 
 
@@ -2161,6 +2166,7 @@ def kept_events(artifact: Path, rows, name: str, module: str, changed: set[str],
 @dataclass
 class KeptLog:
     harnesses: dict[str, bool] = field(default_factory=dict)
+    unread_direct_steps: dict[str, str] = field(default_factory=dict)
     cases: dict[tuple[str, str, str, int], str] = field(default_factory=dict)
     proofs: dict[tuple[str, str, str, int], str] = field(default_factory=dict)
 
@@ -2196,9 +2202,13 @@ def kept_log(log: str, harnesses: set[str], steps: list[dict]) -> KeptLog:
                 path = match[1].removeprefix("./")
                 direct = only_harness(harnesses, path)
                 if direct:
-                    named_step = next((name for script, name in DIRECT_HARNESS_STEPS.items() if harness_is(script, path)),
-                                      header)
-                    conclusion = conclusions.get(named_step, conclusions.get(header, "success"))
+                    named_step = DIRECT_HARNESS_STEPS.get(direct)
+                    conclusion = conclusions.get(named_step) if named_step is not None else None
+                    if named_step is None:
+                        result.unread_direct_steps.setdefault(
+                            direct, f'its direct step "{header}" is not one kept knows, so its conclusion is unread')
+                    elif conclusion is None:
+                        result.unread_direct_steps.setdefault(direct, f'its step "{named_step}" has no conclusion')
                     result.harnesses[direct] = result.harnesses.get(direct, True) and conclusion == "success"
                 if harness_is(SKIP_HARNESS, path):
                     proof = SKIP_HARNESS
@@ -2252,6 +2262,13 @@ def kept_job_name(jobs: dict[str, dict], name: str) -> str:
 
 def kept_job_ran(job: dict | None) -> bool:
     return job is not None and job.get("conclusion") in ("success", "failure")
+
+
+def kept_candidate(name: str, job: dict, changed: set[str]) -> bool:
+    return kept_job_ran(job) and (name in GO_JOBS or (bool(changed) and any(
+        step.get("name") == UPLOAD_EVENTS_STEP and step.get("conclusion") != "skipped"
+        for step in job.get("steps", ())
+    )))
 
 
 @dataclass
@@ -2371,7 +2388,7 @@ def compare_proofs(old_report: tuple[KeptLog, str | None], head_report: tuple[Ke
                 verdicts.fail(f"{where}, {key[0]}:{key[2]} #{key[3]}: {actual} (base passed)")
 
 
-def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts) -> dict[str, list[KeptLog]]:
+def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts, side: str) -> dict[str, list[KeptLog]]:
     by_harness = defaultdict(list)
     for name, job in cache.jobs[run].items():
         if not kept_job_ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB, RACE_LEG_SIX) or any(
@@ -2382,6 +2399,8 @@ def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts) -> di
         log, why = cache.log_at(run, job)
         if why:
             verdicts.fail(f"run {run}, {name}: {why}")
+        for harness, why in log.unread_direct_steps.items():
+            verdicts.fail(f"{side} run {run}: harness {harness}: {why}")
         for harness in log.harnesses:
             by_harness[harness].append(log)
     return by_harness
@@ -2396,10 +2415,10 @@ def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: Kep
             h not in (SKIP_HARNESS, FORCED_HARNESS) for h in cache.harnesses
         ) and not kept_job_ran(cache.jobs[base].get(TEST_JOB)):
             verdicts.fail(f"base run {base}: {TEST_JOB} is {cache.jobs[base].get(TEST_JOB, {}).get('conclusion', 'absent')}")
-        for harness, reports in kept_shell_reports(base, cache, verdicts).items():
+        for harness, reports in kept_shell_reports(base, cache, verdicts, "base").items():
             base_shells[harness].extend((base, report) for report in reports)
     for head in head_runs:
-        head_shells = kept_shell_reports(head, cache, verdicts)
+        head_shells = kept_shell_reports(head, cache, verdicts, "head")
         for harness in sorted(cache.harnesses):
             if not head_shells[harness]:
                 verdicts.fail(f"head run {head}: no job ran harness {harness}")
@@ -2408,7 +2427,7 @@ def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: Kep
                 verdicts.fail(f"base runs: no job ran harness {harness}")
                 continue
             for report in head_shells[harness]:
-                if not report.harnesses[harness]:
+                if not report.harnesses[harness] and harness not in report.unread_direct_steps:
                     verdicts.fail(f"head run {head}: harness {harness} did not pass")
                 for base, old in base_shells[harness]:
                     for (path, case, description, rank), verdict in old.cases.items():
@@ -2484,10 +2503,7 @@ def kept_command(args: argparse.Namespace) -> int:
         scratch = Path(temp)
         for base in args.base_runs:
             for name, job in jobs[base].items():
-                if not kept_job_ran(job) or not (name in GO_JOBS or (changed and any(
-                    step.get("name") == UPLOAD_EVENTS_STEP and step.get("conclusion") != "skipped"
-                    for step in job.get("steps", ())
-                ))):
+                if not kept_candidate(name, job, changed):
                     continue
                 old, why = cache.events_at(base, name, scratch)
                 if why:
