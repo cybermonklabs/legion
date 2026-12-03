@@ -2256,6 +2256,17 @@ func onOffSetting(setting, value string) (bool, error) {
 	return on, nil
 }
 
+// parseTestDuration reads a test-only duration setting, name, whose value raw is set: a Go
+// duration, white space around it ignored, from 1ms to most, and anything else refused naming
+// the setting, both bounds and raw as given.
+func parseTestDuration(name, raw string, most time.Duration) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || d < time.Millisecond || d > most {
+		return 0, fmt.Errorf("%s must be a Go duration between 1ms and %s, got %q", name, most, raw)
+	}
+	return d, nil
+}
+
 // databasePasswordPlaceholder is the removed BROKER_DATABASE_PASSWORD's placeholder. Load refuses a
 // BROKER_DATABASE_URL that names it, as it refuses the variable, rather than sign in with it as a
 // literal password.
@@ -2723,12 +2734,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if cfg.ProjectAccessURL == "" {
 			return Config{}, errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is set and BROKER_PROJECT_ACCESS_URL is not: with no Dispatch URL there is no project-access client; set BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, or unset BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL")
 		}
-		trimmed := strings.TrimSpace(raw)
-		d, err := time.ParseDuration(trimmed)
-		if err != nil || d < time.Millisecond || d > 2*time.Second {
-			return Config{}, fmt.Errorf("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL must be a Go duration between 1ms and 2s, got %q", raw)
+		if cfg.ProjectAccessTestFailureTTL, err = parseTestDuration("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", raw, 2*time.Second); err != nil {
+			return Config{}, err
 		}
-		cfg.ProjectAccessTestFailureTTL = d
 	}
 	if cfg.HoldRequiresDeadline, err = onOffSetting("BROKER_HOLD_REQUIRES_DEADLINE", getenv("BROKER_HOLD_REQUIRES_DEADLINE")); err != nil {
 		return Config{}, err
@@ -2939,12 +2947,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if cfg.kubernetesServiceHost != "" {
 			return Config{}, errors.New("BROKER_TEST_SECOND is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
 		}
-		trimmed := strings.TrimSpace(raw)
-		d, err := time.ParseDuration(trimmed)
-		if err != nil || d < time.Millisecond || d > time.Second {
-			return Config{}, fmt.Errorf("BROKER_TEST_SECOND must be a Go duration between 1ms and 1s, got %q", raw)
+		if cfg.TestSecond, err = parseTestDuration("BROKER_TEST_SECOND", raw, time.Second); err != nil {
+			return Config{}, err
 		}
-		cfg.TestSecond = d
 	}
 	if !cfg.SignInOff {
 		if cfg.SignIn, err = parseSignIn(getenv, time.Duration(sessionSeconds)*time.Second); err != nil {

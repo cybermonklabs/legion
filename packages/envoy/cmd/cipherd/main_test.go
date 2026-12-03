@@ -591,17 +591,25 @@ func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	})
 }
 
-// runRefusedBroker runs the broker binary with env and returns its output, failing t unless it
-// exits non-zero without ever logging "broker listening". The run reads no AWS configuration of
-// the machine's (noAWSEnv) and no Postgres password from outside its URL: PGPASSWORD is empty and
-// PGPASSFILE an empty file, since a password from either makes an IAM-form BROKER_DATABASE_URL
-// sign in by password (config.databaseIAM), and the IAM refusals these tests read would not come.
-func runRefusedBroker(t *testing.T, binPath string, env ...string) string {
+// refusedBrokerEnv is the environment of a broker start that must be refused: the test's own
+// (os.Environ), then the configuration every broker of this package needs (productionEnv), no AWS
+// configuration of the machine's (noAWSEnv) and no Postgres password from outside its URL, then
+// env over all of them. PGPASSWORD is empty and PGPASSFILE an empty file, since a password from
+// either makes an IAM-form BROKER_DATABASE_URL sign in by password (config.databaseIAM), and the
+// IAM refusals these tests read would not come.
+func refusedBrokerEnv(t *testing.T, env []string) []string {
 	t.Helper()
 	noPassfile := writeTempFile(t, "pgpass", nil)
-	cmd := exec.Command(binPath)
-	cmd.Env = append(append(append(append(os.Environ(), productionEnv(t, env)...), noAWSEnv(t)...),
+	return append(append(append(append(os.Environ(), productionEnv(t, env)...), noAWSEnv(t)...),
 		"PGPASSWORD=", "PGPASSFILE="+noPassfile), env...)
+}
+
+// runRefusedBroker runs the broker binary in refusedBrokerEnv(t, env) and returns its output,
+// failing t unless it exits non-zero without ever logging "broker listening".
+func runRefusedBroker(t *testing.T, binPath string, env ...string) string {
+	t.Helper()
+	cmd := exec.Command(binPath)
+	cmd.Env = refusedBrokerEnv(t, env)
 	out, err := cmd.CombinedOutput()
 	exitErr, isExit := err.(*exec.ExitError)
 	if err == nil || !isExit || exitErr.ExitCode() == 0 {

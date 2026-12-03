@@ -1002,8 +1002,9 @@ func tokenUnreadable(enrollmentID string, err error) string {
 // Sleep alone, as model times it: model.BackoffInitial after a failed renewal, doubling to
 // model.BackoffMax (model.NextBackoff), and after one that renewed a third of the lease left
 // (leasetime.RenewAfter), read on clk against the lease's end the broker answered, or a third of
-// model.Unit when that end has already passed. cmdRenew runs it on leasetime.Production and
-// clock.Real: 2, 4, 8, 10, 10 … seconds after failures, and a third of the lease, or of a second.
+// model.Unit when that end has already passed. cmdRenew runs it on renewModel's model
+// (leasetime.Production in every ordinary build) and clock.Real: 2, 4, 8, 10, 10 … seconds after
+// failures, and a third of the lease, or of a second.
 func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podTokenFile string, model leasetime.Model, stderr io.Writer, clk clock.Clock) int {
 	backoff := model.BackoffInitial
 	for {

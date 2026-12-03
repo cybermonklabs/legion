@@ -361,6 +361,8 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // while leaving unset clients on the literal 2 s default and full-member caching on 30 s.
 func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 	start := time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)
+	// customTTL is the FailureTTL of the custom client and of the sweep's.
+	const customTTL = 50 * time.Millisecond
 
 	t.Run("unset keeps the literal 2s default", func(t *testing.T) {
 		var mu sync.Mutex
@@ -468,7 +470,6 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 	})
 
 	t.Run("custom 50ms controls all three without changing CacheTTL", func(t *testing.T) {
-		const customTTL = 50 * time.Millisecond
 		const callLag = 20 * time.Millisecond
 
 		var mu sync.Mutex
@@ -514,7 +515,8 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 		client.FailureTTL = customTTL
 		client.UseClock(clock.read)
 
-		// 1. Kept failed read: counted from return time (reused at 49ms after return = 69ms after ask, retried at 50ms after return).
+		// 1. Kept failed read: counted from return time (reused at 49ms after return = 69ms after
+		// ask, retried at 50ms after return).
 		if _, err := client.MemberKind(t.Context(), "fail@example.com"); !projectaccess.Unanswered(err) || calls() != 1 {
 			t.Fatalf("first failed MemberKind(fail) = %v with %d calls; want unanswered and 1 call", err, calls())
 		}
@@ -530,7 +532,8 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 			t.Fatalf("MemberKind(fail) 50ms after return = %q, %v with %d calls; want full and 2 calls", kind, err, calls())
 		}
 
-		// 2. Unknown member kind: counted from ask time (call took 20ms, so 29ms after return is 49ms after ask, and 30ms after return is 50ms after ask).
+		// 2. Unknown member kind: counted from ask time (call took 20ms, so 29ms after return is
+		// 49ms after ask, and 30ms after return is 50ms after ask).
 		if kind, err := client.MemberKind(t.Context(), "unknown@example.com"); !errors.Is(err, projectaccess.ErrUnknownMemberKind) || calls() != 3 {
 			t.Fatalf("first MemberKind(unknown) = %q, %v with %d calls; want ErrUnknownMemberKind and 3 calls", kind, err, calls())
 		}
@@ -594,9 +597,10 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 		if kind, err := client.MemberKind(t.Context(), "full@example.com"); err != nil || kind != projectaccess.MemberFull || calls() != beforeFull+2 {
 			t.Fatalf("MemberKind(full) at 30s = %q, %v with %d calls; want refreshed full and %d calls", kind, err, calls(), beforeFull+2)
 		}
+	})
 
-		// 5. A sweep (settleLocked runs one once maxCached failures are kept) drops each failure
-		// as old as FailureTTL and keeps the younger ones.
+	t.Run("a sweep drops each failure as old as FailureTTL and keeps the younger ones", func(t *testing.T) {
+		// settleLocked runs a sweep once maxCached failures are kept.
 		maxCached := projectaccess.MaxCached
 		var sweepCalls atomic.Int64
 		sweepHTTP := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -621,7 +625,8 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 				t.Fatalf("young-%d failure = %v, want unanswered", i, err)
 			}
 		}
-		// Now failures holds maxCached entries: old at age 50ms (>= FailureTTL) and 4095 young entries at age 40ms (< FailureTTL).
+		// Now failures holds maxCached entries: old at age 50ms (>= FailureTTL) and maxCached-1
+		// young entries at age 40ms (< FailureTTL).
 		sweepClock.advance(40 * time.Millisecond)
 		if _, err := sweepClient.MemberKind(t.Context(), "fresh@example.com"); !projectaccess.Unanswered(err) {
 			t.Fatalf("fresh failure = %v, want unanswered", err)
@@ -633,7 +638,8 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 		if _, err := sweepClient.MemberKind(t.Context(), "young-1@example.com"); !projectaccess.Unanswered(err) || sweepCalls.Load() != afterFresh {
 			t.Fatalf("re-reading young-1 (age 40ms) after sweep made %d new calls (err=%v); want 0 (sweep must keep failures < 50ms)", sweepCalls.Load()-afterFresh, err)
 		}
-		// All maxCached slots are occupied by failures < 50ms (4095 young at 40ms + fresh at 0ms), so overflow cannot be stored until young ages out.
+		// All maxCached slots are occupied by failures < 50ms (maxCached-1 young at 40ms + fresh at
+		// 0ms), so overflow cannot be stored until young ages out.
 		if _, err := sweepClient.MemberKind(t.Context(), "overflow@example.com"); !projectaccess.Unanswered(err) {
 			t.Fatalf("overflow failure = %v, want unanswered", err)
 		}
@@ -641,7 +647,8 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 		if _, err := sweepClient.MemberKind(t.Context(), "overflow@example.com"); !projectaccess.Unanswered(err) || sweepCalls.Load() != afterOverflow+1 {
 			t.Fatalf("re-reading overflow while all %d entries are < 50ms made %d new calls (err=%v); want 1 (young entries must not be evicted)", maxCached, sweepCalls.Load()-afterOverflow, err)
 		}
-		// Advance 10ms so all 4095 young entries reach 50ms and sweep evicts them, making room for overflow.
+		// Advance 10ms so all maxCached-1 young entries reach 50ms and sweep evicts them, making
+		// room for overflow.
 		sweepClock.advance(10 * time.Millisecond)
 		if _, err := sweepClient.MemberKind(t.Context(), "overflow@example.com"); !projectaccess.Unanswered(err) {
 			t.Fatalf("overflow failure after young entries aged out = %v, want unanswered", err)

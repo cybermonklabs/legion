@@ -1182,6 +1182,12 @@ func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	return nil
 }
 
+// brokerSweep is BROKER_SWEEP_SECONDS in the broker's time unit (config.Config.TimeUnit), the one
+// interval the sweeper and the serving clock share.
+func brokerSweep(cfg config.Config) time.Duration {
+	return time.Duration(cfg.SweepSeconds) * cfg.TimeUnit()
+}
+
 // newBrokerSweeper is the broker's sweeper, every BROKER_SWEEP_SECONDS in the broker's time unit
 // (config.Config.TimeUnit).
 func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *requests.Machine, mach *machine.Service, oauthStore *oauthstore.Store, waker func(context.Context, string, string, string)) *requests.Sweeper {
@@ -1190,7 +1196,7 @@ func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *reques
 		Machine:       reqMachine,
 		MachineLogins: mach,
 		OAuth:         oauthStore,
-		Interval:      time.Duration(cfg.SweepSeconds) * cfg.TimeUnit(),
+		Interval:      brokerSweep(cfg),
 		Wake:          waker,
 	}
 }
@@ -1199,7 +1205,7 @@ func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *reques
 // time unit (config.Config.TimeUnit) and reading a gap of leasetime.NotServingSweeps beats as no
 // broker serving.
 func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int)) *enroll.ServingClock {
-	sweep := time.Duration(cfg.SweepSeconds) * cfg.TimeUnit()
+	sweep := brokerSweep(cfg)
 	return &enroll.ServingClock{
 		Enrollments:     enr,
 		Interval:        sweep,

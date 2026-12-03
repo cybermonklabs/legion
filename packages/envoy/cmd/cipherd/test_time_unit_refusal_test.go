@@ -14,14 +14,16 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// renewTestSecond is the test-only time unit of agent-secrets renew, which every ordinary build
-// of agent-secrets refuses, from the environment and from the settings file alike.
-const renewTestSecond = "AGENT_SECRETS_RENEW_TEST_SECOND"
+// renewTestSecondVar is the test-only time unit of agent-secrets renew (cmd/cipher's
+// renewTestSecondVar), which every ordinary build of agent-secrets refuses, from the environment
+// and from the settings file alike.
+const renewTestSecondVar = "AGENT_SECRETS_RENEW_TEST_SECOND"
 
 // agentSecretsUsageExit is cmd/cipher's exitUsageError, the exit of a setting agent-secrets
 // refuses before it sends anything.
@@ -85,31 +87,19 @@ func TestBrokerWithTestTimeUnitStartsLocallyAndStillRefusesProduction(t *testing
 		})
 		requireHealthy(t, broker.Addr)
 	})
-	projectAccess := []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}
-	stores := backends.All()
-	if len(stores) == 0 {
-		t.Fatal("UNKNOWN: the registry holds no store, so no broker row ran")
-	}
-	for _, b := range stores {
-		storeEnv, ok := refusalStoreEnv[b.ID()]
-		if !ok {
-			t.Fatalf("the registry holds the store %s (ID %s) and refusalStoreEnv gives it no settings: add them, so that its broker is held to these refusals too", b.Name(), b.ID())
-		}
+	brokerRefusesOnEveryStore(t, binary, "refuses ", func(b secretstore.Backend) []brokerRefusalRow {
 		rows := []brokerRefusalRow{
 			{"test second 50ms", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
-			{"project access failure TTL 50ms", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, projectAccess...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"project access failure TTL 50ms", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 		}
 		if b.Development() {
 			rows = []brokerRefusalRow{
 				{"test second in a cluster", []string{"BROKER_TEST_SECOND=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, []string{"BROKER_TEST_SECOND", "KUBERNETES_SERVICE_HOST"}},
-				{"project access failure TTL in a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, projectAccess...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "KUBERNETES_SERVICE_HOST"}},
+				{"project access failure TTL in a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "KUBERNETES_SERVICE_HOST"}},
 			}
 		}
-		t.Run("refuses "+b.ID(), func(t *testing.T) {
-			t.Parallel()
-			assertBrokerRefusesRows(t, binary, b.Name(), storeEnv, rows)
-		})
-	}
+		return rows
+	})
 }
 
 // refusalStoreEnv is each registered store's own settings, by its registry ID, as config.Load and
@@ -134,6 +124,11 @@ var refusalStoreEnv = map[string]func(t *testing.T) []string{
 	},
 }
 
+// stackProjectAccessEnv is the Dispatch BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL depends on, as a
+// local stack sets it. Nothing dials it, and the broker reads the token file when it asks, never
+// at boot.
+var stackProjectAccessEnv = []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}
+
 // brokerRefusalRow is one start of the broker that must be refused: the settings it adds to the
 // store's, and what its refusal must name.
 type brokerRefusalRow struct {
@@ -145,9 +140,40 @@ type brokerRefusalRow struct {
 // brokerRefusesTheTestTimeUnit starts binary, the ordinary broker, once for each row on each store
 // the registry holds, and holds each start to its refusal.
 func brokerRefusesTheTestTimeUnit(t *testing.T, binary string) {
-	// The Dispatch BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL depends on. Nothing dials it, and the
-	// broker reads the token file when it asks, never at boot.
-	projectAccess := []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}
+	brokerRefusesOnEveryStore(t, binary, "", func(b secretstore.Backend) []brokerRefusalRow {
+		// A production store refuses each setting as a local stack's, whatever its value, and a
+		// blank one as a value it cannot read.
+		rows := []brokerRefusalRow{
+			{"test second 50ms", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"test second 1s", []string{"BROKER_TEST_SECOND=1s"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"project access failure TTL 50ms", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"project access failure TTL 2s", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=2s"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"test second blank", []string{"BROKER_TEST_SECOND= "}, []string{"BROKER_TEST_SECOND", "1ms", "1s"}},
+			{"project access failure TTL blank", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL= "}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "1ms", "2s"}},
+		}
+		// The development store, which takes a local stack's settings, refuses each one as no
+		// ordinary build's outside a cluster, and in a cluster as KUBERNETES_SERVICE_HOST's, and
+		// the failure TTL with no Dispatch to ask as one that configures nothing.
+		if b.Development() {
+			rows = []brokerRefusalRow{
+				{"test second outside a cluster", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "for tests alone"}},
+				{"project access failure TTL outside a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "for tests alone"}},
+				{"test second in a cluster", []string{"BROKER_TEST_SECOND=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, []string{"BROKER_TEST_SECOND", "KUBERNETES_SERVICE_HOST"}},
+				{"project access failure TTL in a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "KUBERNETES_SERVICE_HOST"}},
+				{"project access failure TTL with no project access URL", []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "BROKER_PROJECT_ACCESS_URL="}, []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_PROJECT_ACCESS_URL"}},
+			}
+		}
+		return rows
+	})
+}
+
+// brokerRefusesOnEveryStore runs, for each store the registry holds, a parallel subtest named
+// subtestPrefix and the store's ID that starts binary once for each of rowsFor's rows on that
+// store over the store's own settings (refusalStoreEnv), and holds each start to its refusal
+// (assertBrokerRefusesRows). A registry that holds no store, or a store refusalStoreEnv gives no
+// settings, fails t.
+func brokerRefusesOnEveryStore(t *testing.T, binary, subtestPrefix string, rowsFor func(secretstore.Backend) []brokerRefusalRow) {
+	t.Helper()
 	stores := backends.All()
 	if len(stores) == 0 {
 		t.Fatal("UNKNOWN: the registry holds no store, so no broker row ran")
@@ -157,29 +183,8 @@ func brokerRefusesTheTestTimeUnit(t *testing.T, binary string) {
 		if !ok {
 			t.Fatalf("the registry holds the store %s (ID %s) and refusalStoreEnv gives it no settings: add them, so that its broker is held to these refusals too", b.Name(), b.ID())
 		}
-		// A production store refuses each setting as a local stack's, whatever its value, and a
-		// blank one as a value it cannot read.
-		rows := []brokerRefusalRow{
-			{"test second 50ms", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
-			{"test second 1s", []string{"BROKER_TEST_SECOND=1s"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
-			{"project access failure TTL 50ms", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, projectAccess...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
-			{"project access failure TTL 2s", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=2s"}, projectAccess...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
-			{"test second blank", []string{"BROKER_TEST_SECOND= "}, []string{"BROKER_TEST_SECOND", "1ms", "1s"}},
-			{"project access failure TTL blank", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL= "}, projectAccess...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "1ms", "2s"}},
-		}
-		// The development store, which takes a local stack's settings, refuses each one as no
-		// ordinary build's outside a cluster, and in a cluster as KUBERNETES_SERVICE_HOST's, and
-		// the failure TTL with no Dispatch to ask as one that configures nothing.
-		if b.Development() {
-			rows = []brokerRefusalRow{
-				{"test second outside a cluster", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "for tests alone"}},
-				{"project access failure TTL outside a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, projectAccess...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "for tests alone"}},
-				{"test second in a cluster", []string{"BROKER_TEST_SECOND=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, []string{"BROKER_TEST_SECOND", "KUBERNETES_SERVICE_HOST"}},
-				{"project access failure TTL in a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, projectAccess...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "KUBERNETES_SERVICE_HOST"}},
-				{"project access failure TTL with no project access URL", []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "BROKER_PROJECT_ACCESS_URL="}, []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_PROJECT_ACCESS_URL"}},
-			}
-		}
-		t.Run(b.ID(), func(t *testing.T) {
+		rows := rowsFor(b)
+		t.Run(subtestPrefix+b.ID(), func(t *testing.T) {
 			t.Parallel()
 			assertBrokerRefusesRows(t, binary, b.Name(), storeEnv, rows)
 		})
@@ -233,15 +238,11 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 	}
 }
 
-// startRefusedBroker starts binary with env over the configuration every broker of this package
-// needs (productionEnv), with no AWS configuration of the machine's (noAWSEnv) and no Postgres
-// password from outside its URL, as runRefusedBroker does, and answers its exit code and its
-// combined output.
+// startRefusedBroker starts binary in refusedBrokerEnv(t, env), as runRefusedBroker does, and
+// answers its exit code and its combined output.
 func startRefusedBroker(t *testing.T, binary string, env []string) (exit int, output string) {
 	t.Helper()
-	noPassfile := writeTempFile(t, "pgpass", nil)
-	full := append(append(append(os.Environ(), productionEnv(t, env)...), noAWSEnv(t)...), "PGPASSWORD=", "PGPASSFILE="+noPassfile)
-	ran := runAtStart(t, "the broker", binary, append(full, env...))
+	ran := runAtStart(t, "the broker", binary, refusedBrokerEnv(t, env))
 	return ran.exit, ran.stdout + ran.stderr
 }
 
@@ -261,18 +262,18 @@ func agentSecretsRefusesTheTestTimeUnit(t *testing.T, cli string) {
 		// names is what stderr must name, and never what it must never print.
 		names, never []string
 	}{
-		{name: "a pod's renewal in a cluster at a short unit", env: []string{renewTestSecond + "=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"},
-			names: []string{renewTestSecond}, never: []string{"50ms"}},
-		{name: "a pod's renewal in a cluster at a unit of a second", env: []string{renewTestSecond + "=1s", "KUBERNETES_SERVICE_HOST=34.118.224.1"},
-			names: []string{renewTestSecond}, never: []string{"1s"}},
-		{name: "a pod's renewal outside a cluster at a short unit", env: []string{renewTestSecond + "=50ms", "KUBERNETES_SERVICE_HOST="},
-			names: []string{renewTestSecond}, never: []string{"50ms"}},
-		{name: "a sign-in's renewal at a short unit", signIn: true, env: []string{renewTestSecond + "=50ms"},
-			names: []string{renewTestSecond}, never: []string{"50ms"}},
-		{name: "the settings file sets the unit", settings: renewTestSecond + "=50ms",
-			names: []string{renewTestSecond}, never: []string{"50ms"}},
-		{name: "the settings file sets the unit to a marker", settings: renewTestSecond + "=" + marker,
-			names: []string{renewTestSecond}, never: []string{marker}},
+		{name: "a pod's renewal in a cluster at a short unit", env: []string{renewTestSecondVar + "=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"},
+			names: []string{renewTestSecondVar}, never: []string{"50ms"}},
+		{name: "a pod's renewal in a cluster at a unit of a second", env: []string{renewTestSecondVar + "=1s", "KUBERNETES_SERVICE_HOST=34.118.224.1"},
+			names: []string{renewTestSecondVar}, never: []string{"1s"}},
+		{name: "a pod's renewal outside a cluster at a short unit", env: []string{renewTestSecondVar + "=50ms", "KUBERNETES_SERVICE_HOST="},
+			names: []string{renewTestSecondVar}, never: []string{"50ms"}},
+		{name: "a sign-in's renewal at a short unit", signIn: true, env: []string{renewTestSecondVar + "=50ms"},
+			names: []string{renewTestSecondVar}, never: []string{"50ms"}},
+		{name: "the settings file sets the unit", settings: renewTestSecondVar + "=50ms",
+			names: []string{renewTestSecondVar}, never: []string{"50ms"}},
+		{name: "the settings file sets the unit to a marker", settings: renewTestSecondVar + "=" + marker,
+			names: []string{renewTestSecondVar}, never: []string{marker}},
 		// The control: a key the file does not take is still left unnamed, since a token pasted
 		// into the file reads as a key up to its first '='.
 		{name: "the settings file sets an unknown key", settings: "ARBITRARY_UNKNOWN_SETTING=marker-of-the-value",

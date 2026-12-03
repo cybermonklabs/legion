@@ -83,16 +83,13 @@ func (h *heldRounds) runRound(t *testing.T, ask func(i int) error) (int, error) 
 	before := h.opened.Load()
 	var (
 		wg     sync.WaitGroup
-		errMu  sync.Mutex
 		errs   = make([]error, requests.MaySeeAtOnce)
 		hasErr atomic.Bool
 	)
 	for i := range requests.MaySeeAtOnce {
 		wg.Go(func() {
 			if err := ask(i); err != nil {
-				errMu.Lock()
 				errs[i] = err
-				errMu.Unlock()
 				hasErr.Store(true)
 			}
 		})
