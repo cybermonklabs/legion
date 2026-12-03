@@ -980,6 +980,20 @@ For a capped query, it gives the inclusive cutoff and counts only rows kept for 
 A page below the cap completes the read. The reader refuses to report if the upper bound cannot
 move earlier or the run needs more than 128 reads.
 
+For the post-roll delivery report, the reader joins a unique successful Send and a committed first-attempt accept by message ID and target session.
+The Send must match the selected browser asset.
+The accept's logged `message_id` marks a commit. A successful response without that field does not prove a new accept.
+The reader uses the Send's `envoy_envelope_id` to look up listener records at project scope, outside the request log view.
+It reads only accepted `listener send` entries from `envoy-listener` in the selected namespace (`dispatch` by default).
+The query requires `source=dispatch`, `outcome=accepted` and `status=200`.
+Each query uses up to 50 exact event IDs and returns up to 100 rows.
+It starts at the request log start and can extend up to 60 seconds past the request log end, but not past the current time.
+The reader refuses the report if a batch reaches the row cap or the run needs more than 128 batches.
+The query projects the timestamps, insert ID, event ID, target session, and fields that identify the accepted listener record.
+The query never projects `payload_summary` or other message content.
+The reader requires one accepted listener record with the exact event ID and target session. It never joins by time alone.
+The report retains the exact queries and links the ranked listener record.
+
 The fleet announcement identifies a server commit, not an individual request.
 A request without the browser asset field remains unattributed.
 
@@ -1004,22 +1018,27 @@ bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
 ```
 
 The file accepts one Go `slog` line or JSON object per line, or a Cloud Logging JSON array.
-The reader uses only supported request routes, successful statuses and the recorded caller kind.
+Include Dispatch request records and, for the listener interval, the accepted Envoy listener records in the same file.
+The reader uses the same metadata and exact joins without a Cloud Logging read.
+It uses only supported request routes, successful statuses and the recorded caller kind.
 The request times describe endpoint reads, not first-screen paint. The named presses use data
 the page already has. A background read does not time a press.
 
-After rollout, confirm the deployed release contains the merge and serves the exact browser
-asset. Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the
-deployment settings. The runner needs both commit objects locally to check merge ancestry.
-Supply a release link that shows the asset and the server commit. Use `--fleet-until` if
-another server build or asset replaced the one under test. Run after at least one full UTC day:
+The merge and server rollout do not wait for the RUM seed.
+Count the first full UTC day from the start of the first Dispatch pod with the RUM settings from that seed.
+Confirm the deployed release contains the merge and serves the exact browser asset.
+Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the deployment settings.
+The runner needs both commit objects locally to check merge ancestry.
+Supply a release link that shows the asset and the server commit.
+Use `--fleet-until` if another server build or asset replaced the one under test.
+Run after at least one full UTC day:
 
 ```bash
 agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE" \
   DATADOG_DISPATCH_RUM_READ -- bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
   --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
   --rum --browser-build "$BROWSER_ASSET" --server-build "$DEPLOYED_SHA" --merge "$MERGE_SHA" \
-  --fleet-since "$DEPLOYED_AT" --release-proof "$RELEASE_PROOF" \
+  --fleet-since "$RUM_ENABLED_POD_STARTED_AT" --release-proof "$RELEASE_PROOF" \
   --dispatch-url "$DISPATCH_URL" --journal-pages 128 --tq >"$RECORD"
 ```
 
@@ -1030,6 +1049,24 @@ the separate `/credentials/machine` page. The Send action keeps the live route w
 happened, even if the browser has moved by the time the answer arrives.
 The report counts marks with multiple HTTP attempts separately. It does not use them to time delivery.
 Send-to-turn totals use the same session-and-time estimate as the historical user-turn row.
+
+The request log parts do not need a transcript match. They reconstruct each request's entry from its completion stamp and elapsed milliseconds.
+
+- Send request entry to accept request entry: the difference between the two reconstructed entries.
+
+- Send request entry to stream store: uses the accept's `envoy_stored_at` stamp.
+
+- Stream store to estimated plugin receipt: subtract `plugin_receipt_to_accept_ms` from accept request entry, then subtract the store time.
+  This estimate can include accept transport and unknown clock skew. It does not isolate relay or network time.
+
+- Plugin receipt to client accept: `plugin_receipt_to_accept_ms`, measured on the plugin's monotonic clock.
+
+- Stream store to listener Send completion: uses the listener log's timestamp after the stream acknowledges storage.
+  The listener can log completion after plugin receipt. Do not add this interval to the other parts.
+
+The report counts missing and malformed accept timings, inconsistent order, and missing, unmatched or ambiguous listener evidence separately.
+An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
+
 Display uses the publish and relay stamps, half the socket round trip, and time from arrival
 to draw. The skew between host and relay clocks is unknown. Missing publish stamps give no time.
 
@@ -1038,6 +1075,13 @@ with a JSON file of reviewed causes. Each entry has `row`, `sample`, `cause` and
 Copy `row` and `sample` from the refusal. Give the specific cause the evidence supports and an
 HTTPS link that a reader can open. Include no credentials, raw message text or raw query
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
+
+Use the publication command below with `--dry-run` first.
+Dispatch requires the exact Markdown that its document store renders.
+The dry run checks this spelling with `POST /api/v1/markdown/round-trip` and `new_document: true`.
+That endpoint writes nothing. See `DispatchClient.markdownRoundTrip` in `packages/envoy-client/src/dispatch-http.ts`.
+If Dispatch changes the Markdown, the dry run names the first difference and prints the spelling to send.
+Validate the rendered record before uploading it, and upload those same bytes.
 
 Run the fixtures and the same record validator that the reader uses:
 

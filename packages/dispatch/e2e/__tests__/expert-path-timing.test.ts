@@ -8,6 +8,8 @@ import {
   ISSUE_RUM_VIEW,
   type JournalEvent,
   LIVE_RUM_VIEW,
+  type ListenerRow,
+  logsFromFile,
   type Mark,
   projectJournal,
   projectMark,
@@ -15,7 +17,6 @@ import {
   projectTurn,
   type RequestRow,
   ROUTES,
-  requestsFromFile,
   stamp,
   type Turn,
 } from "../acceptance/expert-path-inputs";
@@ -131,6 +132,7 @@ function journal(
 
 const evidence = {
   request: (row: RequestRow) => ({ id: `request:${row.insertId ?? row.at}` }),
+  listener: (row: ListenerRow) => ({ id: `listener:${row.envelope}:${row.session}` }),
   journal: (row: JournalEvent) => ({ id: `event:${row.id}` }),
   rum: (row: Mark) => ({ id: `rum:${row.id}` }),
   transcript: (row: Turn) => ({ id: `turn:${row.seq}` }),
@@ -245,6 +247,7 @@ function allSteps() {
     issues,
     build,
     requests,
+    listeners: [],
     events,
     marks,
     sources: evidence,
@@ -555,8 +558,8 @@ test("file-only CLI and Cloud Logging envelope give the same numbers without raw
     checkRecord(run.stdout);
   }
   // The handler exit time in the Go line, not ingestion time, also survives the envelope.
-  expect(requestsFromFile(await Bun.file(cloud).text()).map(({ at }) => at)).toEqual(
-    requestsFromFile(await Bun.file(local).text()).map(({ at }) => at)
+  expect(logsFromFile(await Bun.file(cloud).text()).requests.map(({ at }) => at)).toEqual(
+    logsFromFile(await Bun.file(local).text()).requests.map(({ at }) => at)
   );
   expect(
     projectRequest(lines[0]?.replace(`route=${ROUTES.inbox}`, `route=${ROUTES.inbox}/read`))
@@ -582,6 +585,285 @@ test("file-only CLI and Cloud Logging envelope give the same numbers without raw
     dbWait: undefined,
   });
   expect(JSON.stringify(structured)).not.toContain("secret-example");
+});
+
+const deliveryParts = [
+  "Send request entry to accept request entry",
+  "Send request entry to stream store",
+  "Stream store to estimated plugin receipt",
+  "Plugin receipt to client accept",
+  "Stream store to listener Send completion",
+] as const;
+
+function deliveryRow(
+  markdown: string,
+  part: (typeof deliveryParts)[number],
+  cohort: "Configured login" | "All people"
+): string {
+  const prefix = `| Message delivery | ${part} | ${cohort} |`;
+  return required(markdown.split("\n").find((line) => line.startsWith(prefix)));
+}
+
+function deliveryLogs(
+  n: number,
+  overrides: Partial<Record<"send" | "accept" | "listener", Record<string, unknown>>> = {}
+) {
+  const at = window.from + 5000 * n;
+  const message = uuid(n);
+  const session = `session-${n}`;
+  const envelope = n.toString(16).padStart(32, "0");
+  const send = {
+    insertId: `send-${n}`,
+    timestamp: stamp(at + 150),
+    jsonPayload: {
+      msg: "dispatch: request",
+      route: ROUTES.sendV2,
+      path: `/api/v2/agents/${session}/messages`,
+      method: "POST",
+      caller_kind: "user",
+      caller: n <= 20 ? login : other,
+      status: 201,
+      elapsed_ms: 150,
+      web_build: build,
+      message_id: message,
+      envoy_envelope_id: envelope,
+      ...overrides.send,
+    },
+  };
+  const accept = {
+    insertId: `accept-${n}`,
+    timestamp: stamp(at + 69 + 3 * n).replace(/Z$/, "500000Z"),
+    jsonPayload: {
+      msg: "dispatch: request",
+      route: ROUTES.accept,
+      path: `/api/v1/messages/${message}/deliveries/1/accept`,
+      method: "POST",
+      caller_kind: "session",
+      caller: session,
+      status: 200,
+      elapsed_ms: 9,
+      message_id: message,
+      envoy_stored_at: stamp(at + 30 + n).replace(/Z$/, "250000Z"),
+      plugin_receipt_to_accept_ms: n + 5.25,
+      ...overrides.accept,
+    },
+  };
+  const listener = {
+    insertId: `listener-${n}`,
+    // Listener completion is 5 ms after the estimated plugin receipt.
+    timestamp: stamp(at + 60 + 2 * n).replace(/Z$/, "250000Z"),
+    jsonPayload: {
+      msg: "listener send",
+      event_id: envelope,
+      target_session: session,
+      source: "dispatch",
+      outcome: "accepted",
+      status: 200,
+      payload_summary: "private example method=POST status=200 event_id=fake",
+      ...overrides.listener,
+    },
+  };
+  return [send, accept, listener] as const;
+}
+
+test("delivery log parts rank exact evidence for both cohorts with no transcript", async () => {
+  const entries = Array.from({ length: 40 }, (_, i) => deliveryLogs(i + 1)).flat();
+  const raw = entries.map(({ timestamp, jsonPayload }) =>
+    [
+      `time=${timestamp}`,
+      ...Object.entries(jsonPayload).map(([key, value]) => `${key}=${JSON.stringify(value)}`),
+    ].join(" ")
+  );
+  const directory = dirs();
+  const local = join(directory, "delivery.log");
+  const structured = join(directory, "delivery.json");
+  await Bun.write(local, raw.join("\n"));
+  await Bun.write(structured, JSON.stringify(entries));
+  const [textRun, jsonRun] = await Promise.all([
+    cli([...readFlags, "--log-file", local]),
+    cli([...readFlags, "--log-file", structured]),
+  ]);
+  // Accept entry is 60.5 + 3n, store is 30.25 + n and estimated receipt is 55.25 + 2n.
+  const expectedFigures = [
+    [92, 114.5, 120.5, 122, 168.5, 180.5],
+    [40.75, 48.25, 50.25, 50.75, 66.25, 70.25],
+    [35.5, 43, 45, 45.5, 61, 65],
+    [15.75, 23.25, 25.25, 25.75, 41.25, 45.25],
+    [40.5, 48, 50, 50.5, 66, 70],
+  ];
+  for (const run of [textRun, jsonRun]) {
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
+    expect(run.stdout).toContain("No transcript metadata source selected.");
+    expect(run.stdout).not.toContain("private example");
+    expect(run.stdout).not.toContain("payload_summary");
+    checkRecord(run.stdout);
+    for (const [i, part] of deliveryParts.entries()) {
+      const [expertMedian, expertP90, expertMax, allMedian, allP90, allMax] = required(
+        expectedFigures[i]
+      );
+      expect(deliveryRow(run.stdout, part, "Configured login")).toContain(
+        `| 20 | ${expertMedian} | ${expertP90} | ${expertMax} |`
+      );
+      expect(deliveryRow(run.stdout, part, "All people")).toContain(
+        `| 40 | ${allMedian} | ${allP90} | ${allMax} |`
+      );
+    }
+  }
+  const ranked = deliveryRow(jsonRun.stdout, deliveryParts[4], "Configured login");
+  expect(ranked).toContain(
+    "request:send-18, request:accept-18, listener:00000000000000000000000000000012:session-18"
+  );
+  const estimated = deliveryRow(jsonRun.stdout, deliveryParts[2], "All people");
+  expect(estimated).toContain("request:send-36, request:accept-36");
+  expect(estimated).not.toContain("listener:");
+});
+
+test("delivery log coverage counts absent, invalid, and unjoined evidence without inventing time", () => {
+  const absent = deliveryLogs(1, {
+    accept: { envoy_stored_at: undefined, plugin_receipt_to_accept_ms: undefined },
+  });
+  const partial = deliveryLogs(2, { accept: { plugin_receipt_to_accept_ms: undefined } });
+  const malformed = deliveryLogs(3, { accept: { plugin_receipt_to_accept_ms: "8.25" } });
+  const badOrder = deliveryLogs(4, { accept: { plugin_receipt_to_accept_ms: 1000 } });
+  const wrongEnvelope = deliveryLogs(5, {
+    listener: { event_id: "ffffffffffffffffffffffffffffffff" },
+  });
+  const wrongSession = deliveryLogs(6, { listener: { target_session: "other-session" } });
+  const duplicateListener = deliveryLogs(7);
+  const noEnvelope = deliveryLogs(8, { send: { envoy_envelope_id: undefined } });
+  const listenerBeforeStore = deliveryLogs(9, {
+    listener: { time: stamp(window.from + 5000 * 9) },
+  });
+  const acceptBeforeSend = deliveryLogs(10, { accept: { elapsed_ms: 200 } });
+  const notCommitted = deliveryLogs(11, { accept: { message_id: undefined } });
+  const wrongAcceptSession = deliveryLogs(12, { accept: { caller: "other-session" } });
+  const wrongAcceptMessage = deliveryLogs(13, { accept: { message_id: uuid(1) } });
+  const wrongBuild = deliveryLogs(14, { send: { web_build: "/assets/index-other.js" } });
+  const duplicateSend = deliveryLogs(15);
+  const laterAttempt = deliveryLogs(16, {
+    accept: { path: `/api/v1/messages/${uuid(16)}/deliveries/2/accept` },
+  });
+  const accepted = deliveryLogs(21);
+  const repeatedAccept = deliveryLogs(21, { accept: { message_id: undefined } });
+  const { requests, listeners } = logsFromFile(
+    JSON.stringify([
+      ...absent,
+      ...partial,
+      ...malformed,
+      ...badOrder,
+      ...wrongEnvelope,
+      ...wrongSession,
+      ...duplicateListener,
+      { ...duplicateListener[2], insertId: "duplicate-listener" },
+      ...noEnvelope,
+      ...listenerBeforeStore,
+      ...acceptBeforeSend,
+      ...notCommitted,
+      ...wrongAcceptSession,
+      ...wrongAcceptMessage,
+      ...wrongBuild,
+      ...duplicateSend,
+      { ...duplicateSend[0], insertId: "duplicate-send" },
+      ...laterAttempt,
+      ...accepted,
+      repeatedAccept[1],
+    ])
+  );
+  const { rows, notes } = makeReport({
+    window,
+    login,
+    issues,
+    build,
+    requests,
+    listeners,
+    events: [],
+    marks: [],
+    sources: evidence,
+  });
+  expect(notes).toContain(
+    "Configured login delivery logs: 10 matched Send and committed accept pairs. Accept timing absent (both fields): 1. Malformed or partial accept timing: 2. Inconsistent timing order: 3. Missing Send envelope ID: 1. Listener evidence missing for the exact envelope: 1. Listener target session unmatched: 1. Ambiguous listener evidence: 1. Counts can overlap."
+  );
+  expect(notes.join("\n")).toContain(
+    "All people delivery logs: 11 matched Send and committed accept pairs."
+  );
+  for (const [i, part] of deliveryParts.entries()) {
+    const count = required([9, 5, 5, 5, 1][i]);
+    const missingFigures = { median: undefined, p90: undefined, max: undefined };
+    expect(figures(rows, "delivery", "configured", part)).toEqual({ count, ...missingFigures });
+    expect(figures(rows, "delivery", "all", part)).toEqual({ count: count + 1, ...missingFigures });
+  }
+  expect(figures(rows, "delivery", "all").count).toBe(0);
+});
+
+test("listener Cloud Logging reads exact envelope batches and refuses a capped result", async () => {
+  const directory = dirs();
+  const gcloud = join(directory, "gcloud");
+  const entries = Array.from({ length: 52 }, (_, i) => deliveryLogs(i + 1));
+  const requests = entries.flatMap((entry) => entry.slice(0, 2));
+  const listeners = entries.map(([, , listener]) => listener);
+  const predicates = [
+    'resource.labels.namespace_name="dispatch"',
+    'resource.labels.container_name="envoy-listener"',
+    'jsonPayload.msg="listener send"',
+    'jsonPayload.source="dispatch"',
+    'jsonPayload.outcome="accepted"',
+    "jsonPayload.status=200",
+    `timestamp >= "${stamp(window.from)}"`,
+    `timestamp < "${stamp(window.to + 60_000)}"`,
+  ];
+  await Bun.write(
+    gcloud,
+    `#!${process.execPath}
+const [resource, action, filter, ...flags] = process.argv.slice(2);
+if (resource !== "logging" || action !== "read") process.exit(1);
+if (flags.includes("--view=fixture-view")) {
+  console.log(JSON.stringify(${JSON.stringify(requests)}));
+} else if (flags.includes("--limit=20")) {
+  console.log("[]");
+} else {
+  if (flags.some((flag) => flag.includes("payload_summary")) || filter.includes("payload_summary")) process.exit(1);
+  if (!["--project=fixture-project", "--limit=100", "--order=desc",
+    "--format=json(timestamp,insertId,jsonPayload.time,jsonPayload.msg,jsonPayload.event_id,jsonPayload.target_session,jsonPayload.source,jsonPayload.outcome,jsonPayload.status)"
+  ].every((flag) => flags.includes(flag))) process.exit(1);
+  if (flags.some((flag) => flag.startsWith("--view="))) process.exit(1);
+  const required = ${JSON.stringify(predicates)};
+  if (!required.every((term) => filter.includes(term))) process.exit(1);
+  const group = Array.from(filter.matchAll(/jsonPayload\\.event_id="([0-9a-f]{32})"/g), ([, id]) => id);
+  const rows = ${JSON.stringify(listeners)}.filter(({ jsonPayload }) => group.includes(jsonPayload.event_id));
+  if (![2, 50].includes(group.length) || group.length !== rows.length) process.exit(1);
+  console.log(JSON.stringify(process.env.CLOUDSDK_FIXTURE_CAPPED ? Array(100).fill(rows[0]) : rows));
+}
+`
+  );
+  await chmod(gcloud, 0o755);
+  const args = [
+    ...readFlags,
+    "--logging-project=fixture-project",
+    "--logging-location=global",
+    "--logging-bucket=fixture-bucket",
+    "--logging-view=fixture-view",
+  ];
+  const run = await cli(args, { PATH: directory });
+  expect(run.status).toBe(0);
+  expect(run.stderr).toBe("");
+  expect(run.stdout).not.toContain("payload_summary");
+  expect(run.stdout).not.toContain("private example");
+  const queries = run.stdout.split("\n").filter((line) => line.startsWith("- Listener Send log ("));
+  expect(queries).toHaveLength(2);
+  expect(queries[0]).toContain("50 returned before exact projection");
+  expect(queries[1]).toContain("2 returned before exact projection");
+  const ranked = deliveryRow(run.stdout, deliveryParts[4], "All people");
+  expect(ranked).toContain("| 52 | 56.5 | 77 | 82 |");
+  const rankedFilter = decodeURIComponent(ranked);
+  expect(rankedFilter).toContain('insertId="listener-47"');
+  expect(rankedFilter).toContain('jsonPayload.target_session="session-47"');
+  expect(rankedFilter).toContain('jsonPayload.event_id="0000000000000000000000000000002f"');
+  checkRecord(run.stdout);
+  const capped = await cli(args, { PATH: directory, CLOUDSDK_FIXTURE_CAPPED: "1" });
+  expect(capped.status).toBe(2);
+  expect(capped.stderr).toContain("A listener Send read reached 100 rows.");
+  expect(capped.stdout).toBe("");
 });
 
 test("Cloud Logging CLI keeps complete milliseconds and rereads the capped millisecond", async () => {
@@ -684,9 +966,16 @@ test("19 events give a count without figures; the first-record CLI rejects all t
   const numbered = markdown.replace(good, good.replace("| 19 | — | — | — |", "| 19 | 1 | 2 | 3 |"));
   const slow = markdown.replace(good, good.replace("| 19 | — | — | — |", "| 20 | 1 | 201 | 202 |"));
   const missing = markdown.replace(`${good}\n`, "");
+  const old = markdown
+    .split("\n")
+    .filter(
+      (line) => !deliveryParts.some((part) => line.startsWith(`| Message delivery | ${part} |`))
+    )
+    .join("\n");
   const directory = dirs();
   const cases = [
     [markdown, ""],
+    [old, ""],
     [numbered, "Inbox Filter: 19 events cannot give figures"],
     [slow, "Inbox Filter: p90 exceeds 200 ms without a reviewed cause"],
     [missing, "Inbox Filter: missing timing row"],

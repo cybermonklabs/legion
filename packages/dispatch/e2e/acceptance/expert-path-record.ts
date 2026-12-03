@@ -6,6 +6,8 @@ import {
   isInboxRumView,
   type JournalEvent,
   LIVE_RUM_VIEW,
+  type ListenerRow,
+  logElapsed,
   type Mark,
   type RequestRow,
   ROUTES,
@@ -46,6 +48,22 @@ const REQUEST_PARTS = {
 } as const;
 const DATABASE_PART = "Database creation to attempt 1 accept";
 const TURN_PART = "Accept to transcript user turn";
+const DELIVERY_LOG_PARTS = {
+  total: [
+    "Send request entry to accept request entry",
+    "Dispatch request log: accept entry minus Send entry",
+  ],
+  store: ["Send request entry to stream store", "Dispatch request log and Envoy stream stamp"],
+  receipt: [
+    "Stream store to estimated plugin receipt",
+    "Accept request entry minus the plugin duration and stream store time. Includes accept transport and unknown clock skew",
+  ],
+  accept: ["Plugin receipt to client accept", "Dispatch accept log: plugin monotonic clock"],
+  listener: [
+    "Stream store to listener Send completion",
+    "Envoy stream stamp and exact accepted listener Send. This interval can overlap the other intervals",
+  ],
+} as const;
 
 export interface Evidence {
   id: string;
@@ -54,6 +72,7 @@ export interface Evidence {
 
 interface EvidenceSources {
   request: (row: RequestRow) => Evidence;
+  listener: (row: ListenerRow) => Evidence;
   journal: (event: JournalEvent) => Evidence;
   rum: (mark: Mark) => Evidence;
   transcript: (turn: Turn) => Evidence;
@@ -75,6 +94,7 @@ interface Inputs {
   issues: readonly [string, string];
   build?: string | undefined;
   requests: readonly RequestRow[];
+  listeners: readonly ListenerRow[];
   events: readonly JournalEvent[];
   // Censor only when the reader observes the journal past the end of the acceptance window.
   journalObservedThrough?: number | undefined;
@@ -104,6 +124,47 @@ function append<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const previous = map.get(key);
   if (previous === undefined) map.set(key, [value]);
   else previous.push(value);
+}
+
+interface RequestDelivery {
+  send: RequestRow;
+  accept: RequestRow;
+  at: number;
+}
+
+// A replay can return 201 and name the same message. Do not select between two Send rows.
+// The accept's message_id, not the 200 or the ID in the URL, proves a new commit.
+export function matchDeliveryRequests(
+  requests: readonly RequestRow[],
+  window: Window,
+  build: string | undefined
+): RequestDelivery[] {
+  const sends = new Map<string, RequestRow[]>();
+  const accepts = new Map<string, RequestRow[]>();
+  for (const row of requests) {
+    if (!row.message || !row.session) continue;
+    const key = `${row.message}/${row.session}`;
+    if (row.kind === "send") append(sends, key, row);
+    else if (row.committed) append(accepts, key, row);
+  }
+  const pairs: RequestDelivery[] = [];
+  for (const [key, list] of sends) {
+    const send = list[0];
+    const answers = accepts.get(key);
+    const accept = answers?.[0];
+    if (
+      list.length !== 1 ||
+      !send ||
+      answers?.length !== 1 ||
+      !accept ||
+      (build !== undefined && send.build !== build) ||
+      (send.build !== undefined && accept.build !== undefined && send.build !== accept.build)
+    )
+      continue;
+    const at = send.at - send.elapsed;
+    if (inWindow(at, window)) pairs.push({ send, accept, at });
+  }
+  return pairs;
 }
 
 // Use the first row strictly after the accept in that session, unless another accept could
@@ -408,7 +469,101 @@ function rowKey(row: ReportRow): string {
   return `${row.step} / ${row.part} / ${row.cohort} / ${row.build}`;
 }
 
-export function makeReport(input: Inputs): Summary {
+function collectDeliveryLogs(
+  input: Inputs,
+  pairs: readonly RequestDelivery[],
+  collect: (part: string, build: string, source: string, sample?: Sample) => void,
+  notes: string[]
+): void {
+  const byEnvelope = new Map<string, ListenerRow[]>();
+  for (const row of input.listeners) append(byEnvelope, row.envelope, row);
+  const emptyCoverage = () => ({
+    pairs: 0,
+    missingTiming: 0,
+    malformedTiming: 0,
+    badOrder: 0,
+    noEnvelope: 0,
+    missingListener: 0,
+    unmatchedListener: 0,
+    ambiguousListener: 0,
+  });
+  const coverage = { configured: emptyCoverage(), all: emptyCoverage() };
+  const builds = new Set(pairs.map(({ send }) => send.build ?? BUILD_UNKNOWN));
+  if (pairs.length === 0) builds.add(input.build ?? BUILD_UNKNOWN);
+  for (const build of builds) {
+    for (const [part, source] of Object.values(DELIVERY_LOG_PARTS)) {
+      collect(part, build, `${source}. No usable timing in the selected logs.`);
+    }
+  }
+  for (const { send, accept, at } of pairs) {
+    const build = send.build ?? BUILD_UNKNOWN;
+    const counts =
+      send.caller === input.login ? [coverage.all, coverage.configured] : [coverage.all];
+    const { acceptTiming } = accept;
+    const sendToAccept =
+      logElapsed(accept.handlerTime, send.handlerTime) + send.elapsed - accept.elapsed;
+    const candidates = send.envelope === undefined ? undefined : byEnvelope.get(send.envelope);
+    const listeners = candidates?.filter((row) => row.session === send.session) ?? [];
+    const listener = listeners.length === 1 ? listeners[0] : undefined;
+    for (const count of counts) {
+      ++count.pairs;
+      if (acceptTiming === "missing") ++count.missingTiming;
+      if (acceptTiming === "malformed") ++count.malformedTiming;
+      if (send.envelope === undefined) ++count.noEnvelope;
+      else if (candidates === undefined) ++count.missingListener;
+      else if (listeners.length === 0) ++count.unmatchedListener;
+      else if (listeners.length > 1) ++count.ambiguousListener;
+    }
+
+    let badOrder = sendToAccept < 0;
+    if (!badOrder) {
+      const evidence = [input.sources.request(send), input.sources.request(accept)];
+      const sample = { at, login: send.caller, evidence };
+      const add = ([part, source]: readonly [string, string], ms: number, ref?: ListenerRow) =>
+        collect(part, build, source, {
+          ...sample,
+          ms,
+          evidence: ref === undefined ? evidence : [...evidence, input.sources.listener(ref)],
+        });
+      add(DELIVERY_LOG_PARTS.total, sendToAccept);
+      if (typeof acceptTiming === "object") {
+        const { storedAt, receiptToAccept } = acceptTiming;
+        const storeFromExit = logElapsed(storedAt, send.handlerTime);
+        const sendToStore = storeFromExit + send.elapsed;
+        const storeWithinSend = sendToStore >= 0 && storeFromExit <= 0;
+        const storeToAccept = logElapsed(accept.handlerTime, storedAt) - accept.elapsed;
+        const storeToReceipt = storeToAccept - receiptToAccept;
+        if (!storeWithinSend || storeToReceipt < 0) badOrder = true;
+        else {
+          add(DELIVERY_LOG_PARTS.store, sendToStore);
+          add(DELIVERY_LOG_PARTS.receipt, storeToReceipt);
+          add(DELIVERY_LOG_PARTS.accept, receiptToAccept);
+        }
+        if (listener !== undefined && storeWithinSend && storeToAccept >= 0) {
+          const storeToListener = logElapsed(listener.completedAt, storedAt);
+          if (storeToListener < 0) badOrder = true;
+          else add(DELIVERY_LOG_PARTS.listener, storeToListener, listener);
+        }
+      }
+    }
+    if (badOrder) for (const count of counts) ++count.badOrder;
+  }
+  for (const cohort of COHORTS) {
+    const count = coverage[cohort];
+    notes.push(
+      `${cohortLabel(cohort)} delivery logs: ${count.pairs} matched Send and committed accept pairs. Accept timing absent (both fields): ${count.missingTiming}. Malformed or partial accept timing: ${count.malformedTiming}. Inconsistent timing order: ${count.badOrder}. Missing Send envelope ID: ${count.noEnvelope}. Listener evidence missing for the exact envelope: ${count.missingListener}. Listener target session unmatched: ${count.unmatchedListener}. Ambiguous listener evidence: ${count.ambiguousListener}. Counts can overlap.`
+    );
+  }
+}
+
+export function makeReport(
+  input: Inputs,
+  requestDeliveries = matchDeliveryRequests(
+    input.requests,
+    input.requestWindow ?? input.window,
+    input.build
+  )
+): Summary {
   const series = new Map<string, Series>();
   function collect(
     step: Step,
@@ -472,6 +627,13 @@ export function makeReport(input: Inputs): Summary {
     }
   }
   const notes: string[] = [];
+  collectDeliveryLogs(
+    input,
+    requestDeliveries,
+    (part, build, source, sample) =>
+      collect("delivery", part, build, source, sample, requestWindow),
+    notes
+  );
   const matches = deliveryMatches(input.events, input.journalObservedThrough, input.transcript);
   const deliveries = new Map<string, (typeof matches)[number]>();
   collect(

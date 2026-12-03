@@ -9,11 +9,15 @@ import {
   issuePattern,
   type JournalEvent,
   journalPosition,
+  LISTENER_SEND,
+  type ListenerRow,
   loginPattern,
+  logsFromFile,
   type Mark,
   parseJSON,
   projectFleet,
   projectJournal,
+  projectListener,
   projectLoad,
   projectMark,
   projectRequest,
@@ -23,7 +27,6 @@ import {
   RUM_MARKS,
   type RumScope,
   record,
-  requestsFromFile,
   stamp,
   TimingError,
   type Turn,
@@ -38,6 +41,7 @@ import {
   checkRecord,
   type Evidence,
   makeReport,
+  matchDeliveryRequests,
   md,
   type ReviewedCause,
   renderReport,
@@ -53,8 +57,9 @@ Historical: --from UTC --to UTC [--logs-from UTC]
 Post-roll: --rum --browser-build /assets/index-*.js --server-build SHA --merge SHA
            --fleet-since UTC --release-proof HTTPS_URL [--fleet-until UTC] [--to UTC_MIDNIGHT]
            RUM scope: --rum-site SITE --rum-application ID --rum-environment ENV
-Request log: --log-file FILE, or --logging-project PROJECT --logging-location REGION
-             --logging-bucket BUCKET --logging-view VIEW [--logging-namespace NS]
+Logs: --log-file FILE (Dispatch request and Envoy listener logs), or
+      --logging-project PROJECT --logging-location REGION --logging-bucket BUCKET
+      --logging-view VIEW [--logging-namespace NS]
 Events: --dispatch-url ORIGIN [--journal-pages N]
 Transcripts: --tq (requires --dispatch-url)
 
@@ -367,6 +372,11 @@ async function readAPI(
 }
 
 const LOG_CAP = 20_000;
+const LISTENER_ID_BATCH = 50;
+const LISTENER_LOG_CAP = 100;
+const LISTENER_READ_CAP = 128;
+const LISTENER_FORMAT =
+  "--format=json(timestamp,insertId,jsonPayload.time,jsonPayload.msg,jsonPayload.event_id,jsonPayload.target_session,jsonPayload.source,jsonPayload.outcome,jsonPayload.status)";
 const PAGE = 1000;
 const OVERLAP = 600_000;
 function logWindow({ from, to }: Window): string {
@@ -465,6 +475,56 @@ async function cloudRequests(log: Logging, window: Window, opts: ReadOptions, qu
   return fail(
     "The request log needs more than 128 bounded reads. Select a shorter --logs-from window."
   );
+}
+
+function acceptedListenerFilter(log: Logging): string {
+  return `${logNamespace(log)} AND resource.labels.container_name="envoy-listener" AND jsonPayload.msg=${JSON.stringify(LISTENER_SEND)} AND jsonPayload.source="dispatch" AND jsonPayload.outcome="accepted" AND jsonPayload.status=200`;
+}
+
+async function cloudListeners(
+  log: Logging,
+  window: Window,
+  envelopes: readonly string[],
+  queries: string[]
+): Promise<ListenerRow[]> {
+  const ids = [...new Set(envelopes)].sort();
+  if (ids.length === 0) {
+    queries.push(
+      "- Listener Send log: no matched Send and committed accept supplied an envelope ID."
+    );
+    return [];
+  }
+  if (ids.length > LISTENER_ID_BATCH * LISTENER_READ_CAP)
+    fail("The listener log needs more than 128 bounded reads. Select a shorter window.");
+  const rows: ListenerRow[] = [];
+  const flags = [
+    ...logScope(log, false),
+    `--limit=${LISTENER_LOG_CAP}`,
+    "--order=desc",
+    LISTENER_FORMAT,
+  ];
+  const base = `${acceptedListenerFilter(log)} AND ${logWindow(window)}`;
+  for (let i = 0; i < ids.length; i += LISTENER_ID_BATCH) {
+    const group = ids.slice(i, i + LISTENER_ID_BATCH);
+    const exactIDs = group.map((id) => `jsonPayload.event_id=${JSON.stringify(id)}`).join(" OR ");
+    const filter = `${base} AND (${exactIDs})`;
+    const { out } = await readCommand(
+      ["gcloud", "logging", "read", filter, ...flags],
+      "Cloud Logging listener Send read"
+    );
+    const raw = parseJSON(out, "Cloud Logging");
+    if (!Array.isArray(raw)) fail("Cloud Logging did not return a listener Send array.");
+    if (raw.length >= LISTENER_LOG_CAP)
+      fail("A listener Send read reached 100 rows. No complete listener figures can be reported.");
+    for (const entry of raw) {
+      const row = projectListener(entry);
+      if (row !== undefined && group.includes(row.envelope)) rows.push(row);
+    }
+    queries.push(
+      `- Listener Send log (${raw.length} returned before exact projection): \`gcloud logging read ${shellQuote(filter)} ${flags.map(shellQuote).join(" ")}\``
+    );
+  }
+  return rows;
 }
 
 async function historicalFleet(log: Logging, { from, to }: Window, queries: string[]) {
@@ -755,6 +815,22 @@ function evidenceSources(opts: ReadOptions) {
         },
       };
     },
+    listener(row: ListenerRow): Evidence {
+      const id = `listener:${row.envelope}:${row.session}`;
+      const { logging } = opts;
+      const { loggedAt, insertId } = row;
+      const at = timestamp(loggedAt);
+      if (logging === undefined || at === undefined) return { id };
+      return {
+        id,
+        url: () => {
+          const entry = insertId === undefined ? "" : ` AND insertId=${JSON.stringify(insertId)}`;
+          const filter = `${acceptedListenerFilter(logging)} AND timestamp=${JSON.stringify(loggedAt)}${entry} AND jsonPayload.event_id=${JSON.stringify(row.envelope)} AND jsonPayload.target_session=${JSON.stringify(row.session)}`;
+          const range = `${stamp(at - 60_000)}/${stamp(at + 60_000)}`;
+          return `https://console.cloud.google.com/logs/query;query=${encodeURIComponent(filter)};timeRange=${encodeURIComponent(range)}?project=${logging.project}`;
+        },
+      };
+    },
     journal(event: JournalEvent): Evidence {
       const id = `event:${event.id}`;
       const { origin } = opts;
@@ -824,12 +900,28 @@ async function run(argv: string[]): Promise<string> {
       ? opts.requestWindow
       : { ...opts.requestWindow, to: Math.min(Date.now(), opts.window.to + ACCEPT_WINDOW) };
   let requests: RequestRow[];
+  let listeners: ListenerRow[];
   if (opts.logFile !== undefined) {
-    requests = requestsFromFile(await file(opts.logFile, "the request log"));
-    queries.push("- Request log: local file passed with `--log-file`. No Cloud Logging read.");
-  } else if (opts.logging !== undefined)
+    ({ requests, listeners } = logsFromFile(
+      await file(opts.logFile, "the request and listener logs")
+    ));
+    queries.push(
+      "- Request and listener Send logs: local file passed with `--log-file`. No Cloud Logging read."
+    );
+  } else if (opts.logging !== undefined) {
     requests = await cloudRequests(opts.logging, requestReadWindow, opts, queries);
-  else return fail("Select a request log source.");
+    listeners = [];
+  } else return fail("Select a request log source.");
+  const pairs = matchDeliveryRequests(requests, opts.requestWindow, opts.rum?.build);
+  if (opts.logging !== undefined) {
+    // A listener can log completion after the acceptance request starts or the Send exits.
+    const listenerWindow = {
+      ...requestReadWindow,
+      to: Math.min(Date.now(), requestReadWindow.to + ACCEPT_WINDOW),
+    };
+    const envelopes = pairs.flatMap(({ send }) => send.envelope ?? []);
+    listeners = await cloudListeners(opts.logging, listenerWindow, envelopes, queries);
+  }
   const fleet =
     opts.provenance || opts.logging === undefined
       ? undefined
@@ -848,20 +940,24 @@ async function run(argv: string[]): Promise<string> {
         queries
       )
     : undefined;
-  const summary = makeReport({
-    window: opts.window,
-    requestWindow: opts.requestWindow,
-    login: opts.login,
-    issues: opts.issues,
-    build: opts.rum?.build,
-    requests,
-    events,
-    journalObservedThrough: journal?.through,
-    transcript,
-    marks,
-    sources: evidenceSources(opts),
-    reviewed,
-  });
+  const summary = makeReport(
+    {
+      window: opts.window,
+      requestWindow: opts.requestWindow,
+      login: opts.login,
+      issues: opts.issues,
+      build: opts.rum?.build,
+      requests,
+      listeners,
+      events,
+      journalObservedThrough: journal?.through,
+      transcript,
+      marks,
+      sources: evidenceSources(opts),
+      reviewed,
+    },
+    pairs
+  );
   const context = [
     `Observed UTC window: ${stamp(opts.window.from)} to ${stamp(opts.window.to)} (end exclusive).`,
     `Request-log reading window: ${stamp(requestReadWindow.from)} to ${stamp(requestReadWindow.to)} (end exclusive).`,

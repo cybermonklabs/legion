@@ -22,6 +22,13 @@ The report counts custom actions, not automatic clicks. The Inbox includes the `
 A live-route Send mark carries the saved message ID and the route at the press, even if the answer arrives on another route.
 If more than one HTTP attempt could have produced the answer, the mark carries no press-to-request time.
 The report counts those marks separately and labels Send-to-turn elapsed time as a session-and-time estimate.
+The report also times delivery without the browser or transcript.
+It joins a successful Send to a committed first-attempt accept by message ID and session.
+It reads listener Send completions separately by exact envelope and session, with a bounded Cloud Logging metadata query or a local log file.
+The accept line supplies the stream store stamp and the plugin's monotonic receipt-to-accept duration.
+The report estimates plugin receipt from the accept handler's entry and the plugin duration. The estimate includes unknown clock skew and can include transport.
+Listener completion follows stream storage but can come after plugin receipt. It is not another part of the Send-to-accept total.
+The first full production day starts after the first Dispatch pod starts with RUM settings. The server rollout and merge do not wait for the RUM seed.
 A display mark starts at the first live frame with reply output and combines the publication-to-relay interval, half the socket round trip and the time from frame arrival to draw.
 A reply without a publication stamp counts as missing publication, not as a display time.
 A reply with publication but no relay stamp counts separately.

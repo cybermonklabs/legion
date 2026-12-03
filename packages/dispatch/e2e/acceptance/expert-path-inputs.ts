@@ -1,5 +1,6 @@
 const REQUEST = "dispatch: request";
 const FLEET = "dispatch: every live server process serves one build; announced it";
+export const LISTENER_SEND = "listener send";
 
 export const DAY = 86_400_000;
 export const ACCEPT_WINDOW = 60_000;
@@ -60,6 +61,14 @@ export function timestamp(value: unknown): number | undefined {
   if (Number.isFinite(ms) && stamp(ms).slice(0, 19) === value.slice(0, 19)) return ms;
 }
 
+// Use validated log timestamps. Subtract whole seconds before adding the fraction so
+// Unix milliseconds do not lose the precision in the stream's nanosecond stamp.
+export function logElapsed(later: string, earlier: string): number {
+  const second = (at: string) => Date.parse(`${at.slice(0, 19)}Z`);
+  const nanos = (at: string) => Number(at.slice(20, -1).padEnd(9, "0"));
+  return second(later) - second(earlier) + (nanos(later) - nanos(earlier)) / 1_000_000;
+}
+
 function number(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
 }
@@ -80,6 +89,7 @@ export const commitPattern = /^[0-9a-f]{40}$/;
 export const issuePattern = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
 export const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const sessionPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
+const envelopePattern = /^[0-9a-f]{32}$/;
 const sourceIdPattern = /^[A-Za-z0-9_.:+/=-]{1,512}$/;
 
 // Tokenize a whole slog field, including a quoted value. Never search for a field inside a value.
@@ -94,9 +104,16 @@ function slogFields(line: string): Record<string, unknown> {
     const [, key, raw] = match;
     if (key === undefined || raw === undefined || !Object.hasOwn(LOG_FIELDS, key)) continue;
     try {
-      fields[key] = raw.startsWith('"') ? JSON.parse(raw) : raw;
+      if (raw.startsWith('"')) fields[key] = JSON.parse(raw);
+      else if (
+        key === "plugin_receipt_to_accept_ms" &&
+        /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(raw)
+      )
+        fields[key] = Number(raw);
+      else fields[key] = raw;
     } catch {
-      // Go can escape bytes that JSON cannot. Such a value cannot be an allowlisted identifier.
+      // Go can escape bytes that JSON cannot. Keep the presence of malformed timing fields.
+      if (key === "envoy_stored_at" || key === "plugin_receipt_to_accept_ms") fields[key] = null;
     }
   }
   return fields;
@@ -119,15 +136,43 @@ const LOG_FIELDS = {
   web_build: true,
   aborted: true,
   message_id: true,
+  envoy_envelope_id: true,
+  envoy_stored_at: true,
+  plugin_receipt_to_accept_ms: true,
+  event_id: true,
+  target_session: true,
+  source: true,
+  outcome: true,
   commit: true,
 };
 
-function unwrapLog(raw: unknown) {
+interface LogFields {
+  fields: Record<string, unknown> | undefined;
+  entry: Record<string, unknown> | undefined;
+}
+
+function unwrapLog(raw: unknown): LogFields {
   const entry = record(raw);
   const line = typeof raw === "string" ? raw : entry?.textPayload;
   const fields =
     typeof line === "string" ? slogFields(line.trim()) : (record(entry?.jsonPayload) ?? entry);
   return { fields, entry };
+}
+
+type AcceptTiming = "missing" | "malformed" | { storedAt: string; receiptToAccept: number };
+
+function projectAcceptTiming(fields: Record<string, unknown>): AcceptTiming {
+  const { envoy_stored_at: storedAt, plugin_receipt_to_accept_ms: rawMs } = fields;
+  if (storedAt === undefined && rawMs === undefined) return "missing";
+  const ms = number(rawMs);
+  if (
+    typeof storedAt !== "string" ||
+    timestamp(storedAt) === undefined ||
+    ms === undefined ||
+    ms > ACCEPT_WINDOW
+  )
+    return "malformed";
+  return { storedAt, receiptToAccept: ms };
 }
 
 export interface RequestRow {
@@ -147,10 +192,16 @@ export interface RequestRow {
   kind: "read" | "send" | "accept";
   session: string | undefined;
   message: string | undefined;
+  envelope: string | undefined;
+  committed: boolean;
+  acceptTiming: AcceptTiming | undefined;
 }
 
 export function projectRequest(raw: unknown): RequestRow | undefined {
-  const { fields, entry } = unwrapLog(raw);
+  return requestLog(unwrapLog(raw));
+}
+
+function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
   if (fields?.msg !== REQUEST || fields.aborted === true || fields.aborted === "true") return;
   const { route, path, method } = fields;
   const status = integer(fields.status);
@@ -224,6 +275,9 @@ export function projectRequest(raw: unknown): RequestRow | undefined {
     route,
     session,
     message: message?.toLowerCase(),
+    envelope: kind === "send" ? text(fields.envoy_envelope_id, envelopePattern) : undefined,
+    committed: kind === "accept" && fields.message_id !== undefined,
+    acceptTiming: kind === "accept" ? projectAcceptTiming(fields) : undefined,
     build: text(fields.web_build, buildPattern),
     loggedAt: timestamp(entry?.timestamp) === undefined ? undefined : String(entry?.timestamp),
     insertId: text(entry?.insertId, sourceIdPattern),
@@ -231,6 +285,46 @@ export function projectRequest(raw: unknown): RequestRow | undefined {
     dbCalls: integer(fields.db_calls),
     dbWait: integer(fields.db_wait_ms),
     rosterWait: integer(fields.roster_wait_ms),
+  };
+}
+
+export interface ListenerRow {
+  completedAt: string;
+  loggedAt: string | undefined;
+  insertId: string | undefined;
+  envelope: string;
+  session: string;
+}
+
+export function projectListener(raw: unknown): ListenerRow | undefined {
+  return listenerLog(unwrapLog(raw));
+}
+
+function listenerLog({ fields, entry }: LogFields): ListenerRow | undefined {
+  if (
+    fields?.msg !== LISTENER_SEND ||
+    fields.source !== "dispatch" ||
+    fields.outcome !== "accepted" ||
+    integer(fields.status) !== 200
+  )
+    return;
+  const envelope = text(fields.event_id, envelopePattern);
+  const session = text(fields.target_session, sessionPattern);
+  const loggedAt = timestamp(entry?.timestamp) === undefined ? undefined : String(entry?.timestamp);
+  const completedAt = typeof fields.time === "string" ? fields.time : loggedAt;
+  if (
+    envelope === undefined ||
+    session === undefined ||
+    completedAt === undefined ||
+    timestamp(completedAt) === undefined
+  )
+    return;
+  return {
+    completedAt,
+    loggedAt,
+    insertId: text(entry?.insertId, sourceIdPattern),
+    envelope,
+    session,
   };
 }
 
@@ -242,18 +336,31 @@ export function projectFleet(raw: unknown): { commit: string; at: number } | und
   if (commit && at !== undefined) return { commit, at };
 }
 
-export function requestsFromFile(input: string): RequestRow[] {
+export function logsFromFile(input: string): { requests: RequestRow[]; listeners: ListenerRow[] } {
+  const requests: RequestRow[] = [];
+  const listeners: ListenerRow[] = [];
+  function project(entry: unknown): void {
+    const log = unwrapLog(entry);
+    if (log.fields?.msg === REQUEST) {
+      const row = requestLog(log);
+      if (row !== undefined) requests.push(row);
+    } else if (log.fields?.msg === LISTENER_SEND) {
+      const row = listenerLog(log);
+      if (row !== undefined) listeners.push(row);
+    }
+  }
   const value = input.trim();
   if (value.startsWith("[")) {
-    const entries = parseJSON(value, "The request-log file");
-    if (!Array.isArray(entries)) throw new TimingError("Expected a request-log array.");
-    return entries.flatMap((entry) => projectRequest(entry) ?? []);
+    const entries = parseJSON(value, "The log file");
+    if (!Array.isArray(entries)) throw new TimingError("Expected a log array.");
+    for (const entry of entries) project(entry);
+  } else {
+    for (const line of value.split(/\r?\n/)) {
+      const source = line.trimStart();
+      project(source.startsWith("{") ? parseJSON(source, "The log file") : source);
+    }
   }
-  return value.split(/\r?\n/).flatMap((line) => {
-    const source = line.trimStart();
-    const entry = source.startsWith("{") ? parseJSON(source, "The request-log file") : source;
-    return projectRequest(entry) ?? [];
-  });
+  return { requests, listeners };
 }
 
 export type JournalEvent = { id: number; at: number; message: string; session: string } & (
