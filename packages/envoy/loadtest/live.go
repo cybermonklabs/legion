@@ -49,11 +49,12 @@ type liveFrames struct {
 }
 
 // framedEvent is one event of the feed as the server writes it (model.Event), read for its id and
-// its time alone: its payload is passed over rather than decoded, since a frame reader reads every
-// frame of a run.
+// its time alone: its payload and its ProseMirror trees are passed over rather than decoded, since
+// a frame reader reads every frame of a run.
 type framedEvent struct {
 	model.Event
 	Payload skippedJSON `json:"payload"`
+	Trees   skippedJSON `json:"trees"`
 }
 
 // skippedJSON is a JSON value read past and kept nowhere.

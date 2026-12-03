@@ -87,7 +87,11 @@ func runScrapeProcesses(args []string) error {
 }
 
 // processScraper collects each address's scrapes over the window. seen and order keep each address
-// once, in the order it was first resolved, so a pod that appears mid-run gets its own record.
+// once, in the order it was first resolved, so a pod that appears mid-run gets its own record. To
+// bound its memory, it keeps the full series only at each process's first and newest good scrape
+// and at a counter-reset boundary (what sampleWindow and the split read whole); every other
+// scrape's series is cut to reducedScrapeSeries, which keeps its time, the outbox gauge and the
+// counter the split needs.
 type processScraper struct {
 	resolve func() ([]string, error)
 	now     func() time.Time
@@ -95,6 +99,17 @@ type processScraper struct {
 	seen    map[string]bool
 	order   []string
 	scrapes map[string][]processScrape
+	track   map[string]*addrTrack
+}
+
+// addrTrack is one address's running state as the scraper decides which scrapes to keep whole: its
+// last good counter and scrape index, and the indices it must keep whole (its first good scrape and
+// each counter-reset boundary).
+type addrTrack struct {
+	hasGood     bool
+	lastCounter float64
+	lastGoodIdx int
+	keepFull    map[int]bool
 }
 
 func newProcessScraper(resolve func() ([]string, error), now func() time.Time) *processScraper {
@@ -104,6 +119,7 @@ func newProcessScraper(resolve func() ([]string, error), now func() time.Time) *
 		logger:  newLogger("scrape-processes"),
 		seen:    map[string]bool{},
 		scrapes: map[string][]processScrape{},
+		track:   map[string]*addrTrack{},
 	}
 }
 
@@ -127,8 +143,40 @@ func (s *processScraper) round() {
 		} else {
 			s.logger.Printf("scrape of %s failed: %v", addr, err)
 		}
-		s.scrapes[addr] = append(s.scrapes[addr], scrape)
+		s.record(addr, scrape)
 	}
+}
+
+// record appends a scrape for addr and bounds the address's memory: it keeps the first good scrape
+// and each counter-reset boundary whole, keeps the newest good scrape whole until a newer one
+// arrives, and cuts every interior good scrape to reducedScrapeSeries. A failed scrape (nil series)
+// keeps only its time, so the window still sees its gap.
+func (s *processScraper) record(addr string, scrape processScrape) {
+	idx := len(s.scrapes[addr])
+	s.scrapes[addr] = append(s.scrapes[addr], scrape)
+	if scrape.Series == nil {
+		return
+	}
+	t := s.track[addr]
+	if t == nil {
+		t = &addrTrack{lastGoodIdx: -1, keepFull: map[int]bool{}}
+		s.track[addr] = t
+	}
+	c := processCounter(scrape.Series)
+	switch {
+	case !t.hasGood:
+		t.keepFull[idx] = true // the first good scrape, read whole
+	case c < t.lastCounter:
+		// a counter reset: the previous good scrape ends one process and this one begins the
+		// next, and the split reads both whole.
+		t.keepFull[t.lastGoodIdx] = true
+		t.keepFull[idx] = true
+	case !t.keepFull[t.lastGoodIdx]:
+		// the previous good scrape is interior now that a newer one arrived: keep only what
+		// every scrape needs.
+		s.scrapes[addr][t.lastGoodIdx].Series = reducedScrapeSeries(s.scrapes[addr][t.lastGoodIdx].Series)
+	}
+	t.hasGood, t.lastCounter, t.lastGoodIdx = true, c, idx
 }
 
 // runProcessScraper scrapes once at once and then every interval until ctx ends (SIGTERM).

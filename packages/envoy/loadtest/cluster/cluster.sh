@@ -5126,9 +5126,11 @@ replay_collect() {
 }
 
 # replay_judge NAME: loadgen judge-input assembles the step's files into judge-input.json in the
-# runner, then loadgen job-files writes judge-input.json, meta.json, summary.json and the final
-# metrics logs it names (and copy.json, the census and the rankings) to this exec's standard output,
-# which is the run's Job log, so loadgen judge in the issue pod reads them from Cloud Logging.
+# runner, then loadgen job-files writes judge-input.json, meta.json and summary.json (and copy.json,
+# the census and the rankings) to this exec's standard output, which is the run's Job log, so loadgen
+# judge in the issue pod reads them from Cloud Logging. The pods' logs (final-metrics-*.log) are not
+# shipped: judge-input already read their final metrics and request lines and wrote them into
+# judge-input.json, and the issue pod reads nothing else from them.
 replay_judge() {
   local name=$1 step=/work/steps/$name
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
@@ -5136,7 +5138,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls final-metrics-*.log copy.json census-*.md rank-*.json fleet.json images.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 

@@ -47,7 +47,9 @@ func runFleetPeers(args []string) error {
 		fmt.Fprintln(fs.Output(), "-images does not name is written with an empty digest and listed in missing_images, never guessed.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}

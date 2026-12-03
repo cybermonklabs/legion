@@ -956,9 +956,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
 
 	live := st.startDashboard(ctx, dashURL, a)
-	// Part D's samplers and Part E's probe start here, inside the measured window's run, and
-	// stop below where hooks.stop is called, once the generators and the grace are done.
-	hooks := st.startWindowHooks(ctx)
+	// Part E's access probe starts here, inside the measured window's run, and stops below once the
+	// generators and the grace are done. Part D's samplers are separate processes cluster.sh runs.
+	accessProbe := st.startAccessProbe(ctx)
 	// Each population's writes and reads are sent by generators of its own, from its own seed
 	// with its own mixes (newStep): one population under one seed, two under both. A replay
 	// sends the bundle's own writes in place of the route mix, and its step has the one
@@ -1008,8 +1008,16 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	lg.Printf("generators done at %s; grace %s", time.Since(st.start).Round(time.Second), cfg.grace)
 	time.Sleep(cfg.grace)
-	hooks.stop()
+	if accessProbe != nil {
+		accessProbe.stop()
+	}
 	pr.wait()
+	// The sockets close on cancel, so their open counts are read now, while they are still open at
+	// the window's end; buildSummary and the mix record carry them.
+	liveSocketsOpen := live.sockets.open.Load()
+	if st.mix != nil {
+		st.mix.docs.Open = st.mix.docOpen.Load()
+	}
 	cancel()
 	if ed != nil {
 		ed.wait()
@@ -1032,7 +1040,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		lp.stop()
 	}
 
-	sum := st.buildSummary(ns, lp, reg, live, ed, pr)
+	sum := st.buildSummary(ns, lp, reg, live, ed, pr, liveSocketsOpen)
 	sum.BoxBusyBefore, sum.BoxBusyGate = meta.BoxBusyBefore, meta.BoxBusyGate
 	writeJSONFile(filepath.Join(cfg.out, "summary.json"), sum, 0o644, lg)
 	end := readPGClock(context.Background(), cfg.ep.pg)
@@ -1256,33 +1264,18 @@ func (st *step) inWindow(t time.Time) bool { return inWindow(t, st.winStart, st.
 
 func inWindow(t, winStart, winEnd time.Time) bool { return !t.Before(winStart) && t.Before(winEnd) }
 
-// windowHooks are what runs beside the load over the measured window and stops after its grace:
-// the place Part D's samplers and Part E's access probe of dispatch://INFRA-7159's plan start, each
-// appending the function that stops it to stops. execute starts them as the generators start and
-// stops them once the generators and the grace are done, before the probes' last reads.
-type windowHooks struct {
-	stops []func()
-}
-
-// startWindowHooks starts the window's hooks: Part E's access probe when -probe is given (the
-// samplers of Part D append theirs here too). The probe reads copy.json's probe block from the
-// mix setup (-source mix), reads as its mode's reader through the trusted identity header, and
-// writes the step's probe.json when it stops.
-func (st *step) startWindowHooks(ctx context.Context) *windowHooks {
-	h := &windowHooks{}
-	if st.cfg.probe != "" && st.mix != nil {
-		p := newProbe(probeMode(st.cfg.probe), st.cfg.ep.dispatch, &http.Client{}, st.mix.setup.copy.Probe, st.cfg.out, st.lg)
-		p.start(ctx)
-		h.stops = append(h.stops, p.stop)
+// startAccessProbe starts Part E's access probe when -probe is given (and the run drove a mix), and
+// returns it (nil otherwise). The probe reads copy.json's probe block from the mix setup
+// (-source mix), reads as its mode's reader through the trusted identity header, and writes the
+// step's probe.json when it stops. Part D's samplers are separate processes cluster.sh runs, not
+// started here. A nil client gives the probe newProbe's own timeout, not one that never times out.
+func (st *step) startAccessProbe(ctx context.Context) *probe {
+	if st.cfg.probe == "" || st.mix == nil {
+		return nil
 	}
-	return h
-}
-
-// stop stops each hook, in the order they started.
-func (h *windowHooks) stop() {
-	for _, stop := range h.stops {
-		stop()
-	}
+	p := newProbe(probeMode(st.cfg.probe), st.cfg.ep.dispatch, nil, st.mix.setup.copy.Probe, st.cfg.out, st.lg)
+	p.start(ctx)
+	return p
 }
 
 // dashboard is the step's dashboard streams, live sockets or SSE streams (probeDashboard), the
@@ -1618,7 +1611,7 @@ func (st *step) profile(ctx context.Context) {
 // The step's events and requests count both populations together, which is what the pass rule
 // reads (curves.go); a step that drove both also carries each population's own counts and
 // latencies under populations, joined from that population's writes alone.
-func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar, live *dashboard, ed *editorWorkload, pr *probes) summary {
+func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar, live *dashboard, ed *editorWorkload, pr *probes, liveSocketsOpen int64) summary {
 	cfg := st.cfg
 	ws, reqs, dropped := st.sent()
 	frames := live.frames.snapshot()
@@ -1750,7 +1743,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		sum.Replay = st.replay.record(ss, durS)
 	}
 	if st.mix != nil {
-		sum.Mix = st.mix.record(reqs, commits, frames, mixSocketCounts{Registered: cfg.live, Open: live.sockets.open.Load(), Reconnected: live.sockets.reconnected.Load()})
+		sum.Mix = st.mix.record(reqs, commits, frames, mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()})
 	}
 	return sum
 }

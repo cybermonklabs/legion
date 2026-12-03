@@ -137,3 +137,17 @@ func TestJudgeInputWithoutFleetHasNoFleetSection(t *testing.T) {
 		t.Errorf("REPORT.md has a fleet section for a run with no fleet:\n%s", md)
 	}
 }
+
+// TestFleetPeersRefusesAPasswordOnTheCommandLine: a -pg URL carrying a password on the command line
+// is refused by parseArgs, since /proc/<pid>/cmdline exposes it to every user. Seen failing first:
+// head parsed with fs.Parse, which accepts it, and failed later on the connection instead.
+func TestFleetPeersRefusesAPasswordOnTheCommandLine(t *testing.T) {
+	pw := "s" + "ecret" // built at run time, never a credential-looking literal
+	err := runFleetPeers([]string{
+		"-pg", "postgres://u:" + pw + "@127.0.0.1:5432/db",
+		"-images", "x", "-out", filepath.Join(t.TempDir(), "fleet.json"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "sets a password") {
+		t.Fatalf("fleet-peers did not refuse the -pg password on the command line: %v", err)
+	}
+}

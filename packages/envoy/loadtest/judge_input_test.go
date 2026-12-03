@@ -78,7 +78,7 @@ func judgeInputFixture(t *testing.T) string {
 	for _, ms := range []int{10, 20, 22, 25, 30} {
 		fmt.Fprintf(&log, logLine+"\n", ms)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "dispatch-requests.log"), []byte(log.String()), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "final-metrics-pod.log"), []byte(log.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -144,7 +144,7 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 		t.Errorf("entries = %+v, want the one replay entry", j.Entries)
 	}
 	if _, has := j.RequestLineP95[familyIssueRead]; !has {
-		t.Errorf("request_line_p95 = %+v, want an issue-read p95 from dispatch-requests.log", j.RequestLineP95)
+		t.Errorf("request_line_p95 = %+v, want an issue-read p95 from the pod logs", j.RequestLineP95)
 	}
 	if j.Run.RunID != "tenfold" || j.Run.ServerCommit != "servercommit" || j.Run.MixSHA256 != "mixsha" || j.Run.Multiples.Corpus != 10 {
 		t.Errorf("run identity = %+v, want it from meta.json and summary.json's mix block", j.Run)
@@ -154,6 +154,17 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 	if !j.Run.Window.From.Equal(winStart) || !j.Run.Window.To.Equal(winStart.Add(30*time.Minute)) {
 		t.Errorf("run window = %+v, want the step's window", j.Run.Window)
+	}
+}
+
+// TestJudgeInputReadsRequestLinesFromPodLogs: judge-input computes request_line_p95 from the
+// Dispatch pods' logs the run followed (final-metrics-<pod>.log), the files that actually hold the
+// request lines; nothing writes dispatch-requests.log. Seen failing first: head read only
+// dispatch-requests.log, so request_line_p95 was empty.
+func TestJudgeInputReadsRequestLinesFromPodLogs(t *testing.T) {
+	j := readAssembledInput(t, judgeInputFixture(t))
+	if _, has := j.RequestLineP95[familyIssueRead]; !has {
+		t.Errorf("request_line_p95 = %+v, want an issue-read p95 read from the pod logs", j.RequestLineP95)
 	}
 }
 
@@ -179,10 +190,10 @@ func TestJudgeInputNamesAMissingFile(t *testing.T) {
 	}
 }
 
-// TestReadJudgeInputPrefersWrittenRequestLineP95: readJudgeInput takes request_line_p95 from
-// judge-input.json when it is present, so the Job need not ship dispatch-requests.log; it falls
-// back to the log when the field is absent.
-func TestReadJudgeInputPrefersWrittenRequestLineP95(t *testing.T) {
+// TestReadJudgeInputReadsTheWrittenRequestLineP95: readJudgeInput in the issue pod takes
+// request_line_p95 from judge-input.json, which judge-input wrote from the pods' logs, so the Job
+// need not ship those logs.
+func TestReadJudgeInputReadsTheWrittenRequestLineP95(t *testing.T) {
 	dir := t.TempDir()
 	j := judgeInputJSON{
 		Window:         windowSeries{Delta: map[string]float64{}},
@@ -192,17 +203,67 @@ func TestReadJudgeInputPrefersWrittenRequestLineP95(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, judgeInputFile), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A dispatch-requests.log that would give a different family must be ignored when the field is
-	// present.
-	logLine := "time=2026-11-30T12:00:04.498Z level=INFO msg=\"dispatch: request\" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/FIXT-1 caller_kind=shared-token caller=\"\" host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent=\"x\" status=200 elapsed_ms=22 bytes=1 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0\n"
-	if err := os.WriteFile(filepath.Join(dir, "dispatch-requests.log"), []byte(logLine), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	in, _, err := readJudgeInput(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if in.RequestLineP95[familySearch] != 1.25 || len(in.RequestLineP95) != 1 {
-		t.Errorf("request_line_p95 = %+v, want the written search p95 alone (the log ignored)", in.RequestLineP95)
+		t.Errorf("request_line_p95 = %+v, want the written search p95 alone", in.RequestLineP95)
+	}
+}
+
+// TestReadEnvoyProcessesSplitsARestartAtOneAddress: envoy-processes.jsonl holds one record whose
+// counter drops partway, a container that restarted at the same address; readEnvoyProcesses reads it
+// as two processes, not one summed process. Seen failing first: head returned one process.
+func TestReadEnvoyProcessesSplitsARestartAtOneAddress(t *testing.T) {
+	dir := t.TempDir()
+	scrape := func(count int) processScrape {
+		d := map[string]float64{}
+		httpObs(d, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, count)...)
+		return processScrape{At: winStart, Series: d}
+	}
+	rec := judgeProcessRecord{Address: "10.0.0.1:8080", Scrapes: []processScrape{scrape(10), scrape(20), scrape(5), scrape(8)}}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, judgeProcessesFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	procs, err := readEnvoyProcesses(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(procs) != 2 {
+		t.Fatalf("a counter that dropped gave %d processes, want 2", len(procs))
+	}
+}
+
+// TestReadEnvoyProcessesReadsALineOverTheScannerCap: a process record whose JSON line is larger than
+// the old 16 MiB bufio.Scanner cap is read whole by the json.Decoder. Seen failing first: head
+// returned "bufio.Scanner: token too long".
+func TestReadEnvoyProcessesReadsALineOverTheScannerCap(t *testing.T) {
+	dir := t.TempDir()
+	d := map[string]float64{}
+	for k := range 500000 {
+		d[fmt.Sprintf("envoy_dispatch_filler_%06d_count", k)] = float64(k % 7)
+	}
+	rec := judgeProcessRecord{Address: "10.0.0.1:8080", Scrapes: []processScrape{{At: winStart, Series: d}}}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(line) <= 1<<24 {
+		t.Fatalf("the record's line is %d bytes, want over the 16 MiB cap", len(line))
+	}
+	if err := os.WriteFile(filepath.Join(dir, judgeProcessesFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	procs, err := readEnvoyProcesses(dir)
+	if err != nil {
+		t.Fatalf("readEnvoyProcesses over the cap: %v", err)
+	}
+	if len(procs) != 1 {
+		t.Fatalf("got %d processes, want 1", len(procs))
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -55,38 +56,13 @@ func runJobFiles(args []string) error {
 	case fs.NArg() == 0:
 		return errors.New("name at least one file of the step to write")
 	}
-	w := newBufferedStdout()
+	w := bufio.NewWriterSize(os.Stdout, 1<<20)
 	for _, name := range fs.Args() {
 		if err := frameStepFile(w, *step, *run, name); err != nil {
 			return err
 		}
 	}
 	return w.Flush()
-}
-
-// newBufferedStdout buffers the framed lines so a large file is not written a syscall a line.
-func newBufferedStdout() *bufferedWriter { return &bufferedWriter{w: os.Stdout} }
-
-type bufferedWriter struct {
-	w io.Writer
-	b []byte
-}
-
-func (bw *bufferedWriter) Write(p []byte) (int, error) {
-	bw.b = append(bw.b, p...)
-	if len(bw.b) >= 1<<20 {
-		return len(p), bw.Flush()
-	}
-	return len(p), nil
-}
-
-func (bw *bufferedWriter) Flush() error {
-	if len(bw.b) == 0 {
-		return nil
-	}
-	_, err := bw.w.Write(bw.b)
-	bw.b = bw.b[:0]
-	return err
 }
 
 // frameStepFile writes name's bytes to w as a begin header, one base64 chunk per jobFileChunkBytes
@@ -211,7 +187,7 @@ func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSo
 	}); err != nil {
 		return err
 	}
-	files, refused := asm.assemble(run)
+	files, refused := asm.assemble()
 	logger := newLogger("job-files-fetch")
 	var written []string
 	for _, name := range sortedKeys(files) {
@@ -251,7 +227,6 @@ type fileAssembler struct {
 
 type assembledFile struct {
 	begun   bool
-	ended   bool
 	bytes   int64
 	sha256  string
 	chunks  int
@@ -270,6 +245,13 @@ func (a *fileAssembler) fileOf(name string) *assembledFile {
 	return f
 }
 
+// setProblem keeps the first problem seen for a file, as the reassembler reports the first fault.
+func setProblem(f *assembledFile, msg string) {
+	if f.problem == "" {
+		f.problem = msg
+	}
+}
+
 // line reads one framed line of run; a line of another run or not a framed line is ignored.
 func (a *fileAssembler) line(run, text string) {
 	fields := strings.Fields(text)
@@ -281,32 +263,32 @@ func (a *fileAssembler) line(run, text string) {
 	switch verb := fields[3]; verb {
 	case "begin":
 		if len(fields) != 7 {
-			f.problem = "a begin header that is not 'begin <bytes> <sha256> <chunks>'"
+			setProblem(f, "a begin header that is not 'begin <bytes> <sha256> <chunks>'")
 			return
 		}
 		bytes, err1 := strconv.ParseInt(fields[4], 10, 64)
 		chunks, err2 := strconv.Atoi(fields[6])
 		if err1 != nil || err2 != nil {
-			f.problem = "a begin header whose byte or chunk count is not a number"
+			setProblem(f, "a begin header whose byte or chunk count is not a number")
 			return
 		}
 		f.begun, f.bytes, f.sha256, f.chunks = true, bytes, fields[5], chunks
 	case "end":
-		f.ended = true
+		// the end line carries no data; a file is whole when its chunks and sha256 check out
 	default:
 		if len(fields) != 5 {
-			f.problem = "a chunk line that is not '<i>/<n> <base64>'"
+			setProblem(f, "a chunk line that is not '<i>/<n> <base64>'")
 			return
 		}
 		index, _, ok := strings.Cut(verb, "/")
 		i, err := strconv.Atoi(index)
 		if !ok || err != nil || i < 1 {
-			f.problem = "a chunk line whose index is not '<i>/<n>'"
+			setProblem(f, "a chunk line whose index is not '<i>/<n>'")
 			return
 		}
 		chunk, err := base64.StdEncoding.DecodeString(fields[4])
 		if err != nil {
-			f.problem = fmt.Sprintf("a chunk whose base64 did not decode: %v", err)
+			setProblem(f, fmt.Sprintf("a chunk whose base64 did not decode: %v", err))
 			return
 		}
 		f.data[i] = chunk
@@ -315,7 +297,7 @@ func (a *fileAssembler) line(run, text string) {
 
 // assemble is the reassembled bytes of each whole file, and one message per file refused by name:
 // a file with no begin header, a missing chunk, a wrong byte count or a wrong sha256.
-func (a *fileAssembler) assemble(run string) (map[string][]byte, []string) {
+func (a *fileAssembler) assemble() (map[string][]byte, []string) {
 	out := map[string][]byte{}
 	var refused []string
 	for _, name := range sortedKeys(a.files) {

@@ -213,6 +213,25 @@ func TestARolloutWithAMissingIntervalIsUnmeasured(t *testing.T) {
 	}
 }
 
+// A process up before the window with a complete final metrics log but no good scrape must mark the
+// window unmeasured, not panic indexing good[0].
+func TestAPreexistingProcessWithNoScrapeIsUnmeasured(t *testing.T) {
+	outFinal := map[string]float64{}
+	httpObs(outFinal, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 50)...)
+	procs := []dispatchProcess{{
+		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: outFinal, Complete: true},
+		// up before the window (StartTime zero), and every scrape failed (nil Series).
+		Scrapes: []processScrape{{At: winStart}},
+	}}
+	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	if !got.Unmeasured {
+		t.Fatal("a pre-existing process with no good scrape must be unmeasured")
+	}
+	if got.Reason != "a process at 10.0.0.1:8080 had no scrape" {
+		t.Errorf("reason = %q, want the had-no-scrape reason", got.Reason)
+	}
+}
+
 // With the drain, a socket frame whose stamp was lost at the window's end is in the last scrape at
 // +Inf, so live.socket.p99 turns from pass to fail and live.unstamped counts it; with the last
 // scrape at the window's end (no drain) it would stay a pass.
@@ -509,7 +528,7 @@ func TestJudgeReportsTheR3DiagnosticsUngated(t *testing.T) {
 }
 
 // series.agreement gives the series' p95 beside the exact p95 of the copy's own request lines of
-// the window for the family, read from the step's dispatch-requests.log.
+// the window for the family, read from the Dispatch pods' request lines (slog text).
 func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
 	// Two request lines of the issue read, at 100 ms and 300 ms: the nearest-rank p95 of the two
 	// is the 300 ms line, 0.3 s.

@@ -1,8 +1,13 @@
 package main
 
 import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,4 +87,73 @@ func labelValue(labels, name string) string {
 		return ""
 	}
 	return m[1]
+}
+
+// TestProdLatencyRouteSelectorNamesAPathOnlyRoute: a path-only mount (no method) names its route
+// label, not route="". Seen failing first: head emitted route="".
+func TestProdLatencyRouteSelectorNamesAPathOnlyRoute(t *testing.T) {
+	sel := prodLatencyRouteSelector("/api/v1/events", time.Hour)
+	if !strings.Contains(sel, `route="/api/v1/events"`) {
+		t.Errorf("selector = %q, want it to name the path route", sel)
+	}
+	if strings.Contains(sel, `route=""`) {
+		t.Errorf("selector names an empty route: %q", sel)
+	}
+}
+
+// TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd: the rate(...[window]) is evaluated at to, so
+// query_range sends start == end == to. Seen failing first: head evaluated at from (start == from).
+func TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd(t *testing.T) {
+	from := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	var gotStart, gotEnd string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/query_range":
+			gotStart = r.URL.Query().Get("start")
+			gotEnd = r.URL.Query().Get("end")
+			fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"values":[[%d,"0.25"]]}]}}`, to.Unix())
+		case "/v2/entries:list":
+			_, _ = io.WriteString(w, `{"entries":[]}`)
+		default:
+			http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	err := prodLatencyCommand([]string{
+		"-family", string(familyIssueRead), "-from", from.Format(time.RFC3339), "-to", to.Format(time.RFC3339),
+		"-view", "projects/p/locations/global/buckets/b/views/v", "-prometheus-api", srv.URL, "-logging-api", srv.URL,
+	}, cloudsqlTestTokens)
+	if err != nil {
+		t.Fatalf("prod-latency: %v", err)
+	}
+	want := strconv.FormatInt(to.Unix(), 10)
+	if gotStart != want || gotEnd != want {
+		t.Errorf("query_range start=%s end=%s, want both %s (evaluated at to)", gotStart, gotEnd, want)
+	}
+}
+
+// TestProdLatencyErrorsWhenPrometheusReturnsNoPoint: a series with an empty values array is an error
+// naming the missing point, not a panic. Seen failing first: head indexed points[len-1] and panicked.
+func TestProdLatencyErrorsWhenPrometheusReturnsNoPoint(t *testing.T) {
+	from := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/query_range" {
+			_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"matrix","result":[{"values":[]}]}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"entries":[]}`)
+	}))
+	defer srv.Close()
+	err := prodLatencyCommand([]string{
+		"-family", string(familyIssueRead), "-from", from.Format(time.RFC3339), "-to", to.Format(time.RFC3339),
+		"-view", "projects/p/locations/global/buckets/b/views/v", "-prometheus-api", srv.URL, "-logging-api", srv.URL,
+	}, cloudsqlTestTokens)
+	if err == nil {
+		t.Fatal("prod-latency did not error when the histogram held no point")
+	}
+	if !strings.Contains(err.Error(), "no point") {
+		t.Errorf("error = %v, want it to name the missing point", err)
+	}
 }

@@ -1171,3 +1171,23 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 		t.Fatalf("summary.json does not carry each population:\n%s", b)
 	}
 }
+
+// TestStartAccessProbeGivesTheProbeATimeout: the access probe is built with a nil client, so it has
+// newProbe's own timeout rather than a client that never times out and could hold the step open on
+// one unanswered read. Seen failing first: the hook passed &http.Client{}, with no timeout.
+func TestStartAccessProbeGivesTheProbeATimeout(t *testing.T) {
+	st := &step{
+		cfg: runConfig{probe: string(probeModeOne), ep: endpoints{dispatch: "http://127.0.0.1:0"}, out: t.TempDir()},
+		lg:  newLogger("test"),
+		mix: &mixRun{setup: &mixSetup{}},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the probe does no real work; only its client is under test
+	p := st.startAccessProbe(ctx)
+	if p == nil {
+		t.Fatal("startAccessProbe returned no probe for a -probe run")
+	}
+	if p.client.Timeout != 30*time.Second {
+		t.Errorf("the probe's client timeout is %s, want newProbe's 30s default (a nil client)", p.client.Timeout)
+	}
+}

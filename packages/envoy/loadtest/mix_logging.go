@@ -122,8 +122,8 @@ func (lr *loggingReader) page(ctx context.Context, req entriesListRequest) (entr
 	wait := lr.pacing.retry
 	for attempt := 1; attempt <= loggingAttempts; attempt++ {
 		if attempt > 1 {
-			if err := sleepCtx(ctx, wait); err != nil {
-				return entriesListPage{}, err
+			if !sleepUntil(ctx, time.Now().Add(wait)) {
+				return entriesListPage{}, ctx.Err()
 			}
 			wait *= 2
 		}
@@ -145,8 +145,8 @@ func (lr *loggingReader) page(ctx context.Context, req entriesListRequest) (entr
 // pace waits until pacing.every has passed since the last request.
 func (lr *loggingReader) pace(ctx context.Context) error {
 	if lr.pacing.every > 0 && !lr.last.IsZero() {
-		if err := sleepCtx(ctx, time.Until(lr.last.Add(lr.pacing.every))); err != nil {
-			return err
+		if !sleepUntil(ctx, lr.last.Add(lr.pacing.every)) {
+			return ctx.Err()
 		}
 	}
 	lr.last = time.Now()
@@ -185,21 +185,6 @@ func (lr *loggingReader) once(ctx context.Context, req entriesListRequest) (page
 		return entriesListPage{}, true, fmt.Errorf("Cloud Logging's answer to the read of %s did not decode as an entries page: %w", req.Filter, err)
 	}
 	return page, false, nil
-}
-
-// sleepCtx waits d, or until ctx ends.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return ctx.Err()
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 // monitoringGet is the body of a GET of Cloud Monitoring's endpoint with query q, refused by name
@@ -311,7 +296,7 @@ func readPromRange(ctx context.Context, client *http.Client, base string, tokens
 	q.Set("query", query)
 	q.Set("start", strconv.FormatInt(from.Unix(), 10))
 	q.Set("end", strconv.FormatInt(to.Add(-step).Unix(), 10))
-	q.Set("step", fmt.Sprintf("%ds", int(step.Seconds())))
+	q.Set("step", promDuration(step))
 	b, err := monitoringGet(ctx, client, tokens, endpoint, q, query)
 	if err != nil {
 		return nil, err

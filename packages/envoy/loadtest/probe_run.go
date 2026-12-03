@@ -21,7 +21,7 @@ import (
 // probe is Part E's access probe at run time: it opens the all-events live socket as the reader
 // before the window's PROBEB writes, writes PROBEB's own in-window events (comments and a document
 // edit, none carrying probepop<nonce>), reads every family of K2 as the reader, and counts the
-// foreign items, counts, ranks and events it sees. startWindowHooks starts it as the generators
+// foreign items, counts, ranks and events it sees. startAccessProbe starts it as the generators
 // start and stops it once the generators and the grace are done; stop writes the step's probe.json.
 type probe struct {
 	mode   probeMode

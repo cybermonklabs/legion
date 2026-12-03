@@ -341,12 +341,10 @@ func sortedFamilies(m map[routeFamily]float64) []routeFamily {
 	return fs
 }
 
-// requestLineP95ByFamily is the exact p95 of the copy's own request lines, in seconds, for each
-// family, read from the step's dispatch-requests.log (the Dispatch pods' request lines, slog text).
-// A line that is not a request line or whose family is none is skipped; the p95 is nearest-rank
-// over the family's ElapsedMS. series.agreement reads it beside the series' own p95.
-func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, error) {
-	byFamily := map[routeFamily][]int64{}
+// requestLinesByFamily appends each request line's elapsed time (ms) from r to its family's slice:
+// a line that is not a request line or whose family is none is skipped. The Dispatch pods' logs the
+// run followed (final-metrics-<pod>.log) hold the request lines as slog text, scanned across pods.
+func requestLinesByFamily(r io.Reader, byFamily map[routeFamily][]int64) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
 	for sc.Scan() {
@@ -362,16 +360,30 @@ func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, error) {
 			byFamily[class.Family] = append(byFamily[class.Family], line.ElapsedMS)
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
+	return sc.Err()
+}
+
+// requestLineP95OfFamilies is each family's nearest-rank p95, in seconds, over its request lines'
+// elapsed times; a family with no line is dropped. series.agreement reads it beside the series' own
+// p95.
+func requestLineP95OfFamilies(byFamily map[routeFamily][]int64) map[routeFamily]float64 {
 	out := map[routeFamily]float64{}
 	for family, ms := range byFamily {
 		if p95, ok := requestLineP95Seconds(ms, 0.95); ok {
 			out[family] = p95
 		}
 	}
-	return out, nil
+	return out
+}
+
+// requestLineP95ByFamily is the exact p95 of the copy's own request lines, in seconds, for each
+// family, read from one reader of the Dispatch pods' request lines (slog text).
+func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, error) {
+	byFamily := map[routeFamily][]int64{}
+	if err := requestLinesByFamily(r, byFamily); err != nil {
+		return nil, err
+	}
+	return requestLineP95OfFamilies(byFamily), nil
 }
 
 // keepClass accepts a histogram series of the class (family and kind); keepFamily any kind of the
@@ -733,8 +745,8 @@ type judgeInputJSON struct {
 	DiskWriteOps          *float64            `json:"disk_write_ops"`
 	Entries               []replayEntryCounts `json:"entries"`
 	// RequestLineP95 is the exact p95 of the copy's request lines per family (series.agreement),
-	// which judge-input computes from the step's dispatch-requests.log and writes here so the Job
-	// need not ship millions of request lines; readJudgeInput prefers it over the log.
+	// which judge-input computes from the Dispatch pods' logs (final-metrics-<pod>.log) and writes
+	// here so the Job need not ship those logs to the issue pod.
 	RequestLineP95 map[routeFamily]float64 `json:"request_line_p95,omitempty"`
 	// Fleet is the run's fleet.peers (reportFleet), read from fleet.json (loadgen fleet-peers)
 	// when the step holds one; absent for a run with no fleet.json, when the report carries none.
@@ -767,19 +779,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DiskWriteOps:          j.DiskWriteOps,
 		Entries:               j.Entries,
 		Fleet:                 j.Fleet,
-	}
-	switch {
-	case len(j.RequestLineP95) > 0:
-		in.RequestLineP95 = j.RequestLineP95
-	default:
-		if logFile, err := os.Open(filepath.Join(step, "dispatch-requests.log")); err == nil {
-			p95, perr := requestLineP95ByFamily(logFile)
-			logFile.Close()
-			if perr != nil {
-				return judgeInput{}, reportRun{}, fmt.Errorf("the copy's request lines: %w", perr)
-			}
-			in.RequestLineP95 = p95
-		}
+		RequestLineP95:        j.RequestLineP95,
 	}
 	if cpuBytes, err := os.ReadFile(filepath.Join(step, "cloudsql-cpu.json")); err == nil {
 		var cpu cloudsqlCPUFile

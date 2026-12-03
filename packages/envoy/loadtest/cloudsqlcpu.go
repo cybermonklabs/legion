@@ -216,7 +216,7 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, t
 		q.Set("filter", cloudsqlFilter(metric, databaseID))
 		q.Set("interval.startTime", ws.UTC().Format(time.RFC3339))
 		q.Set("interval.endTime", we.UTC().Format(time.RFC3339))
-		q.Set("aggregation.alignmentPeriod", fmt.Sprintf("%ds", int(cloudsqlAlignment.Seconds())))
+		q.Set("aggregation.alignmentPeriod", promDuration(cloudsqlAlignment))
 		q.Set("aggregation.perSeriesAligner", "ALIGN_MEAN")
 		if pageToken != "" {
 			q.Set("pageToken", pageToken)
@@ -242,7 +242,7 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, t
 		switch resp.StatusCode {
 		case http.StatusOK:
 		case http.StatusForbidden:
-			return nil, fmt.Errorf("Cloud Monitoring answered 403 to the read of %s for %s: this pod's Google identity may not read project %s's time series: %s",
+			return nil, fmt.Errorf("Cloud Monitoring answered 403 to the read of %s for %s: this process's Google identity may not read project %s's time series: %s",
 				metric, databaseID, project, trunc(b))
 		case http.StatusNotFound:
 			return nil, fmt.Errorf("Cloud Monitoring answered 404 to the read of %s for %s: project %s or the timeSeries route is not there: %s",

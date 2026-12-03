@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 // The Prometheus endpoint that DISPATCH_METRICS_ADDR names (GET /metrics). The 5 s sampler
@@ -147,24 +150,29 @@ func splitMetricKey(key string) (string, map[string]string) {
 	return name, labels
 }
 
-// scrapeMetrics GETs base/metrics and keeps its dispatch_* series; an error when the GET fails,
-// answers other than 200, does not parse or holds no dispatch_* series (a Dispatch build without
-// the endpoint).
-func scrapeMetrics(base string) (map[string]float64, error) {
+// scrapeMetricsPrefix GETs base/metrics and keeps its <prefix>* series; an error when the GET
+// fails, answers other than 200, does not parse, or holds no such series.
+func scrapeMetricsPrefix(base, prefix string) (map[string]float64, error) {
 	url := base + "/metrics"
 	body, err := getOK(context.Background(), shortClient, url)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
-	m, err := parseMetrics(body, metricsPrefix)
+	m, err := parseMetrics(body, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), metricsPrefix)
+		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), prefix)
 	}
 	return m, nil
+}
+
+// scrapeMetrics keeps the load test's own dispatch_* series (a Dispatch build without the endpoint
+// holds none).
+func scrapeMetrics(base string) (map[string]float64, error) {
+	return scrapeMetricsPrefix(base, metricsPrefix)
 }
 
 type histBucket struct {
@@ -381,13 +389,10 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 // (internal/metrics), as against the load test's dispatch_* instruments.
 const envoyMetricsPrefix = "envoy_dispatch_"
 
-// judgeScrapeInterval is how often the sampler scrapes each process, and judgeDrain how long the
-// processes stay up after the window's end. A gap of more than two intervals between a process's
-// scrapes is a lost scrape, which marks the measures it feeds unmeasured.
-const (
-	judgeScrapeInterval = 5 * time.Second
-	judgeDrain          = 60 * time.Second
-)
+// judgeScrapeInterval is how often the sampler scrapes each process. A gap of more than two
+// intervals between a process's scrapes is a lost scrape, which marks the measures it feeds
+// unmeasured.
+const judgeScrapeInterval = 5 * time.Second
 
 // processScrape is one scrape of one Dispatch process's /metrics: its moment and its
 // envoy_dispatch_* series by metricKey, nil Series for a scrape that failed (unanswered, or did
@@ -451,23 +456,38 @@ func processCounter(series map[string]float64) float64 {
 // registry is fresh. A failed scrape (nil Series) stays with the open process so its gap is seen.
 func groupByProcess(address string, scrapes []processScrape) []dispatchProcess {
 	var procs []dispatchProcess
-	var cur *dispatchProcess
+	cur := -1
 	last := math.Inf(-1)
 	for _, s := range scrapes {
 		if s.Series != nil {
-			if c := processCounter(s.Series); cur == nil || c < last {
+			c := processCounter(s.Series)
+			if cur < 0 || c < last {
 				procs = append(procs, dispatchProcess{Address: address})
-				cur = &procs[len(procs)-1]
+				cur = len(procs) - 1
 			}
-			last = processCounter(s.Series)
+			last = c
 		}
-		if cur == nil {
+		if cur < 0 {
 			procs = append(procs, dispatchProcess{Address: address})
-			cur = &procs[len(procs)-1]
+			cur = len(procs) - 1
 		}
-		cur.Scrapes = append(cur.Scrapes, s)
+		procs[cur].Scrapes = append(procs[cur].Scrapes, s)
 	}
 	return procs
+}
+
+// reducedScrapeSeries is a scrape's series cut to what the judge reads from every scrape: the
+// outbox-oldest-unsent gauge outboxOldestUnsentMax scans and the *_count series groupByProcess
+// sums, the bulky buckets and sums dropped. sampleWindow reads the full series only at each
+// process's first and last good scrape, which the scraper keeps whole.
+func reducedScrapeSeries(series map[string]float64) map[string]float64 {
+	out := map[string]float64{}
+	for key, v := range series {
+		if name, _ := splitMetricKey(key); strings.HasSuffix(name, "_count") || name == outbox.OldestUnsentMetric {
+			out[key] = v
+		}
+	}
+	return out
 }
 
 // sampleWindow sums, per envoy_dispatch_* series, each process's delta over the window: its last
@@ -502,6 +522,9 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 			if len(good) == 0 || good[0].At.Sub(p.StartTime) > 2*interval {
 				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" started in the window but its first scrape was not within two intervals of its start"
 			}
+		} else if len(good) == 0 {
+			out.Unmeasured, out.Reason = true, "a process at "+p.Address+" had no scrape"
+			continue
 		} else {
 			first = good[0].Series
 		}
@@ -520,8 +543,6 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 			}
 		case len(good) > 0:
 			last = good[len(good)-1].Series
-		default:
-			out.Unmeasured, out.Reason = true, "the process at "+p.Address+" has no last scrape and no final metrics line"
 		}
 
 		for key, v := range last {
@@ -615,35 +636,20 @@ func (h seriesHist) interpolatedPercentile(p float64) (float64, bool) {
 	return lowerBound, true
 }
 
-// scrapeEnvoyMetrics GETs base/metrics and keeps its envoy_dispatch_* series, the judge's four
-// series; an error when the GET fails, answers other than 200, does not parse, or holds no such
-// series (a process the scrape did not reach).
+// scrapeEnvoyMetrics keeps the judge's four envoy_dispatch_* series (a process the scrape did not
+// reach holds none).
 func scrapeEnvoyMetrics(base string) (map[string]float64, error) {
-	url := base + "/metrics"
-	body, err := getOK(context.Background(), shortClient, url)
-	if err != nil {
-		return nil, err
-	}
-	defer body.Close()
-	m, err := parseMetrics(body, envoyMetricsPrefix)
-	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
-	}
-	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), envoyMetricsPrefix)
-	}
-	return m, nil
+	return scrapeMetricsPrefix(base, envoyMetricsPrefix)
 }
 
 // The final metrics log a process writes at its shutdown (cmd/dispatch's writeFinalMetrics under
 // DISPATCH_FINAL_METRICS_LOG=1), as slog's text records: one finalMetricsLine per exposition line,
 // then the finalMetricsEnd line with its count of lines and complete. The unstamped total is the
-// unstampedMessage line (events.UnstampedMessage). These are the strings the server writes; the
+// events.UnstampedMessage line. These are the strings the server writes; the
 // sampler follows each pod's log (kubectl logs -f) and reads them after the pod goes.
 const (
 	finalMetricsLinePrefix = "dispatch: final metrics "
 	finalMetricsEndMessage = "dispatch: final metrics end"
-	unstampedMessage       = "dispatch: live delivery unstamped"
 )
 
 // readFinalMetricsLog reads a process's final metrics log from r: its four series from the
@@ -658,7 +664,13 @@ func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
 	for sc.Scan() {
-		fields, err := parseLineFields(strings.TrimSpace(sc.Text()))
+		text := strings.TrimSpace(sc.Text())
+		// The pod's whole log streams through here; only the final metrics and the unstamped lines
+		// are parsed, the access lines passed over.
+		if !strings.Contains(text, finalMetricsLinePrefix) && !strings.Contains(text, events.UnstampedMessage) {
+			continue
+		}
+		fields, err := parseLineFields(text)
 		if err != nil {
 			continue
 		}
@@ -675,7 +687,7 @@ func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
 			endSeen = true
 			endComplete = values["complete"] == "true"
 			endLines, _ = strconv.Atoi(values["lines"])
-		case msg == unstampedMessage:
+		case msg == events.UnstampedMessage:
 			if n, err := strconv.ParseInt(values["total"], 10, 64); err == nil {
 				unstamped = n
 			}

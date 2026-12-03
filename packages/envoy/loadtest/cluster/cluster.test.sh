@@ -6466,7 +6466,7 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
   fail "tenfold ran loadgen judge; the judge runs in the issue pod, not in the Job"
 grep -q 'loadgen judge-input' "$fake/kubectl.log" || fail "tenfold did not leave the judge's input in the Job's log (judge-input)"
 grep -q 'job-files' "$fake/kubectl.log" || fail "tenfold did not run job-files to write the run's files to the Job's log"
-pass "tenfold runs up, copy, replay-mix and down in one process, in that order, leaving the judge's input and the final metrics lines in the Job's log and running no judge"
+pass "tenfold runs up, copy, replay-mix and down in one process, in that order, leaving the judge's input (judge-input.json, which carries the final metrics and request lines) in the Job's log and running no judge"
 }
 
 part_incluster_replay_mix_fleet() {

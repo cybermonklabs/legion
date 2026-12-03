@@ -1,11 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -38,9 +38,11 @@ import (
 //                            address's -pods record ({address, start_time, ended, final_log,
 //                            unstamped}: cluster.sh's record of each Dispatch pod it saw) for the
 //                            edges the scrapes do not hold.
-//   - <final metrics log>    each process's final metrics log (slog text, cmd/dispatch's
-//                            writeFinalMetrics), named by its record's final_log and read by
-//                            readFinalMetricsLog.
+//   - final-metrics-<pod>.log  each Dispatch pod's log the run followed (slog text): its process's
+//                            final metrics (cmd/dispatch's writeFinalMetrics), named by a record's
+//                            final_log and read by readFinalMetricsLog, and its request lines, which
+//                            this command reads for request_line_p95 so the Job need not ship these
+//                            logs to the issue pod.
 //   - the mix document       the mix the run drove (mix-<day>.json, -mix): the families it drove
 //                            and the routes of more than 1,000 requests a day in its source day.
 //   - pg-statements.json     the window's ranked statements, statements_partial and the lock waits
@@ -52,8 +54,6 @@ import (
 //                            the copy's public.server_processes with the image digest of its build
 //                            (loadgen fleet-peers); absent for a run with no fleet.json, when the
 //                            report carries no fleet section.
-//   - dispatch-requests.log  the copy's own request lines (slog text); this command reads them for
-//                            request_line_p95, so the Job need not ship millions of request lines.
 //
 // The CPU (cloudsql-cpu.json) is not assembled here: loadgen judge -job reads it from Cloud
 // Monitoring in the issue pod, over this file's window.
@@ -208,41 +208,48 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 	}
 	defer f.Close()
 	var procs []dispatchProcess
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<16), 1<<24)
-	for line := 1; sc.Scan(); line++ {
-		if len(sc.Bytes()) == 0 {
-			continue
-		}
-		var rec judgeProcessRecord
-		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
-			return nil, fmt.Errorf("%s line %d is not a process record: %w", path, line, err)
-		}
-		p := dispatchProcess{
-			Address:   rec.Address,
-			StartTime: rec.StartTime,
-			Ended:     rec.Ended,
-			Unstamped: rec.Unstamped,
-			Scrapes:   rec.Scrapes,
-		}
-		if rec.FinalLog != "" {
-			logPath := filepath.Join(step, rec.FinalLog)
-			lf, err := os.Open(logPath)
-			if err != nil {
-				return nil, fmt.Errorf("the final metrics log of the process at %s: %w", rec.Address, err)
+	dec := json.NewDecoder(f)
+	for rec := 1; ; rec++ {
+		var r judgeProcessRecord
+		if err := dec.Decode(&r); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
 			}
-			final, unstamped, err := readFinalMetricsLog(lf)
+			return nil, fmt.Errorf("%s record %d is not a process record: %w", path, rec, err)
+		}
+		// A counter that goes down at the same address is a container that restarted: the window
+		// reads it as one process per run of the counter, not one summed process.
+		segments := groupByProcess(r.Address, r.Scrapes)
+		var final *finalMetrics
+		unstamped := r.Unstamped
+		if r.FinalLog != "" {
+			logPath := filepath.Join(step, r.FinalLog)
+			lf, oerr := os.Open(logPath)
+			if oerr != nil {
+				return nil, fmt.Errorf("the final metrics log of the process at %s: %w", r.Address, oerr)
+			}
+			fm, un, rerr := readFinalMetricsLog(lf)
 			lf.Close()
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", logPath, err)
+			if rerr != nil {
+				return nil, fmt.Errorf("%s: %w", logPath, rerr)
 			}
-			p.Final = final
-			p.Unstamped = unstamped
+			final, unstamped = fm, un
 		}
-		procs = append(procs, p)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		for i := range segments {
+			p := segments[i]
+			if i == len(segments)-1 {
+				// The last process at the address is the one the record's edges describe: its
+				// container start, whether it ended, its final metrics log and unstamped total.
+				// Each earlier process ended when the container restarted, with no final log.
+				p.StartTime = r.StartTime
+				p.Ended = r.Ended
+				p.Unstamped = unstamped
+				p.Final = final
+			} else {
+				p.Ended = true
+			}
+			procs = append(procs, p)
+		}
 	}
 	if len(procs) == 0 {
 		return nil, fmt.Errorf("%s holds no process", path)
@@ -428,24 +435,31 @@ func readStepFleet(step string) (*reportFleet, error) {
 	return &fleet, nil
 }
 
-// readStepRequestLineP95 is the p95 of the copy's own request lines per family, from
-// dispatch-requests.log; nil when the step holds no such log. judge-input writes it into
-// judge-input.json so the Job need not ship the request lines.
+// readStepRequestLineP95 is the p95 of the copy's own request lines per family, read from the
+// Dispatch pods' logs the run followed (final-metrics-<pod>.log, which hold the pods' request lines
+// as well as their final metrics); nil when the step holds no such log. judge-input writes it into
+// judge-input.json so the Job need not ship those logs to the issue pod.
 func readStepRequestLineP95(step string) (map[routeFamily]float64, error) {
-	path := filepath.Join(step, "dispatch-requests.log")
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
+	logs, err := filepath.Glob(filepath.Join(step, "final-metrics-*.log"))
+	if err != nil {
+		return nil, err
+	}
+	if len(logs) == 0 {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("the copy's request lines: %w", err)
+	byFamily := map[routeFamily][]int64{}
+	for _, path := range logs {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("the copy's request lines: %w", err)
+		}
+		err = requestLinesByFamily(f, byFamily)
+		f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
 	}
-	defer f.Close()
-	p95, err := requestLineP95ByFamily(f)
-	if err != nil {
-		return nil, fmt.Errorf("the copy's request lines: %w", err)
-	}
-	return p95, nil
+	return requestLineP95OfFamilies(byFamily), nil
 }
 
 // replayEntries are the run's per-entry offered/sent/answered/dropped counts, from summary.json's
