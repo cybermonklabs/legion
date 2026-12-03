@@ -10,19 +10,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // replayVersionsQuery is every version the block index indexed whose row was written inside the
-// window, with the version that document's index indexed before it, each with its markdown and
-// its document's ref_key. Ahead of each windowed version come its document_block_texts rows, each
-// with the text the block's row before it held. The rows come in document and version order, a
-// version's texts before the version itself, so the replay holds one document's last version and
-// one version's texts at a time.
+// window, with the version that document's index indexed before it, each with its text
+// (Form.TextOf, null for a version that stores a file) and its document's ref_key. Ahead of each
+// windowed version come its document_block_texts rows, each with the text the block's row before
+// it held. The rows come in document and version order, a version's texts before the version
+// itself, so the replay holds one document's last version and one version's texts at a time.
 //
 // A version's row is dated once, when it is written, and a document's versions are numbered in
 // the order they are written, so the versions inside the window are each document's last ones
 // and the one before the first of them is the one whose next version lies inside it.
-var replayVersionsQuery = `
+//
+// form is the database's, read from its catalogue (readSizing): the sizing takes its readings
+// before a release's migrations run, on a database that holds none of the version form's columns,
+// and reads a version's text there as the release before does.
+func replayVersionsQuery(form versions.Form) string {
+	return `
 	with indexed as (
 		select i.artifact_id, i.version, v.created_at > ` + sizingWindow + ` as inside,
 		       coalesce(lead(v.created_at > ` + sizingWindow + `)
@@ -31,7 +37,7 @@ var replayVersionsQuery = `
 		join artifact_versions v on v.artifact_id = i.artifact_id and v.number = i.version
 	),
 	replayed as (select artifact_id, version, inside from indexed where inside or followed_inside)
-	select r.artifact_id::text, r.version, 1, a.ref_key, v.markdown, null::text, null::text, null::text
+	select r.artifact_id::text, r.version, 1, a.ref_key, ` + form.TextOf("v") + `, null::text, null::text, null::text
 	from replayed r
 	join artifact_versions v on v.artifact_id = r.artifact_id and v.number = r.version
 	join artifacts a on a.id = r.artifact_id
@@ -46,6 +52,7 @@ var replayVersionsQuery = `
 	) earlier on true
 	where r.inside
 	order by 1, 2, 3, 6`
+}
 
 // replayedParents is what replayParents read: how many blocks the windowed versions moved to
 // another parent, over how many version rows, and how many of those rows did not parse.
@@ -56,7 +63,7 @@ type replayedParents struct{ moved, read, unreadable int64 }
 // that index stated (refs' planBlockParents). No table written before the store holds a
 // block's parent, so each version's markdown is parsed, against the block schema the store's type
 // nodes build (installStoreBlockSchema), and its blocks placed by the walk the index places them
-// by (refs.PlaceBlocks).
+// by (refs.PlaceBlocks). It reads the versions of a database of form (replayVersionsQuery).
 //
 // A version's markdown names no paragraph's id - a parse mints a fresh one for every block that
 // writes none - so the two versions' blocks are matched by their text, which is the body the index
@@ -66,11 +73,11 @@ type replayedParents struct{ moved, read, unreadable int64 }
 // document with equal text are matched in document order, so the count is exact except there. A
 // version that does not parse is counted as read and unreadable, and neither it nor the version
 // after it is compared, as the index wrote no blocks for it.
-func replayParents(ctx context.Context, tx pgx.Tx) (replayedParents, error) {
+func replayParents(ctx context.Context, tx pgx.Tx, form versions.Form) (replayedParents, error) {
 	if err := installStoreBlockSchema(ctx, tx); err != nil {
 		return replayedParents{}, err
 	}
-	rows, err := tx.Query(ctx, replayVersionsQuery)
+	rows, err := tx.Query(ctx, replayVersionsQuery(form))
 	if err != nil {
 		return replayedParents{}, fmt.Errorf("read the indexed versions of the window: %w", err)
 	}

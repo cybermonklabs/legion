@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The stored-order check: whether a document's stored history replays. Folding its stored updates
@@ -237,15 +238,22 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 	return foldStoredOrder(ctx, tx, artifactID, since, at, report)
 }
 
+// storedVersionsRead reads document $1's versions in number order: each one's number, the update
+// it records, its date, the md5 of its text (versions.TextOf, the empty text for a version that
+// stores a file), that text's length in bytes (versions.DocumentSizeOf, 0 for a file's) and its
+// renderer version.
+var storedVersionsRead = `
+		select v.number, v.doc_update_version, v.created_at, md5(coalesce(` + versions.TextOf("v") + `, '')),
+		       coalesce(` + versions.DocumentSizeOf("v") + `, 0), v.renderer_version
+		from artifact_versions v where v.artifact_id = $1 order by v.number
+	`
+
 // readStoredVersions reads the document's versions in number order, each markdown as Postgres
 // hashes and measures it, so no document text leaves the database here: the markdown of a version
 // another renderer version wrote is read after the fold, and only where it differs from the fold's
 // render (judgeRespelledVersions).
 func readStoredVersions(ctx context.Context, tx pgx.Tx, artifactID string) ([]storedVersion, error) {
-	rows, err := tx.Query(ctx, `
-		select number, doc_update_version, created_at, md5(coalesce(markdown, '')), octet_length(coalesce(markdown, '')), renderer_version
-		from artifact_versions where artifact_id = $1 order by number
-	`, artifactID)
+	rows, err := tx.Query(ctx, storedVersionsRead, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's versions: %w", err)
 	}
@@ -621,14 +629,18 @@ func compareStoredVersion(version storedVersion, fold storedRender) (StoredOrder
 	return mismatch, mismatch.FoldMD5 != version.md5 || mismatch.FoldLength != version.length
 }
 
-// judgeRespelledVersions reads the markdown of each version respelled names, and of no other, and
-// takes out of the report the version mismatch of each whose markdown reads as the fold's render
-// it was compared with, whose sum respelled holds by the version's number: this build renders that
-// markdown again (renderAgain, as readsAs does), and the sum of what it renders is the fold's
-// (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the markdown is its
-// renderer's spelling of the fold's tree. The fold compares each version once, at the one update
-// it records, so a version gives at most one mismatch, which its kind and its version's number
-// name. Every other mismatch keeps its place.
+// respelledTextsBatch is how many versions' markdown judgeRespelledVersions reads at once, so the
+// check holds that many texts at most however many versions another renderer wrote.
+const respelledTextsBatch = 32
+
+// judgeRespelledVersions reads the markdown of each version respelled names (versions.Texts), and
+// of no other, and takes out of the report the version mismatch of each whose markdown reads as
+// the fold's render it was compared with, whose sum respelled holds by the version's number: this
+// build renders that markdown again (renderAgain, as readsAs does), and the sum of what it renders
+// is the fold's (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the
+// markdown is its renderer's spelling of the fold's tree. The fold compares each version once, at
+// the one update it records, so a version gives at most one mismatch, which its kind and its
+// version's number name. Every other mismatch keeps its place.
 func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, respelled map[int][sha256.Size]byte, report *StoredOrderReport) error {
 	if len(respelled) == 0 {
 		return nil
@@ -637,26 +649,17 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 	for number := range respelled {
 		numbers = append(numbers, number)
 	}
-	rows, err := tx.Query(ctx, `
-		select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = any($2::int[])
-	`, artifactID, numbers)
-	if err != nil {
-		return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
-	}
-	defer rows.Close()
 	readsAsFold := make(map[int]bool, len(respelled))
-	for rows.Next() {
-		var number int
-		var markdown string
-		if err := rows.Scan(&number, &markdown); err != nil {
-			return fmt.Errorf("scan a document version's markdown: %w", err)
+	for batch := range slices.Chunk(numbers, respelledTextsBatch) {
+		stored, err := versions.Texts(ctx, tx, artifactID, batch)
+		if err != nil {
+			return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
 		}
-		if again, rendered := renderAgain(markdown); rendered && pmdoc.RenderingSum(again) == respelled[number] {
-			readsAsFold[number] = true
+		for number, version := range stored {
+			if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[number] {
+				readsAsFold[number] = true
+			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
 	}
 	kept := report.Mismatches[:0]
 	for _, mismatch := range report.Mismatches {

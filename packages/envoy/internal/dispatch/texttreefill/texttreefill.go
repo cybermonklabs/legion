@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // fillLease names the lease one pass runs under, and fillPeriod the period one pass serves
@@ -111,13 +112,15 @@ const (
 // (headOfKind is where a moment is read).
 //
 // A row whose text is empty is left out: an empty text has no tree and no row to fill
-// (pmdoc.DisplayJSON), so counting it would leave every pass with work it can never finish.
+// (pmdoc.DisplayJSON), so counting it would leave every pass with work it can never finish. A
+// version is one that holds document text (versions.IsDocument) of more than no bytes
+// (versions.DocumentSizeOf), which reads the row's size and not its text.
 // Components carry no time of their own - an import replaces a project's whole set - so they are
 // ordered by the import that wrote them, and their key is a pair.
 //
 // It orders nothing. wholeBatch and restOfBatch are its two uses: the whole of a time range,
 // which a batch takes as it finds it.
-const storedTexts = `
+var storedTexts = `
 	select kind, owner, id from (
 		select created_at, '` + kindComment + `', '', id::text from comments where body <> ''
 		union all
@@ -128,7 +131,7 @@ const storedTexts = `
 		select created_at, '` + kindAsk + `', '', id::text from asks
 		union all
 		select created_at, '` + kindVersion + `', '', id::text from artifact_versions
-		 where markdown is not null and markdown <> ''
+		 where ` + versions.IsDocument("") + ` and ` + versions.DocumentSizeOf("") + ` > 0
 		union all
 		select created_at, '` + kindReview + `', '', id::text from artifact_reviews
 		 where reason is not null and reason <> ''
@@ -164,7 +167,7 @@ var headOfKind = map[string]string{
 	kindAsk: `select created_at from asks
 		 where created_at < $1 order by created_at desc limit $2`,
 	kindVersion: `select created_at from artifact_versions
-		 where markdown is not null and markdown <> '' and created_at < $1
+		 where ` + versions.IsDocument("") + ` and ` + versions.DocumentSizeOf("") + ` > 0 and created_at < $1
 		 order by created_at desc limit $2`,
 	kindReview: `select created_at from artifact_reviews
 		 where reason is not null and reason <> '' and created_at < $1
@@ -184,11 +187,11 @@ var headOfKind = map[string]string{
 // included, so the cursor can move past that moment knowing nothing at it was left behind. A
 // cursor that moved to a moment it had only half covered would strand the other half, and one
 // that stopped short of a moment whose rows fill a whole batch would never move at all.
-const wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
+var wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
 
 // restOfBatch is wholeBatch with no moment to cut at: every stored text left under the cursor,
 // which is what the last batch takes once every kind's head came back shorter than a batch.
-const restOfBatch = storedTexts + ` where created_at < $1`
+var restOfBatch = storedTexts + ` where created_at < $1`
 
 // Run fills the display trees of the stored texts that have none at this build's display parser
 // version, and keeps the table to the two newest versions, once an aligned hour across every
@@ -455,7 +458,8 @@ func textsOf(ctx context.Context, fill *store.Pool, found []candidate) ([]texttr
 }
 
 // textsOfKind reads back the stored texts of one kind of row by key. A row a delete took between
-// the batch's listing and this read is simply absent, and so is the text it held.
+// the batch's listing and this read is simply absent, and so is the text it held. A version's
+// text is read through the accessor (versions.TextsByID).
 func textsOfKind(ctx context.Context, fill *store.Pool, kind string, owners, ids []string) ([]string, error) {
 	switch kind {
 	case kindComment:
@@ -465,7 +469,7 @@ func textsOfKind(ctx context.Context, fill *store.Pool, kind string, owners, ids
 	case kindBroadcast:
 		return textColumn(ctx, fill, kind, `select body from broadcasts where id = any($1::uuid[])`, ids)
 	case kindVersion:
-		return textColumn(ctx, fill, kind, `select markdown from artifact_versions where id = any($1::uuid[])`, ids)
+		return versionTexts(ctx, fill, ids)
 	case kindReview:
 		return textColumn(ctx, fill, kind, `select reason from artifact_reviews where id = any($1::uuid[])`, ids)
 	case kindResult:
@@ -490,6 +494,22 @@ func textColumn(ctx context.Context, fill *store.Pool, kind, query string, args 
 	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the stored texts of %q: %w", kind, err)
+	}
+	return texts, nil
+}
+
+// versionTexts reads the text of each document version ids names (versions.TextsByID). A version
+// that stores a file holds no text and is left out: storedTexts lists none.
+func versionTexts(ctx context.Context, fill *store.Pool, ids []string) ([]string, error) {
+	stored, err := versions.TextsByID(ctx, fill, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored texts of %q: %w", kindVersion, err)
+	}
+	texts := make([]string, 0, len(stored))
+	for _, version := range stored {
+		if !version.File {
+			texts = append(texts, version.Text)
+		}
 	}
 	return texts, nil
 }

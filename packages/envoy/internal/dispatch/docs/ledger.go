@@ -90,6 +90,12 @@ type Ledger struct {
 	// of the same request that reads that markdown again shares the parse (ReadBackOf). Discard
 	// drops them when the request ends: each is a whole parsed tree of its document.
 	readBacks map[string]pmdoc.WrittenReadBack
+	// wholeTexts holds, per document this transaction wrote whole (SeedText, ReplaceText), the
+	// rendering that write stores and the schema version that reads it, pmdoc.DocumentSince of
+	// the tree it was rendered from, which the version its caller queues of that rendering
+	// records (SchemaVersionOf, QueueVersion). Discard drops them: each holds its document's
+	// whole markdown.
+	wholeTexts map[string]wholeText
 	// copies are the documents showing a copy of an ask this transaction answered or resolved,
 	// whose settlement it marked owed (SettleCopiesOf); Commit arms each once it has committed.
 	copies []string
@@ -550,14 +556,20 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 // transaction's own write of the document left where that tree is what markdown came from, so a
 // text read of a document still standing there serves the stored markdown rather than rendering
 // the document again.
-func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string) (model.Version, error) {
+//
+// schemaVersion is the schema version that reads markdown, which the row records:
+// pmdoc.DocumentSince of the tree markdown is the rendering of. A caller that wrote the document's
+// whole text in this transaction (SeedText, ReplaceText) passes SchemaVersionOf; a caller that
+// holds no tree of markdown passes 0, which the insert refuses (versions.ErrInvalidSchemaVersion),
+// so no row records 0.
+func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string, schemaVersion int) (model.Version, error) {
 	if l.writer == nil {
 		return model.Version{}, errUnjoined
 	}
 	if l.sealed {
 		return model.Version{}, ErrQueueSealed
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown))
+	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
 }
 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
@@ -1423,6 +1435,9 @@ func (l *Ledger) Discard() {
 	// wrote whole stayed resident beside the document's room
 	// (TestAnUploadsReadBackTreeGoesWhenItsRequestEnds).
 	l.readBacks = nil
+	// So do the renderings its whole-text writes stored (SchemaVersionOf), each its document's
+	// whole markdown.
+	l.wholeTexts = nil
 	// The versions this transaction queued (queuedVersion) are read only until its write phase
 	// seals the ledger, when the table holds them, and each holds its version's whole markdown,
 	// which the same pooled context would keep.
@@ -1724,6 +1739,44 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 		return nil
 	}
 	return read.Tree
+}
+
+// wholeText is the rendering a write of a document's whole text stores and the schema version
+// that reads it (Ledger.wroteWholeText).
+type wholeText struct {
+	markdown      string
+	schemaVersion int
+}
+
+// wroteWholeText records that a write of artifactID's whole text (SeedText, ReplaceText) stores
+// markdown, the rendering of tree, with the schema version that reads tree
+// (pmdoc.DocumentSince): what the version its caller queues of that markdown records
+// (SchemaVersionOf). The schema version is kept rather than the tree, which the write lets go.
+func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node) {
+	if l == nil {
+		return
+	}
+	if l.wholeTexts == nil {
+		l.wholeTexts = make(map[string]wholeText, 1)
+	}
+	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree)}
+}
+
+// SchemaVersionOf is the schema version a version row storing markdown records, for a version a
+// caller queues itself (QueueVersion): pmdoc.DocumentSince of the tree this transaction's write
+// of artifactID's whole text (SeedText, ReplaceText) rendered markdown from. It is 0 where this
+// transaction made no such write, or made one that stores another rendering, as RenderStampOf
+// stamps only the tree markdown came from; QueueVersion's insert refuses that 0, so no row
+// records it.
+func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
+	if l == nil {
+		return 0
+	}
+	written, held := l.wholeTexts[artifactID]
+	if !held || written.markdown != markdown {
+		return 0
+	}
+	return written.schemaVersion
 }
 
 // publish applies the committed transaction's live writes to their rooms and broadcasts them.

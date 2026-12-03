@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type versionWrite struct {
@@ -791,6 +792,9 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	// The version the caller queues of this rendering records the schema version that reads the
+	// tree it was rendered from (Ledger.SchemaVersionOf).
+	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree)
 	return seeded.markdown, nil
 }
 
@@ -1029,6 +1033,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	// The version the caller queues of this rendering records the schema version that reads the
+	// tree it was rendered from, the replacement as parsed (Ledger.SchemaVersionOf): a write the
+	// document already held stores that rendering too.
+	ledgerFrom(ctx).wroteWholeText(artifactID, canonical, written.tree)
 	return canonical, nil
 }
 
@@ -2695,25 +2703,31 @@ func (v latestVersionRow) holds(rendering string) bool {
 }
 
 // latestVersion is artifactID's latest version as tx sees it: the last one this transaction has
-// queued and not yet written, when it has one (writeVersionTx), else the stored one. A queued
-// version carries the renderer version its row stores, nil where its write stored no render stamp
-// (queueVersionInsert), so it reads as that row will once written.
+// queued and not yet written, when it has one (writeVersionTx), else the stored one, read through
+// the accessor (versions.Newest). A queued version carries the renderer version its row stores,
+// nil where its write stored no render stamp (queueVersionInsert), so it reads as that row will
+// once written. A document's latest version holds document text: one that stores a file is an
+// error, as it was while this read scanned the row's markdown itself.
 func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVersionRow, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if pending, queued := ledger.latest[artifactID]; queued {
 			return pending, nil
 		}
 	}
-	var version latestVersionRow
-	var authors []byte
-	if err := tx.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, `+model.VersionSize+`, v.markdown, v.doc_update_version, v.renderer_version
-		from artifact_versions v where v.artifact_id = $1
-		order by v.number desc limit 1
-	`, artifactID).Scan(&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt, &version.Size, &version.markdown, &version.docUpdateVersion, &version.rendererVersion); err != nil {
-		return version, fmt.Errorf("read latest document version: %w", err)
+	newest, err := versions.Newest(ctx, tx, artifactID)
+	if err != nil {
+		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
 	}
-	if err := json.Unmarshal(authors, &version.Authors); err != nil {
+	if newest.File {
+		return latestVersionRow{}, fmt.Errorf("read latest document version: version %d of %s stores a file, which holds no document text", newest.Number, artifactID)
+	}
+	version := latestVersionRow{
+		Version:          model.Version{Number: newest.Number, Named: newest.Named, Summary: newest.Summary, CreatedAt: newest.CreatedAt, Size: newest.Size},
+		markdown:         newest.Text,
+		docUpdateVersion: newest.DocUpdateVersion,
+		rendererVersion:  newest.RendererVersion,
+	}
+	if err := json.Unmarshal(newest.Authors, &version.Authors); err != nil {
 		return version, fmt.Errorf("decode latest document version authors: %w", err)
 	}
 	return version, nil
@@ -2805,8 +2819,9 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
-	// there serves it rather than rendering the document again (storedText).
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree))
+	// there serves it rather than rendering the document again (storedText), and the schema
+	// version that reads that tree (pmdoc.DocumentSince), which the row records.
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree), pmdoc.DocumentSince(tree))
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -2876,8 +2891,9 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 // and queues the insert in tx's write phase (write). The ledger that queues tx's writes records
 // the version as it will stand, so the reads that follow in this transaction take it from there
 // rather than from a table that holds the row only once the write phase has run (latestVersion,
-// PendingVersionMarkdown).
-func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp) (model.Version, error) {
+// PendingVersionMarkdown). schemaVersion is pmdoc.DocumentSince of the tree markdown is the
+// rendering of, which the row records (versionInsert).
+func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err
@@ -2888,7 +2904,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp)
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -2902,12 +2918,16 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 }
 
 // versionInsert is a document version's row as its insert leaves it - its size is its markdown's
-// (model.VersionSize), its authors what they decode to - and the step that inserts it. stamp is
-// what the markdown was rendered from, stored with the head this insert meets, so a text read of
-// a document still standing there serves the stored markdown rather than rendering the document
-// again (storedText): the head and the transaction standing at it are read in the insert itself,
-// which the write phase runs after the appends this transaction queued before it.
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp) (model.Version, WriteStep, error) {
+// (versions.SizeOf), its authors what they decode to - and the step that inserts it, whose
+// statement the accessor writes (versions.Insert). stamp is what the markdown was rendered from,
+// stored with the head this insert meets, so a text read of a document still standing there serves
+// the stored markdown rather than rendering the document again (storedText): the head and the
+// transaction standing at it are read in the insert itself, which the write phase runs after the
+// appends this transaction queued before it. schemaVersion is the schema version that reads the
+// markdown, pmdoc.DocumentSince of the tree it is the rendering of, which the row records; one
+// below 1, a caller's that holds no tree, is refused (versions.ErrInvalidSchemaVersion), so no
+// row records 0.
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -2917,10 +2937,18 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err := json.Unmarshal(encodedAuthors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode document version authors: %w", err)
 	}
-	return version, execStep("write document version", RenderStampHead+`
-		insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, `+RenderStampColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, `+RenderStampValues+`, $9, $10)
-	`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer), nil
+	statement, args, err := versions.Insert(versions.InsertParams{
+		With:          RenderStampHead,
+		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, ` + RenderStampColumns,
+		Values:        `$1, $2, $3, $4, $5, $6, $7, ` + RenderStampValues + `, $8, $9`,
+		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
+		Markdown:      markdown,
+		SchemaVersion: schemaVersion,
+	})
+	if err != nil {
+		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
+	}
+	return version, execStep("write document version", statement, args...), nil
 }
 
 // versionSlot numbers and dates the next version of artifactID tx writes: through the ledger tx's

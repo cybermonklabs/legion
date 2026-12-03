@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const defaultEditNoticeQuiet = 30 * time.Second
@@ -457,18 +458,16 @@ func listItemHoldsTypedBlock(list *pmdoc.Node) bool {
 	return false
 }
 
-// editNoticeVersionMarkdown reads the markdown of artifactID's version number, and reports whether that
-// version is stored: a rebuild can leave a notice naming a version that is not.
+// editNoticeVersionMarkdown reads the markdown of artifactID's version number (versions.Text),
+// the empty text for a version that stores a file, and reports whether that version is stored: a
+// rebuild can leave a notice naming a version that is not.
 func editNoticeVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, bool, error) {
-	var markdown string
-	err := tx.QueryRow(ctx, `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
+	stored, err := versions.Text(ctx, tx, artifactID, number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	return markdown, true, nil
+	return stored.Text, true, nil
 }

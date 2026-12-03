@@ -470,7 +470,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
+	// The spec's first version records the schema version that reads the tree the seed rendered
+	// it from (docs.Ledger.SchemaVersionOf).
+	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil, ledger.SchemaVersionOf(artifactID, markdown))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

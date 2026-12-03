@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // RenderStamp is the half of a version row's render stamp its writer holds in Go: the document
@@ -81,17 +82,19 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one
 // statement so the version row and the document's stamp are of one snapshot: the latest version's
-// markdown, its document token and its render stamp, beside the document's DocumentStamp now
-// (documentStampSQL). Every value is null for a document with no version, as the markdown and the
-// stamp are for a version written before the stamp existed or by a write holding no tree.
-const storedVersionSQL = `
-		select v.markdown, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
+// text (versions.TextOf, null for a version that stores a file), its document token and its
+// render stamp, beside the document's DocumentStamp now (documentStampSQL). Every value is null
+// for a document with no version, as the text and the stamp are for a version written before the
+// stamp existed or by a write holding no tree.
+var storedVersionSQL = `
+		select v.text, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
 			s.version, s.row_xmin
 		from (` + documentStampSQL + `
 		) s
 		left join lateral (
-			select markdown, document_token, head_version, doc_update_row, renderer_version
-			from artifact_versions where artifact_id = $1 order by number desc limit 1
+			select ` + versions.TextOf("latest") + ` as text, latest.document_token, latest.head_version,
+				latest.doc_update_row, latest.renderer_version
+			from artifact_versions latest where latest.artifact_id = $1 order by latest.number desc limit 1
 		) v on true`
 
 // storedText is the markdown and the document token the document's latest version stored, served

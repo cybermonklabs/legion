@@ -2626,12 +2626,6 @@ func StateFileTokens(kind string, versions []Version) {
 	}
 }
 
-// VersionSize is the SQL a version's Size is selected with, over artifact_versions aliased v. A
-// file or image row records its size; a document row holds its markdown, whose length octet_length
-// takes from the stored value's header, so reading a document's size neither renders the document
-// nor reads its markdown, out of TOAST or otherwise.
-const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
-
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
 	ID         string  `json:"id"`

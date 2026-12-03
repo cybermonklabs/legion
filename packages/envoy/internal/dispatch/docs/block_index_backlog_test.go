@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // A build counts as its backlog only the documents it would list: a mark of a higher marking rule
@@ -38,7 +39,7 @@ func TestABuildsBacklogCountsOnlyTheDocumentsItLists(t *testing.T) {
 
 	tick := reconcileBlockIndex(t, service, "")
 	var debts int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from (`+refs.OwedBlockIndexDebts+`) owed`, rule).Scan(&debts); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from (`+refs.OwedBlockIndexDebts(versions.HeadForm)+`) owed`, rule).Scan(&debts); err != nil {
 		t.Fatalf("read the debts: %v", err)
 	}
 	for reader, got := range map[string]int{

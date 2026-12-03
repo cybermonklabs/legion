@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // A person's answer is held once, on the ask's node, and the text a person approves is the
@@ -746,6 +747,14 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	})
 }
 
+// restoredTextRead is restoresApprovedText's read of version $2 of document $1 where it holds
+// document text (versions.IsDocument): that text (versions.TextOf) only where its size
+// (versions.DocumentSizeOf) is $3 or its renderer version is not $4, and its renderer version.
+var restoredTextRead = `
+		select case when ` + versions.DocumentSizeOf("v") + ` = $3 or v.renderer_version is distinct from $4 then ` + versions.TextOf("v") + ` end, v.renderer_version
+		from artifact_versions v
+		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
+
 // restoresApprovedText reports whether markdown, the text a new version of artifactID is written
 // with, holds the stored text of its version earlier, the one a person approved, by the rule a
 // latest version holds a rendering (holdsRendering): byte for byte, or, where another renderer
@@ -756,21 +765,17 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 // just wrote or queued - so only the earlier version is read, and that version is a stored one by
 // construction: the version of a review NewestReview read from artifact_reviews, or the version an
 // open approval request names for a settlement's move (MoveApprovalAsk). One read takes the stored
-// text's stamp, and the text itself only where its size is markdown's (octet_length, which reads a
-// stored text's size without decompressing it) or another renderer version stored it or none
-// stamped it: a version this renderer version wrote is read only for a text of its size, so the
-// write of any other text reads no document, and the version of another renderer version is
+// text's stamp, and the text itself only where its size is markdown's (versions.DocumentSizeOf,
+// which reads a stored text's size without reading the text) or another renderer version stored it
+// or none stamped it: a version this renderer version wrote is read only for a text of its size,
+// so the write of any other text reads no document, and the version of another renderer version is
 // parsed and rendered only once its bytes are not markdown's. It writes nothing, so a transaction
 // whose writes are queued runs it in its read phase, and that parse and render hold no
 // transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
 	var stored *string
 	var stamp *int
-	err := tx.QueryRow(ctx, `
-		select case when octet_length(markdown) = $3 or renderer_version is distinct from $4 then markdown end, renderer_version
-		from artifact_versions
-		where artifact_id = $1 and number = $2 and markdown is not null
-	`, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp)
+	err := tx.QueryRow(ctx, restoredTextRead, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -1008,32 +1013,31 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 }
 
 // approvedVersion is the stored version number of artifactID as carryVerdict reads it (carryInput,
-// all but the version written): its tree, the markdown it is stored with and whether another
-// renderer version stored that markdown or none stamped it (renderer_version, pmdoc.OtherRenderer);
-// and whether that version could be read: a version outside the Proof schema is logged, to logger,
-// and not readable, a number below 1, before the document's first version, is no version and not
-// readable either, and a version holding an element this build does not know is an error
-// (skipUnreadableVersion). A version that stores no markdown is not readable: a document holds one
-// from before an upload made a file or an image that document (the api package's storeArtifact),
-// and an approval of it - a plan review of a plan stored as a file - approved no text, so it
-// carries nothing.
+// all but the version written): its tree, the markdown it is stored with (versions.Text) and
+// whether another renderer version stored that markdown or none stamped it (renderer_version,
+// pmdoc.OtherRenderer); and whether that version could be read: a version outside the Proof schema
+// is logged, to logger, and not readable, a number below 1, before the document's first version,
+// is no version and not readable either, and a version holding an element this build does not
+// know is an error (skipUnreadableVersion). A version that stores no markdown is not readable: a
+// document holds one from before an upload made a file or an image that document (the api
+// package's storeArtifact), and an approval of it - a plan review of a plan stored as a file -
+// approved no text, so it carries nothing.
 func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (carryInput, bool, error) {
 	if number < 1 {
 		return carryInput{}, false, nil
 	}
-	var markdown *string
-	var stamp *int
-	if err := q.QueryRow(ctx, `select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&markdown, &stamp); err != nil {
+	stored, err := versions.Text(ctx, q, artifactID, number)
+	if err != nil {
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	if markdown == nil {
+	if stored.File {
 		return carryInput{}, false, nil
 	}
-	tree, err := pmdoc.ParseRendering(*markdown)
+	tree, err := pmdoc.ParseRendering(stored.Text)
 	if err != nil {
 		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	return carryInput{approved: tree, approvedText: *markdown, approvedOtherRenderer: pmdoc.OtherRenderer(stamp)}, true, nil
+	return carryInput{approved: tree, approvedText: stored.Text, approvedOtherRenderer: pmdoc.OtherRenderer(stored.RendererVersion)}, true, nil
 }
 
 // answerApprovalAsk answers the open approval request ask of artifactID with Approve in actor's

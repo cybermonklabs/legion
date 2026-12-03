@@ -281,8 +281,15 @@ func owedColumn(row, column string) string {
 // one `envoy-dispatch census --store --sizing` prints for somebody holding the database and not
 // the log (graphcensus's blockIndexBacklogQuery). Each wraps it in its own aggregate and binds
 // its build's marking rule as $1.
-var OwedBlockIndexDebts = owedBlockIndexDebtsFrom(versions.HeadForm) + `
+//
+// form is the database's: versions.HeadForm for the tick, which only ever runs on a migrated
+// database, and the form the census read from the catalogue (versions.ReadForm), since it takes
+// its readings before a release's migrations run, where the database holds the mark and none of
+// the version form's columns.
+func OwedBlockIndexDebts(form versions.Form) string {
+	return owedBlockIndexDebtsFrom(form) + `
 		where b.version is null or ` + OwedMarkListed("b", "$1::integer")
+}
 
 // OwedBlockIndexDebtsBeforeTheMark is OwedBlockIndexDebts over a database migration
 // 20261120122600 has not reached yet, which holds no store_owed_rule column: only a null version

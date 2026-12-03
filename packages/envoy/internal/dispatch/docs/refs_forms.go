@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // RefsFormsLease names the lease one pass of the forms drain runs under
@@ -319,6 +320,15 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 	return formsDocumentUnindexed, nil
 }
 
+// latestDocumentVersionRead is latestDocumentVersion's read of document $1: the number of its
+// latest version that holds document text (versions.IsDocument), 0 where it holds none, and its
+// pending settlement's marked_at.
+var latestDocumentVersionRead = `
+		select coalesce((select max(v.number) from artifact_versions v
+		                 where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + `), 0),
+		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = $1::uuid)
+	`
+
 // latestDocumentVersion is document artifactID as indexOwedDocument takes it and the block index
 // lists it (owedDocuments): its latest markdown version, 0 for a document that holds none or is
 // gone, which has no text to index, and its pending settlement's marked_at, zero when it owes
@@ -327,11 +337,7 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 func (s *Service) latestDocumentVersion(ctx context.Context, artifactID string) (owedDocument, error) {
 	document := owedDocument{id: artifactID}
 	var markedAt *time.Time
-	if err := s.store.Pool.QueryRow(ctx, `
-		select coalesce((select max(v.number) from artifact_versions v
-		                 where v.artifact_id = $1::uuid and v.markdown is not null), 0),
-		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = $1::uuid)
-	`, artifactID).Scan(&document.version, &markedAt); err != nil {
+	if err := s.store.Pool.QueryRow(ctx, latestDocumentVersionRead, artifactID).Scan(&document.version, &markedAt); err != nil {
 		return owedDocument{}, fmt.Errorf("read the latest version of %s: %w", artifactID, err)
 	}
 	if markedAt != nil {

@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,19 +61,31 @@ var BaseForm = Form{hasTextForm: false}
 // HasTextForm reports whether the database holds the version-form columns and SQL functions.
 func (f Form) HasTextForm() bool { return f.hasTextForm }
 
-// ReadForm inspects PostgreSQL's catalog to determine whether artifact_versions has the
-// text_form column.
+// ReadForm inspects PostgreSQL's catalog to determine whether artifact_versions, as the
+// session's search_path resolves the name, has the text_form column.
 func ReadForm(ctx context.Context, q Querier) (Form, error) {
+	return readForm(ctx, q, "artifact_versions")
+}
+
+// ReadFormIn is ReadForm for the artifact_versions of the schema named, whatever the session's
+// search_path resolves first. The load test reads the form of public's, the schema it names on
+// every Dispatch table it reads (loadtest/README.md).
+func ReadFormIn(ctx context.Context, q Querier, schema string) (Form, error) {
+	return readForm(ctx, q, pgx.Identifier{schema, "artifact_versions"}.Sanitize())
+}
+
+// readForm is the form of the table relation names, BaseForm where no such table is.
+func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 	var has bool
 	err := q.QueryRow(ctx, `
 		select exists (
 			select 1
 			  from pg_attribute
-			 where attrelid = to_regclass('artifact_versions')
+			 where attrelid = to_regclass($1)
 			   and attname = 'text_form'
 			   and attnum > 0
 			   and not attisdropped
-		)`).Scan(&has)
+		)`, relation).Scan(&has)
 	if err != nil {
 		return Form{}, fmt.Errorf("read artifact_versions form from catalog: %w", err)
 	}
@@ -420,29 +433,30 @@ func Match(ctx context.Context, q Querier, artifactID, text string) (number int,
 	return number, true, nil
 }
 
-// RenderStampSQL supplies the CTE head and SQL expressions for storing a render stamp alongside
-// a document version insert (docs.RenderStampHead, docs.RenderStampColumns,
-// docs.RenderStampValues). In Head and Values, $1 refers to artifact_id.
-type RenderStampSQL struct {
-	Head     string
-	Columns  string
-	Values   string
-	Token    *string
-	Renderer *int
-}
-
-// InsertParams describes a whole-text document version row to insert into artifact_versions.
+// InsertParams describes the insert of one document version stored whole. The caller names the
+// columns it writes and the SQL of each one's value, which reads the caller's own arguments as $1
+// to $n (Args). Insert adds the two columns only this package names, the version's text
+// (markdown) and the schema version that reads it (schema_version), as the two parameters after
+// the caller's, so a caller's statement is the one it wrote before this package existed with one
+// more column.
 type InsertParams struct {
-	ArtifactID       string
-	Number           int
-	Markdown         string
-	Authors          []byte
-	Named            bool
-	Summary          *string
-	DocUpdateVersion int64
-	CreatedAt        *time.Time
-	SchemaVersion    int
-	RenderStamp      *RenderStampSQL
+	// With is the `with` clause the statement opens with, "" for none.
+	With string
+	// Columns are the columns the caller writes, comma separated, and Values the SQL of each one's
+	// value, in the same order.
+	Columns string
+	Values  string
+	// From makes the statement an `insert ... select`: Values is its select list and From what
+	// follows `from`. "" writes `values (...)`.
+	From string
+	// Returning is the statement's `returning` list, "" for none.
+	Returning string
+	// Args are the caller's arguments, $1 to $n.
+	Args []any
+	// Markdown is the version's whole text.
+	Markdown string
+	// SchemaVersion is pmdoc.DocumentSince of the tree Markdown is the rendering of.
+	SchemaVersion int
 }
 
 // Insert builds the SQL statement and argument slice for inserting one whole-text document
@@ -452,59 +466,33 @@ func Insert(p InsertParams) (string, []any, error) {
 	if p.SchemaVersion < 1 {
 		return "", nil, fmt.Errorf("%w: got %d", ErrInvalidSchemaVersion, p.SchemaVersion)
 	}
-	authors := p.Authors
-	if len(authors) == 0 {
-		authors = []byte("[]")
-	}
+	args := make([]any, 0, len(p.Args)+2)
+	args = append(append(args, p.Args...), p.Markdown, p.SchemaVersion)
+	text := ", $" + strconv.Itoa(len(p.Args)+1) + ", $" + strconv.Itoa(len(p.Args)+2)
 
-	cols := []string{
-		"artifact_id",
-		"number",
-		"markdown",
-		"authors",
-		"named",
-		"summary",
-		"doc_update_version",
-		"schema_version",
+	var statement strings.Builder
+	if p.With != "" {
+		statement.WriteString(p.With)
+		statement.WriteString("\n")
 	}
-	vals := []string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8"}
-	args := []any{
-		p.ArtifactID,
-		p.Number,
-		p.Markdown,
-		authors,
-		p.Named,
-		p.Summary,
-		p.DocUpdateVersion,
-		p.SchemaVersion,
+	statement.WriteString("insert into artifact_versions (")
+	statement.WriteString(p.Columns)
+	statement.WriteString(", markdown, schema_version)\n")
+	if p.From == "" {
+		statement.WriteString("values (")
+		statement.WriteString(p.Values)
+		statement.WriteString(text)
+		statement.WriteString(")")
+	} else {
+		statement.WriteString("select ")
+		statement.WriteString(p.Values)
+		statement.WriteString(text)
+		statement.WriteString(" from ")
+		statement.WriteString(p.From)
 	}
-
-	if p.CreatedAt != nil {
-		cols = append(cols, "created_at")
-		args = append(args, *p.CreatedAt)
-		vals = append(vals, fmt.Sprintf("$%d", len(args)))
+	if p.Returning != "" {
+		statement.WriteString("\nreturning ")
+		statement.WriteString(p.Returning)
 	}
-
-	var head string
-	if p.RenderStamp != nil {
-		if p.RenderStamp.Head != "" {
-			head = p.RenderStamp.Head + "\n"
-		}
-		if p.RenderStamp.Columns != "" {
-			cols = append(cols, p.RenderStamp.Columns)
-		}
-		tokenArg := len(args) + 1
-		rendererArg := len(args) + 2
-		args = append(args, p.RenderStamp.Token, p.RenderStamp.Renderer)
-		if p.RenderStamp.Values != "" {
-			vals = append(vals, fmt.Sprintf("%s, $%d, $%d", p.RenderStamp.Values, tokenArg, rendererArg))
-		} else {
-			vals = append(vals, fmt.Sprintf("$%d, $%d", tokenArg, rendererArg))
-		}
-	}
-
-	stmt := head +
-		"insert into artifact_versions (" + strings.Join(cols, ", ") + ")\n" +
-		"values (" + strings.Join(vals, ", ") + ")"
-	return stmt, args, nil
+	return statement.String(), args, nil
 }

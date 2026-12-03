@@ -77,7 +77,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/artifacts/{id}/comments", class: versionMetadata, handler: "(*server).listArtifactComments"},
 	// S6 R12: reads the artifact.version event diff appended by POST /api/v1/artifacts/{id}/versions (also runs loadArtifact via documentOwnerForHandler).
 	{route: "GET /api/v1/artifacts/{id}/events", class: returnsVersionText, handler: "(*server).listArtifactEvents", s6Row: "R12"},
-	// Plan S6 omits this route; handler calls refs.Outgoing (S5 model.VersionSize) and returns cited artifacts' version sizes.
+	// Plan S6 omits this route; handler calls refs.Outgoing (S5: versions.SizeOf) and returns cited artifacts' version sizes.
 	{route: "GET /api/v1/artifacts/{id}/references", class: returnsVersionText, handler: "(*server).getArtifactReferences", s6Row: "R3"},
 	// Calls loadArtifact (discards artifact.Versions) and loadReviews on artifact_reviews.
 	{route: "GET /api/v1/artifacts/{id}/reviews", class: versionMetadata, handler: "(*server).listArtifactReviews"},
@@ -136,7 +136,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/issues/{key}/legion", class: noVersion, handler: "(*server).getLegionIssue"},
 	{route: "GET /api/v1/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessages"},
 	{route: "GET /api/v1/issues/{key}/messages/{id}", class: noVersion, handler: "(*server).getMessage"},
-	// Plan S6 omits this route; handler calls issueReferenceMembers -> loadArtifactsByRefKey (S5 select * + versionColumns/model.VersionSize) and returns member versions' sizes.
+	// Plan S6 omits this route; handler calls issueReferenceMembers -> loadArtifactsByRefKey (S5: named columns, versionColumns/versions.SizeOf) and returns member versions' sizes.
 	{route: "GET /api/v1/issues/{key}/references", class: returnsVersionText, handler: "(*server).getIssueReferences", s6Row: "R3"},
 	{route: "GET /api/v1/issues/{key}/results", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listCheckResults", s6Row: "R11", branches: []string{"B5"}},
 	{route: "GET /api/v1/issues/{key}/role-holders", class: noVersion, handler: "(*server).getIssueRoleHolders"},
@@ -215,7 +215,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/artifacts/{id}/comments", class: versionMetadata, handler: "(*server).listArtifactCommentsV2"},
 	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions) and reads events.
 	{route: "GET /api/v2/artifacts/{id}/events", class: versionMetadata, handler: "(*server).listArtifactEventsV2"},
-	// Plan S6 omits this route; with direction=out handler calls refs.Outgoing (S5 model.VersionSize) -> citedArtifactV2 -> newArtifactV2 (returns latest_version_size).
+	// Plan S6 omits this route; with direction=out handler calls refs.Outgoing (S5: versions.SizeOf) -> citedArtifactV2 -> newArtifactV2 (returns latest_version_size).
 	{route: "GET /api/v2/artifacts/{id}/references", class: returnsVersionText, handler: "(*server).listArtifactReferencesV2", s6Row: "R3"},
 	{route: "GET /api/v2/artifacts/{id}/reviews", class: noVersion, handler: "(*server).listArtifactReviewsV2"},
 	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
@@ -261,7 +261,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/issues/{key}/events", class: noVersion, handler: "(*server).listIssueEventsV2"},
 	{route: "GET /api/v2/issues/{key}/handoffs", class: noVersion, handler: "(*server).listIssueHandoffsV2"},
 	{route: "GET /api/v2/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessagesV2"},
-	// Plan S6 omits this route; calls referenceRowsV2 -> loadReferenceRowsV2 -> referenceRowsV2Statement (S5 model.VersionSize) and returns items[].artifact.latest_version_size.
+	// Plan S6 omits this route; calls referenceRowsV2 -> loadReferenceRowsV2 -> referenceRowsV2Statement (S5: versions.SizeOf) and returns items[].artifact.latest_version_size.
 	{route: "GET /api/v2/issues/{key}/references", class: returnsVersionText, handler: "(*server).listIssueReferencesV2", s6Row: "R3"},
 	{route: "GET /api/v2/issues/{key}/role-holder-set", class: noVersion, handler: "(*server).getIssueRoleHolders"},
 	{route: "GET /api/v2/issues/{key}/step-tasks", class: noVersion, handler: "(*server).listIssueStepTasksV2"},

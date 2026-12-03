@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // copiedAskSources finds the ask each block of blocks was copied from, keyed by block id, among the
@@ -343,25 +344,25 @@ func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 }
 
 // owedCopiesQuery reads owner's other documents, the document settled being $2, whose latest
-// version holds an ask block opener of the pairs ($1 block id, $4 LIKE pattern for its opener)
-// with no ask of its own under that id, read through asks_block_id_unique as copiedAskSourcesQuery
-// reads it, and returns the value it binds as $3. The ask is looked for by a scalar subquery,
-// `(select … limit 1) is null`, not by NOT EXISTS: Postgres may run a NOT EXISTS as a hashed
-// subplan, whose hash table it builds from a full scan of asks (Postgres 18 does even with
-// sequential scans disabled), while it runs a scalar subquery once per candidate document and
-// block, each run one probe of the index.
+// version's text (versions.TextOf, null for a version that stores a file) holds an ask block
+// opener of the pairs ($1 block id, $4 LIKE pattern for its opener) with no ask of its own under
+// that id, read through asks_block_id_unique as copiedAskSourcesQuery reads it, and returns the
+// value it binds as $3. The ask is looked for by a scalar subquery, `(select … limit 1) is null`,
+// not by NOT EXISTS: Postgres may run a NOT EXISTS as a hashed subplan, whose hash table it builds
+// from a full scan of asks (Postgres 18 does even with sequential scans disabled), while it runs a
+// scalar subquery once per candidate document and block, each run one probe of the index.
 func owedCopiesQuery(owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
 	return `
 		select d.id::text
 		from artifacts d
 		join lateral (
-			select v.markdown from artifact_versions v
+			select ` + versions.TextOf("v") + ` as text from artifact_versions v
 			where v.artifact_id = d.id order by v.number desc limit 1
 		) latest on true
 		where ` + documents + ` and d.id <> $2 and exists (
 			select 1 from unnest($1::text[], $4::text[]) as copied(block_id, pattern)
-			where latest.markdown like copied.pattern and (
+			where latest.text like copied.pattern and (
 				select 1 from asks a
 				where a.block_artifact_id = d.id and block_id_key(a.block_id) = block_id_key(copied.block_id)
 					and a.block_id = copied.block_id

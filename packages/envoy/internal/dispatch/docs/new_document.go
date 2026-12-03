@@ -243,7 +243,9 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
-	version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{actor}, summary)
+	// The version records the schema version that reads the tree the write rendered its text
+	// from (Ledger.SchemaVersionOf).
+	version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{actor}, summary, ledger.SchemaVersionOf(artifactID, stored))
 	if err != nil {
 		return WrittenText{}, err
 	}

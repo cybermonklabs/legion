@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // RulesVersion is the version of the event rules versionRules holds, which the fill writes in the
@@ -876,13 +877,14 @@ type issueRows struct {
 	specBytes   int64
 }
 
-// issueRowsQuery reads issueRows of issue $1 at time $2.
-const issueRowsQuery = `
+// issueRowsQuery reads issueRows of issue $1 at time $2: the bytes are the version's text's
+// (versions.DocumentSizeOf), read from the row's own length without reading the text.
+var issueRowsQuery = `
 	select i.title, a.id::text, s.number, coalesce(s.bytes, 0)
 	  from public.issues i
 	  left join public.artifacts a on a.issue_key = i.key and a.is_primary
 	  left join lateral (
-	        select av.number, octet_length(av.markdown) as bytes from public.artifact_versions av
+	        select av.number, ` + versions.DocumentSizeOf("av") + ` as bytes from public.artifact_versions av
 	         where av.artifact_id = a.id and av.created_at <= $2
 	         order by av.number desc
 	         limit 1) s on true
@@ -928,10 +930,11 @@ type specText struct {
 }
 
 // specVersionsQuery measures each primary document version ($1 its documents' ids and $2 its
-// numbers): the bytes of its markdown, read from the column's own length without reading the
-// markdown, and when it was made. A version that is not there is answered with nulls.
-const specVersionsQuery = `
-	select s.artifact_id, s.number, octet_length(v.markdown), v.created_at
+// numbers): the bytes of its text (versions.DocumentSizeOf), read from the row's own length
+// without reading the text, and when it was made. A version that is not there is answered with
+// nulls.
+var specVersionsQuery = `
+	select s.artifact_id, s.number, ` + versions.DocumentSizeOf("v") + `, v.created_at
 	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
 	  left join public.artifact_versions v on v.artifact_id = s.artifact_id::uuid and v.number = s.number`
 

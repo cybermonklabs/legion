@@ -105,6 +105,29 @@ func migrateWithThisTree(databaseURL string) error {
 	return nil
 }
 
+// BeforeVersionForm is the newest embedded migration below the three that give a document
+// version its form (20261203203220_artifact_versions_text_form and the two after it):
+// OpenThrough at it is the schema the release before them leaves, which a tool that reads or
+// fills a database before this release's migrations run meets (`envoy-dispatch census`,
+// `dispatch-seed --no-migrate`).
+const BeforeVersionForm = 20261202061244
+
+// OpenThrough is Open for a database this tree's runner migrated through version and no further
+// (store.MigrateThrough): the schema a release whose newest migration is version leaves. Each
+// version has a template of its own, made once by the first test that asks for it.
+func OpenThrough(t testing.TB, version int) *store.Store {
+	t.Helper()
+	return OpenFrom(t, fmt.Sprintf("this tree's runner through %d (storetest.OpenThrough)", version), func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, version)
+	})
+}
+
 // embeddingsStatistics turns autovacuum off for embeddings in Open's template, and so in every
 // clone, which copies the table's options: the table's statistics are then only what the test
 // writes and any analyze it runs itself.

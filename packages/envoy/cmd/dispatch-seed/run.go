@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // seedRun is one run: the database it writes, the plan it writes, and the text source it draws
@@ -20,6 +21,13 @@ type seedRun struct {
 	sizes    sizes
 	out      io.Writer
 	started  time.Time
+
+	// form is the form the database stores a document version in, read once from its catalogue
+	// before the first write (versions.ReadForm): a database seeded with --no-migrate holds the
+	// previous release's schema, which has none of the version form's columns and none of its
+	// functions. Every read and write of a version's text, here and in the store passes the seed
+	// runs, is written for it.
+	form versions.Form
 
 	plan   *seedPlan
 	random *rand.Rand
@@ -70,6 +78,11 @@ const (
 func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	form, err := versions.ReadForm(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	r.form = form
 
 	planned := time.Now()
 	r.plan = newPlan(r.sizes)

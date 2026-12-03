@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The fill writes the keyword table from the event log in batches, each one transaction of its
@@ -524,12 +525,12 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 // insertVersionsQuery writes the rows of decided versions, given as parallel arrays, in one
 // statement. Each row's body is its version's Body, and its vector is made with the functions the
 // items' own search triggers call, so the vector of a version of an unchanged item equals the
-// item's search column: an issue's from its key, its title and the markdown of the version of its
-// primary document the row names (issue_search_vector, 20261105145242), and a comment's, a
-// message's or an ask's from its body (search_vector over search_text, 0087), an ask's body being
-// the question, a space and ask_search_suffix of the options and the answer that the ask's
-// trigger reads too, as readEventsQuery made it (askBodySQL).
-const insertVersionsQuery = `
+// item's search column: an issue's from its key, its title and the text of the version of its
+// primary document the row names (issue_search_vector, 20261105145242; versions.TextOf), and a
+// comment's, a message's or an ask's from its body (search_vector over search_text, 0087), an
+// ask's body being the question, a space and ask_search_suffix of the options and the answer that
+// the ask's trigger reads too, as readEventsQuery made it (askBodySQL).
+var insertVersionsQuery = `
 	insert into public.search_text_versions
 	       (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
 	        spec_artifact_id, spec_version, search)
@@ -537,7 +538,7 @@ const insertVersionsQuery = `
 	       r.body_from, r.spec_artifact_id::uuid, r.spec_version,
 	       case r.kind
 	         when 'issue' then issue_search_vector(r.id, r.body,
-	           (select a.markdown from public.artifact_versions a
+	           (select ` + versions.TextOf("a") + ` from public.artifact_versions a
 	             where a.artifact_id = r.spec_artifact_id::uuid and a.number = r.spec_version))
 	         else search_vector('', search_text(r.body))
 	       end

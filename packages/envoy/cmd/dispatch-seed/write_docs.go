@@ -36,6 +36,12 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 // markdown the renderer was given, because refs.PlanBlocks indexes `markdown[block.From:block.To]`
 // and those offsets are into that render: a row holding anything else would index the wrong
 // bytes.
+//
+// The version rows are the accessor's (versions.Form.CopyColumns, CopyRow) for the database's
+// form (seedRun.form). On this release's schema each records the schema version that reads its
+// tree (pmdoc.DocumentSince): the latest version's from the tree it was rendered from, and every
+// other's from its markdown read back (pmdoc.ParseRendering), one parse a version. On the
+// previous release's schema, which has no such column, no version is parsed for it.
 func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error {
 	document := r.plan.documents[index]
 	var issueKey *string
@@ -68,8 +74,10 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		bytes, band := r.versionBytes(document, number)
 		r.bands[band]++
 		markdown := r.plan.documentMarkdown(index, number, r.random, bytes)
-		if number == document.Versions {
-			rendered, offsets, tableRow, err := renderVersion(markdown)
+		schemaVersion := 0
+		switch {
+		case number == document.Versions:
+			rendered, offsets, tableRow, since, err := renderVersion(markdown)
 			if err != nil {
 				return err
 			}
@@ -79,17 +87,25 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 			}
 			r.tableRow = tableRow
 			latest, blocks = rendered, offsets
-			markdown = rendered
+			markdown, schemaVersion = rendered, since
+		case r.form.HasTextForm():
+			tree, err := pmdoc.ParseRendering(markdown)
+			if err != nil {
+				return fmt.Errorf("read version %d back for its schema version: %w", number, err)
+			}
+			schemaVersion = pmdoc.DocumentSince(tree)
 		}
-		rows = append(rows, []any{
+		row, err := r.form.CopyRow(
 			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
 			document.ID, number, markdown, "[]", number%7 == 0,
-			created.Add(time.Duration(number-1) * versionStep),
-		})
+			created.Add(time.Duration(number-1)*versionStep), schemaVersion,
+		)
+		if err != nil {
+			return fmt.Errorf("version %d row: %w", number, err)
+		}
+		rows = append(rows, row)
 	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"},
-		[]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"},
-		pgx.CopyFromRows(rows)); err != nil {
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"}, r.form.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("version rows: %w", err)
 	}
 
@@ -155,7 +171,9 @@ const versionStep = 36 * time.Hour
 
 // renderVersion parses the generated markdown and renders it back with its blocks' offsets, the
 // pair a version write stores and indexes together (docs' indexDocument). It also answers the
-// block id of the first table's first body row, which is what an anchor on a table row names.
+// block id of the first table's first body row, which is what an anchor on a table row names,
+// and the schema version that reads the tree it rendered (pmdoc.DocumentSince), which the
+// version's row records.
 //
 // Every block the markdown leaves without an id is stamped b1, b2, … in document order, from a
 // counter of this render's own (pmdoc.ParseWithBlockIDs), so a version's ids are the same in every
@@ -168,21 +186,21 @@ const versionStep = 36 * time.Hour
 //
 // It refuses a render whose shape is not the one the seed lays out, so a change in pmdoc that
 // moved a block shows up here rather than as a wrong anchor in the data set.
-func renderVersion(markdown string) (string, []model.ArtifactBlock, string, error) {
+func renderVersion(markdown string) (string, []model.ArtifactBlock, string, int, error) {
 	block := 0
 	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
 		block++
 		return fmt.Sprintf("b%d", block)
 	})
 	if err != nil {
-		return "", nil, "", fmt.Errorf("parse the generated markdown: %w", err)
+		return "", nil, "", 0, fmt.Errorf("parse the generated markdown: %w", err)
 	}
 	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("render the generated markdown: %w", err)
+		return "", nil, "", 0, fmt.Errorf("render the generated markdown: %w", err)
 	}
 	if len(offsets) != blocksPerLatestVersion {
-		return "", nil, "", fmt.Errorf("the latest version rendered %d blocks, not the %d the seed lays out",
+		return "", nil, "", 0, fmt.Errorf("the latest version rendered %d blocks, not the %d the seed lays out",
 			len(offsets), blocksPerLatestVersion)
 	}
 	blocks := make([]model.ArtifactBlock, len(offsets))
@@ -198,17 +216,17 @@ func renderVersion(markdown string) (string, []model.ArtifactBlock, string, erro
 		}
 	}
 	if blocks[1].ID != firstParagraphBlock || blocks[1].Type != "paragraph" || tables != tablesPerVersion {
-		return "", nil, "", fmt.Errorf("the latest version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
+		return "", nil, "", 0, fmt.Errorf("the latest version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
 			blocks[1].ID, blocks[1].Type, tables)
 	}
 	rows, err := pmdoc.TableRows(tree)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("read the table rows of the generated markdown: %w", err)
+		return "", nil, "", 0, fmt.Errorf("read the table rows of the generated markdown: %w", err)
 	}
 	if len(rows[firstTable]) < 2 {
-		return "", nil, "", fmt.Errorf("the first table of the latest version has no body row")
+		return "", nil, "", 0, fmt.Errorf("the first table of the latest version has no body row")
 	}
-	return rendered, blocks, rows[firstTable][1].ID, nil
+	return rendered, blocks, rows[firstTable][1].ID, pmdoc.DocumentSince(tree), nil
 }
 
 // versionBytes is how much markdown version number of document holds, and the band the report

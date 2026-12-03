@@ -62,8 +62,10 @@ func insertWholeVersion(t *testing.T, db *store.Store, artifactID string, number
 	t.Helper()
 	ctx := context.Background()
 	stmt, args, err := versions.Insert(versions.InsertParams{
-		ArtifactID:    artifactID,
-		Number:        number,
+		Columns:       "artifact_id, number, authors",
+		Values:        "$1::uuid, $2, '[]'",
+		Returning:     "id::text",
+		Args:          []any{artifactID, number},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
 	})
@@ -71,7 +73,7 @@ func insertWholeVersion(t *testing.T, db *store.Store, artifactID string, number
 		t.Fatalf("versions.Insert: %v", err)
 	}
 	var id string
-	if err := db.Pool.QueryRow(ctx, stmt+" returning id::text", args...).Scan(&id); err != nil {
+	if err := db.Pool.QueryRow(ctx, stmt, args...).Scan(&id); err != nil {
 		t.Fatalf("insert whole version %d: %v", number, err)
 	}
 	return id
@@ -226,6 +228,14 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	if !form.HasTextForm() {
 		t.Errorf("ReadForm().HasTextForm() = false on migrated database, want true")
 	}
+	// ReadFormIn reads the form of the schema it is given: public's holds the columns, and a
+	// schema with no such table reads as the base form.
+	if form, err := versions.ReadFormIn(ctx, db.Pool, "public"); err != nil || !form.HasTextForm() {
+		t.Errorf("ReadFormIn(public) = (%+v, %v), want the head form on a migrated database", form, err)
+	}
+	if form, err := versions.ReadFormIn(ctx, db.Pool, "no such schema"); err != nil || form.HasTextForm() {
+		t.Errorf("ReadFormIn of a schema that does not exist = (%+v, %v), want the base form", form, err)
+	}
 
 	// Verify 25 additional random pair round-trips directly through SQL.
 	pairArtifact := seedDocument(t, db, "ENC", "ENC-1", 1, "pairs")
@@ -357,8 +367,9 @@ func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
 	t.Parallel()
 	for _, bad := range []int{0, -1} {
 		if _, _, err := versions.Insert(versions.InsertParams{
-			ArtifactID:    "00000000-0000-4000-8000-000000000001",
-			Number:        1,
+			Columns:       "artifact_id, number",
+			Values:        "$1::uuid, $2",
+			Args:          []any{"00000000-0000-4000-8000-000000000001", 1},
 			Markdown:      "hi\n",
 			SchemaVersion: bad,
 		}); !errors.Is(err, versions.ErrInvalidSchemaVersion) {
@@ -423,21 +434,12 @@ func TestNewestAndSQLFragments(t *testing.T) {
 	renderer := 4
 	createdAt := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	stmt, args, err := versions.Insert(versions.InsertParams{
-		ArtifactID:       artifactID,
-		Number:           1,
-		Markdown:         "first body\n",
-		Named:            true,
-		Summary:          &summary,
-		DocUpdateVersion: 7,
-		CreatedAt:        &createdAt,
-		SchemaVersion:    5,
-		RenderStamp: &versions.RenderStampSQL{
-			Head:     `with head as (select 0::bigint as version)`,
-			Columns:  `head_version, doc_update_row, document_token, renderer_version`,
-			Values:   `(select version from head), null`,
-			Token:    &token,
-			Renderer: &renderer,
-		},
+		With:          `with head as (select 0::bigint as version)`,
+		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, head_version, doc_update_row, document_token, renderer_version`,
+		Values:        `$1::uuid, $2, '[]', $3, $4, $5, $6, (select version from head), null, $7, $8`,
+		Args:          []any{artifactID, 1, true, &summary, int64(7), createdAt, &token, &renderer},
+		Markdown:      "first body\n",
+		SchemaVersion: 5,
 	})
 	if err != nil {
 		t.Fatalf("Insert: %v", err)
@@ -481,5 +483,44 @@ func TestNewestAndSQLFragments(t *testing.T) {
 	}
 	if text != "first body\n" || size != 11 || docSize != 11 || searchText == "" || searchSize <= 0 || !isDoc || isFile || schemaVer != 5 {
 		t.Errorf("fragments = (%q, %d, %d, %q, %d, %v, %v, %d)", text, size, docSize, searchText, searchSize, isDoc, isFile, schemaVer)
+	}
+}
+
+// Insert writes the caller's own statement - its `with` clause, its columns and their values, a
+// select in place of values, its returning list - with the text and the schema version as the two
+// parameters after the caller's.
+func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "INS", "INS-1", 1, "spec")
+	insertWholeVersion(t, db, artifactID, 1, "first\n", 1)
+
+	stmt, args, err := versions.Insert(versions.InsertParams{
+		With:          `with slot as (select coalesce(max(number), 0) + 1 as number from artifact_versions where artifact_id = $1::uuid)`,
+		Columns:       `artifact_id, number, authors, summary`,
+		Values:        `$1::uuid, slot.number, '[]', $2`,
+		From:          `slot`,
+		Returning:     `number`,
+		Args:          []any{artifactID, "the second"},
+		Markdown:      "second 日本語\n",
+		SchemaVersion: 3,
+	})
+	if err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	var number int
+	if err := db.Pool.QueryRow(ctx, stmt, args...).Scan(&number); err != nil {
+		t.Fatalf("run %q: %v", stmt, err)
+	}
+	if number != 2 {
+		t.Fatalf("the insert returned number %d, want 2, one past the version the document held", number)
+	}
+	got, err := versions.Newest(ctx, db.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("Newest: %v", err)
+	}
+	if got.Number != 2 || got.Text != "second 日本語\n" || got.File || got.SchemaVersion != 3 || got.Summary == nil || *got.Summary != "the second" {
+		t.Errorf("Newest = %+v, want version 2 holding the inserted text, schema version 3 and the caller's summary", got)
 	}
 }

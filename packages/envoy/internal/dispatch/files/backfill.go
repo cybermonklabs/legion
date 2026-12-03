@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Querier is the slice of a database pool the backfill runs on: what *store.Pool offers, named
@@ -73,9 +74,9 @@ type fileVersion struct {
 	mime string
 }
 
-// nextVersion is the oldest file version after (createdAt, id) matching where, with its bytes when
-// withBytes. Keyset paging, so a row a pass fails on is passed over on the next step rather than
-// returned again by `limit 1` for the rest of the run.
+// nextVersion is the oldest file version (versions.IsFile) after (createdAt, id) matching where,
+// with its bytes when withBytes. Keyset paging, so a row a pass fails on is passed over on the
+// next step rather than returned again by `limit 1` for the rest of the run.
 func nextVersion(ctx context.Context, pool Querier, after *fileVersion, where string, withBytes bool) (*fileVersion, []byte, error) {
 	content := "null::bytea"
 	if withBytes {
@@ -89,7 +90,7 @@ func nextVersion(ctx context.Context, pool Querier, after *fileVersion, where st
 	row := pool.QueryRow(ctx, `
 		select v.id::text, v.created_at, v.sha256, coalesce(v.mime, 'application/octet-stream'), `+content+`
 		from artifact_versions v
-		where v.markdown is null and (`+where+`) and (v.created_at, v.id::text) > ($1, $2)
+		where `+versions.IsFile("v")+` and (`+where+`) and (v.created_at, v.id::text) > ($1, $2)
 		order by v.created_at, v.id
 		limit 1
 	`, afterAt, afterID)
@@ -234,16 +235,20 @@ func RestoreRows(ctx context.Context, pool Querier, store Store, out io.Writer) 
 	}
 }
 
+// verifiableVersions lists every file version (versions.IsFile) whose bytes have left Postgres
+// and whose row records a hash, oldest first.
+var verifiableVersions = `
+		select v.id::text, v.sha256
+		from artifact_versions v
+		where ` + versions.IsFile("v") + ` and v.content is null and v.sha256 is not null
+		order by v.created_at, v.id
+	`
+
 // VerifyRows reads back every file version whose bytes have left Postgres and checks each object
 // against the row's hash, changing nothing. A row still holding its bytes is not checked here;
 // BackfillRows checks it when it moves it.
 func VerifyRows(ctx context.Context, pool Querier, store Store, out io.Writer) (PassReport, error) {
-	rows, err := pool.Query(ctx, `
-		select v.id::text, v.sha256
-		from artifact_versions v
-		where v.markdown is null and v.content is null and v.sha256 is not null
-		order by v.created_at, v.id
-	`)
+	rows, err := pool.Query(ctx, verifiableVersions)
 	if err != nil {
 		return PassReport{}, fmt.Errorf("list the versions to verify: %w", err)
 	}

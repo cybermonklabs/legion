@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1240,6 +1241,54 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	}
 	if was, now := sizedTerms(t, before), sizedTerms(t, after); len(now) == 0 || fmt.Sprint(was) != fmt.Sprint(now) {
 		t.Errorf("with the store taken out the sizing reads %+v, want what it read with the store there, %+v", now, was)
+	}
+}
+
+// owedDocumentsLine is the sizing's count of the documents owed a block index.
+var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
+
+// The sizing reads a database the version form's migrations have not reached. A deployment takes
+// it before it rolls (cmd/dispatch's README, "Pre-deploy census"), on the database the release
+// before left: one that holds the block index's mark and none of the columns and functions that
+// give a document version its form, where a statement written for this release's schema fails on
+// a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
+// and writes its two reads of a version for it: the replay of the moved parents, which reads each
+// version's text, and the dates of the backlog, which reads which versions hold document text.
+//
+// The test seeds one history on a database this tree's runner migrated through the migration
+// before the form (storetest.BeforeVersionForm) and on one it migrated whole. The sizing passes on
+// both, and reads on the first what it reads on the second: the same terms, the three versions of
+// the document replayed and none unreadable, and the same documents owed.
+func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
+	ctx := context.Background()
+	before, head := storetest.OpenThrough(t, storetest.BeforeVersionForm), storetest.Open(t)
+	for _, c := range []struct {
+		name     string
+		database *store.Store
+		formed   bool
+	}{{"the database before the version form", before, false}, {"the database migrated whole", head, true}} {
+		form, err := versions.ReadForm(ctx, c.database.Pool)
+		if err != nil {
+			t.Fatalf("read the form of %s: %v", c.name, err)
+		}
+		if form.HasTextForm() != c.formed {
+			t.Fatalf("%s holds the version form's columns: %t, want %t: the test proves nothing of the other schema", c.name, form.HasTextForm(), c.formed)
+		}
+		seedSizedHistory(t, c.database)
+	}
+	was, now := sizingCensus(t, before), sizingCensus(t, head)
+	wasTerms, nowTerms := sizedTerms(t, was), sizedTerms(t, now)
+	if len(wasTerms) == 0 || fmt.Sprint(wasTerms) != fmt.Sprint(nowTerms) {
+		t.Errorf("before the version form the sizing reads the terms %+v, want what it reads on the database migrated whole, %+v", wasTerms, nowTerms)
+	}
+	if replayed := wasTerms[movedParents]; replayed.read != 3 || replayed.unreadable != 0 {
+		t.Errorf("before the version form the replay read %d version(s), %d of them unreadable, want the document's 3 versions and none unreadable:\n%s",
+			replayed.read, replayed.unreadable, was)
+	}
+	wasOwed, nowOwed := owedDocumentsLine.FindStringSubmatch(was), owedDocumentsLine.FindStringSubmatch(now)
+	if wasOwed == nil || nowOwed == nil || wasOwed[1] == "0" || wasOwed[1] != nowOwed[1] {
+		t.Errorf("before the version form the sizing counts the owed documents %v, want a count above 0 and the one the database migrated whole reads, %v:\n%s",
+			wasOwed, nowOwed, was)
 	}
 }
 

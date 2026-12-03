@@ -864,7 +864,7 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 			if err != nil {
 				return 0, fmt.Errorf("replace the document's text: %w", err)
 			}
-			version, err := ledger.QueueVersion(ctx, document, stored, []model.Actor{alice}, nil)
+			version, err := ledger.QueueVersion(ctx, document, stored, []model.Actor{alice}, nil, ledger.SchemaVersionOf(document, stored))
 			if err != nil {
 				return 0, fmt.Errorf("queue the upload's version: %w", err)
 			}
