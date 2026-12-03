@@ -114,23 +114,17 @@ const BLOCK_HEADER_ROWS = {
 } as const;
 
 /**
- * The read-only block's header at each width this row reads it at, for this seed. The rows at
- * 1280, 1024 and 768 px are those of the header with no state label, measured on `main`: this
- * seed, its page clock pinned as this row pins it, counted as this row counts rows, on a build
- * of that tree served by its own harness. There it was 80 px in three rows in the 491 px column
- * 1280 px leaves beside the margin (the urgency and `Decision`; who asked, when and the copy
- * control; who answered), 44 px in one row in the 939 px column at 1024, and 68 px in two in
- * the 683 px column at 768. A label that made the header taller there, or pushed "Answered by"
- * to a row of its own at 1024, fails it. A phone's 305 px header is held to its rows alone:
- * `main` wrapped who asked onto two lines there, 112 px to these rows' 92.
- *
- * The heights below 1280 px are not `main`'s. There every button under 1280 px was a 44 px box,
- * the copy control with them; here the 44 px floor holds below 1280 px only where a pointer of
- * the device is coarse (`web/src/styles.css`, "The 44 px floor holds below 1280 px only where a
- * pointer of the device is coarse"), so with a mouse alone the control takes the height its own
- * classes give it - the design language's one control height - and the header is that much
- * shorter. A project with a touch pointer reads `main`'s heights, a project with a mouse this
- * part's; 1280 px is the same on both, since the floor never held there.
+ * The read-only block's header at each width this row reads it at, for this seed. The heights
+ * and rows at 1280, 1024 and 768 px are those of the header with no state label, measured on
+ * `main`: this seed, its page clock pinned as this row pins it, counted as this row counts rows,
+ * on a build of that tree served by its own harness. There it was 80 px in three rows in the
+ * 491 px column 1280 px leaves beside the margin (the urgency and `Decision`; who asked, when
+ * and the copy control; who answered), 44 px in one row in the 939 px column at 1024, and 68
+ * px in two in the 683 px column at 768. The row runs with touch on so the 44 px touch floor
+ * applies to every button below 1280 px, including the copy control (`web/src/styles.css`).
+ * A label that makes the header taller there, or pushes "Answered by" to a row of its own at
+ * 1024, fails it. A phone's 305 px header is held to its rows alone: `main` wrapped who asked
+ * onto two lines there, 112 px to these rows' 92.
  *
  * The time is the one part of this seed whose width moves, so the row pins it: at 1024 the one
  * row leaves 70 px to spare on `main` and 7 px here, and a time as wide as "5 minutes ago"
@@ -140,8 +134,8 @@ const BLOCK_HEADER_ROWS = {
  */
 const BLOCK_HEADER_AT: Readonly<Record<number, Record<string, unknown>>> = {
   390: { ...BLOCK_HEADER_ROWS, rows: 3 },
-  768: { ...BLOCK_HEADER_LINE, height: 56, rows: 2 },
-  1024: { ...BLOCK_HEADER_LINE, height: 32, rows: 1 },
+  768: { ...BLOCK_HEADER_LINE, height: 68, rows: 2 },
+  1024: { ...BLOCK_HEADER_LINE, height: 44, rows: 1 },
   1280: { ...BLOCK_HEADER_ROWS, height: 80, rows: 3 },
 };
 
@@ -150,7 +144,7 @@ test("a read-only decision block's header is one wrapping row where its line fit
 }) => {
   const { answeredAt, issue } = await seedAnsweredBlock();
   await patchIssue(issue.key, { status: "done" });
-  const alice = await asUser(browser, "alice");
+  const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await alice.newPage();
     // The page's `Date` is held at the moment the server says the block was answered, its

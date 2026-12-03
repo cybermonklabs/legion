@@ -9,6 +9,7 @@ import { pageMutedText, pageQuietText, textSecondaryOnCanvas } from "../../theme
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { approvalDocuments } from "../doc/form-refusals";
 import { artifactQueryOptions } from "./PaneDocument";
 
 /** The words of the request's documents and of its Approve. */
@@ -77,21 +78,6 @@ export interface ApprovalStateAsk {
   readonly waiting_on?: string | null;
 }
 
-/** Every document an approval request covers, each at the version it names: its own list, or
- *  the one document a Dispatch older than the list names on the request itself. */
-export function documentsOf(approval: AskApproval): readonly AskApprovalDocument[] {
-  return (
-    approval.documents ?? [
-      {
-        artifact_id: approval.artifact_id,
-        name: approval.name,
-        requested_version: approval.requested_version,
-        version: approval.version,
-      },
-    ]
-  );
-}
-
 /**
  * The documents an approval request covers, each with whether it stands approved at the version
  * the request names, read under the document page's own key (`artifactQueryOptions`), which the
@@ -106,7 +92,7 @@ export function useRequestDocuments(
   approval: AskApproval | undefined,
   enabled: boolean
 ): readonly RequestDocument[] {
-  const documents = approval === undefined ? [] : documentsOf(approval);
+  const documents = approvalDocuments(approval);
   const reads = useQueries({
     queries: documents.map((document) => ({
       ...artifactQueryOptions(document.artifact_id),

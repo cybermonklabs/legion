@@ -36,6 +36,7 @@ import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import {
+  approvalDocuments,
   type FormRefusalPress,
   pressOn,
   requestRefusalKey,
@@ -53,7 +54,7 @@ import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
-import { invalidateOwnerReads } from "./owner-reads";
+import { invalidateAnsweredAskReads, invalidateOwnerReads } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { useAskThreadRead } from "./useAskThreadRead";
@@ -130,7 +131,7 @@ function changesAnswer({ input }: AnswerPress): boolean {
 
 /** The versions a press of an answer to `ask` judges: each document the request names, at the
  *  version the request names (`requestVersions`). */
-function formRefusalVersionsOf(ask: Ask): string | undefined {
+export function formRefusalVersionsOf(ask: Ask): string | undefined {
   return ask.approval === undefined
     ? undefined
     : requestVersions(ask.approval.documents, {
@@ -426,6 +427,11 @@ export function useAskAnswerForm({
           setOtherSelected(false);
         }
         void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+        // A document of an approval request has a version the reader was not shown: read each
+        // one again, so the card offers the request at the versions it names now.
+        for (const { artifact_id: id } of approvalDocuments(press.ask.approval)) {
+          void queryClient.invalidateQueries({ queryKey: ["artifact", id] });
+        }
       }
       if (
         error instanceof ApiError &&
@@ -488,7 +494,7 @@ export function useAskAnswerForm({
         void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
       }
       if (!changed) onAnswered?.(press.ask.id);
-      invalidateOwnerReads(queryClient, press.ask);
+      invalidateAnsweredAskReads(queryClient, press.ask);
     },
   });
   // A question back carries its ask as an answer does, for the same reason.

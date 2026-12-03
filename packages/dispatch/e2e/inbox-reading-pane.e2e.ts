@@ -911,6 +911,88 @@ function watchAnswers(page: Page, askId: string): unknown[] {
   return sent;
 }
 
+/** Reads drawn text, excluding text hidden whole. Only the strip may ellipsize a label. */
+function readDrawnText(
+  element: Element,
+  { allowEllipsis, width }: { allowEllipsis: boolean; width: number }
+): { text: string; cutText: string | null; right: number } {
+  const edge = element.getBoundingClientRect().right;
+  const drawn: string[] = [];
+  let canvas: CanvasRenderingContext2D | null = null;
+  const range = document.createRange();
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const text = node.textContent?.trim() ?? "";
+    const holder = node.parentElement;
+    if (text === "" || holder === null || holder.closest(".sr-only") !== null) continue;
+    const holderStyle = getComputedStyle(holder);
+    if (holderStyle.visibility !== "visible") continue;
+    const holderBounds = holder.getBoundingClientRect();
+
+    let left = 0;
+    let right = width;
+    let top = Number.NEGATIVE_INFINITY;
+    let bottom = Number.POSITIVE_INFINITY;
+    for (let box = holder.parentElement; box !== null; box = box.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(box);
+      if (overflowX !== "visible" || overflowY !== "visible") {
+        const bounds = box.getBoundingClientRect();
+        if (overflowX !== "visible") {
+          left = Math.max(left, bounds.left);
+          right = Math.min(right, bounds.right);
+        }
+        if (overflowY !== "visible") {
+          top = Math.max(top, bounds.top);
+          bottom = Math.min(bottom, bounds.bottom);
+        }
+      }
+    }
+
+    // A line outside the clipping box draws nothing even if its holder has room horizontally.
+    range.selectNodeContents(node);
+    const clipsX = holderStyle.overflowX !== "visible";
+    const clipsY = holderStyle.overflowY !== "visible";
+    const rects = [...range.getClientRects()].map((rect) => ({
+      left: clipsX ? Math.max(rect.left, holderBounds.left) : rect.left,
+      right: clipsX ? Math.min(rect.right, holderBounds.right) : rect.right,
+      top: clipsY ? Math.max(rect.top, holderBounds.top) : rect.top,
+      bottom: clipsY ? Math.min(rect.bottom, holderBounds.bottom) : rect.bottom,
+    }));
+    const visible = rects.filter(
+      (rect) =>
+        Math.min(rect.right, right) - Math.max(rect.left, left) > 0.5 &&
+        Math.min(rect.bottom, bottom) - Math.max(rect.top, top) > 0.5
+    );
+    if (visible.length === 0) continue;
+
+    const cut = { text: drawn.join(" "), cutText: text, right: edge };
+    if (
+      visible.length !== rects.length ||
+      visible.some(
+        (rect) =>
+          rect.left < left - 0.5 ||
+          rect.right > right + 0.5 ||
+          rect.top < top - 0.5 ||
+          rect.bottom > bottom + 0.5
+      ) ||
+      (clipsY && holder.scrollHeight > holder.clientHeight + 0.5)
+    ) {
+      return cut;
+    }
+    if (clipsX && holder.scrollWidth > holder.clientWidth + 0.5) {
+      if (!allowEllipsis || holderStyle.textOverflow !== "ellipsis") return cut;
+      canvas ??= document.createElement("canvas").getContext("2d");
+      if (canvas === null) throw new Error("could not measure the strip's text");
+      canvas.font = holderStyle.font;
+      const [firstLetter] = text;
+      if (holder.clientWidth < canvas.measureText(`${firstLetter}…`).width) return cut;
+    } else {
+      drawn.push(text);
+    }
+  }
+  return { text: drawn.join(" "), cutText: null, right: edge };
+}
+
 /** The card of the request's row: the column's at 1440 px, the reading view's on a phone. The
  *  request's state, the documents it covers and the controls that answer it stand in the card
  *  now, not in the head over it (dispatch://INFRA-6758, c-fixes rows 12 and 13). */
@@ -1003,6 +1085,13 @@ test("an approval whose Verification changed since its request is approved from 
         fit.previousLeft + 0.5
       );
       expect(fit.moreRight, "the strip runs past the screen").toBeLessThanOrEqual(fit.width + 0.5);
+      // The strip's one rule, at every width and with every key: no part of a letter is drawn
+      // cut, and a label the strip shortens ends in an ellipsis (INFRA-6757's Verification v17).
+      const label = await strip.evaluate(readDrawnText, {
+        allowEllipsis: true,
+        width: fit.width,
+      });
+      expect(label.cutText, `the strip draws a cut letter: ${label.cutText}`).toBeNull();
     }
     await approve.click();
     await expect

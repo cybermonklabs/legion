@@ -456,7 +456,7 @@ test("the artifacts tab filter narrows rows by name and kind", async ({ page }, 
 });
 
 // The tour's 390 px read is a phone's: with touch on, as a phone has it, below 1280 px each tab
-// keeps the 44 px floor, which holds only for a coarse pointer (dispatch://INFRA-6757/spec#b-r-floor).
+// keeps the 44 px floor, which holds only for a coarse pointer.
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 

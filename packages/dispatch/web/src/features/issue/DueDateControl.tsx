@@ -54,7 +54,8 @@ interface DueDateLayout {
  * Each part of the control is one of the design language's controls (`ds-control`, the design's
  * Part 3, 15): 28 px tall on a desktop and 36 px below 768 px, with a 44 px touch target its
  * `::after` draws, as the repository's box beside it is (`RepoControl`). The 44 px floor
- * `styles.css` holds every other control to below 1280 px gives way to it.
+ * `styles.css` holds every other control to below 1280 px, where a pointer of the device is
+ * coarse, gives way to it.
  */
 const DUE_DATE_LAYOUTS: Readonly<Record<DueDateLayoutMode, DueDateLayout>> = {
   today: {

@@ -24,6 +24,13 @@
    `not-refused:hover:` never lights a refused button, and no look has to be stated twice. */
 @custom-variant refused (&:is(:disabled, [aria-disabled="true"]));
 
+/* The touch floor's own condition, for utilities that must switch with it. */
+@custom-variant touch-floor {
+  @media (width < 80rem) and (any-pointer: coarse) {
+    @slot;
+  }
+}
+
 /* The width a decision block's own header switches its layout at (`features/ask-body/AskHeader.tsx`,
    `BlockAskHeader`), a width of the header's own row, which is its `@container`, and never the
    viewport's. Named here once as a container size, so every class reads it by name
@@ -446,20 +453,17 @@ html:has([data-issue-page]) {
   }
 }
 
-/* The 44 px floor holds below 1280 px only where a pointer of the device is coarse
-   (dispatch://INFRA-6757/spec#b-r-floor): a phone, a tablet, and a laptop with a touch screen
-   beside its mouse, since `any-pointer` reads every pointer of the device where `pointer` reads
-   the primary one alone (https://drafts.csswg.org/mediaqueries-4/#any-input). With a mouse alone
-   each control below 1280 px takes the size and the display its own classes give it, as at
-   1280 px: the floor gave every button and link of every page 44 px there, which made a 24 px
-   toggle 44 px and a menu of seven 34 px items 324 px tall at 1024 px. The exceptions to the
-   floor below - the new page's view row, a link inside a sentence, a row of the new page, the
-   Inbox's thread title, the new page's box - are keyed to the same condition, since
-   each only gives back what the floor took. The condition is written in pixels, where the
-   blocks `main` keys to the compact width alone are written in `rem` (`width < 80rem`): the
-   rows read this one by its text, as the one rule that sets the floor
-   (`e2e/control-floor.e2e.ts`, "the floor's rule is keyed to any coarse pointer"). */
-@media (max-width: 1279px) and (any-pointer: coarse) {
+/* The 44 px floor holds below `xl` (1280 px at a 16 px default font) only where a pointer of
+   the device is coarse: a phone, a tablet, or a laptop with a touch screen beside its mouse.
+   `any-pointer` reads every pointer of the device, while `pointer` reads the primary one alone
+   (https://drafts.csswg.org/mediaqueries-4/#any-input). With a mouse alone each control below
+   1280 px takes the size and the display its own classes give it, as at 1280 px: the floor gave
+   every button and link of every page 44 px there, which made a 24 px toggle 44 px and a menu
+   of seven 34 px items 324 px tall at 1024 px. The exceptions to the floor below - the new
+   page's view row and header, a link inside a sentence, a row of the new page, the Inbox's
+   thread title, the new page's box - are keyed to the same condition, since each only gives
+   back what the floor took. */
+@media (width < 80rem) and (any-pointer: coarse) {
   button,
   a:not(.prose a):not(.dispatch-inline-link),
   input:not([type="checkbox"]):not([type="radio"]),
@@ -565,7 +569,7 @@ html:has([data-issue-page]) {
    link as `a:not(.prose a):not(.dispatch-inline-link)`, (0,2,2), and a text box as
    `input:not([type="checkbox"]):not([type="radio"])`, (0,2,1), each of which outranks a bare
    `.ds-control:is(...)`, (0,2,0). */
-@media (max-width: 1279px) and (any-pointer: coarse) {
+@media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]) {
@@ -586,7 +590,7 @@ html:has([data-issue-page]) {
    part of it keeps the display and the size its own classes give it. The selectors carry the
    card's id, (1,0,1), which outranks the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
    (0,2,1). */
-@media (max-width: 1279px) and (any-pointer: coarse) {
+@media (width < 80rem) and (any-pointer: coarse) {
   #ref-preview a,
   #ref-preview button {
     display: revert-layer;
@@ -596,7 +600,7 @@ html:has([data-issue-page]) {
   }
 }
 
-@media (max-width: 1279px) and (any-pointer: fine) {
+@media (width < 80rem) and (any-pointer: fine) {
   input.ds-control {
     font-size: revert-layer;
   }
@@ -680,6 +684,7 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    line of this height and centres its words on it, so the kind, who asked, the time and the
    label share one baseline beside the box whatever its height. A change to the box's classes or
    to the floor changes this with them. */
+
 :root {
   --copy-box: 2.75rem;
 }
@@ -696,7 +701,7 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   }
 }
 
-/* Below 1280 px, where the floor above holds, a row of the new
+/* Below `xl` (1280 px at a 16 px default font), where the floor above holds, a row of the new
    issue page takes none of it on its fold control and its inline controls (part G, R1; the
    floor itself stays as it is on every other page and control). A node's bullet is its fold
    control, the prototype's 18 by 24 px `.bul`, and 24 by 24 px at 760 px and below
@@ -714,7 +719,7 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    the page added recalculated the style of every button and link of the page. A
    link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
    which a link outside a `.prose` text matches, as the scope did. */
-@media (max-width: 1279px) and (any-pointer: coarse) {
+@media (width < 80rem) and (any-pointer: coarse) {
   [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
@@ -753,13 +758,13 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
    ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
    which their own classes draw shorter (`pageComposerControl` only centres their words). Below
-   1280 px, where the 44 px floor above holds, that 24 px stands
-   in place of it on its buttons, and its line takes none of the floor: at rest it is one line,
-   its form at most 40 px tall, its line 26 px, the height its own classes give it. There each
-   button also takes back the display its own classes give it, which the floor's `inline-flex`,
-   in no layer, would outrank: a kind's chip is hidden at 760 px and below until the box holds
-   the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the reference picker's
-   list, keep the floor, as every box's do. */
+   `xl` (1280 px at a 16 px default font), where a pointer of the device is coarse, that 24 px
+   replaces the 44 px floor on its buttons. Its line takes none of the floor: at rest it is one
+   line, its form at most 40 px tall, its line 26 px, the height its own classes give it. There
+   each button also takes back the display its own classes give it, which the floor's
+   `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
+   the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
+   reference picker's list, keep the floor, as every box's do. */
 html:has([data-issue-page])
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
@@ -767,7 +772,7 @@ html:has([data-issue-page])
   min-height: 24px;
 }
 
-@media (max-width: 1279px) and (any-pointer: coarse) {
+@media (width < 80rem) and (any-pointer: coarse) {
   html:has([data-issue-page])
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {

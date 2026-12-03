@@ -1,27 +1,56 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 
 import { inboxQuery, projectsQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import type { Artifact, Ask } from "../../api/types";
+import { approvalDocuments } from "../doc/form-refusals";
+import { reviewReadKeys } from "../doc/review-reads";
 import { askArtifactId } from "./ask-comment";
 
 /**
  * The reads that carry an ask besides its own thread: the Inbox, and the lists of whatever owns
  * it - its issue, or the project document it is written on.
- *
- * Every write that moves whose turn an ask is, or whom it waits on, invalidates all of them
- * rather than the Inbox alone: the issue page, a document's margin and a document's ask block
- * read the ask from its owner's list, so a write that refreshed only the Inbox would leave
- * those surfaces showing the person or the turn from before it until the `ask.*` event landed.
- * `useAskAnswerForm` (an answer, a clarification) and `useAskHandOn` (a hand-on) share it.
+ */
+export function ownerReadKeys(ask: Ask): QueryKey[] {
+  const keys: QueryKey[] = [inboxQuery().queryKey];
+  if (ask.issue_key === null) {
+    keys.push(["artifact", askArtifactId(ask)], projectsQuery().queryKey);
+  } else {
+    keys.push(["asks", ask.issue_key], ["issue", ask.issue_key], ["issues"]);
+  }
+  return keys;
+}
+
+/**
+ * An answer, clarification or hand-on can change whose turn it is. Refresh the Inbox and the
+ * owner's reads so the issue page, document margin and ask block show the same turn.
  */
 export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): void {
-  void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  if (ask.issue_key === null) {
-    void queryClient.invalidateQueries({ queryKey: ["artifact", askArtifactId(ask)] });
-    void queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey });
-    return;
+  for (const queryKey of ownerReadKeys(ask)) {
+    void queryClient.invalidateQueries({ queryKey });
   }
-  void queryClient.invalidateQueries({ queryKey: ["asks", ask.issue_key] });
-  void queryClient.invalidateQueries({ queryKey: ["issue", ask.issue_key] });
-  void queryClient.invalidateQueries({ queryKey: ["issues"] });
+}
+
+/**
+ * An answer to an approval request stores a review of every document the request names, so the
+ * reads those reviews make stale go with the owner's: each document's own reads, its issue's or
+ * its project's lists and reference card (`doc/review-reads.ts`), and the owner's above, each
+ * key read again once. A document the cache has not read keeps its own two reads alone, since
+ * its owner is not known here. An answer to anything else names no document and refreshes the
+ * owner's reads alone.
+ */
+export function invalidateAnsweredAskReads(queryClient: QueryClient, ask: Ask): void {
+  const keys: QueryKey[] = [...ownerReadKeys(ask)];
+  for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
+    const read = queryClient.getQueryData<Artifact>(["artifact", id]);
+    keys.push(
+      ...(read === undefined ? [["artifact", id], ["artifact-reviews", id]] : reviewReadKeys(read))
+    );
+  }
+  const seen = new Set<string>();
+  for (const queryKey of keys) {
+    const key = hashKey(queryKey);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    void queryClient.invalidateQueries({ queryKey });
+  }
 }

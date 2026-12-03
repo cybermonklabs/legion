@@ -11,6 +11,7 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   answerAsk,
   baseUrl,
@@ -35,8 +36,8 @@ import {
   seedAskToday,
   writeDecision,
 } from "./dashboard-seed";
-import { literal } from "./dashboard-support";
-import { documentEditor } from "./editor";
+import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
+import { documentEditor, setSheet } from "./editor";
 import { focusLabel } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
@@ -291,14 +292,18 @@ async function readFirstLine(
 }
 
 /** An open ask's first line, the card's source line: the asker and the time, in that order, on a
- *  line of its own above the words, from the words' left edge, at every width of the body
- *  (dispatch://INFRA-6757/spec#b-r-source-line). The kind stands in the card's head now, beside
- *  the urgency (the design's Part 2, 9.2 rows 1 and 4), so the line holds who asked and when
- *  alone. In a body narrower than 32rem the time can take a line of its own under the asker's
- *  name, since a name never breaks inside itself; in a wider body the asker and the time share
- *  one line. `author` is the asker's name, or the asker's own element where its words are not
- *  known ahead. */
-async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
+ *  line of its own above the words, from the words' left edge, at every width of the body. The
+ *  kind stands in the card's head now, beside the urgency (the design's Part 2, 9.2 rows 1 and
+ *  4), so the line holds who asked and when alone. The asker and the time share one line, except
+ *  where the caller allows a long name to give up its width and the body is narrower than 32rem,
+ *  since a name never breaks inside itself. `author` is the asker's name, or the asker's own
+ *  element where its words are not known ahead. */
+async function expectRow(
+  body: Locator,
+  question: string,
+  author: string | Locator,
+  { timeMayMoveUnderName = false }: { timeMayMoveUnderName?: boolean } = {}
+): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const asker =
     typeof author === "string" ? body.getByText(author, { exact: true }).first() : author;
@@ -327,18 +332,20 @@ async function expectRow(body: Locator, question: string, author: string | Locat
     ? timeBox.x >= authorBox.x + authorBox.width - 1
     : timeBox.y >= authorBox.y + authorBox.height - 1;
   expect(inOrder, "the first line runs out of order").toBe(true);
-  // The body's own box decides, as its container rule does (`@container/ask-body`): the content
-  // box of the root, against 32rem of the root's type.
-  const narrowBody = await body.evaluate((node) => {
-    const style = getComputedStyle(node);
-    const content =
-      node.clientWidth -
-      Number.parseFloat(style.paddingLeft) -
-      Number.parseFloat(style.paddingRight);
-    return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-  });
-  if (narrowBody) return;
-  expect(sameLine, "in a body 32rem wide or wider the time opens a line of its own").toBe(true);
+  if (timeMayMoveUnderName) {
+    // The body's own box decides, as its container rule does (`@container/ask-body`): the
+    // content box of the root, against 32rem of the root's type.
+    const narrowBody = await body.evaluate((node) => {
+      const style = getComputedStyle(node);
+      const content =
+        node.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight);
+      return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    });
+    if (narrowBody) return;
+  }
+  expect(sameLine, "the time opens a line of its own").toBe(true);
 }
 
 /** The words of an open ask take the body's whole column - the box beside the bullet's gutter,
@@ -403,6 +410,7 @@ async function expectOrdered(parts: readonly Locator[]): Promise<void> {
 // SLOW(>=2s): seed the real records and open each of the nine surfaces in turn.
 test("each surface draws the ask with the one ask body", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
+  test.setTimeout(120_000);
   const data = await seed();
   for (const surface of SURFACES) {
     await test.step(surface.name, async () => {
@@ -618,7 +626,7 @@ test("the first line stands above the question on every surface @phone", async (
         // carol's ask names her, the person her session acted for, beside the time.
         const asker = askerBesideTheTime(body);
         await expect(asker).toContainText(/carol/i);
-        await expectRow(body, shown.question, asker);
+        await expectRow(body, shown.question, asker, { timeMayMoveUnderName: true });
       } else {
         await expectRow(body, shown.question, shown.asker);
       }

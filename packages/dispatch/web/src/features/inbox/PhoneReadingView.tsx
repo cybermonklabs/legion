@@ -71,7 +71,11 @@ function StripIssue({
  *  An issue is the same unit the card's head draws at every other width - its status, its key and
  *  its title, cut after a whole word (`AskFrameHead`'s `IssueUnit`) - since below 768 px the
  *  strip is where the issue stands and the head draws none, so the issue reads the same way
- *  wherever it is drawn (INFRA-6758's architect, Verification v25; c-fixes row 16). */
+ *  wherever it is drawn (INFRA-6758's architect, Verification v25; c-fixes row 16).
+ *
+ *  A question on a project document has no issue, so its owner link draws the strip's own form
+ *  (`AskOwnerLink`'s `fitStrip`): the project and name shorten to their first three characters
+ *  and an ellipsis before the line gives way, and the link carries its whole text as its title. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   const owner = row.kind === "ask" ? inboxAskOwner(row.ask) : threadOwner(row.thread);
   const issue = owner?.issue;
@@ -84,12 +88,12 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   }
   return (
     <div
-      className="flex min-w-0 flex-1 items-center overflow-hidden [&>*]:min-w-0 [&>*]:truncate"
+      className={`flex items-center text-sm ${row.kind === "ask" ? "flex-auto" : "flex-1 min-w-0"}`}
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
         <>
-          <InboxOwnerLink ask={row.ask} rowOwner={false} />
+          <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
           {row.ask.document === undefined || row.ask.issue_key !== null ? null : (
             <span className={`shrink-0 text-sm whitespace-nowrap ${textMutedOnCanvas}`}>
               {` · ${ASK_CARD_WORDS.project_document}`}

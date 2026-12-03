@@ -2030,8 +2030,7 @@ test("on a phone the priorities tab keeps each place and title together as wide 
   browser,
 }) => {
   const seed = await seedPriorities();
-  // With touch on, as on a phone: below 1280 px the 44 px floor holds only for a coarse pointer
-  // (dispatch://INFRA-6757/spec#b-r-floor).
+  // With touch on, as on a phone: below 1280 px the 44 px floor holds only for a coarse pointer.
   const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
@@ -2745,7 +2744,7 @@ test("a project's Issues tab draws its toolbar 34 px high at 1280, its search bo
     );
   const named = ["Search issues", "View", "Columns", "Filters"];
   // With touch on, as on a phone, whose 390 px read below needs the 44 px floor; touch changes
-  // nothing at 1280 px, and at 900 px the floor holds as before (dispatch://INFRA-6757/spec#b-r-floor).
+  // nothing at 1280 px, and at 900 px the floor holds.
   const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();

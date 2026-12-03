@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { IssueAskThreadRow } from "../../api/types";
-import { ApprovalState, documentsOf } from "../inbox/ApprovalRequestReview";
+import { approvalDocuments } from "../doc/form-refusals";
+import { ApprovalState } from "../inbox/ApprovalRequestReview";
 import { AskCard, type AskCardHead } from "../inbox/AskCard";
 import { artifactQueryOptions } from "../inbox/PaneDocument";
 import { buildIssuePath } from "../refs/page-routes";
@@ -51,7 +52,7 @@ const nothingHeld = (): void => undefined;
  *  since" (the design's Part 2, 9.6 row 2). A question covers none and reads nothing. */
 function useRequestArtifact(ask: IssueAskThreadRow | undefined) {
   const approval = ask?.kind === "approval" ? ask.approval : undefined;
-  const id = approval === undefined ? undefined : documentsOf(approval)[0]?.artifact_id;
+  const id = approvalDocuments(approval)[0]?.artifact_id;
   return useQuery({ ...artifactQueryOptions(id ?? ""), enabled: id !== undefined }).data;
 }
 
