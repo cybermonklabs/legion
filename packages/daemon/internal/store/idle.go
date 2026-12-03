@@ -25,11 +25,10 @@ import (
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), and each message of a merge forward, the ask to the implementer or,
 // in merging, the merger, and the word to the worker of the phase the issue stays in
-// (record.MergeForwardMessage). A start that waits for its pod is excepted
-// (pods.StartWaitsForPodSQL, below). Two reads of GitHub reach no session themselves, but their
-// answers are what write a message, so each holds the pod as its message does: the read that
-// comes before a merge-queue removal's message (record.MergeQueueRead), and the second read of a
-// head a first read found conflicting, whose confirmation writes a merge forward's messages
+// (record.MergeForwardMessage). Two reads of GitHub reach no session themselves, but their answers
+// are what write a message, so each holds the pod as its message does: the read that comes before
+// a merge-queue removal's message (record.MergeQueueRead), and the second read of a head a first
+// read found conflicting, whose confirmation writes a merge forward's messages
 // (record.ConflictConfirm). The issue's board writes — its Dispatch status, its messages on the
 // Dispatch issue — reach no session and hold no pod. The same set is what the release's boundary
 // is read over (IssueRelease), so the rule that holds a pod and the rule that cancels its release
@@ -37,9 +36,10 @@ import (
 // here: one left out lets the daemon release the issue's pod out from under the row that was just
 // written for one of its roles, and that role never reads it. An update ask holds the pod only
 // while its row is pending, which is one attempt where the publish goes through or finds no
-// holder. A hook prompt's or a phase-ended message's row waits up to an hour for a session to
-// hold its role (the daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the
-// pod for that wait only while its claim is one this pod answers (idleWaitingRow).
+// holder. A hook prompt's or a phase-ended message's row waits up to an hour for a session to hold
+// its role (the daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for
+// that wait only while its claim is one this pod answers (idleWaitingRow). A start that waits for
+// its pod is excepted from the supervise rows (pods.StartWaitsForPodSQL, in idleWaitingRow).
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "update_ask", "merge_queue_read",
 	"merge_queue_removal", "conflict_confirm", "merge_forward"}
 
