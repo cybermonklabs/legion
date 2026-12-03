@@ -18,7 +18,6 @@ import (
 // system prompt, its gh bundle — a resume searches for no session, and the launch's error carries
 // the gate's whole reason. Once the gate passes, the same launch opens its pane.
 func TestALaunchItsGateRefusesStartsNothing(t *testing.T) {
-	t.Parallel()
 	const refusal = "boot gate: pi-legion 1.57.0 is installed but not loaded by omp (disabled or unregistered): run OMP_PROFILE=gate omp plugin list"
 	var refuses atomic.Bool
 	var ran atomic.Int32
