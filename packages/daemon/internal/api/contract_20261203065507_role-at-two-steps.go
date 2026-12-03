@@ -18,7 +18,7 @@ package api
 // A release before this one refuses such a plan at `register_plan` but reruns a stored plan of a
 // finished generation without revalidating it, so a rollback needs a plan the earlier release
 // takes on each affected issue, or no rerun until the roll forward; a hook prompt of one of the
-// eight moves this release adds then fails on every retry until the roll forward
+// five self-pairs this release adds then fails on every retry until the roll forward
 // (`docs/kubernetes.md`, Rolling back the release that takes a role at two steps of one key).
 const roleAtTwoStepsContract = 20261203065507
 

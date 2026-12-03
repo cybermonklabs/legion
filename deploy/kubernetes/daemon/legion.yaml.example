@@ -264,8 +264,14 @@ projects:
 #                                      # such as testing-reviewing on a task whose
 #                                      # review step comes before its test step, and
 #                                      # merging-retro, the merge's move back; or the
-#                                      # word any, which a hook that leaves the key out takes
-#                                      # as well. every is a positive whole number: the hook
+#                                      # word any, which a hook that leaves the key out
+#                                      # takes as well. A move into merging, or into retro
+#                                      # from any phase but merging, is refused, since the
+#                                      # retro and the merge end every line in that order,
+#                                      # so merging-retro is the one move into either; a
+#                                      # move into or out of step, which no task of this
+#                                      # release holds, is refused too; a refused pair never
+#                                      # fires. every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
 #                                      # writes to, at least one of implementer, tester,

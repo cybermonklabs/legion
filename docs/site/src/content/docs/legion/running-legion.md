@@ -894,8 +894,10 @@ What each part is for:
   `testing-reviewing` on a task whose reviewer step comes before its tester step, and
   `merging-retro`, the merge's move back; or the word `any`, which is also what a hook that leaves
   the key out takes. A pair that no line makes as a move back is refused, since the hook would
-  never fire: a move into or out of `step`, the phase a role the deployment defines runs as, which
-  no task of this release holds.
+  never fire: a move into `merging`, or into `retro` from any phase but `merging` — the retro and
+  the merge end every line, in that order, so `merging-retro` is the one move into either — and a
+  move into or out of `step`, the phase a role the deployment defines runs as, which no task of
+  this release holds.
   A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`

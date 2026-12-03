@@ -12,12 +12,15 @@ import (
 
 // The news of an issue in accepting names the phases a move back from the acceptance the task
 // stands at reaches, each once, by the engine's rule (MoveBackTargetsOf over Walk.backwardPlace):
-// a phase that stands at more than one place before the acceptance is named once, where a move
-// back reaches its nearest earlier place, and only step is left out, at two places, since a move
-// back to it names no one place. So for `implementer:a reviewer implementer:a acceptance:owner`
-// the news names implementing, which the second implementer step's move back reaches, and
-// reviewing, not reviewing alone; for `implementer:a implementer:a acceptance:owner` it names
-// implementing and does not error, which would abort the holder's news and the root's summary.
+// a phase that stands at more than one place before the acceptance is named once, at the nearest
+// earlier place a move back from the acceptance reaches, and only step is left out, at two places,
+// since a move back to it names no one place. So for `implementer:a reviewer implementer:a
+// acceptance:owner` the news names implementing, which a move back from the acceptance reaches at
+// the second implementer step, and reviewing, not reviewing alone; for `implementer acceptance:owner
+// reviewer acceptance:owner` it names implementing, accepting and reviewing, the accepting being the
+// first acceptance a move back from the second reaches; and for `implementer:a implementer:a
+// acceptance:owner` it names implementing and does not error, which would abort the holder's news
+// and the root's summary.
 func TestMoveBackTargetsReachEachPhaseBeforeTheAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -30,6 +33,8 @@ func TestMoveBackTargetsReachEachPhaseBeforeTheAcceptance(t *testing.T) {
 			want: []phase.Phase{phase.Implementing, phase.Reviewing}},
 		{name: "every step before the acceptance is the implementer", steps: []string{"implementer:a", "implementer:a", "acceptance:owner"}, at: 3,
 			want: []phase.Phase{phase.Implementing}},
+		{name: "the second acceptance", steps: []string{"implementer", "acceptance:owner", "reviewer", "acceptance:owner"}, at: 4,
+			want: []phase.Phase{phase.Implementing, phase.Accepting, phase.Reviewing}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
