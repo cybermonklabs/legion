@@ -30,7 +30,6 @@ import type {
 } from "claude-code"
 import { register } from "../hooks/mod"
 import {
-  DISPATCH_ATTACHMENT_CARD_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   type ModCallResults,
@@ -670,21 +669,29 @@ test("an idle Claude mod appends the complete native attachment card once and wa
   const previousPrompts = submits.length
   const file = "private file bytes\n"
   const blocks = [
-    { type: "text", text: DISPATCH_ATTACHMENT_CARD_MARKER },
     { type: "text", text: "The Dispatch card, including its references" },
     { type: "text", text: file },
     { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
   ]
-  const card = { attachmentCard: true, content: blocks, text: "", eventId: "evt-inline-once" } as const
+  const card = {
+    attachmentCard: true,
+    content: blocks,
+    text: "",
+    eventId: "evt-inline-once",
+  } as const
   await session.show(card)
   await session.show(card)
   expect(appends).toHaveLength(previousAppends + 1)
   const uuid = appendedRow(previousAppends + 1)
-  expect((await rowReported(uuid)).message.content).toEqual(blocks)
+  const row = await rowReported(uuid)
+  expect(row.door).toBe("note")
+  expect(row.wrote).toBe("attachment-card")
+  expect(row.message.content).toEqual(blocks)
   expect(submits).toHaveLength(previousPrompts + 1)
   expect(submits[previousPrompts]?.text).toContain(uuid)
   expect(submits[previousPrompts]?.text).not.toContain(file)
   expect(submits[previousPrompts]?.text).not.toContain("iVBORw0KGgo=")
+  expect((await rowReported(`prompt-row-${promptRows}`)).wrote).toBe("pointer")
   await turn("turn-after-inline-card", 1)
 })
 

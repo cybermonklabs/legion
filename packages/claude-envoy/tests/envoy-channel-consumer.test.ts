@@ -204,22 +204,32 @@ test("Claude accepts a later Send while an attachment card is held, then hands t
     await waitFor(async () => held.written.length === 1, "the attachment card's held write")
     expect(accepted).toEqual([])
     const [card] = held.written
+    expect(card?.attachmentCard).toBe(true)
     expect(card?.content).toContain(ref)
-    expect(card?.content).toContain(privateText)
+    expect(card?.content).not.toContain(privateText)
+    expect(card?.blocks?.[0]).toEqual({ type: "text", text: card?.content })
     expect(card?.blocks).toContainEqual({
       type: "image",
       source: { type: "base64", media_type: "image/png", data: png },
     })
-    expect(card?.content).toBe(
-      card?.blocks?.flatMap((block) => (block.type === "text" ? [block["text"]] : [])).join("\n"),
-    )
+    expect(
+      card?.blocks?.some(
+        (block) =>
+          block.type === "text" &&
+          typeof block["text"] === "string" &&
+          block["text"].includes(privateText),
+      ),
+    ).toBe(true)
     nats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 8,
       raw: message(sendId, "the frame's words"),
       reply: "_INBOX.send",
     })
-    await waitFor(async () => accepted.length > 0, "the later Send's accept before releasing the card")
+    await waitFor(
+      async () => accepted.length > 0,
+      "the later Send's accept before releasing the card",
+    )
     expect(accepted).toEqual([sendId])
     expect(held.written).toHaveLength(1)
     expect(nats.repliesOn("_INBOX.card")).toEqual(["received"])
@@ -229,6 +239,7 @@ test("Claude accepts a later Send while an attachment card is held, then hands t
     await waitFor(async () => held.written.length === 2, "the later Send's ordered write")
     expect(held.written.map((write) => write.eventId)).toEqual([`evt-${cardId}`, sendId])
     expect(held.written[1]?.content).toBe("the later stored Send")
+    expect(held.written[1]?.attachmentCard).toBeUndefined()
     held.pending[1]?.resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.send").includes("done"), "the Send's done")
   } finally {

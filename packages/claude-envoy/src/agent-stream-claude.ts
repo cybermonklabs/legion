@@ -22,14 +22,13 @@ import {
   type AgentStreamSettingsState,
   modelReference,
 } from "@legion/pi-shared/agent-stream"
-import {
-  DISPATCH_ATTACHMENT_CARD_MARKER,
-  type ModAppendMessage,
-  type ModCommandInfo,
-  type ModConfigRow,
-  type ModContentBlock,
-  type ModEffort,
-  type ModEvent,
+import type {
+  ModAppendMessage,
+  ModCommandInfo,
+  ModConfigRow,
+  ModContentBlock,
+  ModEffort,
+  ModEvent,
 } from "../hooks/mod-protocol"
 import {
   claudeEchoedCommandLine,
@@ -118,6 +117,8 @@ export interface ClaudeAgentStreamDeps {
    * prompt that carried it nor the echo Claude Code wrote of it.
    */
   readonly isPane: boolean
+  /** Whether this prompt or delivery echoes a private attachment the pane's inbox wrote. */
+  readonly isAttachmentEcho?: (event: Extract<ModEvent, { kind: "append" }>) => boolean
   /**
    * The Dispatch message a row of the conversation is, where it is one
    * (`./user-turn-state`). A person's own message would otherwise reach the page twice - as the
@@ -391,23 +392,9 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // The step that produced the answer already carried it, and the publisher would key this row
     // into a slot of its own: publishing both shows the viewer the same answer twice.
     if (door === "response") return
-    // Dispatch already supplies the visible row. Skip the native card and any text projection
-    // Claude made of it before calling the publisher, including the bridge's queued user row.
-    if (door === "prompt" || door === "note" || door === "delivery") {
-      const marker = DISPATCH_ATTACHMENT_CARD_MARKER
-      const privateRow = message.content.some((block) => {
-        const text = block["text"]
-        if (block.type !== "text" || typeof text !== "string" || !text.includes(marker))
-          return false
-        const projected = door === "delivery" ? (claudeMidTurnMessage(text) ?? text) : text
-        return (
-          projected === marker ||
-          projected.startsWith(`${marker}\n`) ||
-          (door === "prompt" && origin.kind === "plugin" && text.includes(`\n${marker}\n`))
-        )
-      })
-      if (privateRow) return
-    }
+    // Dispatch already supplies the visible row. Only the mod's stamp or the inbox's own
+    // write correlation can identify the card, not a phrase someone can include in a message.
+    if (event.wrote === "attachment-card" || deps.isAttachmentEcho?.(event) === true) return
     // A row Claude Code marks `isMeta` is one the person does not see as typed
     // (`ModAppendMessage.isMeta`), so drawing it attributes to a person something they never
     // wrote - unless this session appended the row itself, which is the one `isMeta` row the
@@ -448,15 +435,10 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // companion of the prompt that carried the picture and no door of its own.
     if (isPictureAttachmentRow(message.content)) return
     if (door === "prompt") {
-      // The prompt at the rows a turn never read is drawn nowhere: it quotes rows this view has
-      // already drawn and would show a viewer each of those messages twice
-      // (`../hooks/mod-protocol`, `unreadRowPrompt`). The session claims the row Claude Code
-      // wrote for it by uuid, as a command run claims its echo row (`runsUnreadPrompt`). Read
-      // instead off the prompt's
-      // wording, the rule dropped any card carrying those words - a review of this code, or a
-      // message quoting one - which reaches the model and is drawn for nobody (INFRA-1026
-      // review, round ten). Every other prompt row is drawn: a person's own, and the card an
-      // idle session is handed, which is that card and reaches the conversation nowhere else.
+      // The session claims its prompt at unread rows by uuid (`runsUnreadPrompt`). That
+      // prompt quotes ordinary messages the view already drew or points at private
+      // attachment rows. Other prompts, including ordinary cards delivered while idle,
+      // are still drawn.
       if (deps.runsUnreadPrompt?.(uuid) === true) return
       // The command a pane is seeded with arrives by this door, written to the session's input
       // by the daemon's bridge before anything else happens in the pane: it names the pane, and

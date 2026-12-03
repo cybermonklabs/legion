@@ -125,9 +125,8 @@ export interface ModSession {
   runsCommandRow(row: string): boolean
   /**
    * Whether the row `row` names is the row Claude Code wrote for the prompt this session
-   * pointed the model at unread messages with (`unreadRowPrompt`), which the live view must not
-   * draw: that prompt quotes rows the view has already drawn, so drawn it shows a viewer each
-   * of those messages twice.
+   * pointed the model at unread rows with. The live view must not draw this prompt: it
+   * quotes ordinary messages already drawn and points at private attachment rows.
    *
    * Answered from the stamp the mod put on the row's own event (`ModEvent`'s `wrote`), as
    * `appendedRow` is. Read instead off the prompt's wording, a card carrying those words — a
@@ -414,6 +413,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       // being recorded, while a claim made from the answer of the call that wrote the row
       // lands after the view has already read it (INFRA-1026 k2, measured live on 2.1.310 — a
       // card delivered into a running turn reached the model and was drawn nowhere).
+      // The private attachment stamp is read directly by the stream; it claims no visible row.
       if (event.wrote === "message") rememberBounded(claimedAppends, event.uuid, CLAIMED_ROWS_MAX)
       if (event.wrote === "pointer") {
         rememberBounded(claimedUnreadPrompts, event.uuid, CLAIMED_ROWS_MAX)

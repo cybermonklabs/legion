@@ -12,7 +12,11 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
-import { claudeAgentStreamCommands, createClaudeAgentStream } from "./agent-stream-claude"
+import {
+  type ClaudeAgentStreamDeps,
+  claudeAgentStreamCommands,
+  createClaudeAgentStream,
+} from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import { controlSubscription } from "./control-subscription"
@@ -72,6 +76,8 @@ export interface AgentStreamOptions {
   /** Whether this session is a Legion pane, whose first command the daemon's bridge writes
    *  rather than a person (`./agent-stream-claude`, `PANE_SEEDED_COMMAND`). */
   readonly isPane?: boolean
+  /** The pane's inbox checks whether an append echoes one of its private attachment writes. */
+  readonly isAttachmentEcho?: NonNullable<ClaudeAgentStreamDeps["isAttachmentEcho"]>
   readonly now?: () => number
   /** Where a failure that must not stop the session is written: the server's stderr, through its
    *  tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
@@ -172,6 +178,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     publisher,
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
+    ...(options.isAttachmentEcho === undefined
+      ? {}
+      : { isAttachmentEcho: options.isAttachmentEcho }),
     ...(options.runsUnreadPrompt === undefined
       ? {}
       : { runsUnreadPrompt: options.runsUnreadPrompt }),

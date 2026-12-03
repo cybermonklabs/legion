@@ -14,5 +14,8 @@ Its Dispatch requests name it in their `User-Agent`. They still call `/api/v1`, 
 
 A Claude Code session that starts with Dispatch off and has a mod or bridge to write cards advertises `dispatch-inline-attachments`.
 It writes the native attachment blocks as the card, and an idle mod starts a turn with a short prompt that points at the stored row without repeating the file contents.
-The live stream and replay leave these cards out because Dispatch already shows the message.
+The live stream and replay leave private cards out because Dispatch already shows the message.
+In a terminal, the mod stamps the native row and the wake prompt; the stream skips the prompt by its claimed row ID.
+In a pane, the inbox adds a fresh correlation token to each private card and recognizes it in the prompt or queued composer echo.
+The bridge still acknowledges the exact text blocks joined by newlines. Ordinary notifications keep their wire form, and user messages quoting the old marker stay visible.
 The channel accepts later Sends without waiting for earlier card writes, then hands them to the host in delivery order.

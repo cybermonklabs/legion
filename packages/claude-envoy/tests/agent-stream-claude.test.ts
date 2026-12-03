@@ -20,7 +20,6 @@ import {
 } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {
-  DISPATCH_ATTACHMENT_CARD_MARKER,
   type ModAppendOrigin,
   type ModCallName,
   type ModCallResults,
@@ -399,29 +398,46 @@ test("a card shows in both states, appended during a turn and submitted while id
   ])
 })
 
-test("Claude attachment card prompt, note, and queued rows never enter the live stream or replay", () => {
-  const live = harness({ appendedRow: () => true, isPane: true })
-  const text = `${DISPATCH_ATTACHMENT_CARD_MARKER}\nThe card\nPrivate attached text`
-  live.feed(
-    appendRow("prompt", [{ type: "text", text }], { uuid: "pane-prompt" }),
-    appendRow("prompt", [{ type: "text", text: `The claude-envoy plugin sent a message:\n${text}` }], {
-      origin: { kind: "plugin", name: "claude-envoy" },
-      uuid: "pointer",
-    }),
-    appendRow("note", [
-      { type: "text", text: DISPATCH_ATTACHMENT_CARD_MARKER },
+test("Claude hides stamped terminal attachment rows and wake prompts, but shows the old marker as user text", () => {
+  const session = modSession({
+    link: {
+      connected: () => false,
+      request: () => Promise.reject(new Error("no session request expected")),
+    },
+    warn: () => undefined,
+  })
+  const live = harness({ runsUnreadPrompt: (row) => session.runsUnreadPrompt(row) })
+  const plugin = { kind: "plugin", name: "claude-envoy" } as const
+  const note = appendRow(
+    "note",
+    [
+      { type: "text", text: "The card" },
       { type: "text", text: "Private attached text" },
       { type: "image", source: { type: "base64", data: "iVBORw0KGgo=" } },
-    ], { uuid: "terminal-note" }),
-    appendRow("delivery", [{
-      type: "text",
-      text: `<system-reminder>\nThe user sent a new message while you were working:\n${text}\n\nThis is how Claude Code surfaces messages the user sends mid-turn.\n</system-reminder>`,
-    }], { origin: { kind: "composer" }, uuid: "pane-queued" }),
+    ],
+    { origin: plugin, uuid: "terminal-note", wrote: "attachment-card" },
   )
+  const pointer = appendRow(
+    "prompt",
+    [
+      {
+        type: "text",
+        text: "The claude-envoy plugin sent a message:\nRead the Dispatch attachment in row terminal-note.",
+      },
+    ],
+    { origin: plugin, uuid: "terminal-pointer", wrote: "pointer" },
+  )
+  for (const row of [note, pointer]) {
+    session.observe(row)
+    live.feed(row)
+  }
   expect(live.published).toEqual([])
   expect(messages(live.replay())).toEqual([])
-  live.feed(appendRow("prompt", [{ type: "text", text: "An ordinary message" }]))
-  expect(messages(live.replay()).map(textOf)).toEqual(["An ordinary message"])
+
+  const text = "[claude-envoy: Dispatch attachment card]\nWhat did this marker mean?"
+  live.feed(appendRow("prompt", [{ type: "text", text }]))
+  expect(live.published).toHaveLength(1)
+  expect(messages(live.replay()).map(textOf)).toEqual([text])
 })
 
 // A card's text is whatever Envoy delivered, and a card can carry the words the prompt at

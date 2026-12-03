@@ -98,11 +98,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
 import { connect } from "nats"
 import { z } from "zod"
-import {
-  DISPATCH_ATTACHMENT_CARD_MARKER,
-  type ModContentBlock,
-  type ModEvent,
-} from "../hooks/mod-protocol"
+import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
@@ -268,14 +264,14 @@ export function sessionCapabilities(session: {
  * that channel; what writes them now is the session's own conversation, through the mod
  * (`./mod-session`) or, in a Legion pane, the bridge's inbox (`./legion-inbox`).
  */
-export interface ChannelNotification {
+export type ChannelNotification = {
   readonly content: string
   /** The envelope this line is, where it is one: the id the Legion bridge answers it by. */
   readonly eventId?: string
-  /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
-   *  pictures); the text alone is still `content`, for a reader that does not know the field. */
-  readonly blocks?: readonly ModContentBlock[]
-}
+} & (
+  | { readonly attachmentCard: true; readonly blocks: readonly ModContentBlock[] }
+  | { readonly attachmentCard?: never; readonly blocks?: readonly ModContentBlock[] }
+)
 
 export interface ChannelNotifier {
   notification(notification: ChannelNotification): Promise<void>
@@ -708,15 +704,15 @@ export function createChannelDelivery(input: {
     if (input.attachmentCards !== true || rendered.attachmentBlocks === undefined) {
       return { ...envelope, content: rendered.content }
     }
-    const content = [
-      { type: "text", text: DISPATCH_ATTACHMENT_CARD_MARKER } as const,
-      { type: "text", text: rendered.content } as const,
-      ...rendered.attachmentBlocks,
-    ]
-    // The bridge acknowledges this write by matching the echo's text blocks joined by newlines.
-    const text: string[] = []
-    for (const block of content) if (block.type === "text") text.push(block.text)
-    return { ...envelope, content: text.join("\n"), blocks: claudeContentBlocks(content) }
+    return {
+      ...envelope,
+      attachmentCard: true,
+      content: rendered.content,
+      blocks: claudeContentBlocks([
+        { type: "text", text: rendered.content },
+        ...rendered.attachmentBlocks,
+      ]),
+    }
   }
 
   // A late BTW is never answered: the question was asked while this session was not taking
@@ -3049,15 +3045,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
     },
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   })
-  // Every line this server writes into the session: the bridge's inbox in a Legion pane, and the
-  // mod's own write in a terminal session, which is a row of the turn running and the prompt of
-  // a new turn while the session is idle (`ModSession.show`), since an appended row an idle
-  // session never reads would wait for the person to type.
+  // The bridge's inbox writes every line in a Legion pane. In a terminal, the mod writes
+  // ordinary cards as rows during a turn or as prompts when idle. Attachment cards need
+  // native rows even when idle, so the mod then starts a turn with a pointer to the row.
   const notifier: ChannelNotifier = inbox ?? {
-    notification: async ({ content, blocks, eventId }) => {
+    notification: async ({ attachmentCard, blocks, content, eventId }) => {
       await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
-        ...(blocks === undefined ? {} : { attachmentCard: true }),
+        ...(attachmentCard === true ? { attachmentCard } : {}),
         text: content,
         // The Envoy event this line is, where it is one: what the mod's write is idempotent by,
         // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
@@ -3285,6 +3280,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           // same signal the router reads (`inPane`): a pane holds a daemon claim only where a
           // daemon started it, and the row the bridge seeds is there either way.
           isPane: inbox !== undefined,
+          ...(inbox === undefined ? {} : { isAttachmentEcho: inbox.isAttachmentEcho }),
           link,
           sessionId: identity.id,
           // The link's events have one consumer, and two things behind it need them: the

@@ -438,8 +438,8 @@ export type ModEvent =
       /**
        * What this mod wrote the row for, stamped by the mod on the rows it wrote and on no
        * other: `message` for the row one message became — appended into a turn, or the prompt
-       * an idle session took — and `pointer` for the prompt at the messages a turn never read
-       * (`unreadRowPrompt`).
+       * an idle session took — `pointer` for the prompt at the rows a turn never read,
+       * and `attachment-card` for a private native Dispatch attachment row.
        *
        * The stamp is how the server knows which rows are this session's own
        * (`../src/mod-session.ts`, `appendedRow` and `runsUnreadPrompt`). It rides on the row's
@@ -451,7 +451,7 @@ export type ModEvent =
        * installed mod's appended row reaches this mod's hook under a `plugin` origin too, and
        * the prompt row of a card is drawn where the prompt row of a pointer is not.
        */
-      readonly wrote?: "message" | "pointer"
+      readonly wrote?: "message" | "pointer" | "attachment-card"
     }
   /** The session's model, as the mod last read it (`$.session.model()`). */
   | { readonly kind: "model"; readonly model: string }
@@ -494,9 +494,6 @@ export interface ModCommandInfo {
 export type ModUnreadMessage =
   | { readonly kind: "person"; readonly text: string; readonly messageId: string }
   | { readonly kind: "card"; readonly text: string }
-
-/** Marks a private card in native rows and in the bridge's text projection. Not authorization. */
-export const DISPATCH_ATTACHMENT_CARD_MARKER = "[claude-envoy: Dispatch attachment card]"
 
 /**
  * How many characters a prompt's fence holds, and the mark one message's label carries.

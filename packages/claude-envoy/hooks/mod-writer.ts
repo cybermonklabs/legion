@@ -21,7 +21,6 @@ import type {
   SessionAppendResult,
 } from "claude-code"
 import {
-  DISPATCH_ATTACHMENT_CARD_MARKER,
   MOD_PLUGIN_NAME,
   type ModCallArguments,
   type ModCallResults,
@@ -156,8 +155,8 @@ export interface MessageWriterOptions {
 
 /** The writes and the turn's own events, as the hooks drive them through the link. */
 export interface MessageWriter {
-  /** Write one message into the session as the session stands now: a row of the turn running,
-   *  or the prompt of a new turn. */
+  /** Write one message into the session as it stands now. A native attachment is always a row
+   *  and starts a turn with a pointer prompt when idle. */
   readonly writeMessage: (
     engine: WriterHost,
     args: ModCallArguments["session.message"],
@@ -300,13 +299,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     if (unread.length === 0 && attachmentRows.length === 0) return
     const text = unread.length > 0 ? unreadRowPrompt(unread) : ""
-    // A text-only prompt cannot quote native images. Point to their existing rows without
-    // repeating any file text. The marker also hides this prompt if its own stamp is unavailable.
+    // Point to the existing rows, without quoting any attachment text or images.
     const pointer =
       attachmentRows.length === 0
         ? text
         : [
-            DISPATCH_ATTACHMENT_CARD_MARKER,
             `Read and respond to the Dispatch attachment ${attachmentRows.length === 1 ? "card" : "cards"} already in this conversation (row ${attachmentRows.join(", ")}).`,
             ...(text === "" ? [] : ["", text]),
           ].join("\n")
@@ -428,20 +425,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       door: "note",
       origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
       message: answer.message,
-      wrote: "message",
+      wrote: args.message.kind === "attachment-card" ? "attachment-card" : "message",
     })
     watched.set(answer.uuid, {
       message: args.message,
       requests,
       ...(turn === undefined ? {} : { turnId: turn }),
     })
-    // Nothing is running any more. Reaching this branch meant something was - a turn, or a
-    // prompt of this mod's waiting for one, read in the same tick as the check above - and it
-    // ended while the row was being stored, with nothing starting in its place. So no request
-    // will read the row, and the model is pointed at it here rather than at a `turn.complete`
-    // or a `stopPrompting` that has been and gone: both ran while this row was not in the watch
-    // yet. Read off the turn alone, this moment missed the dropped prompt, whose row then sat
-    // in the watch with its Envoy frame answered (INFRA-1026 review, round five).
+    // An attachment can be appended while idle, or a turn or pending prompt can end while
+    // any row is being stored. Either way, if nothing is running now, no request will read
+    // the row. Point at it here: a turn or prompt that already ended could not find it in the
+    // watch (`INFRA-1026` review, round five).
     if (turn === undefined && !prompting) {
       pointAtUnread((uuid) => uuid === answer.uuid)
     }
