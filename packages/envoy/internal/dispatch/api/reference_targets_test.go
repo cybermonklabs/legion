@@ -639,7 +639,7 @@ func TestReferenceTargetsAnswerWhatABlocksWordsCiteAfterTheRequestsMembers(t *te
 	if targets[0].Name != words || targets[1].Name != named.Title {
 		t.Errorf("the members the request named answered %#v and %#v, want the block's words and the named issue's title", targets[0], targets[1])
 	}
-	if want := (model.ReferenceTarget{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title}); !reflect.DeepEqual(targets[2], want) {
+	if want := (model.ReferenceTarget{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title, Status: cited.Status}); !reflect.DeepEqual(targets[2], want) {
 		t.Errorf("the issue the block cites answered %#v, want %#v", targets[2], want)
 	}
 	if want := (model.ReferenceTarget{Ref: "dispatch://OTHER-9", Kind: "issue", Gone: true}); !reflect.DeepEqual(targets[3], want) {
@@ -697,7 +697,7 @@ func TestReferenceTargetsAnswerWhatABlocksWordsCitePastItsExcerpt(t *testing.T) 
 	}
 	want := []model.ReferenceTarget{
 		targets[0],
-		{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title},
+		{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title, Status: cited.Status},
 	}
 	if !reflect.DeepEqual(targets, want) {
 		t.Fatalf("the read answered %#v, want the block and then the issue its words cite past the excerpt: %#v", targets, want)
@@ -726,7 +726,7 @@ func TestReferenceTargetsAnswerADashboardURLABlockCitesInThePagesForm(t *testing
 	if want := []string{block, "dispatch://" + page.Key, "dispatch://" + document.Key + "/artifact/notes-md@v2"}; !reflect.DeepEqual(answered, want) {
 		t.Fatalf("the read answered %v, want the block and then each URL its words cite as the page asks for it: %v", answered, want)
 	}
-	if want := (model.ReferenceTarget{Ref: "dispatch://" + page.Key, Kind: "issue", Name: page.Title}); !reflect.DeepEqual(targets[1], want) {
+	if want := (model.ReferenceTarget{Ref: "dispatch://" + page.Key, Kind: "issue", Name: page.Title, Status: page.Status}); !reflect.DeepEqual(targets[1], want) {
 		t.Errorf("the issue's page answered %#v, want %#v", targets[1], want)
 	}
 	if targets[2].Kind != "artifact" || !targets[2].Gone {

@@ -15,6 +15,7 @@ import type {
 import { askRecord } from "../issue-page/composer-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { comment, issue, specArtifact } from "../margin/margin-fixture";
+import { issueReferenceName } from "../refs/issue-reference-name";
 import { replyRow } from "../threads/replies-fixture";
 import DashboardTab from "./DashboardTab";
 
@@ -258,7 +259,9 @@ test("a cold landing has Dashboard ask for the names its items cite before any o
 // A thread's own read that is refused, on a page whose lists hold no entry of that thread (the
 // landing's comments hold none of it), leaves the thread with no text to add. The names read waits
 // on each thread's read only while that read is out, so the refusal holds back no other name of
-// the tab: the open ask's question is still named, in one names read of the tab's first reads.
+// the tab: the open ask's question is still named, in one names read of the tab's first reads, as
+// the issue's status mark and key with its title in the link's accessible name
+// (`issueReferenceName`).
 test("a refused thread read, with no list holding the thread, holds back none of the tab's other names", async () => {
   const spies = spyColdReads(
     landingWithOpenAsk(),
@@ -268,14 +271,22 @@ test("a refused thread read, with no list holding the thread, holds back none of
       ),
     (refs) =>
       refs.includes(ASKED)
-        ? [{ gone: false, kind: "issue", name: "Hold the plan here", ref: ASKED }]
+        ? [
+            {
+              gone: false,
+              kind: "issue",
+              name: "Hold the plan here",
+              ref: ASKED,
+              status: "in_progress",
+            },
+          ]
         : []
   );
   await withColdDashboard(spies, async (view) => {
     await waitFor(() => expect(spies.reads.getComment).toHaveBeenCalledWith(THREAD));
     await waitFor(() => expect(spies.asked, "no names read went out").toHaveLength(1));
     expect(spies.asked[0]).toContain(ASKED);
-    const drawn = view.container;
-    await waitFor(() => expect(drawn).toHaveTextContent("Hold the plan here"));
+    const named = `[aria-label="${issueReferenceName("CORE-8", "in_progress", "Hold the plan here")}"]`;
+    await waitFor(() => expect(view.container.querySelector(named)).not.toBeNull());
   });
 });

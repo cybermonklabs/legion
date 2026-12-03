@@ -435,9 +435,10 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 }
 
 /** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
- *  (`tagTimedPolls`): the 50 summaries and the 19 reads the page and its shell send whatever the
- *  message cites. */
-const FIRST_LOAD_GETS = 69;
+ *  (`tagTimedPolls`): the 50 summaries and the 3 reads the page sends whatever the message cites,
+ *  its landing (`GET /api/v1/landing`, which carries what the page and its shell read before it,
+ *  19 reads at `main`'s `ea1a15a6`) and its issue's first and newest event. */
+const FIRST_LOAD_GETS = 53;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
