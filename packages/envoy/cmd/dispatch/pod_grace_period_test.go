@@ -3,14 +3,12 @@ package main
 // cmd/dispatch/memory_profile_test.go:147-148 reads three documents only when
 // DISPATCH_EDIT_PROFILE_OUT is set (line 125), which CI never sets: not a CI read.
 //ci:reads packages/envoy/infra/gcp/testdata/dispatch-pod.golden TestDispatchPodGracePeriodCoversStopGrace
-//ci:reads packages/envoy/infra/gcp/dispatch.go TestDispatchPodGracePeriodCoversStopGrace parses it (infraStopGraceRead) for the infra module's copy of stopGrace
+//ci:reads packages/envoy/infra/gcp/dispatch.go TestDispatchPodGracePeriodCoversStopGrace reads it (infraStopGraceRead, through cmdtest.ConstValue) for the infra module's copy of stopGrace
 
 import (
 	"encoding/json"
+	"errors"
 	"go/constant"
-	"go/parser"
-	"go/token"
-	"go/types"
 	"os"
 	"strconv"
 	"testing"
@@ -76,39 +74,32 @@ type dispatchPod struct {
 // terminationGracePeriodSeconds - it sends SIGTERM only once the hook returns - so the seconds
 // left for the shutdown are the grace period less the hook's sleep, and they must cover stopGrace.
 //
-// The copy is read by parsing the Go source and evaluating the constant's expression, as the
-// listener's TestTheInfraCopyOfTheStopBudgetIsTheStopBudget reads its own: a file that cannot be
-// parsed, no constant of that name, and an expression that is no integer constant each fail by
-// name, since each is this check losing its other side.
+// The copy is read by evaluating the constant's expression in the Go source (cmdtest.ConstValue),
+// as the listener's TestTheInfraCopyOfTheStopBudgetIsTheStopBudget reads its own: a file that
+// cannot be parsed, no constant of that name, and an expression that is no integer constant each
+// fail by name, since each is this check losing its other side.
 func TestDispatchPodGracePeriodCoversStopGrace(t *testing.T) {
 	t.Parallel()
 	if stopGrace%time.Second != 0 {
 		t.Fatalf("stopGrace (packages/envoy/cmd/dispatch/shutdown.go) is %s, which is not whole seconds, while %s states it in seconds as %s: a shutdown the infra module cannot state is one its pods cannot grant.",
 			stopGrace, infraStopGracePath, infraStopGraceName)
 	}
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, infraStopGraceRead, nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatalf("parse %s, which holds gcp:Dispatch's copy of stopGrace as %s: %v", infraStopGracePath, infraStopGraceName, err)
-	}
-	value := cmdtest.ConstExpr(file, infraStopGraceName)
-	if value == nil {
+	copied, err := cmdtest.ConstValue(infraStopGraceRead, infraStopGraceName)
+	if errors.Is(err, cmdtest.ErrNoConstant) {
 		t.Fatalf("%s declares no constant %s: gcp:Dispatch's copy of stopGrace (%s) was renamed or removed, and nothing holds the least grace period the component takes to the shutdown this server spends. Whoever moved it points this check at the name it has now.",
 			infraStopGracePath, infraStopGraceName, stopGrace)
 	}
 	// Evaluated in the universe scope, so a copy that is still a constant expression of literals is
 	// read whatever its spelling, and one that names something of its own package is not silently
-	// skipped: Eval reports it here.
-	expr := types.ExprString(value)
-	evaluated, err := types.Eval(fset, nil, token.NoPos, expr)
-	if err != nil || evaluated.Value == nil || evaluated.Value.Kind() != constant.Int {
-		t.Fatalf("%s declares %s = %s, which this check cannot evaluate as an integer constant (%v): the copy has to stay a constant expression of literals for anything to hold it to stopGrace, which is %s.",
-			infraStopGracePath, infraStopGraceName, expr, err, stopGrace)
+	// skipped: ConstValue reports it here.
+	if err != nil || copied.Kind() != constant.Int {
+		t.Fatalf("%s holds gcp:Dispatch's copy of stopGrace as %s, which this check cannot read as an integer constant (value %v: %v): the copy has to stay a constant expression of literals for anything to hold it to stopGrace, which is %s.",
+			infraStopGracePath, infraStopGraceName, copied, err, stopGrace)
 	}
-	copied, exact := constant.Int64Val(evaluated.Value)
-	if want := int64(stopGrace / time.Second); !exact || copied != want {
+	seconds, exact := constant.Int64Val(copied)
+	if want := int64(stopGrace / time.Second); !exact || seconds != want {
 		t.Fatalf("%s declares %s = %s, where stopGrace (packages/envoy/cmd/dispatch/shutdown.go) is %s, %d seconds: the component would take a grace period that leaves this server's shutdown short, or refuse one that covers it. This server owns the number; whoever moves stopGrace moves the copy with it.",
-			infraStopGracePath, infraStopGraceName, expr, stopGrace, want)
+			infraStopGracePath, infraStopGraceName, copied.ExactString(), stopGrace, want)
 	}
 
 	golden, err := os.ReadFile(dispatchPodGolden)
