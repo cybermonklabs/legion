@@ -48,10 +48,12 @@ import (
 // (pull_request_texts.head_repo and .cited_issues). A row of spec_check_results is the record of
 // one CI run, with its repository as the run's results token named it, which the row's in-toto
 // statement holds too: nothing updates or deletes such a row, and no read selects or compares by
-// its repository column. No statement of the server writes a pull_request_texts row, and the
-// table's trigger (pull_request_texts_keys) sets cited_issues from the row's body again at each
-// insert and update, so a write of that column would not hold. A texts row's repo follows its head
-// row's new name through its foreign key (on update cascade). Nor does it write the one
+// its repository column. The record of Dispatch's own read of a CI-results run
+// (spec_check_run_reads) is written, since its repository is its key (its line, below). No
+// statement of the server writes a pull_request_texts row, and the table's trigger
+// (pull_request_texts_keys) sets cited_issues from the row's body again at each insert and
+// update, so a write of that column would not hold. A texts row's repo follows its head row's new
+// name through its foreign key (on update cascade). Nor does it write the one
 // delivery_settings row, which only the release before this one reads and that release's own pass
 // writes at its boot; nor the eval registry's rows built from the fields it writes: the
 // repositories of the day rows and their members (eval_days and eval_day_members, repo), the
@@ -576,21 +578,26 @@ func urlWrite(r repoRename, table, column string) repoRenameStep {
 // old name is the new name in another spelling of case (repoRename.named), and the row it keeps is
 // the one spelled as the new name itself.
 func collisions(r repoRename, table string, keys ...string) repoRenameStep {
+	return collisionsIn(r, table, "repo", keys...)
+}
+
+// collisionsIn is collisions for a table whose repository column is repository rather than repo.
+func collisionsIn(r repoRename, table, repository string, keys ...string) repoRenameStep {
 	same := ""
-	key := `'repo', d.repo`
+	key := `'` + repository + `', d.` + repository
 	for _, column := range keys {
 		same += ` and t.` + column + ` = d.` + column
 		key += `, '` + column + `', d.` + column
 	}
 	return repoRenameStep{
 		table:   table,
-		where:   r.named("repo"),
+		where:   r.named(repository),
 		deletes: true,
 		sql: `delete from ` + table + ` d
-			where ` + r.named("d.repo") + `
+			where ` + r.named("d."+repository) + `
 			  and exists (
 				select 1 from ` + table + ` t
-				where (` + r.held("t.repo") + ` or (` + r.named("t.repo") + ` and t.repo < d.repo))` + same + `)
+				where (` + r.held("t."+repository) + ` or (` + r.named("t."+repository) + ` and t.` + repository + ` < d.` + repository + `))` + same + `)
 			returning jsonb_build_object(` + key + `)::text`,
 	}
 }
@@ -1447,4 +1454,18 @@ var repoRenameLines = []repoRenameLine{
 		},
 	},
 	nameLine("ci_reconcile_passes", "cursor_repository"),
+	{
+		// A read of a CI-results run is recorded once under the run's repository, its id and its
+		// attempt (specresults.RecordRead), and a run is listed again under the name its repository
+		// is called now. A read recorded under the old name is the read of the run under the new
+		// one, so the record follows the rename, or the run would be read again and its results
+		// written twice. The table keeps the repository in lower case, as both names of a pair are.
+		fields: "spec_check_run_reads.repository",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisionsIn(r, "spec_check_run_reads", "repository", "run_id", "attempt"),
+				nameWrite(r, "spec_check_run_reads", "repository"),
+			}
+		},
+	},
 }
