@@ -2,8 +2,8 @@
  * Constants and plain functions of Dispatch's HTTP and WebSocket contract that a reader may need
  * without the schemas: header names, idempotency codes, limits, the event types, the search
  * operators and the small rules over them. Most constants of the contract that the dashboard
- * reads are here; the five it reads of `dispatch-api-limits.ts` stay there, a module that builds
- * no schema either, and the dashboard reads them through that module's own subpath. Not every
+ * reads are here; others, including access log markers, live in `dispatch-api-limits.ts`, which
+ * builds no schema either and has its own subpath for the dashboard. Not every
  * constant of the contract is here: others that the dashboard does not read stay in the area
  * modules, most of those in `dispatch-api-limits.ts` (among them the codes and header names of a
  * read at a past time and the bounds of a spec check's observed text) and
@@ -472,18 +472,6 @@ export const DISPATCH_LOGIN_HEADER = "Dispatch-Login";
 /** The code of the `409` for a write whose `DISPATCH_LOGIN_HEADER` names a login that is not its
  *  caller's: nothing ran. The page drops every write that login pressed. */
 export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
-
-/** The request header that marks a direct session message from the live view. */
-export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
-
-/** The exact value of `DISPATCH_MESSAGE_SOURCE_HEADER` that Dispatch recognizes. */
-export const DISPATCH_LIVE_VIEW_MESSAGE_SOURCE = "live-view";
-
-/** The multipart field that marks a file picker upload to a v1 session conversation. */
-export const DISPATCH_UPLOAD_SOURCE_FIELD = "upload_source";
-
-/** The exact value of `DISPATCH_UPLOAD_SOURCE_FIELD` that Dispatch recognizes. */
-export const DISPATCH_FILE_PICKER_UPLOAD_SOURCE = "file-picker";
 
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without

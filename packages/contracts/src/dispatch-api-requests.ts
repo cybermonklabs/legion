@@ -11,9 +11,9 @@ import type {
   TargetCandidate,
   WriteAdvice,
 } from "./dispatch-api.generated";
-import type { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "./dispatch-api-constants";
 import type { DisplayTree } from "./dispatch-api-core";
 import type { DispatchEvent } from "./dispatch-api-events";
+import type { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "./dispatch-api-limits";
 
 /**
  * What a caller sends and what Dispatch answers: the write bodies of every route, the advice a
