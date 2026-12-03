@@ -693,7 +693,7 @@ see [link](https://a.example/) here
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := service.liveTree(artifactID, service.srv.GetDoc(artifactID))
+	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
 	if err != nil {
 		t.Fatal(err)
 	}

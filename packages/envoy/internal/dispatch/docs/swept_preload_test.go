@@ -115,13 +115,12 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 
 // A cold socket whose preload the room's load swept - offered while the load ran, after the load
 // had looked for one (TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad) - holds neither the
-// tree its admission read nor the rendering it made of it while it stays open
-// (dispatch://INFRA-7452's plan, section 5 and H17): the sweep empties the preload as takePreload
-// empties the one it takes, so the socket's withdraw closure, which the socket runs only when it
-// ends, holds an empty value. The load is held inside its own read of the store
-// (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing; the test takes
-// weak pointers to the offer's tree and rendering while the offer is stored, lets the load finish,
-// keeps the socket open, and after two collections both are gone.
+// tree its admission read nor the rendering it made of it while it stays open: the sweep empties
+// the preload as takePreload empties the one it takes, so the socket's withdraw closure, which the
+// socket runs only when it ends, holds an empty value. The load is held inside its own read of the
+// store (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing; the test
+// takes weak pointers to the offer's tree and rendering while the offer is stored, lets the load
+// finish, keeps the socket open, and after two collections both are gone.
 func TestASweptPreloadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
 	// Not parallel: it forces collections of the whole process (runtime.GC) to see the swept
 	// offer's tree and rendering go.

@@ -86,7 +86,7 @@ type flowObservation struct {
 	Text       string
 	Blocks     string
 	Classes    []string
-	Replica    string
+	Rendering  string
 }
 
 // observedError is a flow's error as the two sides compare it: its message, and each sentinel it
@@ -299,7 +299,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 		if kept != fresh {
 			t.Errorf("the room keeps a rendering of %s, not the room's own %s", document.shown(kept), document.shown(fresh))
 		}
-		observed.Replica = kept
+		observed.Rendering = kept
 	}
 	return observed
 }
@@ -499,7 +499,7 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 	differ("the text and document token after the flow", margin.Text, whole.Text)
 	differ("the blocks after the flow", margin.Blocks, whole.Blocks)
 	differ("the classes the room recorded", margin.Classes, whole.Classes)
-	differ("the rendering the room keeps", margin.Replica, whole.Replica)
+	differ("the rendering the room keeps", margin.Rendering, whole.Rendering)
 }
 
 // checkFlow fails a flow that did not test what it is for: a refusal that did not refuse, a write

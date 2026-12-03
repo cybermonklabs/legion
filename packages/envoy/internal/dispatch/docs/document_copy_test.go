@@ -128,7 +128,7 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 		if room == nil {
 			t.Fatal("no room is resident after it opened")
 		}
-		tree, err := service.liveTree(artifactID, room)
+		tree, err := service.liveTree(room)
 		if err != nil {
 			t.Fatalf("read the room's live tree: %v", err)
 		}

@@ -115,7 +115,7 @@ func TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes
 			err := settlementTreeReads(t, corpusRoom{service, rendering, "room", live, "a room " + row.name})
 			row.check(t, "treePoint and readPoint", err)
 
-			tree, liveErr := service.liveTree("room", live)
+			tree, liveErr := service.liveTree(live)
 			if tree != nil {
 				t.Fatalf("liveTree returned a tree for a room %s, want a refusal", row.name)
 			}

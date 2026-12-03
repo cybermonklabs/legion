@@ -147,18 +147,14 @@ func (v schemaVerdict) String() string {
 	return "unknown"
 }
 
-// residentRoom is room's resident document and rendering state, or nils when no room is resident
-// or its load listed no rendering state.
+// residentRoom is room's resident document and rendering state. It answers nil, nil where no room
+// is resident, and the live document with a nil rendering state where the room's load listed none.
 func (s *Service) residentRoom(room string) (*crdt.Doc, *roomRendering) {
 	live := s.srv.GetDoc(room)
 	if live == nil {
 		return nil, nil
 	}
-	rendering := s.renderingOf(live)
-	if rendering == nil {
-		return live, nil
-	}
-	return live, rendering
+	return live, s.renderingOf(live)
 }
 
 // residentVerdict is the schemaVerdict the room's last commit, or its load, recorded. A room
@@ -1133,7 +1129,7 @@ func validOwnedTree(snapshot *pmdoc.Node, readErr error) (pmdoc.ValidDocument, e
 // live-document read (readLive, pmdoc.ReadOwnedInView) and validates it once the read returns
 // (validOwnedTree), so a room outside the schema answers OutsideSchemaError and one holding an
 // element this build cannot read answers ErrDocNewerContent.
-func (s *Service) liveTree(_ string, live *crdt.Doc) (*pmdoc.Node, error) {
+func (s *Service) liveTree(live *crdt.Doc) (*pmdoc.Node, error) {
 	var snapshot *pmdoc.Node
 	var readErr error
 	if err := s.readLive(live, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {

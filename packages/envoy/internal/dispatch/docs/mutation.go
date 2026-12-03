@@ -1342,7 +1342,7 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 			return read, tree, true, err
 		}
 	}
-	tree, err := s.liveTree(artifactID, live)
+	tree, err := s.liveTree(live)
 	return nil, tree, true, err
 }
 
@@ -1814,7 +1814,7 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 		return s.docTree(ctx, artifactID)
 	}
 	if live := s.srv.GetDoc(artifactID); live != nil {
-		return s.liveTree(artifactID, live)
+		return s.liveTree(live)
 	}
 	return s.storedTree(ctx, artifactID)
 }

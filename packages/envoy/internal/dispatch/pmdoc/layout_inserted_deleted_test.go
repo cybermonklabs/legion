@@ -258,3 +258,49 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 		}
 	}
 }
+
+// TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal deletes a block whose deletion
+// changes what a whole render of the new document writes or records outside that block: the
+// definition of a footnote label, beside a kept paragraph whose text is shaped like a reference to
+// it, which the whole render then writes unescaped; and a table that charged span cells, whose
+// charge the whole render then no longer records. The corpus holds neither shape, so
+// TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender passes with the deleted-block half of G4
+// or of G6 taken away. Splice declines each, and spliceGuardOf names the guard.
+func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T) {
+	t.Parallel()
+	defined, err := Parse("Text shaped like \\[^a] here.\n\n[^a]: Note.\n\nAnother paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spanned, err := Parse("First paragraph.\n\n| a | b | c |\n| --- | --- | --- |\n| d | e | f |\n\nLast paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Markdown carries no span: the first body cell spans two columns, as a table pasted from HTML
+	// holds.
+	body := spanned.Children[1].Children[1]
+	body.Children[0].Attrs = withAttr(body.Children[0].Attrs, "colspan", float64(2))
+	body.Children = body.Children[:2]
+	for _, row := range []struct {
+		name, guard string
+		doc         *Node
+	}{
+		{name: "a footnote definition deleted beside text shaped like its reference", guard: "G4: a footnote definition changed or deleted", doc: defined},
+		{name: "a table that charged span cells deleted", guard: "G6: a block that charged span cells changed or deleted", doc: spanned},
+	} {
+		markdown, offsets, layout, err := RenderWithLayout(row.doc)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if !layout.incremental {
+			t.Fatalf("%s: the old render is not one Splice continues", row.name)
+		}
+		change := newBlockChanger(row.doc, "deleted", "block 1 deleted").keep(1).remove().done()
+		if assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
+			t.Errorf("%s: Splice of %v answered a rendering, want it to decline (%s)", row.name, change.runs, row.guard)
+		}
+		if guard := spliceGuardOf(row.doc, layout, change); guard != row.guard {
+			t.Errorf("%s: the guard that names the case is %q, want %q", row.name, guard, row.guard)
+		}
+	}
+}
