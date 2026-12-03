@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -25,7 +25,40 @@ import (
 
 var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 
-// isolatedTestDatabaseURL builds a pg_dump-ready connection URL for database's current_database()
+// dumpDataAsCopy is the data of every ordinary table of the database's own schemas, as pg_dump
+// --data-only writes it: a "COPY <table> ..." line, then the table's rows in COPY's text format,
+// which the server writes (COPY ... TO STDOUT), so no client tool whose version must match the
+// server's is run. A bytea value is written as \x and its hex, as pg_dump writes it.
+func dumpDataAsCopy(t *testing.T, ctx context.Context, database *store.Store) string {
+	t.Helper()
+	tables, err := database.Pool.Query(ctx, `select quote_ident(n.nspname) || '.' || quote_ident(c.relname)
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_%'
+		order by 1`)
+	if err != nil {
+		t.Fatalf("list the tables to dump: %v", err)
+	}
+	names, err := pgx.CollectRows(tables, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("list the tables to dump: %v", err)
+	}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection to dump: %v", err)
+	}
+	defer conn.Release()
+	var out bytes.Buffer
+	for _, name := range names {
+		fmt.Fprintf(&out, "COPY %s FROM stdin;\n", name)
+		if _, err := conn.Conn().PgConn().CopyTo(ctx, &out, "copy "+name+" to stdout"); err != nil {
+			t.Fatalf("copy %s to stdout: %v", name, err)
+		}
+		out.WriteString("\\.\n")
+	}
+	return out.String()
+}
+
+// isolatedTestDatabaseURL builds a connection URL for database's current_database()
 // from DISPATCH_TEST_DATABASE_URL.
 func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.Store) string {
 	t.Helper()
@@ -49,7 +82,7 @@ func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.
 // plants a marker in every text-bearing column (discovered via information_schema.columns by type,
 // arrays included) of private projects (both projects.visibility = 'private' and -private-projects)
 // and author-visibility graph nodes, plus Yjs state, embeddings, search rows, and text_trees;
-// copies at multiple 3; then verifies pg_dump --data-only (with every hex bytea literal decoded)
+// copies at multiple 3; then verifies a data-only dump of every table (with every hex bytea literal decoded)
 // and direct SQL reads (including convert_from(..., 'UTF8') on every bytea column) hold zero
 // occurrences of the marker, while public non-author text survives and length/line/link counts
 // are preserved.
@@ -379,14 +412,9 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Errorf("reseeded Yjs room still contains marker: %q", rendered)
 	}
 
-	// 5. Run pg_dump --data-only and scan BOTH raw dump text AND every hex-decoded bytea literal.
-	dbURL := isolatedTestDatabaseURL(t, ctx, database)
-	dumpCmd := exec.CommandContext(ctx, "pg_dump", "--data-only", dbURL)
-	dumpOut, err := dumpCmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("pg_dump --data-only failed: %v\n%s", err, string(dumpOut))
-	}
-	dumpText := string(dumpOut)
+	// 5. Dump every table's data as pg_dump --data-only does, and scan BOTH the raw dump text AND
+	// every hex-decoded bytea literal.
+	dumpText := dumpDataAsCopy(t, ctx, database)
 	if strings.Contains(strings.ToLower(dumpText), markerLower) {
 		var curCopy string
 		var hits []string
@@ -398,7 +426,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 				hits = append(hits, curCopy+" => "+line)
 			}
 		}
-		t.Fatalf("pg_dump --data-only still contains private marker (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
+		t.Fatalf("the data-only dump still contains private marker (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
 	}
 	for _, m := range pgDumpHexByteaRE.FindAllStringSubmatch(dumpText, -1) {
 		decoded, decErr := hex.DecodeString(m[1])
@@ -406,7 +434,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 			continue
 		}
 		if bytes.Contains(bytes.ToLower(decoded), []byte(markerLower)) {
-			t.Fatalf("decoded bytea literal in pg_dump --data-only still contains private marker")
+			t.Fatalf("decoded bytea literal in the data-only dump still contains private marker")
 		}
 	}
 
@@ -442,7 +470,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 
 	// 7. Confirm public non-author text survived untouched.
 	if !strings.Contains(dumpText, publicKeep) {
-		t.Errorf("pg_dump --data-only lost public text marker %q", publicKeep)
+		t.Errorf("the data-only dump lost public text marker %q", publicKeep)
 	}
 }
 
