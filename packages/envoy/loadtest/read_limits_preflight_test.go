@@ -63,9 +63,13 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		fmt.Fprint(w, `[]`)
 	})
 	var preflightReads atomic.Int32
+	var dismissWrites atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.UserAgent() == "loadgen-preflight/1" {
 			preflightReads.Add(1)
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/me/inbox/dismiss" {
+			dismissWrites.Add(1)
 		}
 		mux.ServeHTTP(w, r)
 	}))
@@ -107,8 +111,33 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	if err := runSeedAsks(append(args, "--census", censusPath)); err != nil {
 		t.Fatalf("seed-asks: %v", err)
 	}
+	if got := dismissWrites.Load(); got != 3 {
+		t.Fatalf("seed sent %d bulk dismissals, want one for the first reader and two for the second", got)
+	}
 	if err := runSeedAsks(append(args, "--verify")); err != nil {
 		t.Fatalf("seed-asks --verify: %v", err)
+	}
+	ids, err := readRouteSeedIDs(filepath.Join(dir, routeSeedIDsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dismissedReaders int
+	for _, c := range ids.Checks {
+		if c.Path != "/api/v1/me/replies?state=dismissed" {
+			continue
+		}
+		observation, err := readSeedObservation(t.Context(), a, c)
+		want := 1
+		if c.Login == seedReaderLogin(1) {
+			want = seedDismissBatch + 1
+		}
+		if err != nil || observation.Counts[0] != want {
+			t.Fatalf("read back %s dismissed threads: counts %v, want %d; %v", c.Login, observation.Counts, want, err)
+		}
+		dismissedReaders++
+	}
+	if dismissedReaders != 2 {
+		t.Fatalf("verified dismissed threads for %d readers, want both", dismissedReaders)
 	}
 	for _, path := range []string{"routes-read-limits.txt", "routes-read-limits-rare.txt"} {
 		t.Run(path, func(t *testing.T) {
@@ -128,20 +157,13 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 }
 
 func preflightFixtureCensus() asksCensus {
-	// Each input is the population in rank order, including any members with no rows.
-	distribution := func(counts ...int) censusDistribution {
-		n := len(counts)
-		at := func(pct int) int { return counts[rankAt(pct, n)-1] }
-		d := censusDistribution{Members: n, P10: at(10), P25: at(25), P50: at(50), P75: at(75), P90: at(90), P99: at(99), Max: at(100)}
-		for _, count := range counts {
-			if count == 0 {
-				d.WithNone++
-			}
-		}
-		return d
+	distribution := func(counts ...int) censusDistribution { return censusDistributionOf(counts) }
+	threadReplies := make([]int, seedDismissBatch+6)
+	for i := range 3 {
+		threadReplies[len(threadReplies)-1-i] = 2
 	}
 	largest := make([]referenceCensusNode, largestReferenceCount)
-	largest[0].Edges = []referenceKindCount{{Kind: "block", Count: 3}}
+	largest[0].Edges = []referenceKindCount{{Kind: "block", Count: 101}, {Kind: "ask_block", Count: 2}}
 	for i := 1; i < len(largest); i++ {
 		largest[i].Edges = []referenceKindCount{{Kind: "artifact", Count: 1}, {Kind: "block", Count: 1}, {Kind: "issue", Count: 1}}
 	}
@@ -151,9 +173,10 @@ func preflightFixtureCensus() asksCensus {
 			"issue_asks": distribution(2, 2), "document_asks": distribution(1, 1),
 			"ask_replies": distribution(2), "ask_rewordings": distribution(2),
 			"ask_answers": distribution(0, 0, 0, 2, 2, 2), "ask_inbound_links": distribution(1),
-			"thread_replies":       distribution(0, 0, 0, 2, 2, 2),
-			"reader_threads_inbox": distribution(1, 1), "reader_threads_unread": distribution(0, 1), "reader_threads_dismissed": distribution(1, 1),
-			"comment_body_bytes": distribution(240), "ask_reply_body_bytes": distribution(100), "thread_body_bytes": distribution(240),
+			"thread_replies":       distribution(threadReplies...),
+			"reader_threads_inbox": distribution(1, 1), "reader_threads_unread": distribution(0, 1),
+			"reader_threads_dismissed": distribution(1, seedDismissBatch+1),
+			"comment_body_bytes":       distribution(240), "ask_reply_body_bytes": distribution(100), "thread_body_bytes": distribution(240),
 			"ask_question_bytes": distribution(100), "answer_text_bytes": distribution(90), "answer_bytes": distribution(220),
 		},
 		Open:       censusOpenAsks{Total: 2, Human: 1, Agent: 1, People: 2, Projects: 1},

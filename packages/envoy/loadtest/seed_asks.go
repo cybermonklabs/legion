@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
@@ -88,7 +90,9 @@ func runSeedAsks(args []string) error {
 	if err != nil {
 		return err
 	}
-	plan.print(os.Stdout)
+	if err := plan.print(os.Stdout); err != nil {
+		return err
+	}
 	if *preview {
 		return nil
 	}
@@ -100,8 +104,7 @@ func runSeedAsks(args []string) error {
 	if err != nil {
 		return err
 	}
-	ids.Readers = seedReadersFile
-	if err := os.WriteFile(filepath.Join(dir, ids.Readers), []byte(strings.Join(plan.checkReaderOrder(), "\n")+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, seedReadersFile), []byte(strings.Join(plan.checkReaderOrder(), "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
 	b, err := json.Marshal(ids)
@@ -167,10 +170,23 @@ func writeAskSeed(ctx context.Context, a *api, sf seedFile, c asksCensus, p askS
 		}
 	}
 	ids := routeSeedIDs{LargestAsksKey: p.issues[len(p.issues)-1].key, LargestReader: p.readers[len(p.readers)-1].login}
-	owners := append(p.issues, p.docs...)
+	owners := slices.Concat(p.issues, p.docs)
+	type ownerWork struct{ index, requests int }
+	work := make([]ownerWork, len(owners))
+	for i, owner := range owners {
+		work[i].index = i
+		if owner.name != "" {
+			work[i].requests++ // the project document
+		}
+		for _, ask := range owner.asks {
+			work[i].requests += ask.writeRequests()
+		}
+	}
+	slices.SortStableFunc(work, func(a, b ownerWork) int { return cmp.Compare(b.requests, a.requests) })
 	written := make([]seedAskOwnerResult, len(owners))
 	log.Printf("seed-asks: writing asks on %d issues and %d project documents", len(p.issues), len(p.docs))
 	if err := parallelSeedWrites(ctx, len(owners), func(ctx context.Context, i int) error {
+		i = work[i].index
 		owner := owners[i]
 		var err error
 		written[i], err = s.writeOwner(ctx, owner, owner.key == ids.LargestAsksKey, c.Largest)
@@ -200,10 +216,18 @@ func writeAskSeed(ctx context.Context, a *api, sf seedFile, c asksCensus, p askS
 		return ids, err
 	}
 	threads := make([]string, len(p.threads))
+	// The plan stores threads in ascending reply-count order.
 	if err := parallelSeedWrites(ctx, len(p.threads), func(ctx context.Context, i int) error {
+		i = len(p.threads) - 1 - i
 		var err error
 		threads[i], err = s.writeThread(ctx, sf.Issues[i%len(sf.Issues)].Key, p.threads[i])
 		return err
+	}); err != nil {
+		return ids, err
+	}
+	if err := parallelSeedWrites(ctx, len(p.readers), func(ctx context.Context, i int) error {
+		r := p.readers[i]
+		return s.dismissThreads(ctx, r.login, threads[r.dismissedStart:r.dismissedStart+r.dismissed.count])
 	}); err != nil {
 		return ids, err
 	}
@@ -407,30 +431,40 @@ func (s askSeedWriter) writeThread(ctx context.Context, key string, t plannedCom
 			return "", err
 		}
 	}
-	switch t.state {
-	case "inbox":
+	if t.state == "inbox" {
 		if reply.CreatedAt == "" {
 			return "", fmt.Errorf("%s: reply has no timestamp", root.ID)
 		}
 		if err := s.request(ctx, "PUT", "/api/v1/me/threads/"+root.ID+"/read", person, map[string]any{"read_through": reply.CreatedAt}, nil); err != nil {
 			return "", err
 		}
-	case "dismissed":
-		mark := "/api/v2/me/marks/thread/" + root.ID
-		var read struct {
-			Version *int64 `json:"version"`
-		}
-		if err := s.request(ctx, "GET", mark, person, nil, &read); err != nil {
-			return "", err
-		}
-		if read.Version == nil {
-			return "", fmt.Errorf("%s: thread mark has no version", root.ID)
-		}
-		if err := s.request(ctx, "PATCH", mark, person, map[string]any{"dismissed": true, "version": *read.Version}, nil); err != nil {
-			return "", err
-		}
 	}
 	return root.ID, nil
+}
+
+func (s askSeedWriter) dismissThreads(ctx context.Context, login string, ids []string) error {
+	type seenReply struct {
+		Version int `json:"version"`
+	}
+	for batch := range slices.Chunk(ids, seedDismissBatch) {
+		rows := make([]string, len(batch))
+		seen := make(map[string]seenReply, len(batch))
+		for i, id := range batch {
+			row := "reply:" + id
+			rows[i] = row
+			seen[row] = seenReply{Version: 0} // A new thread's mark starts at version zero.
+		}
+		var result struct {
+			Dismissed int `json:"dismissed"`
+		}
+		if err := s.request(ctx, "POST", "/api/v1/me/inbox/dismiss", who{person: login}, map[string]any{"threads": rows, "seen_replies": seen}, &result); err != nil {
+			return err
+		}
+		if result.Dismissed != len(rows) {
+			return fmt.Errorf("dismiss threads for %s: dismissed %d of %d", login, result.Dismissed, len(rows))
+		}
+	}
+	return nil
 }
 
 func seedReferenceCheck(ref string, largest bool, counts []seedCount) askSeedCheck {

@@ -14,6 +14,7 @@ const (
 	askSeedRoots     = 8000
 	seedReadersFile  = "seed-readers.txt"
 	seedLinkBlocks   = 100
+	seedDismissBatch = 500
 	seedAnswerOption = "Continue"
 )
 
@@ -48,6 +49,17 @@ func (a *plannedAsk) textBytes() int {
 	return n
 }
 
+func (a *plannedAsk) writeRequests() int {
+	n := 1 + a.edits.count + a.answers.count + a.replies.count
+	if a.askedOf != "" {
+		n++
+	}
+	if a.answers.count == 0 && a.turn == "" {
+		n++
+	}
+	return n
+}
+
 type plannedCommentThread struct {
 	count        rankedCount
 	rootBytes    int
@@ -59,6 +71,7 @@ type plannedSeedReader struct {
 	login                                   string
 	inbox, unread, dismissed                rankedCount
 	inboxBytes, unreadBytes, dismissedBytes int
+	dismissedStart                          int
 }
 
 type askPlanStat struct {
@@ -193,7 +206,7 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 			openIndex++
 		}
 	}
-	p.requests += c.Open.People + c.Open.Total // register the readers, then hand each ask to one
+	p.requests += c.Open.People // register the readers
 	p.stats = append(p.stats, askPlanStat{"open_asks_waiting_on_human", c.Open.Total, c.Open.Human, c.Open.Human},
 		askPlanStat{"open_asks_waiting_on_agent", c.Open.Total, c.Open.Agent, c.Open.Agent})
 	p.stats = append(p.stats, askPlanStat{"open_asks", len(p.asks), c.Open.Total, c.Open.Total})
@@ -208,10 +221,7 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 		answerTotal += a.answers.count
 		replyTotal += a.replies.count
 		linkTotal += a.links.count
-		p.requests += 1 + a.edits.count + a.answers.count + a.replies.count
-		if a.answers.count == 0 && a.turn == "" {
-			p.requests++
-		}
+		p.requests += a.writeRequests()
 	}
 	answerText, err := ranks("answer_text_bytes", answerTotal)
 	if err != nil {
@@ -243,6 +253,11 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	largest := p.asks[len(p.asks)-1]
 	if len(largest.replyBytes) > 0 {
 		largest.replyBytes[0] += max(0, c.Largest.Ask-largest.textBytes())
+	} else {
+		padSeedQuestion(largest, c.Largest.Ask-largest.textBytes())
+	}
+	if seeded := largest.textBytes(); seeded < c.Largest.Ask {
+		return p, fmt.Errorf("largest ask needs %d text bytes, can seed %d", c.Largest.Ask, seeded)
 	}
 	var issueBytes, inboxBytes int
 	largestIssue := p.issues[len(p.issues)-1]
@@ -268,7 +283,7 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	if inboxBytes < c.Largest.Inbox {
 		return p, fmt.Errorf("largest Inbox needs %d text bytes, can seed %d", c.Largest.Inbox, inboxBytes)
 	}
-	p.requests += len(p.docs) + (linkTotal+seedLinkBlocks-1)/seedLinkBlocks
+	p.requests += len(p.docs) + blockRequests(linkTotal)
 
 	threadCounts, err := assign("thread_replies", min(askSeedRoots, c.Populations["thread_replies"].Members), false)
 	if err != nil {
@@ -317,7 +332,7 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	}
 	nextInbox, nextDismissed := firstPositive, 0
 	for i := range readers {
-		r := plannedSeedReader{login: seedReaderLogin(i), inbox: inbox[i], unread: unread[i], dismissed: dismissed[i]}
+		r := plannedSeedReader{login: seedReaderLogin(i), inbox: inbox[i], unread: unread[i], dismissed: dismissed[i], dismissedStart: nextDismissed}
 		if r.unread.count > r.inbox.count || nextInbox+r.inbox.count >= len(p.threads) || nextDismissed+r.dismissed.count > firstPositive {
 			return p, fmt.Errorf("%s: not enough threads to place Inbox, unread and dismissed counts", r.login)
 		}
@@ -341,8 +356,8 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 			nextDismissed++
 			t.login, t.state = r.login, "dismissed"
 			r.dismissedBytes += seedReplyExcerptBytes(t.rootBytes)
-			p.requests += 2
 		}
+		p.requests += (r.dismissed.count + seedDismissBatch - 1) / seedDismissBatch
 		p.readers = append(p.readers, r)
 	}
 	if c.References != nil {
@@ -385,16 +400,27 @@ func padSeedQuestion(a *plannedAsk, deficit int) int {
 
 func blockRequests(edges int) int { return (edges + seedLinkBlocks - 1) / seedLinkBlocks }
 
-func (p askSeedPlan) print(w io.Writer) {
+func (p askSeedPlan) print(w io.Writer) error {
 	for _, stat := range p.stats {
-		fmt.Fprintf(w, "%s: %d seeded members, %d census members, %d total\n", stat.population, stat.members, stat.census, stat.total)
+		if _, err := fmt.Fprintf(w, "%s: %d seeded members, %d census members, %d total\n", stat.population, stat.members, stat.census, stat.total); err != nil {
+			return err
+		}
 	}
 	if len(p.largestRefs) == 0 {
-		fmt.Fprintf(w, "references: unmeasured; requests below exclude references\n")
+		if _, err := io.WriteString(w, "references: unmeasured; requests below exclude references\n"); err != nil {
+			return err
+		}
 	} else {
-		fmt.Fprintf(w, "largest references: %d members\n", len(p.largestRefs))
+		var edges int
+		for _, node := range p.largestRefs {
+			edges += node.total()
+		}
+		if _, err := fmt.Fprintf(w, "largest references: %d members, %d total\n", len(p.largestRefs), edges); err != nil {
+			return err
+		}
 	}
-	fmt.Fprintf(w, "seed-asks: %d planned Dispatch requests\n", p.requests)
+	_, err := fmt.Fprintf(w, "seed-asks: %d planned Dispatch requests\n", p.requests)
+	return err
 }
 
 func previewAskSeed() seedFile {

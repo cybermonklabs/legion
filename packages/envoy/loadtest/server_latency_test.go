@@ -8,15 +8,6 @@ import (
 	"testing"
 )
 
-func latencyFixture(t *testing.T, name string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
 func writeLatencyInput(t *testing.T, path, text string) string {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
@@ -26,7 +17,7 @@ func writeLatencyInput(t *testing.T, path, text string) string {
 }
 
 func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
-	log := latencyFixture(t, "request-lines-production.txt")
+	log := string(readTestFixture(t, "request-lines-production.txt"))
 	report, err := reduceServerLatency(strings.NewReader(log), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +51,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		{"GET /api/v1/search", "fail: p95, p99, errors (n=4)"},
 		{"GET unmatched", "not judged"},
 	} {
-		if got := latencyDecision(tc.route, report.Routes[tc.route], false, report.Routes[tc.route].ServerErrors); got != tc.want {
+		if got := latencyDecision(tc.route, report.Routes[tc.route], false); got != tc.want {
 			t.Errorf("%s: decision %q, want %q", tc.route, got, tc.want)
 		}
 	}
@@ -91,6 +82,19 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			t.Fatalf("report: %s (%v)", b, err)
 		}
 	})
+	t.Run("429 fails the server error limit", func(t *testing.T) {
+		v := newVerdictWitness(t)
+		v.request(askMixName, askPattern, 429, 1, false, true)
+		writeLatencyInput(t, v.window, v.windowText.String())
+		writeLatencyInput(t, v.log, v.logText.String())
+		if code := runServerLatency([]string{"--log", v.log, "--window", v.window, "--out", v.latency}, io.Discard); code != 1 {
+			t.Fatalf("exit %d, want 1", code)
+		}
+		b, err := os.ReadFile(v.latency)
+		if err != nil || !strings.Contains(string(b), "fail: errors") {
+			t.Fatalf("report: %s (%v)", b, err)
+		}
+	})
 	t.Run("subscriber routes are report-only", func(t *testing.T) {
 		v := newVerdictWitness(t)
 		v.request("browser GET /api/v1/issues/{key}/subscribers", v1SubscriberPattern, 503, 1001, false, true)
@@ -109,7 +113,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 }
 
 func TestTheReducerMatchesTheWindowsRequestsOneForOne(t *testing.T) {
-	log := latencyFixture(t, "request-lines-window.txt")
+	log := string(readTestFixture(t, "request-lines-window.txt"))
 	dir := t.TempDir()
 	logPath, out := filepath.Join(dir, "dispatch.log"), filepath.Join(dir, "latency.md")
 	args := []string{"--log", logPath, "--window", filepath.Join("testdata", "window-requests.txt"), "--out", out}

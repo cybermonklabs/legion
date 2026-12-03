@@ -856,7 +856,7 @@ prepare_stack() {
   stack=$(dirname -- "${BASH_SOURCE[0]}")/stack.sh
   "$stack" setup
   "$stack" start
-  "$stack" seed
+  "$stack" seed "$@"
   # A build cannot start on a seed that a newer build migrated: compare the migrations of the
   # Dispatch that setup built (bin/envoy-dispatch.json, which names LOADTEST_DISPATCH_COMMIT's tree
   # when that is set, and the Dispatch checkout's otherwise) with the set the seed records. Without

@@ -1084,7 +1084,7 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 	basePop, loopPop := st.pops[0], st.pops[1]
 	const durS = 10.0
 	const browse, review = "browser GET /api/v1/issues/{key}", "loop GET /api/v1/artifacts/{review_page_artifact_id}/text"
-	record := func(p *population, ws []writeRec, reqs []reqRec, dropped map[string]int) {
+	record := func(p *population, ws []writeRec, reqs []reqRec, arrivals map[string]routeArrivals) {
 		p.writes = newCollector[writeRec](len(ws))
 		for _, w := range ws {
 			p.writes.add(w)
@@ -1093,7 +1093,7 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 		for _, r := range reqs {
 			p.reqs.recs.add(r)
 		}
-		p.reqs.dropped = dropped
+		p.reqs.arrivals = arrivals
 	}
 	record(basePop, []writeRec{
 		{Marker: 1, Kind: kindAnchored, Issue: "LGA-001", InWindow: true, Sent: 990 * msNs, Arrival: 1000 * msNs, Response: 1100 * msNs, Status: 201},
@@ -1101,12 +1101,12 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 	}, []reqRec{
 		{route: browse, status: 200, latency: 5 * time.Millisecond},
 		{route: browse, status: 200, latency: 7 * time.Millisecond},
-	}, map[string]int{browse: 1})
+	}, map[string]routeArrivals{browse: {scheduled: 3, dropped: 1}})
 	record(loopPop, []writeRec{
 		{Marker: 3, Kind: kindVerdict, Issue: "LOOP-1", InWindow: true, Sent: 2990 * msNs, Arrival: 3000 * msNs, Response: 3100 * msNs, Status: 200},
 	}, []reqRec{
 		{route: review, status: 200, latency: 9 * time.Millisecond},
-	}, map[string]int{review: 2})
+	}, map[string]routeArrivals{review: {scheduled: 3, dropped: 2}})
 	commits := []commitRow{
 		{EventID: 10, Type: evCommentCreated, Marker: 1, CommitNs: 1050 * msNs},
 		{EventID: 30, Type: evArtifactVersion, Marker: 3, CommitNs: 3050 * msNs},
@@ -1117,12 +1117,12 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 	}
 	watchers := map[string]int{"LGA-001": 2, "LGA-002": 2, "LOOP-1": 3}
 
-	ws, reqs, dropped := st.sent()
-	if len(ws) != 3 || len(reqs) != 3 || !maps.Equal(dropped, map[string]int{browse: 1, review: 2}) {
-		t.Fatalf("the step sent %d writes and %d requests, dropped %v: want both populations' together", len(ws), len(reqs), dropped)
+	ws, reqs, arrivals := st.sent()
+	if len(ws) != 3 || len(reqs) != 3 || !maps.Equal(arrivals, map[string]routeArrivals{browse: {3, 1}, review: {3, 2}}) {
+		t.Fatalf("the step sent %d writes and %d requests, arrivals %v: want both populations' together", len(ws), len(reqs), arrivals)
 	}
 	both := joinDelivery(ws, commits, receipts, watchers, durS)
-	bothReqs := summarizeRequests(reqs, dropped, st.cfg.requests, durS)
+	bothReqs := summarizeRequests(reqs, arrivals, st.cfg.requests, durS)
 	pops := st.populationSummaries(commits, receipts, watchers, nil, durS)
 	if len(pops) != 2 || pops[0].Name != populationBaseline || pops[1].Name != populationLoop {
 		t.Fatalf("the step recorded %d populations", len(pops))
@@ -1248,11 +1248,11 @@ func TestTheDriverCountsCapDropsByRoute(t *testing.T) {
 	st.inflight.Store(maxRequestsInFlight)
 	load, done := st.runRequests(t.Context(), nil, st.pops[0])
 	<-done
-	reqs := summarizeRequests(load.recs.snapshot(), load.dropped, 100, 1)
+	reqs := summarizeRequests(load.recs.snapshot(), load.arrivals, 100, 1)
 	rt := reqs.Routes[name]
 	scheduled := load.pace.window[0].scheduled
 	if scheduled == 0 || rt.Scheduled != scheduled || rt.Dropped != scheduled ||
-		reqs.DroppedInflightCap != scheduled || rt.Count != 0 || rt.Answered != 0 || rt.Transport != 0 {
+		reqs.DroppedInflightCap != scheduled || rt.Count != 0 || rt.Answered != 0 || rt.TransportErrors != 0 {
 		t.Fatalf("in-window scheduled %d, cap dropped %d, route counts %+v", scheduled, reqs.DroppedInflightCap, rt)
 	}
 }
@@ -1260,7 +1260,7 @@ func TestTheDriverCountsCapDropsByRoute(t *testing.T) {
 func TestBeforeWindowPropagatesTheCommandsFailure(t *testing.T) {
 	var output bytes.Buffer
 	err := runBeforeWindow(t.Context(), `printf 'before window\n'; exit 13`, &output)
-	if err == nil || err.Error() != "--before-window: exit status 13" || output.String() != "before window\n" {
+	if err == nil || err.Error() != "-before-window: exit status 13" || output.String() != "before window\n" {
 		t.Fatalf("before-window returned %v and wrote %q; want exit status 13 and the command's output", err, output.String())
 	}
 }

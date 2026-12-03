@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func TestTheReadLimitsMixDrivesEveryRouteOfTheIssue(t *testing.T) {
+func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 	// The GET rows of dispatch://INFRA-7159/artifact/mix-2026-11-30-json@v1, with
 	// the census's three absent rows. Count trees from caller_kind=user, not from
 	// whether the route needs a person credential in order to answer.
@@ -50,7 +50,7 @@ func TestTheReadLimitsMixDrivesEveryRouteOfTheIssue(t *testing.T) {
 		heaviest[fmt.Sprintf("{largest_ref_%d}", i)] = 412485. / 1000
 	}
 	// The verdict itself is tested against captured route indexes. This test has the
-	// independent, complete issue inventory that the cut captures do not have.
+	// independent read-limits route inventory that the cut captures do not have.
 	mux := http.NewServeMux()
 	for pattern := range inventory {
 		if err := registerVerdictPattern(mux, pattern); err != nil {
@@ -245,7 +245,7 @@ func TestReadLimitsPreflightNeeds200ExceptForReportedListenerRefusals(t *testing
 			defer server.Close()
 			var log bytes.Buffer
 			sf := seedFile{Issues: []seedIssue{{Key: "TEST-1"}}, Projects: []string{"TEST"}}
-			err = preflightRoutes(t.Context(), newAPI(server.URL, "agent-token", 1), mix, sf, 1, []string{"seed-reader"}, tc.mode, 1, &log)
+			err = preflightRoutes(t.Context(), newAPI(server.URL, "agent-token", 1), mix, sf, []string{"seed-reader"}, tc.mode, 1, &log)
 			wantStatus := fmt.Sprintf("HTTP %d %s", tc.status, tc.code)
 			if tc.ok {
 				if err != nil || !strings.Contains(log.String(), wantStatus) {

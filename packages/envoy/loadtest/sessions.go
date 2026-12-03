@@ -293,7 +293,7 @@ func listenerMidpoint(r listenerCountRange) int { return r.Min + (r.Max-r.Min)/2
 
 func readListenerPopulation(path string, live int, duration time.Duration) (*listenerPopulation, error) {
 	var census listenerCensusReport
-	if err := readVerdictJSON(path, &census); err != nil {
+	if err := readJSONFile(path, &census); err != nil {
 		return nil, err
 	}
 	r := census.Ranges
@@ -468,15 +468,7 @@ func (r *censusRegistrar) readBack(ctx context.Context, when string) error {
 	if r.err != nil {
 		return r.err
 	}
-	sessions, err := r.listener.SessionList(ctx)
-	if err != nil {
-		return fmt.Errorf("listener census at window %s: %w", when, err)
-	}
-	interests, err := r.listener.InterestList(ctx)
-	if err != nil {
-		return fmt.Errorf("listener census at window %s: %w", when, err)
-	}
-	sample, err := listenerCensus(sessions, interests)
+	sample, err := readListenerCensus(ctx, r.listener)
 	if err != nil {
 		return fmt.Errorf("listener census at window %s: %w", when, err)
 	}

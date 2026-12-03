@@ -149,8 +149,8 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 	t.Run("command writes only counts", func(t *testing.T) {
 		const token = "listener-census-test-token"
 		var calls []string
-		sessionBody := censusFixtureBytes(t, "listener-sessions-unresponsive.json")
-		interestBody := censusFixtureBytes(t, "listener-interests-ended.json")
+		sessionBody := readTestFixture(t, "listener-sessions-unresponsive.json")
+		interestBody := readTestFixture(t, "listener-interests-ended.json")
 		server := censusHTTPServer(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+token {
 				t.Error("request is not a GET with the token file's bearer")
@@ -224,19 +224,24 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 func censusFixture[T any](t *testing.T, name string) []T {
 	t.Helper()
 	var rows []T
-	if err := json.Unmarshal(censusFixtureBytes(t, name), &rows); err != nil {
-		t.Fatalf("decode %s: %v", name, err)
-	}
+	readFixtureJSON(t, filepath.Join("testdata", name), &rows)
 	return rows
 }
 
-func censusFixtureBytes(t *testing.T, name string) []byte {
+func readTestFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return body
+}
+
+func readFixtureJSON(t *testing.T, path string, dst any) {
+	t.Helper()
+	if err := readJSONFile(path, dst); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func censusHTTPServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
@@ -246,7 +251,12 @@ func censusHTTPServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 		t.Fatal(err)
 	}
 	server := httptest.NewUnstartedServer(handler)
-	server.Listener.Close()
+	if err := server.Listener.Close(); err != nil {
+		if closeErr := listener.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+		t.Fatal(err)
+	}
 	server.Listener = listener
 	server.Start()
 	t.Cleanup(server.Close)

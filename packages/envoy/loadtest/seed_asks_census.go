@@ -182,7 +182,7 @@ func decodeAsksCensus(body []byte, allowUnmeasured bool) (asksCensus, error) {
 		if len(refs.Largest) != largestReferenceCount {
 			return c, fmt.Errorf("references.largest: got %d nodes, want %d", len(refs.Largest), largestReferenceCount)
 		}
-		previous := refs.Ordinary.Max
+		var previous int
 		for i, node := range refs.Largest {
 			seen := make(map[string]bool, len(node.Edges))
 			for _, edge := range node.Edges {
@@ -191,17 +191,32 @@ func decodeAsksCensus(body []byte, allowUnmeasured bool) (asksCensus, error) {
 				}
 				seen[edge.Kind] = true
 			}
-			if total := node.total(); total <= 0 || total > previous || (i == 0 && total != previous) {
+			total := node.total()
+			if total <= 0 || (i == 0 && total < refs.Ordinary.Max) || (i > 0 && total > previous) {
 				return c, fmt.Errorf("references.largest[%d]: count %d is inconsistent with falling totals and ordinary max %d", i, total, refs.Ordinary.Max)
-			} else {
-				previous = total
 			}
+			previous = total
 		}
 	}
 	return c, nil
 }
 
 func rankAt(pct, n int) int { return (pct*n + 99) / 100 }
+
+// censusDistributionOf summarizes a population in ascending rank order.
+func censusDistributionOf(sorted []int) censusDistribution {
+	n := len(sorted)
+	if n == 0 {
+		return censusDistribution{}
+	}
+	at := func(pct int) int { return sorted[rankAt(pct, n)-1] }
+	without := 0
+	for without < n && sorted[without] == 0 {
+		without++
+	}
+	return censusDistribution{Members: n, WithNone: without, P10: at(10), P25: at(25), P50: at(50),
+		P75: at(75), P90: at(90), P99: at(99), Max: sorted[n-1]}
+}
 
 func (d censusDistribution) validate() error {
 	if d.Members == 0 || d.WithNone > d.Members {

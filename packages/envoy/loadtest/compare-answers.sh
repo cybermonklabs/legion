@@ -169,7 +169,9 @@ if control_target and not control_found:
     print(f"{label}: no changed control body for {control_target}", file=sys.stderr)
 if count == 0:
     print(f"{label}: no answers to compare", file=sys.stderr)
-sys.exit(1 if first or not count or control_target else 0)
+if count == 0 or (control_target and not control_found):
+    sys.exit(2)
+sys.exit(1 if first or control_found else 0)
 PY
 }
 

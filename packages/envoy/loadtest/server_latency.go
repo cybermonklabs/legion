@@ -55,7 +55,7 @@ func runServerLatency(args []string, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 0 || *log == "" || *window == "" || *out == "" || !validSubscriberMode(*mode) {
-		return noVerdict(errors.New("give --log, --window and --out; --subscribers takes judged or reported"))
+		return noVerdict(errors.New("give -log, -window and -out; -subscribers takes judged or reported"))
 	}
 	required, err := requiredLatencyRoutes(*routes)
 	if err != nil {
@@ -84,7 +84,7 @@ func runServerLatency(args []string, stderr io.Writer) int {
 	md.WriteString("# Dispatch server latency\n\n| Route | Count | p50 ms | p95 ms | p99 ms | Max ms | ≥1 s | 5xx | 503 | Verdict |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
 	for _, route := range slices.Sorted(maps.Keys(report.Routes)) {
 		s := report.Routes[route]
-		decision := latencyDecision(route, s, reportOnly(route, *mode), s.ServerErrors)
+		decision := latencyDecision(route, s, reportOnly(route, *mode))
 		writeLatencyCells(&md, route, s)
 		fmt.Fprintf(&md, " %s |\n", decision)
 		if strings.HasPrefix(decision, "fail:") {
@@ -144,8 +144,8 @@ func reportOnly(route, mode string) bool {
 	return false
 }
 
-func latencyDecision(route string, s latencyStats, onlyReport bool, failures int) string {
-	return deliveredLatencyDecision(route, s, onlyReport, failures, s.Count)
+func latencyDecision(route string, s latencyStats, onlyReport bool) string {
+	return deliveredLatencyDecision(route, s, onlyReport, s.ServerErrors+s.Throttled, s.Count)
 }
 
 func deliveredLatencyDecision(route string, s latencyStats, onlyReport bool, failures, attempts int) string {
@@ -328,9 +328,9 @@ func reduceServerLatency(log io.Reader, window map[uint64]latencyWindowRequest) 
 		slices.Sort(rows.ms)
 		n := len(rows.ms)
 		rows.stats.Count = n
-		rows.stats.P50 = rows.ms[(50*n+99)/100-1]
-		rows.stats.P95 = rows.ms[(95*n+99)/100-1]
-		rows.stats.P99 = rows.ms[(99*n+99)/100-1]
+		rows.stats.P50 = rows.ms[rankAt(50, n)-1]
+		rows.stats.P95 = rows.ms[rankAt(95, n)-1]
+		rows.stats.P99 = rows.ms[rankAt(99, n)-1]
 		rows.stats.Max = rows.ms[n-1]
 		out.Routes[pattern] = rows.stats
 	}

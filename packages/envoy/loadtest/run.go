@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -90,7 +91,6 @@ type runConfig struct {
 	readers            []string
 	beforeWindow       string
 	listenerPopulation *listenerPopulation
-	stackPath          string
 	human              float64
 	live               int
 	// liveResume makes each dashboard live socket reopen as the dashboard does, subscribing with
@@ -183,7 +183,7 @@ func runLoad(args []string) error {
 	readersPath := fs.String("readers", "", "file of reader logins, one per line (default: person-0 through person-6)")
 	beforeWindow := fs.String("before-window", "", "Bash command to run after listener setup, before the generators start; a non-zero exit refuses the step")
 	listenerCensusPath := fs.String("listener-census", os.Getenv("LOADTEST_LISTENER_CENSUS"), "counts-only listener census for a local, read-only step without request warmup")
-	preflightMix := fs.String("preflight-mix", "", "send one request per --route-mix line and exit (judged|reported subscriber mode)")
+	preflightMix := fs.String("preflight-mix", "", "send one request per -route-mix line and exit (judged|reported subscriber mode)")
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
 	live := fs.Int("live", -1, "dashboard live sockets (default max(1, round(requests × the highest -schedule factor / 30)))")
 	liveResume := fs.Bool("live-resume", false, "each dashboard live socket reopens subscribing with since its last event id, after the dashboard's backoff, and its reconnects are recorded")
@@ -279,7 +279,7 @@ func runLoad(args []string) error {
 	}
 	if *preflightMix != "" {
 		if !validSubscriberMode(*preflightMix) || *routeFlag == "" || *loopSeedPath != "" || replay {
-			return errors.New("--preflight-mix needs judged or reported, an explicit --route-mix and a single seed.json population")
+			return errors.New("-preflight-mix needs judged or reported, an explicit -route-mix and a single seed.json population")
 		}
 		return preflightRouteMix(ep, routes, *seedPath, *readersPath, *preflightMix, *rngSeed)
 	}
@@ -495,8 +495,8 @@ func runLoad(args []string) error {
 		sessions: *sessions, events: *events, requests: *requests,
 		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes,
 		readersPath: *readersPath, readers: readers, beforeWindow: *beforeWindow,
-		listenerPopulation: listenerPlan, stackPath: ef.stack,
-		loopFactor: *loopFactor, generatorRole: *generatorRole,
+		listenerPopulation: listenerPlan,
+		loopFactor:         *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
 		rngSeed: *rngSeed, natsConns: *natsConns, schedule: sched, recoveryRefP99: refP99,
@@ -608,8 +608,7 @@ type routeSummary struct {
 	Failures  int `json:"failures"` // non-2xx or transport error, tolerated answers apart
 	Scheduled int `json:"scheduled"`
 	Dropped   int `json:"dropped"`
-	Answered  int `json:"answered"`  // received an HTTP status, even if the body read failed
-	Transport int `json:"transport"` // transport_errors, under the delivered-load field name
+	Answered  int `json:"answered"` // received an HTTP status, even if the body read failed
 	// Tolerated counts the non-2xx answers the action expected (reqRec.tolerated).
 	Tolerated int            `json:"tolerated,omitempty"`
 	LatencyMs stat           `json:"latency_ms"`
@@ -946,40 +945,48 @@ func execute(cfg runConfig, sf seedFile) error {
 	var census *censusRegistrar
 	if cfg.listenerPopulation != nil {
 		census = &censusRegistrar{plan: cfg.listenerPopulation, listener: reg.listener, log: lg}
-		if err := census.start(ctx, issueTopicOf(sf.Issues[0].Key)); err != nil {
+		issue := sf.Issues[0]
+		if err := census.start(ctx, contracts.DispatchIssueSubject(strings.ToLower(issue.Project), issue.Key, ">")); err != nil {
+			cancel()
 			return err
 		}
 		if err := census.readBack(ctx, "start"); err != nil {
+			cancel()
 			return err
 		}
 	}
 	lp := st.startLoopSessions(ctx, ns)
+	var stopLoop func()
+	if lp != nil {
+		stopLoop = sync.OnceFunc(lp.stop)
+		defer func() {
+			cancel()
+			stopLoop()
+		}()
+	}
 	if cfg.beforeWindow != "" {
-		lg.Print("running --before-window command")
+		lg.Print("running -before-window command")
 		if err := runBeforeWindow(ctx, cfg.beforeWindow, lg.Writer()); err != nil {
 			cancel()
-			if lp != nil {
-				lp.stop()
-			}
 			return err
 		}
-		if census != nil {
-			// The cold restart replaces both pids. The sampler and meta.json must follow
-			// the processes actually serving the window, not flag their predecessors as dead.
-			path := cfg.stackPath
-			if path == "" {
-				path = filepath.Join(loadtestRoot(), "stack.json")
-			}
-			stack, err := loadStack(path)
+		if !cfg.allowForeign {
+			// Follow the processes serving the window, not the ones the command replaced.
+			stack, err := loadStack(cfg.ep.stack)
 			if err != nil {
-				return fmt.Errorf("read stack after --before-window: %w", err)
+				cancel()
+				return fmt.Errorf("read stack after -before-window: %w", err)
 			}
+			pids := stack.PIDs.byName()
 			for _, name := range []string{"dispatch", "postgres"} {
-				st.cfg.ep.pids[name] = stack.PIDs.byName()[name]
+				st.cfg.ep.pids[name] = pids[name]
 			}
 			meta.PIDs = st.cfg.ep.pids
 			meta.GOMAXPROCS, meta.GOMAXPROCSError = readDispatchGOMAXPROCS(meta.PIDs["dispatch"])
 			if err := gomaxprocsRefusal(meta); err != nil {
+				writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
+				lg.Print(err)
+				cancel()
 				return err
 			}
 		}
@@ -1061,8 +1068,8 @@ func execute(cfg runConfig, sf seedFile) error {
 	if ns.relay != nil {
 		ns.relay.writeFrames(cfg.out, st.ids, lg)
 	}
-	if lp != nil {
-		lp.stop()
+	if stopLoop != nil {
+		stopLoop()
 	}
 	if censusErr != nil {
 		return censusErr
@@ -1110,7 +1117,7 @@ func runBeforeWindow(ctx context.Context, command string, output io.Writer) erro
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("--before-window: %w", err)
+		return fmt.Errorf("-before-window: %w", err)
 	}
 	return nil
 }
@@ -1139,14 +1146,14 @@ func preflightRouteMix(ep endpoints, routes routeMix, seedPath, readersPath, mod
 	}
 	a := newAPI(ep.dispatch, ep.token, 1)
 	defer a.client.CloseIdleConnections()
-	a.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return preflightRoutes(ctx, a, routes, sf, len(sf.Issues), readers, mode, seed, os.Stdout)
+	a.client.CheckRedirect = refuseRedirect
+	return preflightRoutes(ctx, a, routes, sf, readers, mode, seed, os.Stdout)
 }
 
-func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, active int, readers []string, mode string, seed uint64, out io.Writer) error {
+func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, readers []string, mode string, seed uint64, out io.Writer) error {
 	rng := rand.New(rand.NewPCG(seed, requestStream))
 	for _, rt := range routes.Routes {
-		path := rt.render(sf.Issues[rng.IntN(active)], sf.Projects[rng.IntN(len(sf.Projects))], rng)
+		path := rt.render(sf.Issues[rng.IntN(len(sf.Issues))], sf.Projects[rng.IntN(len(sf.Projects))], rng)
 		who := rt.reader(readers, rng)
 		res := rt.call(ctx, a, path, who, "loadgen-preflight/1")
 		if res.err != nil {
@@ -1161,8 +1168,12 @@ func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, 
 }
 
 func reportedSubscriberRefusal(template, mode string, res callResult) bool {
-	path, _, _ := strings.Cut(template, "?")
-	route := strings.ReplaceAll(path, "{doc_id}", "{id}")
+	route := verdictHole.ReplaceAllStringFunc(routeTemplatePath(template), func(hole string) string {
+		if hole == "{key}" || hole == "{largest_asks_key}" {
+			return "{key}"
+		}
+		return "{id}"
+	})
 	if !reportOnly("GET "+route, mode) || res.status != http.StatusServiceUnavailable {
 		return false
 	}
@@ -1505,21 +1516,24 @@ func (st *step) planWrites(p *population, fn func(plan eventPlan, in bool)) {
 	})
 }
 
-// requestLoad is what the request generator sent in the window, what the in-flight cap dropped,
-// and when the generator sent each arrival against its schedule (pace).
+// requestLoad holds the scheduled arrivals, cap drops and sent requests in the window,
+// and when the generator reached each arrival against its schedule (pace).
 type requestLoad struct {
 	recs *collector[reqRec]
-	// The generator alone writes dropped; the summary reads it after done closes.
-	dropped map[string]int
-	pace    *pacer
+	// The generator alone writes arrivals; the summary reads after done closes.
+	arrivals map[string]routeArrivals
+	pace     *pacer
 }
+
+type routeArrivals struct{ scheduled, dropped int }
 
 // runRequests starts one population's request generator at its own route mix, open-loop on its
 // own stream; done closes once every request it sent has returned. The in-flight cap is the
 // step's, over both populations: it bounds the requests one loadgen holds open at once. An
 // arrival the cap drops is paced as sent when the generator reached it, as every other is.
 func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
-	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
+	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd),
+		arrivals: make(map[string]routeArrivals, len(p.routes.Routes))}
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -1530,13 +1544,16 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 			load.pace.record(at, time.Now())
 			rt, path := st.requestPath(p, r)
 			id := rt.reader(st.cfg.readers, r)
-			if !st.takeRequestSlot() {
-				if in {
-					if load.dropped == nil {
-						load.dropped = make(map[string]int)
-					}
-					load.dropped[rt.Name]++
+			send := st.takeRequestSlot()
+			if in {
+				counts := load.arrivals[rt.Name]
+				counts.scheduled++
+				if !send {
+					counts.dropped++
 				}
+				load.arrivals[rt.Name] = counts
+			}
+			if !send {
 				return
 			}
 			seq := st.requestSeq.Add(1)
@@ -1733,7 +1750,7 @@ func (st *step) profile(ctx context.Context) {
 // latencies under populations, joined from that population's writes alone.
 func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar, live *dashboard, ed *editorWorkload, pr *probes) summary {
 	cfg := st.cfg
-	ws, reqs, dropped := st.sent()
+	ws, reqs, routeSchedule := st.sent()
 	frames := live.frames.snapshot()
 	pr.ls.resolveRelations(cfg.ep.pg)
 
@@ -1778,7 +1795,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, cfg.requests*cfg.schedule.meanFactor(), durS),
+		Requests: summarizeRequests(reqs, routeSchedule, cfg.requests*cfg.schedule.meanFactor(), durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1893,25 +1910,26 @@ func (st *step) paceTargets() paceTargets {
 // the step's totals over them: every write record, every request record and the requests the
 // in-flight cap dropped. With one population the totals are that population's own slices,
 // without a copy.
-func (st *step) sent() (writes []writeRec, reqs []reqRec, dropped map[string]int) {
+func (st *step) sent() (writes []writeRec, reqs []reqRec, arrivals map[string]routeArrivals) {
 	for _, p := range st.pops {
 		p.ws, p.rs = p.writes.snapshot(), p.reqs.recs.snapshot()
 	}
 	if len(st.pops) == 1 {
 		p := st.pops[0]
-		return p.ws, p.rs, p.reqs.dropped
+		return p.ws, p.rs, p.reqs.arrivals
 	}
 	for _, p := range st.pops {
 		writes = append(writes, p.ws...)
 		reqs = append(reqs, p.rs...)
-		for name, n := range p.reqs.dropped {
-			if dropped == nil {
-				dropped = make(map[string]int)
+		for name, n := range p.reqs.arrivals {
+			if arrivals == nil {
+				arrivals = make(map[string]routeArrivals)
 			}
-			dropped[name] += n
+			total := arrivals[name]
+			arrivals[name] = routeArrivals{scheduled: total.scheduled + n.scheduled, dropped: total.dropped + n.dropped}
 		}
 	}
-	return writes, reqs, dropped
+	return writes, reqs, arrivals
 }
 
 // populationSummaries is each population's own share of the step, in the order the step drives
@@ -1936,7 +1954,7 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, p.reqs.dropped, p.requests*st.cfg.schedule.meanFactor(), durS),
+			Requests: summarizeRequests(p.rs, p.reqs.arrivals, p.requests*st.cfg.schedule.meanFactor(), durS),
 		})
 	}
 	return out
@@ -2026,11 +2044,11 @@ func errStreamConsumers(s sessionsSummary) error {
 
 // summarizeRequests reduces the requests sent in the window; target is the requests per second
 // the generator aimed at over the window: the 1x rate times the schedule's mean factor.
-func summarizeRequests(reqs []reqRec, dropped map[string]int, target, durationS float64) requestsSummary {
+func summarizeRequests(reqs []reqRec, arrivals map[string]routeArrivals, target, durationS float64) requestsSummary {
 	out := requestsSummary{TargetPerS: target, Sent: len(reqs), Routes: map[string]routeSummary{}}
-	for route, n := range dropped {
-		out.Routes[route] = routeSummary{Dropped: n}
-		out.DroppedInflightCap += n
+	for route, counts := range arrivals {
+		out.Routes[route] = routeSummary{Scheduled: counts.scheduled, Dropped: counts.dropped}
+		out.DroppedInflightCap += counts.dropped
 	}
 	refusals := newRefusalTally()
 	byRoute := map[string][]float64{}
@@ -2077,8 +2095,10 @@ func summarizeRequests(reqs []reqRec, dropped map[string]int, target, durationS 
 		out.Routes[r.route] = rs
 	}
 	for name, rs := range out.Routes {
-		rs.Scheduled = rs.Count + rs.Dropped
-		rs.Transport = rs.TransportErrors
+		if arrivals == nil {
+			// Replay records completed actions, not open-loop route arrivals.
+			rs.Scheduled = rs.Count
+		}
 		rs.LatencyMs = mkStat(byRoute[name])
 		out.Routes[name] = rs
 	}

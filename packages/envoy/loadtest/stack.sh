@@ -128,10 +128,10 @@
 # stopped by the pid in its pidfile ($LOADTEST_ROOT/run/<name>.pid), never by name. replay-get alone
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
 #
-# setup, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check, replay-seed,
-# replay-get and replay-prepare take the root's run lock (common.sh) for their run, and are refused
-# while another run holds it; run-step.sh's and run-series.sh's own calls pass, and so does
-# loadgen's restart-dispatch inside a step (loadgen inherits the run's lock descriptor and gets its
+# setup, start, seed, reset, restart-dispatch, cold-restart, pg-statements, stop,
+# replay-seed-patch-check, replay-seed, replay-get and replay-prepare take the root's run lock
+# (common.sh) and are refused while another run holds it. Calls from that run still pass
+# (loadgen inherits the run's lock descriptor and gets its
 # token). status, build-info, loadgen and replay-manifest take no lock.
 set -euo pipefail
 
@@ -658,9 +658,10 @@ start_dispatch() {
   launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz_seconds"
 }
 
-# launch_dispatch LOG PG_DIRECT ENVOY_RTT BINARY DB SECONDS [--append]: start BINARY on database DB
-# with the given Postgres path and listener path, record them, its log and its pid in stack.json
-# (restart-dispatch starts it again from that record), and wait up to SECONDS for /healthz.
+# launch_dispatch LOG PG_DIRECT ENVOY_RTT BINARY DB SECONDS [--append] [ENV_FILE]:
+# start BINARY on database DB with the given Postgres path, listener path and environment file.
+# Record the settings, log and pid in stack.json for restart-dispatch and cold-restart. Wait
+# up to SECONDS for /healthz.
 launch_dispatch() {
   local env_file=${8-${LOADTEST_DISPATCH_ENV:-}}
   if [ -n "$env_file" ] && [[ $env_file != /* ]]; then env_file=$PWD/$env_file; fi
@@ -1021,8 +1022,7 @@ cmd_seed() {
     [[ $asks_census = /* ]] || asks_census=$PWD/$asks_census
     loadgen seed-asks --census "$asks_census" --plan-only --require-references ||
       die "cannot seed asks from $asks_census"
-    asks_sha=$(sha256sum -- "$asks_census")
-    asks_sha=${asks_sha%% *}
+    asks_sha=$(sha256_of "$asks_census")
   fi
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
     if [ -n "$asks_census" ]; then
@@ -1155,15 +1155,17 @@ cmd_restart_dispatch() {
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
   env_file=$(jq -r '.dispatch_env_file // empty' "$STACK")
-  stop_one dispatch
   if [ "$command" = cold-restart ]; then
     running postgres || die "Postgres is not running; stack.sh start first"
+  fi
+  stop_one dispatch
+  if [ "$command" = cold-restart ]; then
     stats=$(jq -r 'if .pg_stat_statements then 1 else 0 end' "$STACK")
     stop_one postgres
     # find propagates a failing batch; don't report a cold start after a failed eviction.
     find "$PGDATA" -type f -exec bash -c '
       for file; do dd "if=$file" iflag=nocache count=0 status=none || exit; done
-    ' bash {} +
+    ' bash {} + || die "cold-restart: failed to evict $PGDATA from page cache"
     start_postgres "$stats"
   fi
   printf '\nstack.sh: %s: pid %s stopped at %s; starting again\n\n' "$command" "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"

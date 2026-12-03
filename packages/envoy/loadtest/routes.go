@@ -64,10 +64,9 @@ func (e *routeMixError) Error() string {
 var routePlaceholders = func() []string {
 	names := []string{"key", "project", "artifact_id", "key_ref",
 		"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
-		"search_term", "status_term",
-		"ask_id", "comment_id", "doc_id", "largest_ask_id", "largest_comment_id", "largest_asks_key", "ref_target"}
-	for i := range largestReferenceCount {
-		names = append(names, "largest_ref_"+strconv.Itoa(i+1))
+		"search_term", "status_term"}
+	for _, field := range routeSeedPlaceholders {
+		names = append(names, field.name)
 	}
 	return names
 }()
@@ -277,7 +276,7 @@ func (r route) render(is seedIssue, project string, rng *rand.Rand) string {
 	if len(r.holes) == 0 {
 		return r.Template
 	}
-	var ask, comment, doc, ref string
+	var drawn [drawnRouteSeedIDs]string
 	var b strings.Builder
 	b.Grow(len(r.Template))
 	for i, hole := range r.holes {
@@ -291,35 +290,9 @@ func (r route) render(is seedIssue, project string, rng *rand.Rand) string {
 			b.WriteString(is.ArtifactID)
 		case "key_ref":
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
-		case "ask_id":
-			if ask == "" {
-				ask = pickRouteSeedID(r.seedIDs.AskIDs, rng)
-			}
-			b.WriteString(ask)
-		case "comment_id":
-			if comment == "" {
-				comment = pickRouteSeedID(r.seedIDs.CommentIDs, rng)
-			}
-			b.WriteString(comment)
-		case "doc_id":
-			if doc == "" {
-				doc = pickRouteSeedID(r.seedIDs.DocIDs, rng)
-			}
-			b.WriteString(doc)
-		case "largest_ask_id":
-			b.WriteString(r.seedIDs.LargestAskID)
-		case "largest_comment_id":
-			b.WriteString(r.seedIDs.LargestCommentID)
-		case "largest_asks_key":
-			b.WriteString(r.seedIDs.LargestAsksKey)
-		case "ref_target":
-			if ref == "" {
-				ref = url.QueryEscape(pickRouteSeedID(r.seedIDs.RefTargets, rng))
-			}
-			b.WriteString(ref)
 		default:
-			if index, ok := largestRefIndex(hole); ok {
-				b.WriteString(url.QueryEscape(r.seedIDs.LargestRefTargets[index]))
+			if index, ok := routeSeedPlaceholderIndex[hole]; ok {
+				b.WriteString(r.seedIDs.render(index, rng, &drawn))
 			}
 		}
 	}
@@ -328,7 +301,7 @@ func (r route) render(is seedIssue, project string, rng *rand.Rand) string {
 }
 
 func (r route) call(ctx context.Context, a *api, path string, id who, userAgent string) callResult {
-	return a.callRawRequest(ctx, "GET", path, id, "", nil, "", requestHeaders{userAgent: userAgent, trees: r.Trees})
+	return a.callRawRequest(ctx, "GET", path, id, "", nil, requestHeaders{userAgent: userAgent, trees: r.Trees})
 }
 
 // renderLoop fills the template on proposal at of a loop seed: its issue key, the seed's project,

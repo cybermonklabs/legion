@@ -104,17 +104,21 @@ func verifySeedAsks(ctx context.Context, a *api, checks []askSeedCheck) error {
 	}
 	// Read the largest cases first. Refuse a short maximum before spending requests on the sample.
 	for _, largest := range []bool{true, false} {
+		var phase []int
 		for i, check := range checks {
-			if check.Largest != largest || !selected[i] {
-				continue
+			if check.Largest == largest && selected[i] {
+				phase = append(phase, i)
 			}
+		}
+		if err := parallelSeedWrites(ctx, len(phase), func(ctx context.Context, i int) error {
+			check := checks[phase[i]]
 			observation, err := readSeedObservation(ctx, a, check)
 			if err != nil {
 				return fmt.Errorf("%s member %s: %w", check.Counts[0].Population, check.Member, err)
 			}
-			if err := checkSeedSample([]seedObservation{observation}); err != nil {
-				return err
-			}
+			return checkSeedSample([]seedObservation{observation})
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -254,11 +258,19 @@ func seedFieldCount(answer any, field string) (int, error) {
 		return len(list), nil
 	}
 	var count int
+	parentKind, itemBlock := strings.CutSuffix(kind, "_block")
 	for _, item := range list {
 		edge, _ := item.(map[string]any)
 		node, _ := edge["node"].(map[string]any)
-		if node["kind"] == kind {
+		nodeKind, _ := node["kind"].(string)
+		if nodeKind == kind {
 			count++
+		} else if itemBlock && nodeKind == "block" {
+			// The API calls every block "block"; its parent names the kind of an item block.
+			parent, _ := node["parent"].(map[string]any)
+			if parent["kind"] == parentKind {
+				count++
+			}
 		}
 	}
 	return count, nil

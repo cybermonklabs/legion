@@ -12,7 +12,8 @@ import (
 	"testing"
 )
 
-func TestTheAsksCensusReadsItsOneShape(t *testing.T) {
+func readCommittedAsksCensus(t *testing.T) (asksCensus, []byte) {
+	t.Helper()
 	body, err := os.ReadFile("asks-census-2026-12-03.json")
 	if err != nil {
 		t.Fatal(err)
@@ -21,11 +22,24 @@ func TestTheAsksCensusReadsItsOneShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return c, body
+}
+
+func TestTheAsksCensusReadsItsOneShape(t *testing.T) {
+	c, body := readCommittedAsksCensus(t)
 	if c.Date != "2026-12-03" || c.Populations["ask_replies"].Max != 299 || c.Populations["issue_asks"].Members != 17663 || c.Populations["thread_body_bytes"].Max != 354018 || c.Open.Total != 162 || c.Open.Agent != 9 || c.Largest.Issue != 1261786 {
 		t.Fatalf("wrong census values: %+v", c)
 	}
-	if c.References == nil || len(c.References.Largest) != 20 || c.References.Ordinary.Max != c.References.Largest[0].total() {
+	if c.References == nil || len(c.References.Largest) != 20 || c.References.Ordinary.Max != 91 || c.References.Largest[0].total() != 12881 {
 		t.Fatalf("the committed census's references: %+v", c.References)
+	}
+	p, err := makeAskSeedPlan(c, previewAskSeed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.ordinaryRefs) != 2000 || p.ordinaryRefs[len(p.ordinaryRefs)-1].count != 91 ||
+		len(p.largestRefs) != 20 || p.issues[len(p.issues)-1].count.count != 324 {
+		t.Fatal("committed census plan did not preserve the ordinary maximum, largest references or largest issue")
 	}
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal(body, &full); err != nil {
@@ -73,38 +87,46 @@ func TestTheAsksCensusReadsItsOneShape(t *testing.T) {
 	if err != nil || len(c.References.Largest) != 20 || c.References.Ordinary.Max != 6 {
 		t.Fatalf("complete census: %+v, %v", c, err)
 	}
-	p, err := makeAskSeedPlan(c, previewAskSeed())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(p.ordinaryRefs) != 200 || len(p.largestRefs) != 20 || p.issues[len(p.issues)-1].count.count != 324 {
-		t.Fatalf("plan: %d ordinary references, %d largest references, %d asks on largest issue",
-			len(p.ordinaryRefs), len(p.largestRefs), p.issues[len(p.issues)-1].count.count)
+	oversized := strings.Replace(string(complete), `"p99":5,"max":6}`, `"p99":5,"max":7}`, 1)
+	if _, err := decodeAsksCensus([]byte(oversized), false); err == nil || !strings.Contains(err.Error(), "references.largest[0]") {
+		t.Fatalf("ordinary maximum above the largest reference target: %v", err)
 	}
 }
 
 func TestTheSeedFollowsEachCensusDistribution(t *testing.T) {
 	d := censusDistribution{Members: 1000, WithNone: 30, P10: 2, P25: 4, P50: 8, P75: 16, P90: 24, P99: 52, Max: 100}
+	for _, n := range []int{200, 1000} {
+		t.Run(fmt.Sprintf("synthetic/%d", n), func(t *testing.T) {
+			got, err := censusRanks(d, n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != n || !slices.IsSorted(got) || got[n-1] != 100 || slices.IndexFunc(got, func(count int) bool { return count != 0 }) != 30*n/1000 {
+				t.Fatalf("bad size, order, zeros or maximum: %v", got)
+			}
+			for _, q := range []struct{ pct, want int }{{10, 2}, {25, 4}, {50, 8}, {75, 16}, {90, 24}, {99, 52}} {
+				if count := got[(q.pct*n+99)/100-1]; count != q.want {
+					t.Errorf("p%d = %d, want %d", q.pct, count, q.want)
+				}
+			}
+			if count := got[n*3/8-1]; count != 6 {
+				t.Errorf("between p25 and p50: got %d, want 6", count)
+			}
+		})
+	}
+	c, _ := readCommittedAsksCensus(t)
+	c.Populations["references"] = c.References.Ordinary
 	for _, population := range append(slices.Clone(askCensusPopulations), "references") {
-		for _, n := range []int{200, 1000} {
-			t.Run(fmt.Sprintf("%s/%d", population, n), func(t *testing.T) {
-				got, err := censusRanks(d, n)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(got) != n || !slices.IsSorted(got) || got[n-1] != 100 || slices.IndexFunc(got, func(count int) bool { return count != 0 }) != 30*n/1000 {
-					t.Fatalf("bad size, order, zeros or maximum: %v", got)
-				}
-				for _, q := range []struct{ pct, want int }{{10, 2}, {25, 4}, {50, 8}, {75, 16}, {90, 24}, {99, 52}, {100, 100}} {
-					if count := got[(q.pct*n+99)/100-1]; count != q.want {
-						t.Errorf("p%d = %d, want %d", q.pct, count, q.want)
-					}
-				}
-				if count := got[n*3/8-1]; count != 6 {
-					t.Errorf("between p25 and p50: got %d, want 6", count)
-				}
-			})
-		}
+		t.Run(population, func(t *testing.T) {
+			dist := c.Populations[population]
+			ranks, err := censusRanks(dist, dist.Members)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.IsSorted(ranks) || censusDistributionOf(ranks) != dist {
+				t.Fatalf("ranks produced %+v, want %+v in ascending order", censusDistributionOf(ranks), dist)
+			}
+		})
 	}
 	counts, err := censusRanks(d, 200)
 	if err != nil {
@@ -221,14 +243,16 @@ func TestTheReadBackCountsLargestReferenceKinds(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, `{"node":{"kind":"artifact"},"edges":[{"kind":"mentions","direction":"in","node":{"kind":"comment_block"}},{"kind":"mentions","direction":"in","node":{"kind":"block"}},{"kind":"owned_by","direction":"in","node":{"kind":"comment"}}]}`)
+		if _, err := fmt.Fprint(w, `{"node":{"kind":"artifact"},"edges":[{"kind":"mentions","direction":"in","node":{"kind":"block","parent":{"kind":"comment"}}},{"kind":"mentions","direction":"in","node":{"kind":"block","parent":{"kind":"artifact"}}},{"kind":"owned_by","direction":"in","node":{"kind":"comment"}}]}`); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer srv.Close()
 	a := newAPI(srv.URL, "test", 1)
 	counts := []seedCount{
 		{Population: "references", Field: "edges", Want: 3},
 		{Population: "references_comment_block", Field: "edges:comment_block", Want: 1},
-		{Population: "references_block", Field: "edges:block", Want: 1},
+		{Population: "references_block", Field: "edges:block", Want: 2},
 		{Population: "references_comment", Field: "edges:comment", Want: 1},
 	}
 	if err := verifySeedAsks(t.Context(), a, []askSeedCheck{seedReferenceCheck(ref, true, counts)}); err != nil {

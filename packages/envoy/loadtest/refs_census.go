@@ -118,21 +118,14 @@ func runRefsCensus(args []string) (err error) {
 	if err := readCredentials(credentialFile{"-token", "-token-file", *tokenFile, &token}); err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil && strings.Contains(err.Error(), token) {
-			err = errors.New(strings.ReplaceAll(err.Error(), token, "[redacted]"))
-		}
-	}()
+	defer func() { err = redactToken(err, token) }()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	client := refsCensusClient{
 		base: endpoint, token: token, limiter: rate.NewLimiter(rate.Limit(*perSecond), 1),
-		http: &http.Client{
-			Timeout: 30 * time.Second,
-			// Never forward the census credential to a URL supplied by a redirect.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		http: noRedirectClient(30 * time.Second),
 	}
+	defer client.http.CloseIdleConnections()
 	switch mode {
 	case "ordinary":
 		draws, err := readRefsCensusDraws(input, n)
@@ -369,7 +362,6 @@ func (c *refsCensusClient) ordinary(ctx context.Context, draws []refsCensusDraw,
 		available += len(d.addresses)
 	}
 	counts := make([]int, 0, min(n, available))
-	var without int
 	for _, draw := range draws {
 		if draw.quota == 0 {
 			continue
@@ -385,9 +377,6 @@ func (c *refsCensusClient) ordinary(ctx context.Context, draws []refsCensusDraw,
 				continue
 			}
 			counts = append(counts, len(edges))
-			if len(edges) == 0 {
-				without++
-			}
 			if statuses["200"] == draw.quota {
 				break
 			}
@@ -397,13 +386,10 @@ func (c *refsCensusClient) ordinary(ctx context.Context, draws []refsCensusDraw,
 		}
 	}
 	slices.Sort(counts)
-	at := func(pct int) int { return counts[rankAt(pct, n)-1] }
+	dist := censusDistributionOf(counts)
 	report.Complete = true
-	report.WithNoneShare = float64(without) / float64(n)
-	return censusDistribution{
-		Members: n, WithNone: without, P10: at(10), P25: at(25), P50: at(50),
-		P75: at(75), P90: at(90), P99: at(99), Max: counts[n-1],
-	}, report, nil
+	report.WithNoneShare = float64(dist.WithNone) / float64(dist.Members)
+	return dist, report, nil
 }
 
 func (c *refsCensusClient) largest(ctx context.Context, candidates []refsCensusCandidate, unlisted int) ([]referenceCensusNode, []string, error) {
@@ -414,7 +400,7 @@ func (c *refsCensusClient) largest(ctx context.Context, candidates []refsCensusC
 	}
 	top := make([]ranked, 0, largestReferenceCount)
 	for _, candidate := range candidates {
-		if len(top) == largestReferenceCount && top[len(top)-1].total >= max(candidate.bound, unlisted) {
+		if len(top) == largestReferenceCount && top[len(top)-1].total >= candidate.bound {
 			break
 		}
 		edges, status, err := c.edges(ctx, candidate.address, nil)

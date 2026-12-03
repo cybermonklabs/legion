@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -21,7 +23,6 @@ type routeSeedIDs struct {
 	LargestAsksKey    string         `json:"largest_asks_key"`
 	RefTargets        []string       `json:"ref_targets,omitempty"`
 	LargestRefTargets []string       `json:"largest_ref_targets,omitempty"`
-	Readers           string         `json:"readers,omitempty"`
 	LargestReader     string         `json:"largest_reader,omitempty"`
 	Checks            []askSeedCheck `json:"checks,omitempty"`
 }
@@ -38,55 +39,87 @@ func readRouteSeedIDs(path string) (*routeSeedIDs, error) {
 	return &ids, nil
 }
 
-func largestRefIndex(name string) (int, bool) {
-	raw, ok := strings.CutPrefix(name, "largest_ref_")
-	if !ok {
-		return 0, false
-	}
-	n, err := strconv.Atoi(raw)
-	return n - 1, err == nil && n >= 1 && n <= largestReferenceCount && strconv.Itoa(n) == raw
+type routeSeedPlaceholder struct {
+	name   string
+	values func(*routeSeedIDs) []string
+	value  func(*routeSeedIDs) string
+	escape bool
 }
 
-func isRouteSeedID(name string) bool {
-	switch name {
-	case "ask_id", "comment_id", "doc_id", "largest_ask_id", "largest_comment_id", "largest_asks_key", "ref_target":
-		return true
-	default:
-		_, ok := largestRefIndex(name)
-		return ok
+// Drawn placeholders come first, for the per-request cache in render.
+const drawnRouteSeedIDs = 4
+
+var routeSeedPlaceholders = func() []routeSeedPlaceholder {
+	fields := []routeSeedPlaceholder{
+		{name: "ask_id", values: func(ids *routeSeedIDs) []string { return ids.AskIDs }},
+		{name: "comment_id", values: func(ids *routeSeedIDs) []string { return ids.CommentIDs }},
+		{name: "doc_id", values: func(ids *routeSeedIDs) []string { return ids.DocIDs }},
+		{name: "ref_target", values: func(ids *routeSeedIDs) []string { return ids.RefTargets }, escape: true},
+		{name: "largest_ask_id", value: func(ids *routeSeedIDs) string { return ids.LargestAskID }},
+		{name: "largest_comment_id", value: func(ids *routeSeedIDs) string { return ids.LargestCommentID }},
+		{name: "largest_asks_key", value: func(ids *routeSeedIDs) string { return ids.LargestAsksKey }},
 	}
+	for i := range largestReferenceCount {
+		fields = append(fields, routeSeedPlaceholder{
+			name: "largest_ref_" + strconv.Itoa(i+1), escape: true,
+			value: func(ids *routeSeedIDs) string {
+				if i >= len(ids.LargestRefTargets) {
+					return ""
+				}
+				return ids.LargestRefTargets[i]
+			},
+		})
+	}
+	return fields
+}()
+
+var routeSeedPlaceholderIndex = func() map[string]int {
+	index := make(map[string]int, len(routeSeedPlaceholders))
+	for i, field := range routeSeedPlaceholders {
+		index[field.name] = i
+	}
+	return index
+}()
+
+func isRouteSeedID(name string) bool {
+	_, ok := routeSeedPlaceholderIndex[name]
+	return ok
 }
 
 func (ids *routeSeedIDs) has(name string) bool {
-	var values []string
-	switch name {
-	case "ask_id":
-		values = ids.AskIDs
-	case "comment_id":
-		values = ids.CommentIDs
-	case "doc_id":
-		values = ids.DocIDs
-	case "largest_ask_id":
-		return strings.TrimSpace(ids.LargestAskID) != ""
-	case "largest_comment_id":
-		return strings.TrimSpace(ids.LargestCommentID) != ""
-	case "largest_asks_key":
-		return strings.TrimSpace(ids.LargestAsksKey) != ""
-	case "ref_target":
-		values = ids.RefTargets
-	default:
-		i, ok := largestRefIndex(name)
-		return ok && i < len(ids.LargestRefTargets) && strings.TrimSpace(ids.LargestRefTargets[i]) != ""
-	}
-	if len(values) == 0 {
+	i, ok := routeSeedPlaceholderIndex[name]
+	if !ok {
 		return false
 	}
-	for _, id := range values {
-		if strings.TrimSpace(id) == "" {
-			return false
-		}
+	field := routeSeedPlaceholders[i]
+	if field.values != nil {
+		return nonEmptyStrings(field.values(ids))
 	}
-	return true
+	return strings.TrimSpace(field.value(ids)) != ""
+}
+
+func nonEmptyStrings(values []string) bool {
+	return len(values) > 0 && !slices.ContainsFunc(values, func(value string) bool { return strings.TrimSpace(value) == "" })
+}
+
+func (ids *routeSeedIDs) render(i int, rng *rand.Rand, drawn *[drawnRouteSeedIDs]string) string {
+	field := routeSeedPlaceholders[i]
+	if field.values != nil && drawn[i] != "" {
+		return drawn[i]
+	}
+	var value string
+	if field.values != nil {
+		value = pickRouteSeedID(field.values(ids), rng)
+	} else {
+		value = field.value(ids)
+	}
+	if field.escape {
+		value = url.QueryEscape(value)
+	}
+	if field.values != nil {
+		drawn[i] = value
+	}
+	return value
 }
 
 func pickRouteSeedID(ids []string, rng *rand.Rand) string {

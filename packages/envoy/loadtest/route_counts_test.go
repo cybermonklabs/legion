@@ -27,7 +27,7 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 		{route: name, status: 200, latency: 5 * time.Millisecond},
 		{route: name, status: 503, latency: 8 * time.Millisecond},
 		{route: name, transport: true, latency: 4 * time.Millisecond},
-	}, map[string]int{name: 1}, 2, 2)
+	}, map[string]routeArrivals{name: {scheduled: 4, dropped: 1}}, 2, 2)
 	b, err := json.Marshal(summary{Requests: counts})
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := current.Requests.Routes[name]
-	if got.Scheduled != 4 || got.Dropped != 1 || got.Answered != 2 || got.Transport != 1 {
+	if got.Scheduled != 4 || got.Dropped != 1 || got.Answered != 2 || got.TransportErrors != 1 {
 		t.Fatalf("route counters: %+v", got)
 	}
 	table := func(s summary) string {
@@ -56,11 +56,10 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 	}
 	t.Run("plain and trees reconcile by server route", func(t *testing.T) {
 		v := newVerdictWitness(t)
-		const trees = "browser GET /api/v1/asks/{ask_id}"
 		v.mixLine(askMixName, 4320, false)
-		v.mixLine(trees, 4320, true)
+		v.mixLine(name, 4320, true)
 		v.request(askMixName, askPattern, 200, 20, false, true)
-		v.request(trees, askPattern, 200, 40, false, true)
+		v.request(name, askPattern, 200, 40, false, true)
 		if code, report := v.run("judged"); code != 0 || !strings.Contains(report, "`"+askPattern+"` | 2 | 20 | 40 | 40") {
 			t.Fatalf("exit %d, want one passing row with two samples:\n%s", code, report)
 		}

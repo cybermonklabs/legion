@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -256,9 +255,9 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 			t.Fatal(err)
 		}
 		var largest []referenceCensusNode
-		readCensusFixtureJSON(t, out, &largest)
+		readFixtureJSON(t, out, &largest)
 		var addresses []string
-		readCensusFixtureJSON(t, out+".addresses.json", &addresses)
+		readFixtureJSON(t, out+".addresses.json", &addresses)
 		if len(largest) != 20 || len(addresses) != 20 || slices.Contains(addresses, zero) || !slices.Contains(addresses, address(root)) {
 			t.Fatalf("largest census has %d nodes and addresses %v", len(largest), addresses)
 		}
@@ -267,12 +266,15 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 				t.Errorf("rank %d: %+v, want one edge by far-end kind comment", i+1, node.Edges)
 			}
 		}
-		for _, row := range []struct{ from, to, want string }{
-			{"# unlisted_upper_bound\t1", "# unlisted_upper_bound\t2", "unlisted"},
-			{"2\t" + address(root), "0\t" + address(root), "upper bound"},
+		for _, row := range []struct {
+			from, to, want string
+			serve          http.Handler
+		}{
+			{"# unlisted_upper_bound\t1", "# unlisted_upper_bound\t2", "unlisted", handler},
+			{"2\t" + address(root), "0\t" + address(root), "upper bound", mux},
 		} {
 			input := credentialFileAt(t, "bad-candidates.tsv", strings.Replace(candidates.String(), row.from, row.to, 1))
-			_, retryArgs := refsCensusFixture(t, mux, alice)
+			_, retryArgs := refsCensusFixture(t, row.serve, alice)
 			if err := runRefsCensus(append([]string{"largest", "--candidates", input}, retryArgs...)); err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Errorf("invalid bound setting %q: got %v, want error mentioning %q", row.to, err, row.want)
 			}
@@ -282,17 +284,7 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 
 func refsCensusFixture(t *testing.T, handler http.Handler, token string) (string, []string) {
 	t.Helper()
-	server := httptest.NewUnstartedServer(handler)
-	if err := server.Listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.Listener = listener
-	server.Start()
-	t.Cleanup(server.Close)
+	server := censusHTTPServer(t, handler.ServeHTTP)
 	out := filepath.Join(t.TempDir(), "counts.json")
 	return out, []string{"--dispatch", server.URL, "--token-file", credentialFileAt(t, "token", token+"\n"), "--rate", "10000", "--out", out}
 }
@@ -307,25 +299,14 @@ func runOrdinaryRefsFixture(t *testing.T, handler http.Handler, token string, n 
 	input := credentialFileAt(t, "draws.tsv", draws.String())
 	err := runRefsCensus(append([]string{"ordinary", "--draws", input, "--n", fmt.Sprint(n)}, args...))
 	var report refsCensusReport
-	readCensusFixtureJSON(t, out+".report.json", &report)
+	readFixtureJSON(t, out+".report.json", &report)
 	var dist censusDistribution
 	if err == nil {
-		readCensusFixtureJSON(t, out, &dist)
+		readFixtureJSON(t, out, &dist)
 	} else if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
 		t.Fatalf("incomplete census left an output file: %v", statErr)
 	}
 	return dist, report, err
-}
-
-func readCensusFixtureJSON(t *testing.T, path string, dst any) {
-	t.Helper()
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(body, dst); err != nil {
-		t.Fatalf("decode %s: %v", path, err)
-	}
 }
 
 func mapsEqualCensusStatuses(report refsCensusReport, want map[string]int) bool {

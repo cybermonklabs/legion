@@ -48,9 +48,7 @@ func newVerdictWitness(t *testing.T) *verdictWitness {
 		{v.v2, "items", []string{v2SubscriberPattern, threadFloorPattern}},
 	} {
 		var index map[string]any
-		if err := json.Unmarshal([]byte(latencyFixture(t, filepath.Base(f.path))), &index); err != nil {
-			t.Fatal(err)
-		}
+		readFixtureJSON(t, filepath.Join("testdata", filepath.Base(f.path)), &index)
 		rows := index[f.key].([]any)
 		for _, p := range f.patterns {
 			rows = append(rows, map[string]string{"method": "GET", "path": strings.TrimPrefix(p, "GET ")})
@@ -98,14 +96,17 @@ func (v *verdictWitness) request(name, pattern string, status, ms int, transport
 		r.Answered++
 	}
 	if transport {
-		r.Transport++
+		r.TransportErrors++
 	}
 	v.summary.Requests.Routes[name] = r
 }
 
 func (v *verdictWitness) logRequest(n int, pattern string, status, ms int) {
-	// End time is after the window. The sequence, not the start or end time in this log, wins.
-	fmt.Fprintf(&v.logText, `time=2026-12-03T08:00:01.500Z level=INFO msg="dispatch: request" method=GET route=%s user_agent="loadgen/1 s1 %d" status=%d elapsed_ms=%d bytes=52 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0`+"\n", strings.TrimPrefix(pattern, "GET "), n, status, ms)
+	v.logRequestAt("2026-12-03T08:00:01.500Z", n, pattern, status, ms)
+}
+
+func (v *verdictWitness) logRequestAt(end string, n int, pattern string, status, ms int) {
+	fmt.Fprintf(&v.logText, `time=%s level=INFO msg="dispatch: request" method=GET route=%s user_agent="loadgen/1 s1 %d" status=%d elapsed_ms=%d bytes=52 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0`+"\n", end, strings.TrimPrefix(pattern, "GET "), n, status, ms)
 }
 
 func (v *verdictWitness) run(mode string) (int, string) {
@@ -166,7 +167,12 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 			good(v)
 			changeCounts(v, func(r *routeSummary) { r.Scheduled++; r.Dropped++ })
 		}, "judged", 2, []string{"no verdict", "dropped", askMixName}},
-		{"sent fewer than scheduled", func(v *verdictWitness) { good(v); changeCounts(v, func(r *routeSummary) { r.Scheduled++ }) }, "judged", 2, []string{"no verdict", "scheduled", askMixName}},
+		{"sent fewer than scheduled", func(v *verdictWitness) {
+			good(v)
+			// Two arrivals reached the generator; only one became a sent request.
+			v.summary.Requests = summarizeRequests([]reqRec{{route: askMixName, status: 200}},
+				map[string]routeArrivals{askMixName: {scheduled: 2}}, 1, readLimitsWindowS)
+		}, "judged", 2, []string{"no verdict", "sent 1 of 2 scheduled", askMixName}},
 		{"log count not answered count", func(v *verdictWitness) { good(v); changeCounts(v, func(r *routeSummary) { r.Answered-- }) }, "judged", 2, []string{"no verdict", "answered", askMixName}},
 		{"all routes within limits", func(v *verdictWitness) { ask(v, 999, 200, 300); ask(v, 1, 503, 300) }, "judged", 0, []string{"Verdict: pass", askPattern}},
 		{"p99 exceeds one second", func(v *verdictWitness) { ask(v, 19, 200, 10); ask(v, 1, 200, 1001) }, "judged", 1, []string{"Verdict: fail", askPattern, "fail: p99"}},
@@ -177,7 +183,11 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		}, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
 		{"no request line for a route", func(v *verdictWitness) { good(v); v.mixLine("plain GET /api/v1/asks/open", 1, false) }, "judged", 1, []string{"Verdict: fail", "`GET /api/v1/asks/open` | 0", "fail: no request lines"}},
 		{"fast 400", func(v *verdictWitness) { ask(v, 2, 400, 1) }, "judged", 2, []string{"no verdict", "4xx", askPattern}},
-		{"arrival at 07:59:59.999 with server start and end past 08:00:00", good, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1"}},
+		{"arrival at 07:59:59.999 with server start and end past 08:00:00", func(v *verdictWitness) {
+			v.request(askMixName, askPattern, 200, 1, false, false)
+			// The driver's window contains sequence 1. Its server start is 08:00:00.001Z.
+			v.logRequestAt("2026-12-03T08:00:00.002Z", v.n, askPattern, 200, 1)
+		}, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1 | 1"}},
 		{"outside sequence left out", func(v *verdictWitness) { good(v); v.logRequest(2, askPattern, 503, 1001) }, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1"}},
 		{"in-window answer missing its line", func(v *verdictWitness) { good(v); v.request(askMixName, askPattern, 200, 10, false, false) }, "judged", 2, []string{"no verdict", "request 2", askMixName}},
 		{"429 counts as an error", func(v *verdictWitness) { ask(v, 998, 200, 10); ask(v, 2, 429, 10) }, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},

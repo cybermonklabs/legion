@@ -419,8 +419,13 @@ func TestPacingCountsWhatTheGeneratorsSent(t *testing.T) {
 	if n := int(gets.Load()); n < 100 || reqs.sent != n || reqs.warmupScheduled+reqs.windowScheduled != n {
 		t.Errorf("the request generator sent %d requests; its pacer recorded %+v, want all %d scheduled and sent", n, reqs, n)
 	}
-	if in := len(p.reqs.recs.snapshot()); reqs.windowScheduled != in || len(p.reqs.dropped) != 0 {
-		t.Errorf("the window holds %d request records; its pacer scheduled %d there", in, reqs.windowScheduled)
+	var scheduled, dropped int
+	for _, counts := range p.reqs.arrivals {
+		scheduled += counts.scheduled
+		dropped += counts.dropped
+	}
+	if in := len(p.reqs.recs.snapshot()); reqs.windowScheduled != in || scheduled != in || dropped != 0 {
+		t.Errorf("the window holds %d request records; its pacer scheduled %d, routes scheduled %d and dropped %d", in, reqs.windowScheduled, scheduled, dropped)
 	}
 	writes := p.writes.snapshot()
 	if n := int(posts.Load()); n < 50 || len(writes) != n || evs.sent != n || evs.warmupScheduled+evs.windowScheduled != n {

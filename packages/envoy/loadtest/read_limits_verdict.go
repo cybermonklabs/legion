@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,10 +39,10 @@ func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 0 || *summaryPath == "" || *latency == "" || *mix == "" || *readers == "" || *v1 == "" || *v2 == "" || !validSubscriberMode(*mode) {
-		return noVerdict(errors.New("give --summary, --latency, --mix, --readers, --routes-v1 and --routes-v2; --subscribers takes judged or reported"))
+		return noVerdict(errors.New("give -summary, -latency, -mix, -readers, -routes-v1 and -routes-v2; -subscribers takes judged or reported"))
 	}
 	var sum summary
-	if err := readVerdictJSON(*summaryPath, &sum); err != nil {
+	if err := readJSONFile(*summaryPath, &sum); err != nil {
 		return noVerdict(err)
 	}
 	if sum.SetAside != nil {
@@ -79,21 +78,10 @@ func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func readVerdictJSON(path string, dst any) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(b, dst); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	return nil
-}
-
 func readVerdictMux(v1, v2 string) (*http.ServeMux, error) {
 	type row struct{ Method, Path string }
 	var old struct{ Routes []row }
-	if err := readVerdictJSON(v1, &old); err != nil {
+	if err := readJSONFile(v1, &old); err != nil {
 		return nil, err
 	}
 	if len(old.Routes) == 0 {
@@ -103,7 +91,7 @@ func readVerdictMux(v1, v2 string) (*http.ServeMux, error) {
 		Items         []row
 		Total, Offset int
 	}
-	if err := readVerdictJSON(v2, &current); err != nil {
+	if err := readJSONFile(v2, &current); err != nil {
 		return nil, err
 	}
 	if len(current.Items) == 0 || current.Offset != 0 || current.Total != len(current.Items) {
@@ -134,8 +122,13 @@ func registerVerdictPattern(mux *http.ServeMux, pattern string) (err error) {
 
 var verdictHole = regexp.MustCompile(`\{[^{}]+\}`)
 
-func verdictRoutePattern(mux *http.ServeMux, template string) (string, error) {
+func routeTemplatePath(template string) string {
 	path, _, _ := strings.Cut(template, "?")
+	return path
+}
+
+func verdictRoutePattern(mux *http.ServeMux, template string) (string, error) {
+	path := routeTemplatePath(template)
 	// Use a single path segment per hole; leave literal segments intact so ServeMux gets
 	// the same precedence as Dispatch's own mux.
 	u, err := url.ParseRequestURI(verdictHole.ReplaceAllString(path, "loadgen-placeholder"))
@@ -237,17 +230,17 @@ func checkReadLimitsConfig(s summaryConfig, mix, readers string, rate float64) e
 		return errors.New("config schedule must be 1x:30m (one segment covering the window)")
 	}
 	if !sameReadLimitsFile(s.RouteMix, mix) {
-		return fmt.Errorf("config route_mix %q is not --mix %q", s.RouteMix, mix)
+		return fmt.Errorf("config route_mix %q is not -mix %q", s.RouteMix, mix)
 	}
 	if !sameReadLimitsFile(s.Readers, readers) {
-		return fmt.Errorf("config readers %q is not --readers %q", s.Readers, readers)
+		return fmt.Errorf("config readers %q is not -readers %q", s.Readers, readers)
 	}
 	logins, err := readReaders(readers)
 	if err != nil {
 		return err
 	}
 	if s.ReaderCount != len(logins) {
-		return fmt.Errorf("config reader_count is %d, --readers has %d logins", s.ReaderCount, len(logins))
+		return fmt.Errorf("config reader_count is %d, -readers has %d logins", s.ReaderCount, len(logins))
 	}
 	return nil
 }
@@ -306,16 +299,17 @@ func reconcileReadLimits(sum summary, report latencyReport, mix readLimitsMix, m
 		}
 		// A request without an HTTP answer must have failed in transport. Transport may also
 		// fail after response headers, in which case the driver counts both answer and failure.
-		if n < 0 || n > w.Sent || r.Transport < w.Sent-n || r.Transport > w.Sent || (w.Missing != 0) != (n < w.Sent) {
-			return fmt.Errorf("%s: %d in-window requests, %d matched lines, %d transport failures; first unmatched request %d", name, w.Sent, n, r.Transport, w.Missing)
+		if n < 0 || n > w.Sent || r.TransportErrors < w.Sent-n || r.TransportErrors > w.Sent || (w.Missing != 0) != (n < w.Sent) {
+			return fmt.Errorf("%s: %d in-window requests, %d matched lines, %d transport failures; first unmatched request %d", name, w.Sent, n, r.TransportErrors, w.Missing)
 		}
 		matched[pattern] += n
 		p := mix.Patterns[pattern]
 		p.Scheduled += r.Scheduled
-		p.Transport += r.Transport
+		p.Transport += r.TransportErrors
 		mix.Patterns[pattern] = p
 		if !reportOnly(pattern, mode) {
-			for code, count := range r.Status {
+			for _, code := range slices.Sorted(maps.Keys(r.Status)) {
+				count := r.Status[code]
 				status, err := strconv.Atoi(code)
 				if err == nil && status/100 == 4 && status != 429 && count > 0 {
 					return fmt.Errorf("%s answered a non-429 4xx (%d)", pattern, status)

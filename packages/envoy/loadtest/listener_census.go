@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -61,6 +58,18 @@ func listenerCensus(sessions []listenerwire.SessionInfo, interests []listenerwir
 		}
 	}
 	return sample, nil
+}
+
+func readListenerCensus(ctx context.Context, client *listenerclient.Client) (listenerCensusSample, error) {
+	sessions, err := client.SessionList(ctx)
+	if err != nil {
+		return listenerCensusSample{}, err
+	}
+	interests, err := client.InterestList(ctx)
+	if err != nil {
+		return listenerCensusSample{}, err
+	}
+	return listenerCensus(sessions, interests)
 }
 
 type listenerCountRange struct {
@@ -161,21 +170,12 @@ func runListenerCensus(args []string) (err error) {
 	}
 	// A listener can put the bearer in a response, including a malformed state or redirect.
 	// Never pass it through to main's error output.
-	defer func() {
-		if err != nil {
-			if message := err.Error(); strings.Contains(message, token) {
-				err = errors.New(strings.ReplaceAll(message, token, "[redacted]"))
-			}
-		}
-	}()
+	defer func() { err = redactToken(err, token) }()
 	client := &listenerclient.Client{
 		URL: strings.TrimRight(*listener, "/"), Token: token,
-		HTTP: &http.Client{
-			Timeout: 10 * time.Second,
-			// Send the bearer only to the listener URL the caller named.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		HTTP: noRedirectClient(10 * time.Second),
 	}
+	defer client.HTTP.CloseIdleConnections()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var series listenerCensusSeries
@@ -184,23 +184,11 @@ func runListenerCensus(args []string) (err error) {
 			return ctx.Err()
 		}
 		at := time.Now()
-		sessions, err := client.SessionList(ctx)
-		if err != nil {
-			return fmt.Errorf("read %d: %w", i+1, err)
-		}
-		interests, err := client.InterestList(ctx)
-		if err != nil {
-			return fmt.Errorf("read %d: %w", i+1, err)
-		}
-		sample, err := listenerCensus(sessions, interests)
+		sample, err := readListenerCensus(ctx, client)
 		if err != nil {
 			return fmt.Errorf("read %d: %w", i+1, err)
 		}
 		series.add(at, sample)
 	}
-	b, err := json.MarshalIndent(series.report(), "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(*out, append(b, '\n'), 0o644)
+	return writePGJSON(*out, series.report())
 }
