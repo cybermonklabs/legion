@@ -15,12 +15,14 @@ import (
 // TestRunPriorityMembersFillStopsWhenItsProgressRowIsGone verifies that RunPriorityMembersFill
 // logs one error and exits when priority_members_fill has no row, rather than retrying forever.
 func TestRunPriorityMembersFillStopsWhenItsProgressRowIsGone(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunPriorityMembersFill writes its error lines to.
 	priorityMembersFillStopsWhenProgressGone(t, "delete from priority_members_fill")
 }
 
 // TestRunPriorityMembersFillStopsWhenItsProgressTableIsGone verifies the same stop when the
 // priority_members_fill table itself is absent (SQLSTATE 42P01).
 func TestRunPriorityMembersFillStopsWhenItsProgressTableIsGone(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunPriorityMembersFill writes its error lines to.
 	priorityMembersFillStopsWhenProgressGone(t, "drop table priority_members_fill")
 }
 
