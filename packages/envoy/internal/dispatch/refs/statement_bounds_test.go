@@ -50,16 +50,16 @@ func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testin
 		t.Fatalf("count on the pool: %v", err)
 	}
 	requireCountRanUnder(counts, "on the pool")
-	if after := boundsTimeoutOn(t, database.Pool, "on the pool after the count"); after != store.RoleStatementTimeout {
+	if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after the count"); after != store.RoleStatementTimeout {
 		t.Fatalf("statement_timeout = %s on the pool after the count, want the role's default %s", after, store.RoleStatementTimeout)
 	}
 
-	tx := boundedCallersTransaction(t, database)
+	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
 	if counts, err = BacklinkCounts(reading, tx, model.Actor{}, "issue", []string{"BOUND-1"}, nil); err != nil {
 		t.Fatalf("count in a caller's transaction: %v", err)
 	}
 	requireCountRanUnder(counts, "in a caller's transaction")
-	if after := boundsTimeoutOn(t, tx, "in the caller's transaction after the count"); after != callersStatementTimeout {
+	if after := storetest.StatementTimeoutIn(t, tx, "in the caller's transaction after the count"); after != callersStatementTimeout {
 		t.Fatalf("statement_timeout = %s in the caller's transaction after the count, want the caller's own %s back", after, callersStatementTimeout)
 	}
 
@@ -101,18 +101,18 @@ func TestTheEdgesReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T)
 	if !slices.Equal(onPool.seen, []time.Duration{edgesStatementTimeout}) {
 		t.Fatalf("the edges statement ran under statement_timeout %v on the pool, want its own bound, [%s]", onPool.seen, edgesStatementTimeout)
 	}
-	if after := boundsTimeoutOn(t, database.Pool, "on the pool after the read"); after != store.RoleStatementTimeout {
+	if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after the read"); after != store.RoleStatementTimeout {
 		t.Fatalf("statement_timeout = %s on the pool after the read, want the role's default %s", after, store.RoleStatementTimeout)
 	}
 
-	inTransaction := &boundProbe{BatchQueryer: boundedCallersTransaction(t, database)}
+	inTransaction := &boundProbe{BatchQueryer: storetest.BoundedTransaction(t, database, callersStatementTimeout)}
 	if _, err := ReferencedBy(ctx, inTransaction, model.Actor{}, "BOUND-1/spec", text.Origins{}); err != nil {
 		t.Fatalf("read what references a document in a caller's transaction: %v", err)
 	}
 	if !slices.Equal(inTransaction.seen, []time.Duration{edgesStatementTimeout}) {
 		t.Fatalf("the edges statement ran under statement_timeout %v in a caller's transaction, want its own bound, [%s]", inTransaction.seen, edgesStatementTimeout)
 	}
-	if after := boundsTimeoutOn(t, inTransaction, "in the caller's transaction after the read"); after != callersStatementTimeout {
+	if after := storetest.StatementTimeoutIn(t, inTransaction, "in the caller's transaction after the read"); after != callersStatementTimeout {
 		t.Fatalf("statement_timeout = %s in the caller's transaction after the read, want the caller's own %s back", after, callersStatementTimeout)
 	}
 }
@@ -126,94 +126,31 @@ func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	for _, statement := range []string{
-		`create table statement_timeouts_seen (seen bigserial primary key, milliseconds bigint not null)`,
-		`create function record_statement_timeout() returns trigger language plpgsql as $$
-		begin
-			insert into statement_timeouts_seen (milliseconds)
-			select setting::bigint from pg_settings where name = 'statement_timeout';
-			return null;
-		end $$`,
-		`create trigger record_statement_timeout after insert or update on embedding_window_states
-			for each statement execute function record_statement_timeout()`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("record the statement_timeout of each statement that stamps a window state: %v", err)
-		}
-	}
+	seen := storetest.RecordStatementTimeouts(t, database, "embedding_window_states", "insert or update")
 
-	tx := boundedCallersTransaction(t, database)
+	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
 	owner := uuid.NewString()
 	windows := []itemblocks.Window{{IDSuffix: "b1", Covers: []string{"b1"}, Text: "A bounded window"}}
 	if err := writeWindows(ctx, tx, DocumentWindowKind, owner, windows, blockState{query: `select 'v1'::text as block_state`}); err != nil {
 		t.Fatalf("write the windows: %v", err)
 	}
-	var seen []int64
-	if err := tx.QueryRow(ctx, `select coalesce(array_agg(milliseconds order by seen), '{}') from statement_timeouts_seen`).Scan(&seen); err != nil {
-		t.Fatalf("read the statement_timeouts recorded: %v", err)
+	got := seen(tx)
+	if len(got) == 0 || slices.ContainsFunc(got, func(bound time.Duration) bool { return bound != windowsStatementTimeout }) {
+		t.Fatalf("the window write ran under statement_timeout %v, want its own bound, %s", got, windowsStatementTimeout)
 	}
-	bound := windowsStatementTimeout.Milliseconds()
-	if len(seen) == 0 || slices.ContainsFunc(seen, func(milliseconds int64) bool { return milliseconds != bound }) {
-		t.Fatalf("the window write ran under statement_timeout %v (milliseconds), want its own bound, %d", seen, bound)
-	}
-	if after := boundsTimeoutOn(t, tx, "in the caller's transaction after the write"); after != callersStatementTimeout {
+	if after := storetest.StatementTimeoutIn(t, tx, "in the caller's transaction after the write"); after != callersStatementTimeout {
 		t.Fatalf("statement_timeout = %s in the caller's transaction after the write, want the caller's own %s back", after, callersStatementTimeout)
 	}
 }
 
-// boundedCallersTransaction begins a transaction on database's pool that sets
-// callersStatementTimeout of its own, as a caller's transaction with a bound of its own does; t's
-// cleanup rolls it back.
-func boundedCallersTransaction(t *testing.T, database *store.Store) pgx.Tx {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the caller's transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(callersStatementTimeout)); err != nil {
-		t.Fatalf("bound the caller's transaction: %v", err)
-	}
-	return tx
-}
-
-// boundsTimeoutOn reads the statement_timeout in force on q, as pg_settings holds it in
-// milliseconds; where says where for a failure.
-func boundsTimeoutOn(t *testing.T, q Queryer, where string) time.Duration {
-	t.Helper()
-	var milliseconds int64
-	if err := q.QueryRow(context.Background(), `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
-		t.Fatalf("read statement_timeout %s: %v", where, err)
-	}
-	return time.Duration(milliseconds) * time.Millisecond
-}
-
 // boundProbe is a BatchQueryer that sends each pipeline with a read of the statement_timeout in
 // force queued just before each statement that gives a bounded statement's transaction its earlier
-// bound back (store.RestoreStatementTimeout): what it reads, in seen, is the bound the statement
-// before it ran under, read in the same transaction with nothing between them.
+// bound back (storetest.ProbeRestores), whose reads it keeps in seen.
 type boundProbe struct {
 	BatchQueryer
 	seen []time.Duration
 }
 
 func (p *boundProbe) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	probed := &pgx.Batch{}
-	for _, queued := range batch.QueuedQueries {
-		if queued.SQL == store.RestoreStatementTimeout {
-			probe := &pgx.QueuedQuery{SQL: `select setting::bigint from pg_settings where name = 'statement_timeout'`}
-			probe.QueryRow(func(row pgx.Row) error {
-				var milliseconds int64
-				if err := row.Scan(&milliseconds); err != nil {
-					return err
-				}
-				p.seen = append(p.seen, time.Duration(milliseconds)*time.Millisecond)
-				return nil
-			})
-			probed.QueuedQueries = append(probed.QueuedQueries, probe)
-		}
-		probed.QueuedQueries = append(probed.QueuedQueries, queued)
-	}
-	return p.BatchQueryer.SendBatch(ctx, probed)
+	return p.BatchQueryer.SendBatch(ctx, storetest.ProbeRestores(batch, &p.seen))
 }

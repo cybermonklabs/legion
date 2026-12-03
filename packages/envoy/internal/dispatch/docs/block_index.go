@@ -1269,7 +1269,7 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		order by id desc
 		limit 1
 	`, owner.IssueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).QueryRow(func(row pgx.Row) error {
-		if err := row.Scan(&eventID); !errors.Is(err, pgx.ErrNoRows) {
+		if err := row.Scan(&eventID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		return nil

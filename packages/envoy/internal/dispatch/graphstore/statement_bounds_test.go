@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -91,22 +89,15 @@ func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 				t.Errorf("the write queued %q, want the node write's statements and then %q: the append's two statements between one setting of its bound and one giving back", labels, want)
 			}
 
-			seen := recordAppendBounds(t, database)
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the caller's transaction: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(callersStatementTimeout)); err != nil {
-				t.Fatalf("bound the caller's transaction: %v", err)
-			}
+			seen := storetest.RecordStatementTimeouts(t, database, "graph_tuples", "insert")
+			tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
 			if err := store.RunWrite(ctx, tx, writer.write); err != nil {
 				t.Fatalf("write: %v", err)
 			}
 			if got := seen(tx); !slices.Equal(got, []time.Duration{appendStatementTimeout, appendStatementTimeout}) {
 				t.Errorf("the append's statements ran under statement_timeout %v, want its own bound, %s, in each", got, appendStatementTimeout)
 			}
-			if after := statementTimeoutOn(t, tx); after != callersStatementTimeout {
+			if after := storetest.StatementTimeoutIn(t, tx, "in the caller's transaction"); after != callersStatementTimeout {
 				t.Errorf("statement_timeout = %s in the caller's transaction after the append, want the caller's own %s back", after, callersStatementTimeout)
 			}
 		})
@@ -134,50 +125,4 @@ func boundLabel(sql string) string {
 // give the earlier one back around its statements (queueAppend).
 func boundsTheAppend(statement explaintest.Statement) bool {
 	return slices.Contains([]string{"save", "set", "restore"}, boundLabel(statement.SQL))
-}
-
-// recordAppendBounds puts on graph_tuples, in database, a statement-level trigger that records the
-// statement_timeout in force inside each statement that inserts rows of it, and answers the
-// function that reads, on tx, what it recorded, in order.
-func recordAppendBounds(t *testing.T, database *store.Store) func(tx pgx.Tx) []time.Duration {
-	t.Helper()
-	ctx := context.Background()
-	for _, statement := range []string{
-		`create table statement_timeouts_seen (seen bigserial primary key, milliseconds bigint not null)`,
-		`create function record_statement_timeout() returns trigger language plpgsql as $$
-		begin
-			insert into statement_timeouts_seen (milliseconds)
-			select setting::bigint from pg_settings where name = 'statement_timeout';
-			return null;
-		end $$`,
-		`create trigger record_statement_timeout after insert on graph_tuples
-			for each statement execute function record_statement_timeout()`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("record the statement_timeout of each append: %v", err)
-		}
-	}
-	return func(tx pgx.Tx) []time.Duration {
-		t.Helper()
-		var milliseconds []int64
-		if err := tx.QueryRow(ctx, `select coalesce(array_agg(milliseconds order by seen), '{}') from statement_timeouts_seen`).Scan(&milliseconds); err != nil {
-			t.Fatalf("read the statement_timeouts recorded on graph_tuples: %v", err)
-		}
-		seen := make([]time.Duration, len(milliseconds))
-		for index, each := range milliseconds {
-			seen[index] = time.Duration(each) * time.Millisecond
-		}
-		return seen
-	}
-}
-
-// statementTimeoutOn reads the statement_timeout in force in tx, as pg_settings holds it in
-// milliseconds.
-func statementTimeoutOn(t *testing.T, tx pgx.Tx) time.Duration {
-	t.Helper()
-	var milliseconds int64
-	if err := tx.QueryRow(context.Background(), `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
-		t.Fatalf("read statement_timeout in the caller's transaction: %v", err)
-	}
-	return time.Duration(milliseconds) * time.Millisecond
 }

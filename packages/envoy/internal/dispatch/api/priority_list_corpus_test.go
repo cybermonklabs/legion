@@ -310,7 +310,7 @@ func seedListCorpus(t *testing.T) listCorpus {
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
 	// Rewrites the 13,298 issues with statement_timeout off; the listings under test keep the role's default.
-	if err := withoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
+	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		for _, statement := range []string{
 			`update issues set
 				labels = case when number % 5 = 0 then array['Alpha'] when number % 7 = 0 then array['beta', 'ALPHA'] else '{}' end,

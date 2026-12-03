@@ -35,23 +35,17 @@ type LockWait struct {
 // RequireLockWaitsPastTheRolesDefault holds each of waits, in a subtest of its own, to waiting for
 // its lock past the role's default statement_timeout and giving its transaction back the bound in
 // force before. It gives the role of the test's login a default of LockWaitRoleDefault in
-// database's own database (testdb.WithRoleStatementTimeout), on a store whose pool opens every
-// connection after, so each starts at that default. Each subtest holds the lock with Hold in one
-// transaction, runs Wait in another, and lets the lock go LockWaitPastTheDefault after Wait's
-// backend queued behind it (WaitForQueuedBehind). Wait must then answer nil, and its transaction
-// read LockWaitRoleDefault again. The subtests run one at a time, and the caller runs no other
-// test in parallel with this one: every statement of a subtest runs under 200 ms, a wall-clock
-// bound the parallel tests' load could push a statement around the wait past.
+// database's own database (SetRoleDefault), on a store whose pool opens every connection after,
+// so each starts at that default. Each subtest holds the lock with Hold in one transaction, runs
+// Wait in another, and lets the lock go LockWaitPastTheDefault after Wait's backend queued behind
+// it (WaitForQueuedBehind). Wait must then answer nil, and its transaction read
+// LockWaitRoleDefault again. The subtests run one at a time, and the caller runs no other test in
+// parallel with this one: every statement of a subtest runs under 200 ms, a wall-clock bound the
+// parallel tests' load could push a statement around the wait past.
 func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, waits []LockWait) {
 	t.Helper()
 	ctx := context.Background()
-	var name string
-	if err := database.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
-		t.Fatalf("read the test's database: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, LockWaitRoleDefault)); err != nil {
-		t.Fatalf("give the role a default statement_timeout of %s: %v", LockWaitRoleDefault, err)
-	}
+	SetRoleDefault(t, database, LockWaitRoleDefault)
 	slow := Reopened(t, database, func(*pgxpool.Config) {})
 	for _, wait := range waits {
 		t.Run(wait.Name, func(t *testing.T) {
@@ -68,7 +62,7 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 				t.Fatalf("begin the waiter's transaction: %v", err)
 			}
 			testcleanup.Add(t, func() { _ = waiter.Rollback(context.Background()) })
-			if before := lockWaitTimeout(t, waiter, "in the waiter's transaction before the wait"); before != LockWaitRoleDefault {
+			if before := StatementTimeoutIn(t, waiter, "in the waiter's transaction before the wait"); before != LockWaitRoleDefault {
 				t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, LockWaitRoleDefault)
 			}
 			var pid uint32
@@ -88,20 +82,24 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 				t.Fatalf("the wait answered %v after waiting %s past the role's default of %s, want nil: the wait runs with no statement_timeout",
 					err, LockWaitPastTheDefault, LockWaitRoleDefault)
 			}
-			if after := lockWaitTimeout(t, waiter, "in the waiter's transaction after the wait"); after != LockWaitRoleDefault {
+			if after := StatementTimeoutIn(t, waiter, "in the waiter's transaction after the wait"); after != LockWaitRoleDefault {
 				t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, LockWaitRoleDefault)
 			}
 		})
 	}
 }
 
-// lockWaitTimeout reads the statement_timeout in force in tx, as pg_settings holds it in
-// milliseconds; where says where for a failure.
-func lockWaitTimeout(t *testing.T, tx pgx.Tx, where string) time.Duration {
+// SetRoleDefault gives the role of the test's login a default statement_timeout of d in
+// database's own database (testdb.WithRoleStatementTimeout), which every session of the role
+// opened there from now on starts with.
+func SetRoleDefault(t testing.TB, database *store.Store, d time.Duration) {
 	t.Helper()
-	var milliseconds int64
-	if err := tx.QueryRow(context.Background(), `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
-		t.Fatalf("read statement_timeout %s: %v", where, err)
+	ctx := context.Background()
+	var name string
+	if err := database.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
+		t.Fatalf("read the test's database: %v", err)
 	}
-	return time.Duration(milliseconds) * time.Millisecond
+	if _, err := database.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, d)); err != nil {
+		t.Fatalf("give the role a default statement_timeout of %s: %v", d, err)
+	}
 }

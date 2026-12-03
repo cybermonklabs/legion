@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -81,16 +82,20 @@ func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 // caller that held more than a tenth of the minute that ended. It shows a caller's share and
 // refuses no request for it, and a charge sends no statement.
 //
-// It holds the current minute and the one before, no more: a map of each from caller to time,
-// whose size is the callers of two minutes, at most one entry for each request, so it needs no cap
-// of its own. A charge allocates nothing for a caller already charged in its minute. Each server
-// builds its own (cmd/dispatch, on the process's registry and clock.Real()), so the tests of a
-// package whose servers run beside each other keep their own. A nil *Shares charges nothing and
-// runs no loop, for a server a test builds that reads no charge.
+// It holds the current minute and the one before, no more, and a minute's map from caller to time
+// only until Run reports the minute, so its size is at most the callers of two minutes, at most
+// one entry for each request, and it needs no cap of its own. A charge allocates nothing for a
+// caller already charged in its minute. Each server builds its own (cmd/dispatch, on the
+// process's registry and clock.Real()), so the tests of a package whose servers run beside each
+// other keep their own. A nil *Shares charges nothing and runs no loop, for a server a test
+// builds that reads no charge.
 type Shares struct {
 	clock clock.Clock
 	// seconds is the counter's series of each kind, bound once.
 	seconds [chargeKinds]*metrics.SecondsSeries
+	// observed is whether observe is set, read without the lock, so a charge of 0 ms takes the
+	// lock only for a test that observes it.
+	observed atomic.Bool
 
 	mu sync.Mutex
 	// minutes are the minutes held, oldest first: at most two.
@@ -106,7 +111,8 @@ type chargedCaller struct {
 }
 
 // heldMinute is the time charged in one UTC minute: each caller's and their total, and whether Run
-// has logged the minute's lines.
+// has logged the minute's lines. Run takes callers from the minute when it reports it, which
+// leaves it nil.
 type heldMinute struct {
 	start    time.Time
 	callers  map[chargedCaller]int64
@@ -132,18 +138,24 @@ func NewShares(registry *metrics.Registry, clk clock.Clock) *Shares {
 func (s *Shares) OnChargeForTest(observe func(kind, key string, milliseconds int64)) {
 	s.mu.Lock()
 	s.observe = observe
+	s.observed.Store(observe != nil)
 	s.mu.Unlock()
 }
 
 // charge adds milliseconds, a request's db_ms, to the counter of kind and to the caller's time in
 // the minute the ledger's clock reads, read under the ledger's lock so the charge lands on one side
 // of Run's report of that minute. A request that spent no time in the database adds nothing to a
-// minute.
+// minute, and takes the lock only when a test observes the ledger (OnChargeForTest). A charge
+// into a minute Run has reported, which only a clock that stepped back reaches, adds nothing to
+// it either.
 func (s *Shares) charge(kind chargeKind, key string, milliseconds int64) {
 	if s == nil {
 		return
 	}
 	s.seconds[kind].AddMilliseconds(milliseconds)
+	if milliseconds <= 0 && !s.observed.Load() {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.observe != nil {
@@ -153,6 +165,9 @@ func (s *Shares) charge(kind chargeKind, key string, milliseconds int64) {
 		return
 	}
 	held := s.minuteLocked(minuteOf(s.clock.Now()))
+	if held.reported {
+		return
+	}
 	held.callers[chargedCaller{kind, key}] += milliseconds
 	held.total += milliseconds
 }
@@ -214,17 +229,26 @@ type callerShare struct {
 
 // report logs the share lines of each held minute that has ended and not been reported, oldest
 // first, drops every minute but the current one and the one before, and returns the next minute
-// boundary, all on one reading of the clock. It logs once it has let the lock go, so no charge
-// waits on the log's write.
+// boundary, all on one reading of the clock. Under the lock it marks each such minute reported
+// and takes its callers from it; it picks, sorts and logs the lines once it has let the lock go,
+// so no charge waits on that work or on the log's write.
 func (s *Shares) report() (next time.Time) {
 	s.mu.Lock()
 	current := minuteOf(s.clock.Now())
-	var lines []callerShare
+	var ended []heldMinute
 	for _, held := range s.minutes {
 		if held.reported || !held.start.Before(current) {
 			continue
 		}
 		held.reported = true
+		ended = append(ended, *held)
+		held.callers = nil
+	}
+	before := current.Add(-time.Minute)
+	s.minutes = slices.DeleteFunc(s.minutes, func(held *heldMinute) bool { return held.start.Before(before) })
+	s.mu.Unlock()
+	var lines []callerShare
+	for _, held := range ended {
 		first := len(lines)
 		for caller, milliseconds := range held.callers {
 			// More than a tenth, in whole milliseconds: a caller at exactly a tenth is not logged.
@@ -236,9 +260,6 @@ func (s *Shares) report() (next time.Time) {
 			return cmp.Or(cmp.Compare(b.milliseconds, a.milliseconds), cmp.Compare(a.caller.kind, b.caller.kind), strings.Compare(a.caller.key, b.caller.key))
 		})
 	}
-	before := current.Add(-time.Minute)
-	s.minutes = slices.DeleteFunc(s.minutes, func(held *heldMinute) bool { return held.start.Before(before) })
-	s.mu.Unlock()
 	for _, line := range lines {
 		slog.Info(ShareMessage,
 			"minute", line.minute.Format(time.RFC3339),

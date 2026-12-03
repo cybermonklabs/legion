@@ -32,7 +32,7 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 		{"a page of the suggestion outcome sweep", beginSuggestionPage, suggestionPageStatementTimeout},
 		{"a project's refresh of its term statistics", beginSearchTermRefresh, searchTermRefreshStatementTimeout},
 	} {
-		if before := boundOn(t, database.Pool, "on the pool before "+transaction.name); before != store.RoleStatementTimeout {
+		if before := storetest.StatementTimeoutIn(t, database.Pool, "on the pool before "+transaction.name); before != store.RoleStatementTimeout {
 			t.Fatalf("statement_timeout = %s on the pool before %s, want the role's default %s, or this test reads nothing",
 				before, transaction.name, store.RoleStatementTimeout)
 		}
@@ -40,14 +40,14 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin %s: %v", transaction.name, err)
 		}
-		if inside := boundOn(t, tx, "inside "+transaction.name); inside != transaction.bound {
+		if inside := storetest.StatementTimeoutIn(t, tx, "inside "+transaction.name); inside != transaction.bound {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("statement_timeout = %s inside %s, want its own bound, %s", inside, transaction.name, transaction.bound)
 		}
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatalf("end %s: %v", transaction.name, err)
 		}
-		if after := boundOn(t, database.Pool, "on the pool after "+transaction.name); after != store.RoleStatementTimeout {
+		if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after "+transaction.name); after != store.RoleStatementTimeout {
 			t.Fatalf("statement_timeout = %s on the pool after %s, want the role's default %s: set local must not follow a pooled connection",
 				after, transaction.name, store.RoleStatementTimeout)
 		}
@@ -83,7 +83,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	if inside != issueReadAtCutStatementTimeout {
 		t.Fatalf("statement_timeout = %s inside the issue read's first batch at a cut, want its own bound, %s", inside, issueReadAtCutStatementTimeout)
 	}
-	if after := boundOn(t, database.Pool, "on the pool after the read at a cut"); after != store.RoleStatementTimeout {
+	if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after the read at a cut"); after != store.RoleStatementTimeout {
 		t.Fatalf("statement_timeout = %s on the pool after the read at a cut, want the role's default %s", after, store.RoleStatementTimeout)
 	}
 	present := &pgx.Batch{}
@@ -145,7 +145,7 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 		t.Fatalf("statement_timeout = %s and transaction_read_only = %s in the priorities read's pipeline, want its own bound, %s, and on",
 			inside, readOnly, priorityReadStatementTimeout)
 	}
-	if after := boundOn(t, database.Pool, "on the pool after the priorities read"); after != store.RoleStatementTimeout {
+	if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after the priorities read"); after != store.RoleStatementTimeout {
 		t.Fatalf("statement_timeout = %s on the pool after the priorities read, want the role's default %s", after, store.RoleStatementTimeout)
 	}
 	if err := database.Pool.QueryRow(ctx, `show transaction_read_only`).Scan(&readOnly); err != nil || readOnly != "off" {
@@ -170,17 +170,4 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	if !bounded {
 		t.Fatalf("readPriorities sent no priorityReadQuery just after the set_configs of its read-only bound: %v", sent)
 	}
-}
-
-// boundOn reads the statement_timeout in force on q, as pg_settings holds it in milliseconds;
-// where says where for a failure.
-func boundOn(t *testing.T, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, where string) time.Duration {
-	t.Helper()
-	var milliseconds int64
-	if err := q.QueryRow(context.Background(), `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
-		t.Fatalf("read statement_timeout %s: %v", where, err)
-	}
-	return time.Duration(milliseconds) * time.Millisecond
 }

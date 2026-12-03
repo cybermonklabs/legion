@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -628,10 +628,7 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 	pool := factsDatabase(t)
 	const issues, build = 80000, "legion-envoy-running"
 	// Loads 80,000 issues, facts and filings with statement_timeout off; the deletions under test keep the role's default.
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, store.NoStatementTimeout); err != nil {
-			return err
-		}
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			insert into projects (key, name, default_assignee) values ('PL', 'Plans', 'alice');
 			insert into issues (key, project_key, number, title, status, rank, created_by)

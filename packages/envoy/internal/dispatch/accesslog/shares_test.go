@@ -87,28 +87,19 @@ func spend(t *testing.T, logged *lockedBuffer, shares *Shares, kind, id string, 
 	return lines[len(lines)-1]
 }
 
-// shareLines are the share lines logged holds, in order.
-func shareLines(logged *lockedBuffer) []string {
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="`+ShareMessage+`"`) {
-			lines = append(lines, line)
-		}
+// The share lines' reader, accesslogtest.ShareLines, holds its own copy of ShareMessage, since it
+// cannot import this package: the two are one text.
+func TestTheShareLinesReaderMatchesTheShareMessage(t *testing.T) {
+	if accesslogtest.ShareMessage != ShareMessage {
+		t.Fatalf("accesslogtest.ShareMessage = %q, want accesslog.ShareMessage %q", accesslogtest.ShareMessage, ShareMessage)
 	}
-	return lines
-}
-
-// shareLine is the text a share line ends with, from its message on.
-func shareLine(minute time.Time, kind, caller string, milliseconds int64, share string, total int64) string {
-	return fmt.Sprintf(`msg="%s" minute=%s caller_kind=%s caller=%s db_ms=%d share=%s process_db_ms=%d`,
-		ShareMessage, minute.Format(time.RFC3339), kind, caller, milliseconds, share, total)
 }
 
 // requireShareLines fails t unless logged holds exactly the share lines want, in order, each
-// ending with its text (shareLine).
+// ending with its text (accesslogtest.ShareLine).
 func requireShareLines(t *testing.T, logged *lockedBuffer, want ...string) {
 	t.Helper()
-	got := shareLines(logged)
+	got := accesslogtest.ShareLines(logged.String())
 	matches := len(got) == len(want)
 	for i := 0; matches && i < len(want); i++ {
 		matches = strings.HasSuffix(got[i], want[i])
@@ -182,7 +173,7 @@ func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 				t.Errorf("the counter reads\n%s\nwant its %s series at 1.500", text, row.kind)
 			}
 			rig.reach(t, minutesAfter(1))
-			requireShareLines(t, rig.logged, shareLine(testMinute, row.kind, row.key, 1500, "1.000", 1500))
+			requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, row.kind, row.key, 1500, "1.000", 1500))
 		})
 	}
 }
@@ -201,7 +192,7 @@ func TestCallerShares(t *testing.T) {
 			spend(t, rig.logged, rig.shares, KindSession, fmt.Sprintf("session-%016d", i), 70*time.Millisecond)
 		}
 		rig.reach(t, minutesAfter(1))
-		requireShareLines(t, rig.logged, shareLine(testMinute, "person", "a@d.example", 600, "0.600", 1000))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, "person", "a@d.example", 600, "0.600", 1000))
 	})
 
 	t.Run("2: a caller at exactly a tenth is not logged", func(t *testing.T) {
@@ -228,7 +219,7 @@ func TestCallerShares(t *testing.T) {
 		}), rig.shares).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		requireShareLines(t, rig.logged)
 		rig.reach(t, minutesAfter(2))
-		requireShareLines(t, rig.logged, shareLine(minutesAfter(1), "person", "a@d.example", 300, "1.000", 300))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(minutesAfter(1), "person", "a@d.example", 300, "1.000", 300))
 	})
 
 	t.Run("5: a charge at the boundary itself is in the minute the boundary starts", func(t *testing.T) {
@@ -237,18 +228,18 @@ func TestCallerShares(t *testing.T) {
 		rig.clock.Set(minutesAfter(1))
 		spend(t, rig.logged, rig.shares, KindUser, "a@d.example", 400*time.Millisecond)
 		rig.clock.AwaitArmedAt(t, "the share loop's next minute boundary, armed once its report is out", minutesAfter(2))
-		requireShareLines(t, rig.logged, shareLine(testMinute, "person", "a@d.example", 600, "1.000", 600))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, "person", "a@d.example", 600, "1.000", 600))
 		rig.reach(t, minutesAfter(2))
 		requireShareLines(t, rig.logged,
-			shareLine(testMinute, "person", "a@d.example", 600, "1.000", 600),
-			shareLine(minutesAfter(1), "person", "a@d.example", 400, "1.000", 400))
+			accesslogtest.ShareLine(testMinute, "person", "a@d.example", 600, "1.000", 600),
+			accesslogtest.ShareLine(minutesAfter(1), "person", "a@d.example", 400, "1.000", 400))
 	})
 
 	t.Run("6: the minute reported is dropped at the next boundary, and two are held at most", func(t *testing.T) {
 		rig := newLedgerRig(t)
 		spend(t, rig.logged, rig.shares, KindUser, "a@d.example", 500*time.Millisecond)
 		rig.reach(t, minutesAfter(1))
-		requireShareLines(t, rig.logged, shareLine(testMinute, "person", "a@d.example", 500, "1.000", 500))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, "person", "a@d.example", 500, "1.000", 500))
 		spend(t, rig.logged, rig.shares, KindUser, "b@d.example", 200*time.Millisecond)
 		if held, want := heldMinutes(rig.shares), []time.Time{testMinute, minutesAfter(1)}; !slices.Equal(held, want) {
 			t.Fatalf("the ledger holds the minutes %v at %v, want %v", held, minutesAfter(1), want)
@@ -259,20 +250,20 @@ func TestCallerShares(t *testing.T) {
 			t.Fatalf("the ledger holds the minutes %v at %v, want %v", held, minutesAfter(2), want)
 		}
 		requireShareLines(t, rig.logged,
-			shareLine(testMinute, "person", "a@d.example", 500, "1.000", 500),
-			shareLine(minutesAfter(1), "person", "b@d.example", 200, "1.000", 200))
+			accesslogtest.ShareLine(testMinute, "person", "a@d.example", 500, "1.000", 500),
+			accesslogtest.ShareLine(minutesAfter(1), "person", "b@d.example", 200, "1.000", 200))
 	})
 
 	t.Run("7: a jump past several boundaries logs the minute held once and drops it", func(t *testing.T) {
 		rig := newLedgerRig(t)
 		spend(t, rig.logged, rig.shares, KindUser, "a@d.example", 500*time.Millisecond)
 		rig.reach(t, minutesAfter(3))
-		requireShareLines(t, rig.logged, shareLine(testMinute, "person", "a@d.example", 500, "1.000", 500))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, "person", "a@d.example", 500, "1.000", 500))
 		if held := heldMinutes(rig.shares); len(held) != 0 {
 			t.Fatalf("the ledger still holds the minutes %v after reporting them", held)
 		}
 		rig.reach(t, minutesAfter(4))
-		requireShareLines(t, rig.logged, shareLine(testMinute, "person", "a@d.example", 500, "1.000", 500))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, "person", "a@d.example", 500, "1.000", 500))
 	})
 
 	t.Run("8: a loop whose context ended logs nothing more, and the counter keeps the time", func(t *testing.T) {
@@ -296,9 +287,9 @@ func TestCallerShares(t *testing.T) {
 		spend(t, rig.logged, rig.shares, KindSession, "session-0123456789abcdef", 300*time.Millisecond)
 		rig.reach(t, minutesAfter(1))
 		requireShareLines(t, rig.logged,
-			shareLine(testMinute, "person", "b@d.example", 500, "0.500", 1000),
-			shareLine(testMinute, "session", "session-0123456789abcdef", 300, "0.300", 1000),
-			shareLine(testMinute, "person", "a@d.example", 200, "0.200", 1000))
+			accesslogtest.ShareLine(testMinute, "person", "b@d.example", 500, "0.500", 1000),
+			accesslogtest.ShareLine(testMinute, "session", "session-0123456789abcdef", 300, "0.300", 1000),
+			accesslogtest.ShareLine(testMinute, "person", "a@d.example", 200, "0.200", 1000))
 	})
 }
 
@@ -325,12 +316,6 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 		counterSample("session", "0.040")+counterSample("token", "0.007"); text != want {
 		t.Fatalf("after the charges the counter reads\n%s\nwant\n%s", text, want)
 	}
-}
-
-// observedCharge is one charge the ledger made, as OnChargeForTest hands it on.
-type observedCharge struct {
-	kind, key    string
-	milliseconds int64
 }
 
 // Each request's time is charged to the caller R4 orders: a signed-in person by the login, a
@@ -504,9 +489,9 @@ func TestTheChargeKeysEachCredentialAsR4Orders(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
 			shares := NewShares(metrics.New(), clocktest.New(testMinute))
-			var charges []observedCharge
+			var charges []accesslogtest.Charge
 			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
-				charges = append(charges, observedCharge{kind, key, milliseconds})
+				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
 			})
 			Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				if row.note != nil {
@@ -527,8 +512,8 @@ func TestTheChargeKeysEachCredentialAsR4Orders(t *testing.T) {
 					t.Errorf("access-log line %q carries forbidden %q", got, forbid)
 				}
 			}
-			want := []observedCharge{{row.kind, row.key, accesslogtest.Timings(t, got)[0]}}
-			if !slices.Equal(charges, want) || want[0].milliseconds != 7 {
+			want := []accesslogtest.Charge{{Kind: row.kind, Key: row.key, Milliseconds: accesslogtest.Timings(t, got)[0]}}
+			if !slices.Equal(charges, want) || want[0].Milliseconds != 7 {
 				t.Fatalf("the request's charges are %+v, want %+v, 7 ms, the line's db_ms; its line: %s", charges, want, got)
 			}
 		})
@@ -545,9 +530,9 @@ func TestTheChargeKeysEachCredentialAsR4Orders(t *testing.T) {
 		t.Run(pair.name, func(t *testing.T) {
 			_ = capture(t)
 			shares := NewShares(metrics.New(), clocktest.New(testMinute))
-			var charges []observedCharge
+			var charges []accesslogtest.Charge
 			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
-				charges = append(charges, observedCharge{kind, key, milliseconds})
+				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
 			})
 			for _, id := range []string{pair.idA, pair.idB} {
 				Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -555,7 +540,7 @@ func TestTheChargeKeysEachCredentialAsR4Orders(t *testing.T) {
 					TimingOf(r.Context()).AddDatabase(7*time.Millisecond, 1)
 				}), shares).ServeHTTP(httptest.NewRecorder(), direct(t))
 			}
-			want := []observedCharge{{"token", pair.idA, 7}, {"token", pair.idB, 7}}
+			want := []accesslogtest.Charge{{Kind: "token", Key: pair.idA, Milliseconds: 7}, {Kind: "token", Key: pair.idB, Milliseconds: 7}}
 			if !slices.Equal(charges, want) {
 				t.Fatalf("charges = %+v, want %+v", charges, want)
 			}

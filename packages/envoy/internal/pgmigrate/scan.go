@@ -34,8 +34,13 @@ func misplacedMarker(name, sql string) error {
 		}
 		return fmt.Errorf(
 			"migration %s line %d: the %s marker is read on the first line alone, so this file would run in a transaction: put the marker on its first line, and any replaces line after it",
-			name, 1+strings.Count(sql[:token.start], "\n"), nonTransactionalMarker)
+			name, lineOf(sql, token.start), nonTransactionalMarker)
 	})
+}
+
+// lineOf is the line of sql, counted from 1, that the byte at offset is on.
+func lineOf(sql string, offset int) int {
+	return 1 + strings.Count(sql[:offset], "\n")
 }
 
 // statementTimeoutMarker opens a migration's declaration of its own statement bound
@@ -78,10 +83,10 @@ func statementTimeoutDeclaration(name, sql string) (time.Duration, error) {
 			return errFirstStatement
 		}
 		text := strings.TrimSuffix(sql[token.start:token.end], "\r")
-		if !strings.HasPrefix(text, "--") || !hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), statementTimeoutMarker) {
+		if !isMarkerComment(text, statementTimeoutMarker) {
 			return nil
 		}
-		line := 1 + strings.Count(sql[:token.start], "\n")
+		line := lineOf(sql, token.start)
 		match := statementTimeoutForm.FindStringSubmatch(text)
 		if match == nil || token.start > 0 && sql[token.start-1] != '\n' {
 			problems = append(problems, fmt.Errorf(

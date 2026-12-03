@@ -17,9 +17,6 @@ func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registrat
 			stats := collectPoolStats(pool, registration)
 			samples := make([]metrics.GaugeSample, 0, len(stats))
 			for _, ps := range stats {
-				if ps.Stat == nil {
-					continue
-				}
 				samples = append(samples, metrics.GaugeSample{
 					Labels: [][2]string{{"pool", ps.Name}},
 					Value:  int64(read(ps.Stat)),
@@ -46,10 +43,7 @@ func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registrat
 }
 
 func collectPoolStats(pool *store.Pool, registration *processes.Registration) []store.PoolStats {
-	var stats []store.PoolStats
-	if pool != nil {
-		stats = pool.Stats()
-	}
+	stats := pool.Stats()
 	if stat := registration.PoolStat(); stat != nil {
 		stats = append(stats, store.PoolStats{Name: "registry", Stat: stat})
 	}

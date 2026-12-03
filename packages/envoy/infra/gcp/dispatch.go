@@ -951,9 +951,17 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "existingCluster.location", true
 		}
 	}
-	for _, f := range dispatchConnectionBudgetSeedFields(args.ConnectionBudget) {
-		if bus.HoldsSeed(f.value) {
-			return f.path, true
+	if b := args.ConnectionBudget; b != nil {
+		// A role's name is refused by roles alone: a path naming the role would quote the seed.
+		for role := range b.Roles {
+			if bus.HoldsSeed(role) {
+				return "connectionBudget.roles", true
+			}
+		}
+		for i, process := range b.OtherProcesses {
+			if bus.HoldsSeed(process.Kind) {
+				return fmt.Sprintf("connectionBudget.otherProcesses[%d].kind", i), true
+			}
 		}
 	}
 	return "", false

@@ -349,14 +349,20 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 const searchTermRefreshStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
 
 // beginSearchTermRefresh opens the transaction a project's refresh runs in, under
-// searchTermRefreshStatementTimeout, set local so the pooled connection carries it no further. A
-// transaction whose setting failed is rolled back here.
+// searchTermRefreshStatementTimeout (beginBounded).
 func beginSearchTermRefresh(ctx context.Context, pool *store.Pool) (pgx.Tx, error) {
+	return beginBounded(ctx, pool, searchTermRefreshStatementTimeout)
+}
+
+// beginBounded opens a transaction on pool under bound, set local so the pooled connection
+// carries it no further. A transaction whose setting failed is rolled back here, on ctx without
+// its cancellation, so an ended ctx still ends the transaction.
+func beginBounded(ctx context.Context, pool *store.Pool, bound time.Duration) (pgx.Tx, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(searchTermRefreshStatementTimeout)); err != nil {
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(bound)); err != nil {
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 		return nil, err
 	}

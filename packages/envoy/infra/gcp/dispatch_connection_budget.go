@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
-
 	"github.com/sjawhar/envoy/infra/core"
 )
 
@@ -51,17 +49,15 @@ func (t connectionTerm) String() string {
 // dispatchServerProcesses are the app pods that can hold connections at one time, by kind, at
 // dispatchConnectionsPerPod each, for the update rule the app Deployment renders with: the
 // strategy its replica count gives it (dispatchStrategyFor), or the writer hold's
-// (heldReplacement) under replaceUnderHold. A rolling update runs the replicas new pods and the
-// maxSurge pods above them, while up to as many old pods as the replicas are still in their grace
-// period, each holding its connections until its server stops; maxUnavailable lets an old pod go
-// sooner, never more of them. A Recreate roll starts no new pod until every old pod has gone, so
-// it runs the replicas pods alone.
+// (heldReplacementStrategy) under replaceUnderHold. A rolling update runs the replicas new pods
+// and the maxSurge pods above them, while up to as many old pods as the replicas are still in
+// their grace period, each holding its connections until its server stops; maxUnavailable lets an
+// old pod go sooner, never more of them. A Recreate roll starts no new pod until every old pod has
+// gone, so it runs the replicas pods alone.
 func dispatchServerProcesses(replicas int, replaceUnderHold bool) []connectionTerm {
 	strategy := dispatchStrategyFor(replicas)
 	if replaceUnderHold {
-		// heldReplacement annotates the metadata it is given; only the strategy it returns is
-		// read here.
-		strategy = heldReplacement(&metav1.ObjectMetaArgs{})
+		strategy = heldReplacementStrategy
 	}
 	rolling := strategy.rollingUpdate
 	if rolling == nil {
@@ -180,21 +176,4 @@ func dispatchConnectionRoles(roles map[string]int) []string {
 		}
 	}
 	return names
-}
-
-// dispatchConnectionBudgetSeedFields are the block's plain strings by their input paths, for
-// dispatchSeededInput, none without the block: each role's name, by roles alone, since a path
-// naming the role would quote the seed, and each process's kind. Both reach the budget's account.
-func dispatchConnectionBudgetSeedFields(b *DispatchConnectionBudgetArgs) []struct{ path, value string } {
-	if b == nil {
-		return nil
-	}
-	var fields []struct{ path, value string }
-	for _, role := range slices.Sorted(maps.Keys(b.Roles)) {
-		fields = append(fields, struct{ path, value string }{"connectionBudget.roles", role})
-	}
-	for i, process := range b.OtherProcesses {
-		fields = append(fields, struct{ path, value string }{fmt.Sprintf("connectionBudget.otherProcesses[%d].kind", i), process.Kind})
-	}
-	return fields
 }

@@ -173,11 +173,8 @@ func clone(t testing.TB, template string) *store.Store {
 		t.Fatalf("clone isolated database from template %s: %v", template, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
-		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
-	}
-	if err := adminExec(t, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
-		t.Fatalf("give the role its statement_timeout on the clone %s: %v", name, err)
+	if err := productionSettings(t, name, "the clone "+name); err != nil {
+		t.Fatal(err)
 	}
 	database, err := store.Open(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)))
 	if err != nil {
@@ -255,15 +252,12 @@ func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
 	name := randomName(t, "dispatch_test_")
-	if err := adminExec(t, "create database "+name+" strategy file_copy"); err != nil {
+	if err := adminExec(t, createStatement(name)); err != nil {
 		t.Fatalf("create empty database: %v", err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
-		t.Fatalf("turn JIT off on %s: %v", name, err)
-	}
-	if err := adminExec(t, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
-		t.Fatalf("give the role its statement_timeout on %s: %v", name, err)
+	if err := productionSettings(t, name, name); err != nil {
+		t.Fatal(err)
 	}
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
@@ -313,18 +307,14 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 		}
 		name := "dispatch_template_" + suffix
 		// The template is a file copy of template1, for the reason each clone of it is one.
-		if err := adminExec(t, "create database "+name+" strategy file_copy"); err != nil {
+		if err := adminExec(t, createStatement(name)); err != nil {
 			entry.err = fmt.Errorf("create template database: %w", err)
 			return
 		}
 		// Named once it exists, so Run drops exactly the templates that were made.
 		entry.name = name
-		if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
-			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
-			return
-		}
-		if err := adminExec(t, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
-			entry.err = fmt.Errorf("give the role its statement_timeout on the template database: %w", err)
+		if err := productionSettings(t, name, "the template database"); err != nil {
+			entry.err = err
 			return
 		}
 		if err := migrate(testdb.WithConnectDeadline(t, databaseURL(shared.server, entry.name))); err != nil {
@@ -349,6 +339,27 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 // than a copy through the write-ahead log (the package comment says why).
 func cloneStatement(name, template string) string {
 	return "create database " + name + " template " + template + " strategy file_copy"
+}
+
+// createStatement returns the create database that makes name an empty database, a copy of
+// template1's files rather than a copy through the write-ahead log (the package comment says why).
+func createStatement(name string) string {
+	return "create database " + name + " strategy file_copy"
+}
+
+// productionSettings gives the database name the two settings this package gives each database it
+// makes, a template included (the package comment says why): JIT off (testdb.WithoutJIT), and the
+// login's role starting each session there at store.RoleStatementTimeout
+// (testdb.WithRoleStatementTimeout). Its error names the setting it could not give, and the
+// database as what names it.
+func productionSettings(t testing.TB, name, what string) error {
+	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
+		return fmt.Errorf("turn JIT off on %s: %w", what, err)
+	}
+	if err := adminExec(t, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
+		return fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
+	}
+	return nil
 }
 
 // adminExec runs statement, one a test makes (clone, Empty, OpenFrom), on the admin pool. Its wait

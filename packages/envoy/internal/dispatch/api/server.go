@@ -77,10 +77,9 @@ func projectKeyProblem(field, value string) string {
 }
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token.
-// *oidc.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every Verify
-// and VerifyClaims fails with an error matching oidc.ErrIssuerUnavailable.
+// *oidc.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every
+// VerifyClaims fails with an error matching oidc.ErrIssuerUnavailable.
 type ServiceTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (oidc.Claims, error)
 	VerifyClaims(ctx context.Context, raw string, into ...any) (oidc.Claims, error)
 }
 

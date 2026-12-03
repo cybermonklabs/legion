@@ -1,12 +1,12 @@
 package routes
 
 import (
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -174,13 +174,6 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 	}
 }
 
-// routerCharge is one charge a router's ledger made, as accesslog.Shares.OnChargeForTest hands it
-// on.
-type routerCharge struct {
-	kind, key    string
-	milliseconds int64
-}
-
 // TestEveryLineTheRouterWritesIsCharged is the inventory of the places that write an access-log
 // line behind routes.New: an API route of the table, the document socket's upgrade, the live
 // socket, each /auth route, the GitHub proxy, the dev sign-in, an unmatched path, a path under an
@@ -251,11 +244,11 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			shares := accesslog.NewShares(metrics.New(), clock.Real())
 			var mu sync.Mutex
-			var charges []routerCharge
+			var charges []accesslogtest.Charge
 			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
 				mu.Lock()
 				defer mu.Unlock()
-				charges = append(charges, routerCharge{kind, key, milliseconds})
+				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
 			})
 			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 				if row.configure != nil {
@@ -279,8 +272,8 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			want := []routerCharge{{row.kind, row.key, accesslogtest.Timings(t, lines[0])[0]}}
-			if fmt.Sprint(charges) != fmt.Sprint(want) {
+			want := []accesslogtest.Charge{{Kind: row.kind, Key: row.key, Milliseconds: accesslogtest.Timings(t, lines[0])[0]}}
+			if !slices.Equal(charges, want) {
 				t.Fatalf("the request (answered %d) charged %+v, want %+v; its line: %s", response.Code, charges, want, lines[0])
 			}
 		})

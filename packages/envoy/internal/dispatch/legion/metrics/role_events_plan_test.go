@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -36,10 +35,7 @@ func TestTheRoleEventsReadReadsTheIssuesRowsByIssue(t *testing.T) {
 	exec := func(what, sql string, args ...any) int64 {
 		t.Helper()
 		var tag pgconn.CommandTag
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, store.NoStatementTimeout); err != nil {
-				return err
-			}
+		if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 			var err error
 			tag, err = tx.Exec(ctx, sql, args...)
 			return err

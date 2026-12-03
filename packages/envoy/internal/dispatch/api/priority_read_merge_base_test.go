@@ -643,7 +643,7 @@ var mergeBaseCorpusStates = []struct {
 	{"with every pair null", func(t *testing.T, database *store.Store) {
 		t.Helper()
 		// Rewrites the 15,771 issues with statement_timeout off; the reads under test keep the role's default.
-		if err := withoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 			_, err := tx.Exec(context.Background(), `update issues set last_event_at = null, last_event_at_seq = null`)
 			return err
 		}); err != nil {

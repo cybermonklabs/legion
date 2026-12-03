@@ -190,7 +190,7 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 		return fmt.Errorf("name the corpus's projects: %w", err)
 	}
 	// Loads 15,771 issues and 699,947 events with statement_timeout off; the reads under test keep the role's default.
-	if err := withoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
+	if err := storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, prioritiesReadCorpusSQL)
 		return err
 	}); err != nil {

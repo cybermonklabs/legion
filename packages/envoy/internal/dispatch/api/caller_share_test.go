@@ -56,22 +56,10 @@ func advanceShareMinute(t *testing.T, fake *clocktest.Fake) time.Time {
 	return next
 }
 
-// loggedShareLines are the share lines logged carries since the beginning of the test, in order.
-func loggedShareLines(logged *logBuffer) []string {
-	var out []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="`+accesslog.ShareMessage+`"`) {
-			out = append(out, line)
-		}
-	}
-	return out
-}
-
-// formatShareLine is the suffix of one share line from its message on, as accesslog.Shares writes it.
+// formatShareLine is the text one share line ends with, from its message on
+// (accesslogtest.ShareLine), for a caller that held milliseconds of total.
 func formatShareLine(minute time.Time, kind, caller string, milliseconds int64, total int64) string {
-	share := fmt.Sprintf("%.3f", float64(milliseconds)/float64(total))
-	return fmt.Sprintf(`msg="%s" minute=%s caller_kind=%s caller=%s db_ms=%d share=%s process_db_ms=%d`,
-		accesslog.ShareMessage, minute.UTC().Format(time.RFC3339), kind, caller, milliseconds, share, total)
+	return accesslogtest.ShareLine(minute, kind, caller, milliseconds, fmt.Sprintf("%.3f", float64(milliseconds)/float64(total)), total)
 }
 
 var callerCounterPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(accesslog.CallerDatabaseSeconds) + `\{caller_kind="([^"]+)"\} (\d+)\.(\d{3})$`)
@@ -120,8 +108,9 @@ func serveAndReadDBms(t *testing.T, handler http.Handler, logged *logBuffer, req
 	return accesslogtest.Timings(t, lines[before])[0]
 }
 
-// seedShareProject seeds project SHARE with one issue directly in Postgres so setup writes no
-// access-log lines and charges no caller.
+// seedShareProject creates project SHARE and one issue in it through handler, as alice, so the
+// setup writes access-log lines and is charged to alice: a test that reads charges starts on a
+// fresh minute after it (advanceShareMinute).
 func seedShareProject(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -170,7 +159,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		// Move onto a clean minute after any setup requests so the measured minute holds only A and B.
 		measureMinute := advanceShareMinute(t, rig.fake)
 		beforeCounter := counterMilliseconds(t, rig.registry, rig.kind)
-		beforeShares := len(loggedShareLines(rig.logged))
+		beforeShares := len(accesslogtest.ShareLines(rig.logged.String()))
 
 		bMS := serveAndReadDBms(t, rig.handler, rig.logged, rig.requestB(), rig.wantStatus)
 		var aMS int64
@@ -189,7 +178,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 
 		advanceShareMinute(t, rig.fake)
 
-		gotShares := loggedShareLines(rig.logged)[beforeShares:]
+		gotShares := accesslogtest.ShareLines(rig.logged.String())[beforeShares:]
 		wantLine := formatShareLine(measureMinute, rig.kind, rig.keyA, aMS, total)
 		if len(gotShares) != 1 || !strings.HasSuffix(gotShares[0], wantLine) {
 			t.Errorf("share lines for %s:\n%s\nwant one line ending with:\n%s",
@@ -325,7 +314,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 
 		measureMinute := advanceShareMinute(t, fake)
 		beforeCounter := counterMilliseconds(t, registry, "token")
-		beforeShares := len(loggedShareLines(logged))
+		beforeShares := len(accesslogtest.ShareLines(logged.String()))
 
 		bMS := serveAndReadDBms(t, handler, logged, tokenReq(tokB.Token), http.StatusOK)
 		var a1MS, a2MS int64
@@ -351,7 +340,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 
 		advanceShareMinute(t, fake)
 
-		gotShares := loggedShareLines(logged)[beforeShares:]
+		gotShares := accesslogtest.ShareLines(logged.String())[beforeShares:]
 		firstID, firstMS, secondID, secondMS := tokA1.ID, a1MS, tokA2.ID, a2MS
 		if secondMS > firstMS || (secondMS == firstMS && secondID < firstID) {
 			firstID, firstMS, secondID, secondMS = secondID, secondMS, firstID, firstMS
@@ -487,15 +476,11 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 	registry := metrics.New()
 	shares := accesslog.NewShares(registry, fake)
 
-	type recordedCharge struct {
-		kind, key    string
-		milliseconds int64
-	}
 	var mu sync.Mutex
-	var charges []recordedCharge
+	var charges []accesslogtest.Charge
 	shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
 		mu.Lock()
-		charges = append(charges, recordedCharge{kind, key, milliseconds})
+		charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
 		mu.Unlock()
 	})
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{clock: fake, metrics: registry, shares: shares})
@@ -529,7 +514,7 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 			mu.Lock()
 			got := charges[beforeCharges:]
 			mu.Unlock()
-			if len(got) != 1 || got[0] != (recordedCharge{"token", tok.ID, timings[0]}) {
+			if len(got) != 1 || got[0] != (accesslogtest.Charge{Kind: "token", Key: tok.ID, Milliseconds: timings[0]}) {
 				t.Fatalf("charges = %+v, want one charge {token %s %d}", got, tok.ID, timings[0])
 			}
 			sumMS += timings[0]
@@ -569,7 +554,7 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 			mu.Lock()
 			got := charges[beforeCharges:]
 			mu.Unlock()
-			if len(got) != 1 || got[0] != (recordedCharge{"address", clientAddr, timings[0]}) {
+			if len(got) != 1 || got[0] != (accesslogtest.Charge{Kind: "address", Key: clientAddr, Milliseconds: timings[0]}) {
 				t.Fatalf("charges = %+v, want one charge {address %s %d}", got, clientAddr, timings[0])
 			}
 			sumMS += timings[0]
