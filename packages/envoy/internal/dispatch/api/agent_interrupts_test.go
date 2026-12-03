@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -303,12 +304,77 @@ func TestTheStopRouteWithNoRelayIsStreamUnavailable(t *testing.T) {
 
 func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	t.Parallel()
+	const (
+		currentTurn = "running"
+		busTimeout  = 5 * time.Second
+	)
 	uri, dispatch, seeds := agentstreamtest.Hub(t, interruptTestSession)
-	agentstreamtest.StandIn(t, uri, seeds[interruptTestSession], interruptTestSession, "running")
-	handler, _, _ := newTestServer(t, testServerOptions{agentStream: agentstream.NewNATS(dispatch)})
+	agentstreamtest.StandIn(t, uri, seeds[interruptTestSession], interruptTestSession, currentTurn)
+	source := agentstream.NewNATS(dispatch)
+	handler, _, _ := newTestServer(t, testServerOptions{agentStream: source})
+
+	expectTurn := func(phase string, frame []byte, seq int, turnID string) {
+		t.Helper()
+		want := map[string]any{
+			"v": float64(1), "kind": "turn", "seq": float64(seq),
+			"running": turnID != "", "stoppable": true,
+		}
+		if turnID != "" {
+			want["turnId"] = turnID
+		}
+		var got map[string]any
+		if err := json.Unmarshal(frame, &got); err != nil || !maps.Equal(got, want) {
+			t.Fatalf("%s turn frame = %s (%v), want %v", phase, frame, err, want)
+		}
+	}
+	expectReplay := func(phase string, seq int, turnID string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), busTimeout)
+		defer cancel()
+		frame, err := source.Replay(ctx, interruptTestSession)
+		if err != nil {
+			t.Fatalf("%s replay: %v", phase, err)
+		}
+		var replay struct {
+			Version   int               `json:"v"`
+			SessionID string            `json:"session_id"`
+			Frames    []json.RawMessage `json:"frames"`
+		}
+		if err := json.Unmarshal(frame, &replay); err != nil || replay.Version != 1 ||
+			replay.SessionID != interruptTestSession || len(replay.Frames) != 1 {
+			t.Fatalf("%s replay = %s (%v), want a v1 replay for %s with one frame", phase, frame, err, interruptTestSession)
+		}
+		expectTurn(phase, replay.Frames[0], seq, turnID)
+	}
+
+	live := make(chan agentstream.Frame, 1)
+	unsubscribe, err := source.Subscribe(interruptTestSession, func(frame agentstream.Frame) {
+		select {
+		case live <- frame:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+	// Watch follows the subscription on the same NATS connection and makes the stand-in publish.
+	if err := source.Watch(interruptTestSession); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case frame := <-live:
+		expectTurn("live", frame, 1, currentTurn)
+	case <-time.After(busTimeout):
+		t.Fatal("timed out waiting for the stand-in's live turn frame")
+	}
+
+	expectReplay("before Stop", 2, currentTurn)
 	expectInterrupt(t, postInterrupt(t, handler, "ended"), "ended", agentstream.NothingToStop, nil, "")
-	expectInterrupt(t, postInterrupt(t, handler, "running"), "running", agentstream.Stopped, []string{}, "")
-	expectInterrupt(t, postInterrupt(t, handler, "running"), "running", agentstream.NothingToStop, nil, "")
+	expectReplay("after stale Stop", 3, currentTurn)
+	expectInterrupt(t, postInterrupt(t, handler, currentTurn), currentTurn, agentstream.Stopped, []string{}, "")
+	expectReplay("after successful Stop", 4, "")
+	expectInterrupt(t, postInterrupt(t, handler, currentTurn), currentTurn, agentstream.NothingToStop, nil, "")
 }
 
 type withdrawalEventRow struct {

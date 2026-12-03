@@ -61,7 +61,7 @@ func Hub(t *testing.T, sessions ...string) (string, *nats.Conn, map[string]strin
 	return uri, dispatch, seeds
 }
 
-// StandIn serves a running turn on its control subject without using an agent runtime.
+// StandIn publishes and replays its turn state and answers Stop without using an agent runtime.
 func StandIn(t *testing.T, uri, seed, sessionID, running string) {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, uri, seed)
@@ -69,22 +69,64 @@ func StandIn(t *testing.T, uri, seed, sessionID, running string) {
 		t.Fatalf("connect as session %s: %v", sessionID, err)
 	}
 	t.Cleanup(conn.Close)
+	type turnFrame struct {
+		Version   int    `json:"v"`
+		Kind      string `json:"kind"`
+		Seq       int    `json:"seq"`
+		Running   bool   `json:"running"`
+		Stoppable bool   `json:"stoppable"`
+		TurnID    string `json:"turnId,omitempty"`
+	}
+	// NATS runs this subscription's callbacks serially. They alone update the turn and its sequence.
+	seq := 0
+	nextTurn := func() turnFrame {
+		seq++
+		return turnFrame{Version: 1, Kind: "turn", Seq: seq, Running: running != "", Stoppable: true, TurnID: running}
+	}
 	if _, err := conn.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(msg *nats.Msg) {
 		var input struct {
 			Version int    `json:"v"`
 			Type    string `json:"type"`
 			TurnID  string `json:"turnId"`
 		}
-		if json.Unmarshal(msg.Data, &input) != nil || input.Version != 1 || input.Type != "interrupt" || msg.Reply == "" {
+		if json.Unmarshal(msg.Data, &input) != nil || input.Version != 1 {
 			return
 		}
-		answer := `{"v":1,"outcome":"nothing_to_stop"}`
-		if running != "" && running == input.TurnID {
-			running = ""
-			answer = `{"v":1,"outcome":"stopped","withdrawn":[]}`
+		subject := msg.Reply
+		if input.Type != "watch" && subject == "" {
+			return
 		}
-		if err := msg.Respond([]byte(answer)); err != nil {
-			t.Errorf("answer stop of %s: %v", input.TurnID, err)
+		var payload any
+		switch input.Type {
+		case "watch":
+			subject = contracts.AgentStreamFramesSubject(sessionID)
+			payload = nextTurn()
+		case "replay":
+			payload = struct {
+				Version   int          `json:"v"`
+				SessionID string       `json:"session_id"`
+				Frames    [1]turnFrame `json:"frames"`
+			}{Version: 1, SessionID: sessionID, Frames: [1]turnFrame{nextTurn()}}
+		case "interrupt":
+			answer := `{"v":1,"outcome":"nothing_to_stop"}`
+			if running != "" && running == input.TurnID {
+				running = ""
+				answer = `{"v":1,"outcome":"stopped","withdrawn":[]}`
+			}
+			if err := msg.Respond([]byte(answer)); err != nil {
+				t.Errorf("answer stop of %s: %v", input.TurnID, err)
+			}
+			return
+		default:
+			return
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Errorf("encode %s for %s: %v", input.Type, sessionID, err)
+			return
+		}
+		if err := conn.Publish(subject, body); err != nil {
+			t.Errorf("publish %s for %s: %v", input.Type, sessionID, err)
 		}
 	}); err != nil {
 		t.Fatalf("subscribe to %s's control subject: %v", sessionID, err)
