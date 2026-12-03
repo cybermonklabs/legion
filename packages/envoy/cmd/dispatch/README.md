@@ -5527,7 +5527,7 @@ Each item below names a field of the line, then what it holds.
 
   Only on the line of a request served at a past time.
   `as_of` when the query's `as_of` set the cut, or `token` when the cut came from the caller's read-only token, even if the request also sent `as_of`.
-  No `cut` appears on a request served at the present, including a cut token's read of a route that answers no `as_of`, or on a request refused before it was served at the cut.
+  No `cut` appears on a request served at the present, including a cut token's read of `GET /api/v1/whoami` or `GET /api/v2/me`, or on a request refused before it was served at the cut.
   The field carries no time of the cut.
 
 - `web_build`

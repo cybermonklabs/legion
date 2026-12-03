@@ -2255,7 +2255,7 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // row it runs next as it is. The limited-token gate has already refused such a caller every row
 // but whoami, GET /api/v2/me and the rows that answer as_of. The caller is already resolved: only
 // a broker-issued token carries a cut, and decideBrokerToken resolves it before the limited-token
-// gate. The line of a request served at the token's cut names cut=token (serveAtCut).
+// gate.
 //
 // A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
 // tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
@@ -2289,8 +2289,7 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 //     caller's own bookkeeping (the people row a sign-in records, a membership's confirmation),
 //     which is no write of the read. It carries the result on the context, its refusal included
 //     (resolvedCallerKey), as resolvePersonalToken does, and every layer behind it and the
-//     handler read that result (optionalActor). The line of a request served at its as_of's cut
-//     names cut=as_of (serveAtCut).
+//     handler read that result (optionalActor).
 func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	answers := route.Read.AsOf == asOfAnswers
