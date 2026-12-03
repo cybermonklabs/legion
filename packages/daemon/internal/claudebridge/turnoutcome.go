@@ -12,7 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/tlstimeout"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 // reportTimeout bounds one report's call. A turn's outcome is a few hundred bytes to a daemon on
@@ -72,15 +76,24 @@ func startTurnReports(cfg Config, logger *log.Logger) *turnReports {
 		logger.Printf("reporting no turn outcomes: the boot token the daemon would recognise this claim by could not be read: %v", err)
 		return nil
 	}
+	// The report sends over http.DefaultTransport with a record of each TLS handshake timeout it
+	// meets (turnTLSTimeouts), which hands the report the transport's own error.
 	return &turnReports{
 		url:        strings.TrimSuffix(cfg.DaemonURL, "/") + "/legion/v1/claims/turn-outcome",
 		bootToken:  strings.TrimSpace(string(token)),
 		generation: cfg.Generation,
-		client:     &http.Client{},
+		client:     &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, turnTLSTimeouts)},
 		clock:      cfg.clock(),
 		log:        logger,
 	}
 }
+
+// turnTLSTimeouts is the record the bridge writes to its standard error when a report's call
+// meets `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record), as legion: the host, the
+// phases of a fresh Go handshake and a curl handshake to it, this process's CPU and the cgroup's,
+// at most once a minute. Its curl starts through procgroup.NoReaper: the bridge reaps no child it
+// did not start. A test replaces it.
+var turnTLSTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
 
 // missingReportInputs names what a pane that reports nothing is missing, so the one log line says
 // which value to look for rather than that something is absent.
@@ -150,16 +163,21 @@ func (r *turnReports) post(request claim.TurnOutcomeRequest) {
 	}()
 	post, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url, bytes.NewReader(body))
 	if err != nil {
-		r.log.Printf("could not report the outcome of turn %d: %v", request.Sequence, err)
+		r.log.Printf("could not report the outcome of turn %d: %v", request.Sequence, redact.RequestError("the daemon", r.url, err))
 		return
 	}
 	post.Header.Set("Content-Type", "application/json")
+	// LEGION_DAEMON_URL is the daemon's daemon_url, which can carry a user name and a password: a
+	// report that got no answer is named through redact.RequestError, so neither the URL's
+	// credential nor the host a dial's error names (a password's tail, when it holds an unencoded
+	// "@") is logged.
 	response, err := r.client.Do(post)
 	if err != nil {
+		shown := redact.RequestError("the daemon", r.url, err)
 		if cause := context.Cause(ctx); cause != nil {
-			err = fmt.Errorf("%w (%v)", cause, err)
+			shown = fmt.Errorf("%w (%v)", cause, shown)
 		}
-		r.log.Printf("could not report the outcome of turn %d (%s): %v", request.Sequence, request.Outcome, err)
+		r.log.Printf("could not report the outcome of turn %d (%s): %v", request.Sequence, request.Outcome, shown)
 		return
 	}
 	defer func() { _ = response.Body.Close() }()

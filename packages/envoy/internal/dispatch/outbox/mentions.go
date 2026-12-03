@@ -41,7 +41,7 @@ const fallbackClaim = time.Minute
 // unanswered role:X is a lane of its own, keyed by its string (mentionSend.lane, one FIFO lane
 // per recipient and mentionSendLanes = 8 of them sending at once), so the comment's send waits
 // out every send queued ahead of it there, each bounded by the listener client's own 5 s window
-// (defaultTimeout in internal/dispatch/envoy/client.go), and the sender holds up to
+// (CallWindow in internal/dispatch/envoy/client.go), and the sender holds up to
 // maxQueuedMentionSends = 4096 sends queued: the pathological burst owes that one lane hours. A
 // copy that waits holds its key, so the holder of the role receives nothing further of the
 // issue while the forward waits (planChains), which is the starvation this bounds.
@@ -59,8 +59,6 @@ const fallbackClaim = time.Minute
 // what reaches the bound is a lane nobody is draining.
 const unnamedForwardBound = 2 * model.DeliveryClaimLapse
 
-// unnamedForwardBoundInterval is unnamedForwardBound as a Postgres interval literal in whole
-// seconds, for the reading that says whether such an attempt is past it (mentionDeliveryQuery).
 var unnamedForwardBoundInterval = fmt.Sprintf("interval '%d seconds'", int64(unnamedForwardBound/time.Second))
 
 // mentionAbandonedError is the error the outbox records on a mention attempt it settles failed
@@ -201,11 +199,6 @@ func (d mentionDeliveries) of(kind mentionKind) (mentionHolds, map[string]string
 	return d.holds(), d.fallbackKeys
 }
 
-// holds is the question every copy of the comment bound for a session asks of that session
-// (mentionHolds): the states of its own attempts, the hold of an attempt that names no session
-// yet whose role it turns out to hold, and the sessions a mention of this comment delivered to,
-// which a role route's forward reads beside those states (deliveredMentions,
-// mentionHolds.keyedByADeliveredMention).
 func (d mentionDeliveries) holds() mentionHolds {
 	return mentionHolds{outcomes: d.sessions, unpinned: d.unpinned, delivered: d.deliveredMentions}
 }
@@ -347,8 +340,7 @@ func (d mentionDeliveries) decidesCopyFor(sessionID string) bool {
 // later comment's mention of that session or that comment's fallback row (planChains, owedKeys,
 // model.MentionCopyHolderSQL) - so a copy the wait keeps can reach the session after them: what
 // the rule decides is whether the session gets the copy, not the order it arrives in, as for the
-// comment's edit (editCreditCopyOf). That is the architect's ruling in round 10 of
-// dispatch://INFRA-3686.
+// comment's edit (editCreditCopyOf).
 //
 // Past that bound, where this read resolved the attempt's role to a session - another one, or
 // this one with the attempt past its lease: a claim can move between this read and the sender's
@@ -482,23 +474,22 @@ func (d mentionDeliveries) resolvedAlonePastItsLease(sessionID string) bool {
 // Every one of those waits but a live attempt's ends at unnamedForwardBound, the bound the wait
 // of the comment's own copy has, measured from the creation of the comment's attempts
 // (writtenPastTheBound): a sender that is alive holds its attempt pending for as long as its lane
-// is held, and a row waits for that attempt, so no such wait ends by itself. That is the
-// architect's ruling in round 9 of dispatch://INFRA-3686, which bounds round 8's rule that the
-// edit follows its reply: past the bound the edit goes to the session that got, or is owed, the
-// comment's copy by the failed-mention rule, and to no other credit. Past it the edit is decided
-// by what the attempts say then. A session whose mention failed is kept, the row's copy of the
-// comment possibly coming after the edit. A session the comment names by an attempt of its own
-// still owed is kept, the comment reaching it by that mention or by its row: should the mention
-// land, the session holds the edit beside it, one copy more than the rule gives, and should it
-// fail, the edit can reach the session before the row's copy of the comment. A session that only
-// an attempt naming no session yet may name - one this read could name no holder for, or one it
-// resolved to that session (resolvedAlonePastItsLease) - gets the comment by a credit's row
-// alone, should the sender pin the attempt to it and the send fail (creditHeldAsARow), and is
-// left out of the edit's own list. Its edit then rides on that row instead: the settle that
-// publishes the row sends it every edit the outbox published before then, right after the
-// comment's copy, so it never keeps the comment's first words, and a row that settles with
-// nothing sent sends it neither (decideFallbackCopy, creditRowEdits). The ruling is that the
-// edit follows the comment for whoever gets it, and that no wait of the edit's holds anything.
+// is held, and a row waits for that attempt, so no such wait ends by itself. The edit follows its
+// reply, so the same bound ends its wait: past the bound the edit goes to the session that got, or
+// is owed, the comment's copy by the failed-mention rule, and to no other credit. Past it the edit
+// is decided by what the attempts say then. A session whose mention failed is kept, the row's copy
+// of the comment possibly coming after the edit. A session the comment names by an attempt of its
+// own still owed is kept, the comment reaching it by that mention or by its row: should the
+// mention land, the session holds the edit beside it, one copy more than the rule gives, and
+// should it fail, the edit can reach the session before the row's copy of the comment. A session
+// that only an attempt naming no session yet may name - one this read could name no holder for, or
+// one it resolved to that session (resolvedAlonePastItsLease) - gets the comment by a credit's row
+// alone, should the sender pin the attempt to it and the send fail (creditHeldAsARow), and is left
+// out of the edit's own list. Its edit then rides on that row instead: the settle that publishes
+// the row sends it every edit the outbox published before then, right after the comment's copy, so
+// it never keeps the comment's first words, and a row that settles with nothing sent sends it
+// neither (decideFallbackCopy, creditRowEdits). The ruling is that the edit follows the comment
+// for whoever gets it, and that no wait of the edit's holds anything.
 //
 // A copy that waits holds nothing of the issue: it is no destination of the edit's list and the
 // edit owes it nothing (destinations.waitForCredits), so no later event of the owner waits behind
@@ -543,8 +534,6 @@ type mentionComment struct {
 	id    string
 }
 
-// mentionKind is the key a comment's mention attempts are grouped under: the session each counts
-// under (model.MentionSession), or its target as written.
 type mentionKind int
 
 const (
@@ -552,7 +541,6 @@ const (
 	targetMentions
 )
 
-// attemptKey is the SQL expression of a comment_deliveries row's key of this kind.
 func (k mentionKind) attemptKey() string {
 	if k == targetMentions {
 		return "target"
@@ -560,7 +548,6 @@ func (k mentionKind) attemptKey() string {
 	return model.MentionSessionSQL("comment_deliveries")
 }
 
-// fallbackColumn is the comment_fallback_copies column that names a row's key of this kind.
 func (k mentionKind) fallbackColumn() string {
 	if k == targetMentions {
 		return "target"
@@ -582,11 +569,8 @@ const (
 	// one a later attempt overtook, which its sender sends when its lane reaches it, or settles
 	// superseded once a later attempt has delivered the comment.
 	mentionResending
-	// mentionSending: an attempt whose send is live (model.MentionLiveSQL).
 	mentionSending
-	// mentionAbandoned: an attempt whose send was abandoned (model.MentionAbandonedSQL).
 	mentionAbandoned
-	// mentionFailed: every attempt failed, or none was recorded.
 	mentionFailed
 )
 
@@ -642,14 +626,12 @@ func mentionStateOf(sent, resending, sending, abandoned bool) mentionState {
 	return mentionFailed
 }
 
-// mentionOutcomes is what the attempts under each key of one kind came to.
 type mentionOutcomes struct {
 	kind mentionKind
 	// states holds the state of each key with an attempt; a key with none is mentionFailed.
 	states map[string]mentionState
 }
 
-// state is the state of key's attempts.
 func (o mentionOutcomes) state(key string) mentionState {
 	if state, ok := o.states[key]; ok {
 		return state
@@ -742,10 +724,6 @@ type unpinnedRole struct {
 	pastBound      bool
 }
 
-// newUnpinnedRoleMentions is the empty reading, which loadMentionDeliveries fills with the roles
-// and resolveUnpinnedRoleMentions with their holders and with what the roles it could name no
-// holder for came to. A reading whose every role resolved holds neither of those, and decides
-// nothing by them.
 func newUnpinnedRoleMentions() *unpinnedRoleMentions {
 	return &unpinnedRoleMentions{
 		roles:   map[string]unpinnedRole{},
@@ -993,13 +971,6 @@ func (h mentionHolds) named(key string) mentionState {
 	return state
 }
 
-// liveUnnamed reports whether an attempt of the comment that names no session yet, whose role
-// this read could name no holder for, is live (unpinnedRoleMentions.liveUnnamed). In the pass
-// that reads the event the copies bound for a session the owner's own work names read it beside
-// their own key's state, and every other copy reads that attempt only once it is past its
-// lease, through state; in the pass that reads a comment_fallback_copies row every row bound
-// for a session's own topic reads it, that row waiting at no cost to the comment's response
-// (decideFallbackCopy).
 func (h mentionHolds) liveUnnamed() bool {
 	return h.unpinned.liveUnnamed()
 }
@@ -1095,16 +1066,12 @@ func (h mentionHolds) live(key string) bool {
 	return h.named(key) == mentionSending
 }
 
-// record adds what the attempts of one row of mentionDeliveryQuery came to under key: the first
-// state of those key's rows came to.
 func (o mentionOutcomes) record(key string, state mentionState) {
 	if current, ok := o.states[key]; !ok || state < current {
 		o.states[key] = state
 	}
 }
 
-// copyHold is what the mention rule does with one copy of a new comment bound for a session's
-// own topic (destinations.leftTo).
 type copyHold int
 
 const (
@@ -1159,10 +1126,6 @@ func (d *destinations) leftToMention(sessionID string) bool {
 	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), false) != copyGoes
 }
 
-// workingSessionHold is that same rule asked of a session the owner's own work names - the
-// session its route names and the session that claims it (destinations.addWorkingSession) -
-// which reads what the comment's unpinned attempts whose holder this read could not name hold
-// back beside its own key's attempts.
 func (d *destinations) workingSessionHold(sessionID string) copyHold {
 	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), true)
 }
@@ -1245,8 +1208,6 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		return copyWaitsForAnUnnamedMention
 	}
 	if !mentionDecidesTheCopy(state) {
-		// No mention of the comment decides this copy, so the event publishes it, under the
-		// event's own key or a failed mention's (destinations.addSession).
 		return copyGoes
 	}
 	switch state {
@@ -1354,8 +1315,6 @@ func suppressesCurrentRoute(payload any, current *string, d *destinations) bool 
 	return d.leftTo(d.mentions.holds(), sessionID, topic, false) != copyGoes
 }
 
-// routeTopic is the subject addRoute gives route's copy, "" for a route that does not parse or
-// names neither a role nor a session.
 func routeTopic(route string) string {
 	parsed, err := model.ParseRoute(route)
 	if err != nil {
@@ -1611,31 +1570,20 @@ type fallbackEvent struct {
 }
 
 // fallbackRecord is what a fallback pass came to for one row: settled, and published when it
-// published the copy; failed when its decision or publish failed, which counts an attempt on the
-// row and backs it off (failedFallbackCopy). A record neither settled nor failed releases the
-// row's claim for a later pass, counting no attempt, and delay is how long the row waits before
-// it is due again: mentionPendingDelay while its mention is still being sent, retry.BaseDelay
-// while NATS is unreachable, and none at all when the publisher hold's deadline fenced the send
-// or the process is stopping, where whatever pass runs next takes the row at once.
+// published the copy. A copy NATS refused for good (bus.ErrRefused) is settled unpublished: no
+// pass could ever send it, and no host has it. failed is a decision or a publish that failed,
+// which counts an attempt on the row and backs it off, logged at the dead-letter threshold
+// (failedAttempt). A record neither settled nor failed releases the row's claim for a later pass,
+// counting no attempt, and delay is how long the row waits before it is due again:
+// mentionPendingDelay while its mention is still being sent, retry.BaseDelay while NATS is
+// unreachable, and none at all when the publisher hold's deadline fenced the send or the process
+// is stopping, where whatever pass runs next takes the row at once.
 type fallbackRecord struct {
 	held      fallbackCopy
 	settled   bool
 	published bool
 	failed    bool
 	delay     time.Duration
-}
-
-// failedFallbackCopy is the record of a row whose decision or publish failed: one more attempt
-// counted on it, and its next attempt retry.Delay of that count away, the schedule an event backs
-// off by (backOff). Nothing about a publish failing is permanent, so the row is never given up:
-// the attempt that brings its count to retry.DeadLetterAttempts, the threshold the event scan logs
-// at, is logged at Error, and the row is retried on the same schedule after it.
-func failedFallbackCopy(held fallbackCopy) fallbackRecord {
-	if attempts := held.attempts + 1; attempts == retry.DeadLetterAttempts {
-		slog.Error("dispatch outbox: fallback copy reached dead-letter threshold",
-			"comment_id", held.commentID, "destination", held.destination, "attempts", attempts)
-	}
-	return fallbackRecord{held: held, failed: true}
 }
 
 // publishFallbackCopies is the fallback pass. This is the one description of how a mentioned
@@ -1707,8 +1655,10 @@ func failedFallbackCopy(held fallbackCopy) fallbackRecord {
 // and is then decided by that session's own attempts, settling with nothing sent where none of
 // them failed, until the receipt of a later attempt pinned to it that failed reopens it
 // (reopenOnReceipt). A live comment's late copy carries edits that reached no such session
-// (creditRowEdits). The last withdrawal check prevents a late copy of a deleted comment. A row whose
-// destination is a role topic is not published there - the stream captures no role subject - but
+// (creditRowEdits). The last withdrawal check prevents a late copy of a deleted comment. A copy
+// NATS refuses the same way however often it is sent (bus.ErrRefused) is logged and counted once,
+// and its row is settled unpublished with no attempt counted, since no pass could send it. A row
+// whose destination is a role topic is not published there - the stream captures no role subject - but
 // resolved and forwarded to the role's holder, as a batch's role route is (fallbackRoleForward,
 // roleForward.send): a role no live holder can take has its copy kept on the role's kept lane for
 // the holder that claims it next, and the stream's acknowledgement of that keep marks the row
@@ -1731,7 +1681,7 @@ func failedFallbackCopy(held fallbackCopy) fallbackRecord {
 // on the row (attempt_count) and moves its next_attempt_at out by retry.Delay of that count, the
 // schedule an event backs off by, so it is decided again once that passes; nothing about a publish
 // failing is permanent, so the row is never given up, and the attempt that brings the count to
-// retry.DeadLetterAttempts is logged at Error (failedFallbackCopy). One cut short by NATS being
+// retry.DeadLetterAttempts is logged at Error (failedAttempt). One cut short by NATS being
 // unreachable counts nothing - the outage is no fault of the row, as it is none of an event whose
 // send met the connection (settleEvent) - and releases the claim for retry.BaseDelay, the wait a
 // scan that failed is tried again after: the holder gives the hold up for NATS lost, and the
@@ -1787,32 +1737,38 @@ func failedFallbackCopy(held fallbackCopy) fallbackRecord {
 // It reports what the holder does next, as a batch reports it (Outbox.scan): full, the claim
 // filled its batch, so rows it did not reach are due now and the holder scans and passes again
 // rather than waiting for a wake of its own - a fresh row's next_attempt_at is null, which no
-// retry timer is armed to (Outbox.nextRetry); and failed, the claim itself failed, so the holder
-// waits retry.BaseDelay before its next pass rather than spinning on a claim that keeps failing.
-// A row the pass decided and failed needs neither: its record moves its next_attempt_at out, and
-// the timer is armed to that.
-func publishFallbackCopies(ctx context.Context, deps Deps, hold fence, instance uuid.UUID) (full, failed bool) {
+// retry timer is armed to (Outbox.nextRetry); failed, the claim itself failed, so the holder
+// waits retry.BaseDelay before its next pass rather than spinning on a claim that keeps failing;
+// and natsLost, a keep of the pass answered that the probe its handover made of the pass's
+// connection failed (errHandoverProbeFailed, handOverKept), so the holder gives the hold up for
+// NATS lost, as it does for a batch that found so (publishBatch), with no second probe. A client
+// that has reconnected since the pass's window opened is not NATS lost, as it is not for a batch:
+// the probe failed on the connection the reconnect replaced. A row the pass decided and failed
+// needs none of the three: its record moves its next_attempt_at out, and the timer is armed to
+// that.
+func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, failed, natsLost bool) {
+	deps, instance := o.deps, o.instance
 	if ctx.Err() != nil {
 		// Nothing this pass claimed could be decided: every row would be read and handed straight
 		// back, and the events behind them read on a context that is already done. The rows are
 		// left for whatever process runs next, as a pass that claimed them would leave them.
-		return false, false
+		return false, false, false
 	}
-	if !time.Now().Before(hold.Deadline()) {
+	if o.pastDeadline(hold) {
 		// The hold's deadline has passed before a row was claimed, so this process may be one the
 		// hold has left already - it resumed past the margin, or a renewal of its own never
 		// landed - and a claim it took would keep rows out of the holder's own pass for
 		// fallbackClaim while every send it made met the window's refusal. It claims nothing, as
 		// a scan starts no batch past the deadline (Outbox.scan).
-		return false, false
+		return false, false, false
 	}
 	copies, err := claimFallbackCopies(ctx, deps)
 	if err != nil {
 		slog.Error("dispatch outbox: claim fallback copies", "error", err)
-		return false, true
+		return false, true, false
 	}
 	if len(copies) == 0 {
-		return false, false
+		return false, false, false
 	}
 	full = len(copies) == batchSize
 	var records []fallbackRecord
@@ -1830,8 +1786,6 @@ func publishFallbackCopies(ctx context.Context, deps Deps, hold fence, instance 
 				"copies", len(records))
 		}
 	}()
-	// release leaves the row to a later pass, counting no attempt: it is due again once delay has
-	// passed, or at once when delay is none.
 	release := func(held fallbackCopy, delay time.Duration) {
 		records = append(records, fallbackRecord{held: held, delay: delay})
 	}
@@ -1840,7 +1794,8 @@ func publishFallbackCopies(ctx context.Context, deps Deps, hold fence, instance 
 			release(held, 0)
 			return
 		}
-		records = append(records, failedFallbackCopy(held))
+		failedAttempt(held.attempts+1, "fallback copy", "comment_id", held.commentID, "destination", held.destination)
+		records = append(records, fallbackRecord{held: held, failed: true})
 	}
 	events, err := loadFallbackEvents(ctx, deps, copies)
 	if err != nil {
@@ -1848,18 +1803,20 @@ func publishFallbackCopies(ctx context.Context, deps Deps, hold fence, instance 
 		for _, held := range copies {
 			fail(held)
 		}
-		return full, false
+		return full, false, false
 	}
 	type sentCopy struct {
 		held   fallbackCopy
 		out    fallbackSend
 		answer <-chan error
 	}
+	// changed is taken before the window's first send, as a batch takes it (publishBatch), so a
+	// keep's failed probe on a connection the client has replaced since is told from NATS lost.
+	changed := deps.Publisher.ConnectionChanged()
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
-	// One record for the pass, as a batch keeps one for its own window of sends (sendChains):
-	// what the handovers behind this pass's keeps have already handed a role's holder.
 	handed := newKeptHandovers()
 	var sent []sentCopy
+	probeFailed := false
 	for _, held := range copies {
 		if ctx.Err() != nil {
 			release(held, 0)
@@ -1894,7 +1851,7 @@ func publishFallbackCopies(ctx context.Context, deps Deps, hold fence, instance 
 			// An earlier event of the comment's owner still owes a send the row's session may
 			// take: the row waits for it as for a mention still being sent, counted and, past
 			// model.MentionCopyHeldWarnAfter, reported once (heldCopies.hold).
-			deps.held.hold(held, event.event, *out.heldBy, deps.heldCopyWarnAfter)
+			deps.held.hold(held, event.event, *out.heldBy)
 			release(held, mentionPendingDelay)
 		default:
 			// The key's mention is still being sent or resent: the row waits for it as an event
@@ -1904,71 +1861,37 @@ func publishFallbackCopies(ctx context.Context, deps Deps, hold fence, instance 
 		}
 	}
 	for _, item := range sent {
-		var err error
-		// An answer already in is read before ctx is: a stopping process records what NATS
-		// accepted.
-		select {
-		case err = <-item.answer:
-		default:
-			select {
-			case err = <-item.answer:
-			case <-ctx.Done():
-				err = ctx.Err()
-			}
-		}
-		switch {
-		case err == nil:
-		case errors.Is(err, bus.ErrRefused):
-			deps.countPublishFailure("refused")
-			slog.Error("dispatch outbox: fallback copy refused", "comment_id", item.held.commentID, "destination", item.held.destination, "error", err)
-		case errors.Is(err, bus.ErrWindowDeadline):
-			// The hold's deadline refused the send: it never left this process, so it is no
-			// failure of the row and counts nothing. The row is released due at once, which the
-			// record writes while the publisher hold is still this process's on the database's
-			// clock - the deadline is the margin ahead of that - and leaves to whoever holds it
-			// otherwise (recordFallbackCopies): either way the next pass to claim it decides it.
-			release(item.held, 0)
+		err := awaitAnswer(ctx, item.answer)
+		probeFailed = probeFailed || errors.Is(err, errHandoverProbeFailed)
+		verdict := judgeSend(ctx, deps, err, item.out.forward, "fallback copy",
+			"comment_id", item.held.commentID, "destination", item.held.destination)
+		switch verdict.outcome {
+		case sendReached:
+		case sendRefused:
+			// Refused the same way however often it is sent, so the row is settled with nothing
+			// published and no pass sends it again.
+			records = append(records, fallbackRecord{held: item.held, settled: true})
+			continue
+		case sendReleased:
+			// The record writes the release while the publisher hold is still this process's on
+			// the database's clock, and leaves it to whoever holds it otherwise
+			// (recordFallbackCopies): either way the next pass to claim it decides it.
+			release(item.held, verdict.delay)
 			continue
 		default:
-			// Counted as a batch counts a destination that did not reach NATS, by the batch's
-			// own rule (sendChains, forwardUnanswered): a role forward its holder's resolution
-			// held pending sent nothing at all and is counted under that holder, a forward the
-			// stream never acknowledged is unanswered, and a send the server refused under this
-			// connection's own publish permissions is a denial. An answer a stopping process
-			// stopped waiting for says nothing of NATS and counts nothing.
-			switch forward := item.out.forward; {
-			case errors.Is(err, bus.ErrPublishDenied):
-				deps.countPublishFailure("denied")
-			case forward != nil && forward.err != nil:
-				deps.countPublishFailure("holder")
-			case forwardUnanswered(forward != nil, err):
-				deps.countPublishFailure("unanswered")
-			case !lostToContextEnd(ctx, err):
-				deps.countPublishFailure("failed")
-			}
-			slog.Error("dispatch outbox: publish fallback copy", "comment_id", item.held.commentID, "destination", item.held.destination, "error", err)
-			if errors.Is(err, bus.ErrUnavailable) {
-				release(item.held, retry.BaseDelay)
-			} else {
-				fail(item.held)
-			}
+			fail(item.held)
 			continue
 		}
 		records = append(records, fallbackRecord{held: item.held, settled: true, published: true})
 	}
-	return full, false
+	return full, false, probeFailed && !(connectionReplaced(changed) && deps.Publisher.Connected())
 }
 
-// fallbackDecision is what a fallback pass does with one row (decideFallbackCopy).
 type fallbackDecision int
 
 const (
-	// fallbackWaits: the key's mention is still being sent or resent; the row waits for a later
-	// pass.
 	fallbackWaits fallbackDecision = iota
-	// fallbackSettles: the key's mention was sent; the row is settled with nothing sent.
 	fallbackSettles
-	// fallbackPublishes: no attempt of the key was sent and none is pending; the copy is published.
 	fallbackPublishes
 	// fallbackWaitsForAnEarlierEvent: the copy would be published, but an earlier event of the
 	// comment's owner still owes a send the copy's session may take (copyHolder, which the send's
@@ -2297,10 +2220,6 @@ func fallbackCopyWithdrawn(ctx context.Context, deps Deps, held fallbackCopy) (b
 	return withdrawn, nil
 }
 
-// fallbackCopyKey is the key of the session a row's copy reaches, as destination.key names it for
-// a batch's own send: the holder's agent subject for a role destination whose holder is known, and
-// otherwise the row's own destination - a session's own topic, or the role's topic for a copy kept
-// for the role's next holder, which reaches no session yet (roleForward).
 func fallbackCopyKey(subject string, forward *roleForward) string {
 	return destination{subject: subject, forward: forward}.key()
 }
@@ -2452,14 +2371,8 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 	return events, nil
 }
 
-// fallbackRecordQuery is recordFallbackCopies's one statement as a pass that published no copy
-// sends it, named as fallbackClaimQuery is. A pass whose copies delivered something sends the
-// store's arms of those deliveries between its writes and its answer (fallbackRecordWrites,
-// fallbackRecordAnswer).
 const fallbackRecordQuery = fallbackRecordWrites + fallbackRecordAnswer
 
-// fallbackRecordWrites is the part of fallbackRecordQuery before its answer: the publisher hold's
-// read and the rows' writes, after which recordFallbackCopies puts the store's arms.
 const fallbackRecordWrites = `
 		with hold as (
 			select exists (
@@ -2480,14 +2393,13 @@ const fallbackRecordWrites = `
 				and c.next_attempt_at = o.claim and h.mine
 		)`
 
-// fallbackRecordAnswer is the end of fallbackRecordQuery: whether the hold was this process's.
 const fallbackRecordAnswer = `
 		select mine from hold
 	`
 
 // recordFallbackCopies writes what a fallback pass came to, in one statement: each row settled is
 // marked so, published when it published the copy; each failed row counts one more attempt and
-// waits retry.Delay of its new count from now (failedFallbackCopy); and each row left for a later
+// waits retry.Delay of its new count from now (failedAttempt); and each row left for a later
 // pass has its claim replaced by the wait it was released with, which counts no attempt, or
 // cleared when that wait is none (fallbackRecord). It reports whether instance, the process the
 // pass ran in (Outbox.serve), holds the publisher hold still.

@@ -46,20 +46,27 @@ const (
 // tellGateMoved): the gate (a Gate word), the step, the step's document (a dispatch:// link that
 // names the issue the document is of: the tree's root, or, for a gate the root carried, the old
 // root whose document a person approves), the artifact id, the version, and what the move does to
-// a merge the gate holds (a Merge word). An opening sent to a reader owed no news of the approved
+// a merge the gate holds (a Merge word). An opening names the version a person approved
+// (ApprovedVersion) where it is below the version, which Dispatch's verdict reports that approval
+// current for (dispatch://INFRA-6065 R3); it is absent where the person approved the version. An
+// opening sent to a reader owed no news of the approved
 // design names, where the record shows it, the version of that step's document the reader took,
 // since which nothing it holds changed (UnchangedSince, workflow's openingDelivery): for a phase
 // worker the version its phase took, nothing its issue holds having changed since, and for the
-// root's architect the version it took, nothing the tree holds having changed since.
+// root's architect the version it took, nothing the tree holds having changed since. An opening
+// names each gated step that stands open on an ancestor's approval (Bases, BasisStep), none where
+// no step does: where the step it names is one of them, no person approved its version.
 type GateMovedRecord struct {
 	RoleHead
-	Gate           string `json:"gate"`
-	Step           string `json:"step"`
-	Document       string `json:"document"`
-	Artifact       string `json:"artifact"`
-	Version        int    `json:"version"`
-	Merge          string `json:"merge"`
-	UnchangedSince int    `json:"unchanged_since,omitempty"`
+	Gate            string      `json:"gate"`
+	Step            string      `json:"step"`
+	Document        string      `json:"document"`
+	Artifact        string      `json:"artifact"`
+	Version         int         `json:"version"`
+	ApprovedVersion int         `json:"approved_version,omitempty"`
+	Merge           string      `json:"merge"`
+	UnchangedSince  int         `json:"unchanged_since,omitempty"`
+	Bases           []BasisStep `json:"bases,omitempty"`
 }
 
 // ApprovedRoundStuckRecord is the message to the reviewer that the round it approved is stuck
@@ -68,7 +75,10 @@ type GateMovedRecord struct {
 // skipped (skipped) with the field that says once that a skipped check ran nothing on the head
 // (each_skipped_check, CheckConclusion), each commit status of that head that did not pass, the
 // count of the checks that passed (passed), the count of the commit statuses that passed
-// (passed_statuses, absent where none did), and the command that lists them.
+// (passed_statuses, absent where none did), and the command that lists them. A head GitHub answers
+// `mergeable` null for names how many reads in a row answered so (mergeable_null_reads) and when
+// the first of them was read (mergeable_null_since); a head GitHub holds a review request open on
+// names how many are open (review_requests_open), as the architect's review-stuck notice does.
 type ApprovedRoundStuckRecord struct {
 	RoleHead
 	PullRequest       string            `json:"pull_request"`
@@ -81,6 +91,10 @@ type ApprovedRoundStuckRecord struct {
 	Passed            int               `json:"passed"`
 	PassedStatuses    int               `json:"passed_statuses,omitempty"`
 	ListPassed        string            `json:"list_passed"`
+
+	MergeableNullReads int       `json:"mergeable_null_reads,omitempty"`
+	MergeableNullSince time.Time `json:"mergeable_null_since,omitzero"`
+	ReviewRequestsOpen int       `json:"review_requests_open,omitempty"`
 }
 
 // The words of what stopped a process for memory (MemoryKillRecord.Cause,
@@ -109,25 +123,27 @@ type MemoryKillRecord struct {
 }
 
 // MemoryKillHeavyWork is where heavy work runs, which every memory-kill message says
-// (MemoryKillRecord.HeavyWorkRuns): where the deployment's instructions say, not in the pod
-// (main's "Heavy work … runs where your deployment's instructions say, not in this pod").
+// (MemoryKillRecord.HeavyWorkRuns): where the deployment's instructions say. That heavy work runs
+// not in the pod is the prompt's (go/architect-common.md, roles/mechanics/headless.md).
 const MemoryKillHeavyWork = "where_deployment_instructions_say"
 
 // MergeForwardAskRecord is the merge-forward ask to the role asked to merge the base forward
 // (record.MergeForwardMessage, its ask; record.MergeForwardAsker): the implementer before merging,
-// and in merging the merger (cybermonklabs/legion#4979), each with the same fields. They are the
+// and in merging the merger, each with the same fields. They are the
 // pull request, the head that conflicts with its base, the base, that the head conflicts with its
 // base (HeadConflictsWithBase, true on every ask), how many of GitHub's reads found it conflicting
 // before the daemon acted (ConflictReads, ConflictReadsConfirmed on every ask), the phase the
 // issue stays in, why the daemon acted (record.ConflictWhy's word), and the branch the role asked
 // pushes the merge to (PushTo, the issue branch). The base is absent where the daemon has not
-// recorded it (record.PullRequest.Base); the conflict is stated all the same. dispatch://INFRA-4374's
-// R0 and R1 have the ask say that the head conflicts with its base and that the implementer merges
-// the base forward and pushes, and R8 of dispatch://INFRA-3686 keeps both as fields. Main's ask
-// said that a second read of GitHub confirmed the conflict, and the merger's prompt says that the
-// message says two reads found the head conflicting (roles/merger.md, #4979), so the count is a
-// field too. What the merger's ask said beside them - that the merge and its conflict are its own,
-// and that the reviewer is asked to approve the head its merge leaves - is the merger's prompt's.
+// recorded it (record.PullRequest.Base); the conflict is stated all the same.
+// dispatch://INFRA-4374's R0 and R1 have the ask say that the head conflicts with its base and that
+// the implementer merges the base forward and pushes, and R8 of dispatch://INFRA-3686 keeps the
+// conflict as HeadConflictsWithBase and the branch pushed to as PushTo. Main's ask said that a
+// second read of GitHub confirmed the conflict, and the merger's prompt says that the message says
+// two reads found the head conflicting (roles/merger.md, #4979), so the count is a field too. What
+// the merger's ask said beside them - that the merge and its conflict are its own, and that, once
+// its merge lands, the new head needs no new review and the merger merges it once the checks the
+// repository requires pass - is the merger's prompt's (go/merger.md).
 //
 // An ask whose why is that a check the base requires has not passed on the head
 // (record.ConflictCheckNotGreen) also says that GitHub runs no check on that head
@@ -149,24 +165,34 @@ type MergeForwardAskRecord struct {
 }
 
 // ConflictReadsConfirmed is what a merge-forward ask's conflict_reads says
-// (MergeForwardAskRecord): two of GitHub's reads, at least a minute apart, found the head
-// conflicting with its base, which is the confirmed conflict every ask is made for
-// (dispatch://INFRA-4374 R2, classify.ConflictRound).
+// (MergeForwardAskRecord): two of GitHub's reads found the head conflicting with its base, which is
+// the confirmed conflict every ask is made for (dispatch://INFRA-4374 R2, classify.ConflictRound).
 const ConflictReadsConfirmed = 2
 
 // ChecksOnHeadNone is what a merge-forward ask's checks_on_head says (MergeForwardAskRecord):
 // GitHub runs no check on a head that conflicts with its base.
 const ChecksOnHeadNone = "none"
 
-// MergeForwardHoldRecord is the message to the tester or the reviewer that holds the phase, or to
-// the merger of an issue that entered merging while the implementer's merge of the head had not
-// landed, that the implementer merges the base forward in the workspace they share
+// MergeForwardHoldRecord is the message to the planner, the tester or the reviewer that holds the
+// phase, or to the merger of an issue that entered merging while the implementer's merge of the
+// head had not landed, that the implementer is asked to merge the base forward
 // (record.MergeForwardMessage, its hold): the facts of the ask, and the role asked to merge the
 // base forward (Asked), which on every hold is the implementer: before merging the implementer is
 // the role asked (record.MergeForwardAsker), and the merger is held only behind an ask of the
-// implementer that has not landed (workflow's holdMerger). Main's hold said "The implementer is
+// implementer that has not landed (record.MergeForwardHolds). Main's hold said "The implementer is
 // asked to merge %s forward", and the merger's prompt says that such a message says the
-// implementer is asked (roles/merger.md, #4979), so it is a field.
+// implementer is asked (roles/merger.md, #4979), so it is a field. Which roles share the issue's
+// workspace with the implementer is the prompt's (go/worker-common.md).
+//
+// The reviewer shares no workspace with the implementer: it reads from a clone of its own, which
+// the merge does not change, and the daemon starts its process again in a clone at the new head
+// before it tells it that head (supervise's ReviewHeadHolds). Main's hold to the reviewer said so,
+// that it was to stop its review where every other worker was to stop writing the workspace, and
+// that its session was kept while the relaunch ended its process and the jobs of its turn. The
+// reviewer's hold alone carries the two fields that say so: Workspace (HoldWorkspaceOwnClone) and
+// Relaunch (HoldRelaunchAtNewHead), as R8 of dispatch://INFRA-3686 keeps a fact the text gives as a
+// field. That the reviewer stops its review, and what the relaunch ends and keeps, are its
+// prompt's (go/worker-common.md). Every other worker's hold has neither.
 type MergeForwardHoldRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`
@@ -175,17 +201,25 @@ type MergeForwardHoldRecord struct {
 	Phase         phase.Phase `json:"phase"`
 	Why           string      `json:"why"`
 	Asked         claim.Role  `json:"asked"`
+	Workspace     string      `json:"workspace,omitempty"`
+	Relaunch      string      `json:"relaunch,omitempty"`
 }
+
+// HoldWorkspaceOwnClone is what a merge-forward hold's workspace says (MergeForwardHoldRecord): the
+// reviewer's $LEGION_WORKSPACE is its own clone of the issue, not the issue workspace the
+// implementer merges in, and the merge does not change it.
+const HoldWorkspaceOwnClone = "own_clone"
+
+// HoldRelaunchAtNewHead is what a merge-forward hold's relaunch says (MergeForwardHoldRecord): the
+// daemon starts the reviewer's process again, in a clone at the new head, before it tells the
+// reviewer that head. What the relaunch keeps and ends is the prompt's (go/worker-common.md).
+const HoldRelaunchAtNewHead = "at_new_head"
 
 // MergeForwardLandedRecord is the message to that same worker that the merge forward landed
 // (record.MergeForwardMessage, its landed): the pull request, the head the merge replaced, the
 // head it left (Landed), the base it brought forward, absent where the daemon has not recorded it,
-// and the phase the issue stays in. To the merger in merging, where the landing asked the reviewer
-// to read the merge (record.MergeForward.ReviewAsked, a task with a reviewer step), it names the
-// new head as the head whose approval the merger waits for before it merges or enqueues
-// (ApprovalOwed, as the phase assignment's approval_owed names it), as main's landed said ("Merge
-// the pull request or put it in the merge queue at head %s only once the reviewer's approval of
-// that head is on the pull request."); a landing that asked no review names none.
+// and the phase the issue stays in. What the merger does with the head the merge left is its
+// prompt's (roles/merger.md).
 type MergeForwardLandedRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`
@@ -193,19 +227,17 @@ type MergeForwardLandedRecord struct {
 	Landed        string      `json:"landed"`
 	ConflictsWith string      `json:"conflicts_with,omitempty"`
 	Phase         phase.Phase `json:"phase"`
-	ApprovalOwed  string      `json:"approval_owed,omitempty"`
 }
 
-// MergeForwardReviewRecord is the ask to the reviewer to read the merge forward that landed on an
-// issue whose task's reviewer step already ran, and to approve the new head or request changes
-// (record.MergeForwardMessage,
-// its review): the facts of the landed, the phase being the one the issue stands in, and the
-// review it asks for (ReviewAsked, MergeForwardReviewAsked): an approval of the new head by its
-// SHA, with the Legion footer of the review naming that head, or a request for changes, as main's
-// review said ("Then approve the new head %s by its SHA, with the Legion footer of your review
-// naming that head, or request changes."). dispatch://INFRA-4374's R1 has the reviewer asked to
-// read the merge and approve the new head, and R8 of dispatch://INFRA-3686 keeps the ask as a
-// field.
+// MergeForwardReviewRecord is the ask to the reviewer for a review of the merge forward that landed
+// on an issue whose task's reviewer step already ran (record.MergeForwardMessage, its review): the
+// facts of the landed, the phase being the one the issue stands in, and the review it asks for
+// (ReviewAsked, MergeForwardReviewAsked): an approval of the new head by its SHA, with the Legion
+// footer of the review naming that head, or a request for changes, as main's review said ("Then
+// approve the new head %s by its SHA, with the Legion footer of your review naming that head, or
+// request changes."). dispatch://INFRA-4374's R1 has the reviewer asked to read the merge and
+// approve the new head, and R8 of dispatch://INFRA-3686 keeps the review it asks for as a field
+// (ReviewAsked). That the reviewer reads the merge, and how, is its prompt's (go/reviewer.md).
 type MergeForwardReviewRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`
@@ -319,16 +351,25 @@ var updateGoesWithPod = []string{"turn", "subagents", "background_jobs", "named_
 // is in no report and holds nothing (its R2). NewUpdateAsk sets them all. The ask to a role that
 // creates no commit (the reviewer) names no push_to, since that role pushes nothing, and its
 // background_work and late_background_work are the forms with no commit and no push
-// (UpdateBackgroundStepNoCommit, UpdateLateBackgroundWorkNoCommit). The readers' prompts give the
-// steps, and say what each of these fields names.
+// (UpdateBackgroundStepNoCommit, UpdateLateBackgroundWorkNoCommit). breaks_pod says that the round
+// is over a drift that stops each role from working in the pod (runtime.Breaks), so the daemon
+// replaces the pod whatever the read of its workspace finds and tells the issue's architect what
+// it took; a round without it keeps the pod where that read finds work origin does not hold, or
+// fails (R7 of #5285). A round over a repository correction (its settings name `repository`)
+// names the repository the pod was built from (built_from) and the one the issue's record holds
+// now (repository). The readers' prompts give the steps, and say what each of these fields
+// names.
 type UpdateAskRecord struct {
 	RoleHead
 	Round                      string    `json:"round"`
 	Pod                        string    `json:"pod,omitempty"`
 	Images                     []string  `json:"images,omitempty"`
 	Settings                   []string  `json:"settings,omitempty"`
+	BuiltFrom                  string    `json:"built_from,omitempty"`
+	Repository                 string    `json:"repository,omitempty"`
 	Reasons                    string    `json:"reasons,omitempty"`
 	EndsAt                     time.Time `json:"ends_at"`
+	BreaksPod                  bool      `json:"breaks_pod,omitempty"`
 	PushTo                     string    `json:"push_to,omitempty"`
 	BackgroundWork             string    `json:"background_work"`
 	Evidence                   string    `json:"evidence"`
@@ -398,7 +439,7 @@ const (
 // IdleReleaseDeclinedRecord is the message to the role an idle release's workspace check read the
 // workspace through, or the check of the close of a pod whose issue left the workflow, that the
 // check found work that no branch or tag on origin holds and so the daemon did not take the pod
-// (internal/daemon's declineFor, cybermonklabs/legion#4869): the issue, whether the working copy
+// (internal/daemon's declineFor): the issue, whether the working copy
 // holds a change (changed) with the commit it sits on where it does (head), the count of the
 // commits on a working copy or a bookmark that origin does not hold (commits), and their ids
 // (commit_ids), the first ones the read names (shimwire.MaxWorkspaceWorkCommits at most), with the
@@ -417,3 +458,93 @@ type IdleReleaseDeclinedRecord struct {
 	CommitIDs     []string `json:"commit_ids,omitempty"`
 	MoreCommitIDs int      `json:"more_commit_ids,omitempty"`
 }
+
+// PodKeptRecord is the message to the worker of an issue's open phase that the daemon kept the
+// issue's pod for its disk (the daemon's podKeptRecord): an update round's read of the workspace
+// before its replacement found work that no branch or tag on origin holds, and the round ended
+// with no replacement. It names the pod, the drift the round was opened for
+// (Drift, absent where the daemon recorded none), and what the read found (WorkFound). What the
+// worker does with it is its prompt's.
+type PodKeptRecord struct {
+	RoleHead
+	Pod   string `json:"pod"`
+	Drift string `json:"drift,omitempty"`
+	WorkFound
+}
+
+// PhaseEndedRecord is the message to the worker of a parent that the admission pass moved into
+// awaiting_children in the middle of its phase (record.PhaseEnded, workflow's StopForChildren,
+// dispatch://INFRA-3320 R10): the phase that ended (Phase), the phase the issue is in now (To,
+// awaiting_children), what the start of that phase was for (HeldReason: the daemon's own sentence
+// of the trigger, the phase and the role, with no child in it), the open children that hold the
+// parent, the first PhaseEndedChildren of them in the order the hold names them, each with its
+// Dispatch status (Children), the count of the others where there are any (MoreChildren) and the
+// command that lists them all (ListChildren), and the merge forward of the parent's
+// pull request that the move dropped while it was open, where it dropped one: its head, the base
+// it was to bring forward and the role it was asked of. A message that an earlier release queued
+// names no child in a field: its HeldReason is the reason the held start kept, which names the
+// open children in its words, and it carries no Children, MoreChildren or ListChildren. That no
+// task of the worker's follows, that a completion of the phase is refused, what the worker does
+// with its work, and that nothing of its own is stopped are its prompt's (go/worker-common.md).
+type PhaseEndedRecord struct {
+	RoleHead
+	Phase             phase.Phase    `json:"phase"`
+	To                phase.Phase    `json:"to"`
+	HeldReason        string         `json:"held_reason,omitempty"`
+	Children          []NotDoneIssue `json:"children,omitempty"`
+	MoreChildren      int            `json:"more_children,omitempty"`
+	ListChildren      string         `json:"list_children,omitempty"`
+	MergeForwardHead  string         `json:"merge_forward_head,omitempty"`
+	MergeForwardBase  string         `json:"merge_forward_base,omitempty"`
+	MergeForwardAsked claim.Role     `json:"merge_forward_asked,omitempty"`
+}
+
+// PhaseEndedChildren is the most open children a phase-ended message names
+// (PhaseEndedRecord.Children): the rest are counted, and the command lists them all.
+const PhaseEndedChildren = 20
+
+// MergeForwardDroppedRecord is the message to the role a merge forward was asked of that a move of
+// the issue into awaiting_children, which ended no phase of that role's, dropped that merge forward
+// while it was open (record.DroppedMergeForward, workflow's awaitChildren, dispatch://INFRA-3320
+// R10): the phase the issue is in now (Phase), the head the merge forward was asked of and the base
+// it was to bring forward. What the role does with a merge it began, and when it merges the base
+// forward again, are its prompt's.
+type MergeForwardDroppedRecord struct {
+	RoleHead
+	Phase         phase.Phase `json:"phase"`
+	Head          string      `json:"head"`
+	ConflictsWith string      `json:"conflicts_with"`
+}
+
+// MergeForwardWithdrawnRecord is the message to the implementer that the merge forward it was asked
+// for is no longer its work (record.MergeForwardMessage, its withdrawal): the merger is asked for
+// that head, or the issue moved where the ask no longer stands (workflow's withdrawUnowed). It
+// names the pull request, the head, the base and the phase the issue stands in. That the
+// implementer merges and pushes nothing for that ask, with no handoff and no completion, is its
+// prompt's.
+type MergeForwardWithdrawnRecord struct {
+	RoleHead
+	PullRequest   string      `json:"pull_request"`
+	Head          string      `json:"head"`
+	ConflictsWith string      `json:"conflicts_with,omitempty"`
+	Phase         phase.Phase `json:"phase"`
+}
+
+// ConflictNoticeRecord is the message to the owner of the phase an issue stands in that the head
+// of its pull request conflicts with its base while no merge forward request covers the conflict
+// (record.ConflictNotice, which the workflow queues in tellConfirmedConflict): the pull request,
+// the head, the base it conflicts with, absent where the daemon has not recorded the base, and
+// that no merge forward request is open (MergeForward, MergeForwardNone). It asks nothing of its
+// reader; the daemon tells each launch of the owner once for that head, and what the reader does
+// is its prompt's.
+type ConflictNoticeRecord struct {
+	RoleHead
+	PullRequest   string `json:"pull_request"`
+	Head          string `json:"head"`
+	ConflictsWith string `json:"conflicts_with,omitempty"`
+	MergeForward  string `json:"merge_forward"`
+}
+
+// MergeForwardNone is what a conflict notice's merge_forward says (ConflictNoticeRecord): no merge
+// forward request is open for the head.
+const MergeForwardNone = "none"

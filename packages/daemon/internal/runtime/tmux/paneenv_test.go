@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -75,6 +76,17 @@ func TestNewRefusesAnOperatorPaneVariableTheRuntimeOwns(t *testing.T) {
 	}
 	if _, err := New(paneEnvOptions(t, map[string]string{"ELAN_HOME": "/opt/elan", "LEDGER_DSN_FILE": "/etc/legion-ledger/dsn"}, []string{"/etc/legion-operator/overlay.yml"})); err != nil {
 		t.Errorf("New with plain variables, a _FILE pointer and an absolute overlay: %v", err)
+	}
+}
+
+// A Dispatch token file whose path is not absolute is refused without its path: a made-up token
+// pasted where dispatch_token_file's path goes would print.
+func TestNewRefusesARelativeDispatchTokenFileNamingNoPath(t *testing.T) {
+	const pasted = "madeUpDispatchToken0123456789"
+	opts := paneEnvOptions(t, nil, nil)
+	opts.DispatchURL, opts.DispatchTokenFile = "https://dispatch.example", pasted
+	if _, err := New(opts); err == nil || err.Error() != "tmux runtime: the Dispatch token file's path is not absolute" {
+		t.Fatalf("New with a relative Dispatch token file = %v, want the refusal naming no path", err)
 	}
 }
 
@@ -153,7 +165,7 @@ func paneEnvOptions(t *testing.T, env map[string]string, overlays []string) Opti
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"},
-		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubCredential: staticCredential,
+		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential),
 		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
 		PaneEnv: env, PiConfigFiles: overlays,
 	}

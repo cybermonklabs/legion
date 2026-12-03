@@ -10,34 +10,31 @@ import (
 // roleRecipient is one role a message is addressed to: issue, whose role it is - an architect's is
 // the issue it is the architect of, its tree's root for the tree's own - role, and row, the issue
 // whose outbox the message is written to, which differs from issue only for an architect told of
-// an issue below its own.
+// an issue below its own. agent is the agent of the running step the recipient works, where the
+// sender names one (tellGateMoved, whose opening each agent's own record of the news settles), ""
+// otherwise.
 type roleRecipient struct {
 	issue string
 	role  claim.Role
 	row   string
+	agent claim.Agent
 }
 
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
-// is published to, the role it holds, which a kind's urgency rule reads (texts.UrgencyOf), and
-// the issue its outbox row belongs to.
+// is published to, the role it holds, which a kind's urgency rule reads (texts.UrgencyOf), the
+// agent of the recipient that named it first, and the issue its outbox row belongs to.
 type addressedRole struct {
 	token claim.Token
 	role  claim.Role
+	agent claim.Agent
 	issue string
 }
 
-// addressRoles is the one collection the daemon's role messages are addressed by (tellChecks,
-// tellGateMoved, mergeForward, mergeForwardLanded): the claim token of each recipient, in the
-// order given and each token once, so a role named twice - the implementer that also holds the
-// phase - is told once. A recipient with no role is a phase no worker holds, and is nobody.
+// addressRoles resolves the claim token of each recipient, in the given order and without
+// duplicates. A recipient with no role is a phase no worker holds, and is skipped.
 //
-// unnamable is the policy for a recipient whose claim token cannot be built, and the one thing the
-// four senders choose of how the collection runs: nil ends the collection with that error, and so
-// the fact's transaction, while a function is given the recipient and the error and may answer nil
-// to leave that one untold and address the rest. tellChecks, mergeForward and mergeForwardLanded
-// pass nil, so a holder they cannot name rolls their fact back. tellGateMoved, whose message is
-// secondary to the record the transaction writes, passes a function that logs (logUnnamable),
-// since aborting would roll the gate's move back for a name the daemon could not spell.
+// A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
+// and gate notices use logUnnamable so an invalid recipient does not roll back the record.
 func (e *Engine) addressRoles(project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error) ([]addressedRole, error) {
 	projectToken, err := claim.ProjectToken(project)
 	if err != nil {
@@ -61,7 +58,7 @@ func (e *Engine) addressRoles(project string, recipients []roleRecipient, unnama
 		if slices.ContainsFunc(addressed, func(a addressedRole) bool { return a.token == token }) {
 			continue
 		}
-		addressed = append(addressed, addressedRole{token: token, role: recipient.role, issue: recipient.row})
+		addressed = append(addressed, addressedRole{token: token, role: recipient.role, agent: recipient.agent, issue: recipient.row})
 	}
 	return addressed, nil
 }

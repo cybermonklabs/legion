@@ -40,8 +40,6 @@ done
 out=${out:-$(mktemp -d)}
 mkdir -p "$out"
 
-# The corpus: the in-repo documents, the display read's own among them, then each given file,
-# every line with a unique id.
 corpus=$out/corpus.jsonl
 : > "$corpus"
 for directory in corpus corpus-display; do
@@ -78,15 +76,12 @@ build() { # <name> <rev or empty for the working tree> <"drop-judgment" to build
 build base "$base" drop-judgment
 build head "$head"
 
-# waitAll waits for every pid it is given and fails when any of them did.
 waitAll() {
   local failed=0
   for pid in "$@"; do wait "$pid" || failed=1; done
   return "$failed"
 }
 
-# engineRead <in> <out> <field>...: the engine's reading of each field, over one shard of the
-# lines per process, joined back in order. Its own messages go to <out>.log.
 shards=${PMDOC_DIFF_SHARDS:-$(( $(nproc) / 4 > 0 ? $(nproc) / 4 : 1 ))}
 engineRead() {
   local in=$1 result=$2

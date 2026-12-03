@@ -14,7 +14,7 @@ import {
   search,
 } from "./api";
 import { marginCard, openSpec } from "./editor";
-import { hasReadingPane, inboxPane } from "./inbox-pane";
+import { inboxPane, selectRow } from "./inbox-pane";
 import {
   holdReadMarks,
   replyRowId,
@@ -141,18 +141,18 @@ test("the issue page and the document margin mark an edited message and a delete
     await expect(replies.getByText("I will read the replay window.")).toBeVisible();
     await expect(page.getByText("The ledger replays twice at 02:00.")).toHaveCount(0);
 
-    // A link to a corrected post prints it as the post's own turn does: the deleted comment's
-    // link says it is deleted, where its emptied body's headline drew a link with no text and no
-    // size, and the edited message's carries ` · edited` after its words.
+    // A link to a corrected post prints it as the post's own turn does, after its citation: the
+    // deleted comment's link says it is deleted, where its emptied body's headline drew a link
+    // with no text and no size, and the edited message's carries ` · edited` after its citation.
     const citingTurn = page.locator(`[data-turn="message:${citing.id}"]`);
     const deletedLink = citingTurn.locator(
       `a[data-dispatch-ref="dispatch://${issue.key}/comment/${comment.id}"]`
     );
-    await expect(deletedLink).toHaveText("Deleted by alice");
+    await expect(deletedLink).toHaveText(`${issue.key} · comment by alice · Deleted by alice`);
     await expect(deletedLink).toBeVisible();
     await expect(
       citingTurn.locator(`a[data-dispatch-ref="dispatch://${issue.key}/message/${message.id}"]`)
-    ).toHaveText("Corrected: the export runs at 02:00 UTC. · edited");
+    ).toHaveText(`${issue.key} · message by ${planner.title} · edited`);
 
     // The margin card draws the comment row's own body, so this row holds two layers at once:
     // the delete clears that body on the server, and the card draws the deleted line in place
@@ -212,13 +212,10 @@ test("the Inbox thread of a reply to a deleted comment reads that comment as del
     await page.goto("/");
     const row = page.locator(`[data-inbox-row="${replyRowId(root)}"]`);
     await expect(row).toBeVisible();
-    const body = hasReadingPane(page)
-      ? inboxPane(page).locator("[data-inbox-thread-body]")
-      : row.locator("[data-inbox-thread-body]");
-    if (hasReadingPane(page)) {
-      await row.locator("time").first().click();
-      await expect(row).toHaveAttribute("data-inbox-selected", "true");
-    }
+    // The thread is read in the pane its row opens: beside the list from 1280 px, in place of
+    // it below.
+    await selectRow(page, replyRowId(root));
+    const body = inboxPane(page).locator("[data-inbox-thread-body]");
     await expect(body).toBeVisible();
 
     const rootTurn = body.locator(`[data-inbox-thread-turn="${root}"]`);

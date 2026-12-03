@@ -1,4 +1,4 @@
-// Package oidc verifies OIDC tokens against one issuer and one audience — a
+// Package oidc verifies OIDC tokens against one issuer and one or more audiences — a
 // Kubernetes pod's projected service-account token, for the Dispatch server and
 // the Envoy listener — and signs a person in to Dispatch with the authorization
 // code flow against its sign-in issuer (CodeFlow).
@@ -16,6 +16,8 @@ import (
 	"unicode"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The class of every Verify failure. A caller logs the class and answers 401;
@@ -102,16 +104,40 @@ type cognitoClaims struct {
 	} `json:"identities"`
 }
 
-// Verifier verifies bearer tokens issued by one issuer to one audience.
+// Verifier verifies bearer tokens issued by one issuer to one or more audiences.
 type Verifier struct {
-	verifier *gooidc.IDTokenVerifier
-	issuer   string
-	audience string
-	// skipExpiry is set when verifier skips the exp check (gooidc.Config.SkipExpiryCheck), as
-	// IAPVerifier's does, which checks the verified exp itself. classify then reports no failure
-	// as ErrExpired: an exp it reads is from a payload whose signature, issuer or audience failed,
-	// and says nothing about a token's age.
+	// byAudience holds one entry for each audience a token may be issued to, in the order the
+	// caller listed them, each with go-oidc's verifier of that audience: the same issuer, the same
+	// keys, and the audience as ClientID. Each constructor builds its own, so it shares no memory
+	// with a caller's list, and it holds one or more. verify checks each token with one of them
+	// (verifierOf).
+	byAudience []audienceVerifier
+	issuer     string
+	// skipExpiry is set when byAudience's verifiers skip the exp check
+	// (gooidc.Config.SkipExpiryCheck), as IAPVerifier's does, which checks the verified exp
+	// itself. classify then reports no failure as ErrExpired: an exp it reads is from a payload
+	// whose signature, issuer or audience failed, and says nothing about a token's age.
 	skipExpiry bool
+	// clock is the present a token's exp is judged against, by go-oidc's check
+	// (gooidc.Config.Now) and by classify: nil is the real clock, which is every process's, and
+	// a test sets a fake (NewWithKeysOn).
+	clock clock.Clock
+}
+
+// now is the present the verifier judges a token's exp against: its clock's, or the real clock's
+// when it has none.
+func (v *Verifier) now() time.Time {
+	if v.clock == nil {
+		return time.Now()
+	}
+	return v.clock.Now()
+}
+
+// audienceVerifier is one audience a Verifier lists and go-oidc's verifier of the tokens issued
+// to it.
+type audienceVerifier struct {
+	audience string
+	verifier *gooidc.IDTokenVerifier
 }
 
 // New reads the issuer's OIDC discovery document now and returns a verifier for
@@ -137,19 +163,56 @@ func New(ctx context.Context, issuer, audience string) (*Verifier, error) {
 // one per MinRefresh while reads succeed, and one per FailureSpacing while they
 // fail, across both of them.
 func NewWithKeys(issuer, audience string, keys *Keys) *Verifier {
-	return &Verifier{
-		// SupportedSigningAlgs is set because gooidc.NewVerifier, unlike the
-		// verifier a discovered provider builds, defaults to RS256 alone: the
-		// pair named here is the pair keySet parses and the pair a cluster
-		// signs its projected tokens with, so an ES256 cluster's tokens go on
-		// verifying.
-		verifier: gooidc.NewVerifier(issuer, keySet{keys: keys}, &gooidc.Config{
-			ClientID:             audience,
-			SupportedSigningAlgs: supportedSigningAlgs(),
-		}),
-		issuer:   issuer,
-		audience: audience,
+	return NewWithKeysOn(issuer, audience, keys, nil)
+}
+
+// NewWithKeysOn is NewWithKeys judging a token's exp against c's present: nil is the real clock,
+// as NewWithKeys's, and a test's clocktest.Fake names the moment a token is judged at, so a row
+// moves it past a token's exp rather than waiting for the wall clock to pass it.
+func NewWithKeysOn(issuer, audience string, keys *Keys, c clock.Clock) *Verifier {
+	return newWithKeys(issuer, []string{audience}, keys, c)
+}
+
+// NewWithKeysFor is NewWithKeys for tokens issuer issued to any of audiences, all checked against
+// the one keys. The caller passes one or more audiences and none of them twice; config.Load holds
+// that for the broker's BROKER_K8S_OIDC_AUDIENCE. An empty list is refused with an error here,
+// where the verifier is built, since a verifier of no audience could take no token. The verifier
+// keeps no reference to audiences.
+//
+// A token is judged by the listed audience it carries, so a token fails for the reason it fails
+// at a verifier of that audience alone: Verify checks it with the go-oidc verifier of the first
+// listed audience its own aud names, or of the first listed audience when it names none
+// (verifierOf). An expired token of the second listed audience is thus ErrExpired, and a token of
+// an audience the list does not hold is ErrAudience, expired or not, as at a verifier of one
+// audience. Each token gets one signature check. An aud written into a forged token gains
+// nothing, because the verifier chosen checks aud again on the payload the signature covers.
+func NewWithKeysFor(issuer string, audiences []string, keys *Keys) (*Verifier, error) {
+	if len(audiences) == 0 {
+		return nil, errors.New("oidc: a verifier needs one or more audiences")
 	}
+	return newWithKeys(issuer, audiences, keys, nil), nil
+}
+
+// newWithKeys is the verifier NewWithKeys, NewWithKeysOn and NewWithKeysFor return, of audiences,
+// which holds one or more: one go-oidc verifier of each audience, in the order listed, all on keys,
+// judging exp against the verifier's now, as classify does.
+func newWithKeys(issuer string, audiences []string, keys *Keys, c clock.Clock) *Verifier {
+	v := &Verifier{byAudience: make([]audienceVerifier, len(audiences)), issuer: issuer, clock: c}
+	set := keySet{keys: keys}
+	// SupportedSigningAlgs is set because gooidc.NewVerifier, unlike the verifier a discovered
+	// provider builds, defaults to RS256 alone: the pair named here is the pair keySet parses and
+	// the pair a cluster signs its projected tokens with, so an ES256 cluster's tokens go on
+	// verifying.
+	algs := supportedSigningAlgs()
+	for i, audience := range audiences {
+		config := &gooidc.Config{
+			ClientID:             audience,
+			SupportedSigningAlgs: algs,
+			Now:                  v.now,
+		}
+		v.byAudience[i] = audienceVerifier{audience: audience, verifier: gooidc.NewVerifier(issuer, set, config)}
+	}
+	return v
 }
 
 // supportedSigningAlgs names keySetAlgorithms as go-oidc's configuration takes them.
@@ -167,14 +230,13 @@ func supportedSigningAlgs() []string {
 // so there is no second reader to share a *Keys with (codeflow.go).
 func newVerifier(provider *gooidc.Provider, issuer, audience string) *Verifier {
 	return &Verifier{
-		verifier: provider.Verifier(&gooidc.Config{ClientID: audience}),
-		issuer:   issuer,
-		audience: audience,
+		byAudience: []audienceVerifier{{audience: audience, verifier: provider.Verifier(&gooidc.Config{ClientID: audience})}},
+		issuer:     issuer,
 	}
 }
 
-// Verify checks raw against the issuer's published keys, the configured
-// audience, and the token's expiry. Every error wraps exactly one of
+// Verify checks raw against the issuer's published keys, a listed audience
+// (NewWithKeysFor), and the token's expiry. Every error wraps exactly one of
 // ErrMalformed, ErrIssuer, ErrAudience, ErrExpired, ErrCancelled,
 // ErrIssuerUnavailable, and ErrSignature.
 func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
@@ -220,7 +282,7 @@ func (v *Verifier) verify(ctx context.Context, raw string) (*gooidc.IDToken, Cla
 	// The slot the key source's own error comes back in: go-oidc flattens it
 	// (keyset.go, keySetError).
 	keyCtx, keySetErr := withKeySetError(ctx)
-	token, err := v.verifier.Verify(keyCtx, compact)
+	token, err := v.verifierOf(compact).Verify(keyCtx, compact)
 	if err != nil {
 		return nil, Claims{}, v.classify(ctx, raw, err, keySetErr.err)
 	}
@@ -242,6 +304,23 @@ func (v *Verifier) verify(ctx context.Context, raw string) (*gooidc.IDToken, Cla
 		Providers: providers,
 		Nonce:     person.Nonce,
 	}, nil
+}
+
+// verifierOf is the go-oidc verifier verify checks compact with. A verifier of one audience has
+// one, and verifierOf reads nothing of compact to pick it. Of a list it is the verifier of the
+// first listed audience that compact's own aud names, read unverified, else the first listed
+// audience's, so a token whose payload cannot be read is refused by go-oidc as it always was. The
+// unverified aud picks a verifier and admits nothing: the verifier picked checks aud again on the
+// payload the signature covers.
+func (v *Verifier) verifierOf(compact string) *gooidc.IDTokenVerifier {
+	if len(v.byAudience) > 1 {
+		if claims, err := decodeUnverifiedClaims(compact); err == nil {
+			if i := slices.IndexFunc(v.byAudience, func(listed audienceVerifier) bool { return slices.Contains(claims.Audience, listed.audience) }); i >= 0 {
+				return v.byAudience[i].verifier
+			}
+		}
+	}
+	return v.byAudience[0].verifier
 }
 
 // classify decides the failure class from the token's own claims rather than
@@ -284,15 +363,27 @@ func (v *Verifier) classify(ctx context.Context, raw string, err, keySetErr erro
 		return fmt.Errorf("%w: %v", ErrMalformed, decodeErr)
 	case !v.namesIssuer(claims.Issuer):
 		return fmt.Errorf("%w: %q, want %q", ErrIssuer, claims.Issuer, v.issuer)
-	case !slices.Contains(claims.Audience, v.audience):
-		return fmt.Errorf("%w: %q, want %q", ErrAudience, []string(claims.Audience), v.audience)
-	case !v.skipExpiry && claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(time.Now()):
+	case !slices.ContainsFunc(claims.Audience, v.lists):
+		if len(v.byAudience) == 1 {
+			return fmt.Errorf("%w: %q, want %q", ErrAudience, []string(claims.Audience), v.byAudience[0].audience)
+		}
+		listed := make([]string, len(v.byAudience))
+		for i, each := range v.byAudience {
+			listed[i] = each.audience
+		}
+		return fmt.Errorf("%w: %q, want one of %q", ErrAudience, []string(claims.Audience), listed)
+	case !v.skipExpiry && claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(v.now()):
 		return fmt.Errorf("%w at %s", ErrExpired, time.Unix(int64(claims.Expiry), 0).UTC().Format(time.RFC3339))
 	case errors.Is(keySetErr, ErrKeySet):
 		return fmt.Errorf("%w: %w", ErrIssuerUnavailable, keySetErr)
 	default:
 		return ErrSignature
 	}
+}
+
+// lists reports whether audience is one of the verifier's listed audiences.
+func (v *Verifier) lists(audience string) bool {
+	return slices.ContainsFunc(v.byAudience, func(listed audienceVerifier) bool { return listed.audience == audience })
 }
 
 // LooksLikeJWT reports whether s is three dot-separated non-empty segments. It

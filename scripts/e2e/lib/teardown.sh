@@ -67,6 +67,6 @@ cleanup() {
   (teardown_sequence) || status=1
   rm -rf "$work"
   [ -n "$ok" ] || echo "stage 4a e2e: FAIL (check $check)"
-  echo "evidence: $evidence (transcript.log, runtime.log, the namespace snapshots)"
+  echo "evidence: $evidence (transcript.log, runtime.log, harness.log, the namespace snapshots)"
   exit "$status"
 }

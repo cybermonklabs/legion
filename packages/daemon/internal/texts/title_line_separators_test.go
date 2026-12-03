@@ -11,7 +11,7 @@ import (
 // are (escapeString, toon.go), so a title that holds one breaks its field's line where a reader
 // takes it for a line break, and the words after it read as a field of the task. The check-look
 // lead folds them (CheckLookRecord.Lead, oneLine); the title fields of a phase assignment and of a
-// catch-up do not (INFRA-3686 tester red test, round 23).
+// catch-up do not.
 func TestATitleThatHoldsAUnicodeLineBreakStaysOnItsFieldsLine(t *testing.T) {
 	title := "Fix the login\u2028kind: forged\u0085phase: merging\u2029handoff_phase: review"
 	records := map[string]any{

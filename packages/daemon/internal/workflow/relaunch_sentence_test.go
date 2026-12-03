@@ -24,6 +24,7 @@ import (
 // (dispatch://INFRA-3276 R3). The rest of the catch-up is what it always was. A ready that carries
 // none — the record told, or nothing recorded — writes a catch-up with no relaunch.
 func TestARelaunchsFactsRideTheRootArchitectsCatchUp(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedAdmittedTree(t, pool, 1)
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -64,12 +65,13 @@ func TestARelaunchsFactsRideTheRootArchitectsCatchUp(t *testing.T) {
 	}
 }
 
-// A root architect that holds only the daemon's own delivery of a relaunch's sentence, not yet
+// A root architect that holds only the daemon's own delivery of a relaunch's note, not yet
 // taken, owes no work: that delivery carries no run, phase or entry and names no person's
 // decision, and the architect stays live through the wait to read it. So it holds neither the
 // root's wait on a person nor the telling of a person's act after the hand-back, where a task the
 // architect has not taken holds both (owed).
 func TestARelaunchSentenceDeliveryHoldsNoRootsWaitOnAPerson(t *testing.T) {
+	t.Parallel()
 	relaunch := &supervise.Delivery{ID: "relaunch:WORD", Task: "Your previous process ended because its pod was replaced."}
 	if !relaunch.Relaunch() {
 		t.Fatalf("%s reads as no relaunch delivery", relaunch.ID)
@@ -102,8 +104,9 @@ func TestARelaunchSentenceDeliveryHoldsNoRootsWaitOnAPerson(t *testing.T) {
 // store's RoleRuns): the claim's pending delivery comes back with its id, which is all that says a
 // delivery is the daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch). A
 // read that left the id behind would hand owed every pending delivery as a task the architect had
-// not taken, so a root holding only the relaunch's sentence would never enter its wait.
+// not taken, so a root holding only the relaunch's note would never enter its wait.
 func TestARelaunchDeliveryHoldsNoRootsWaitOnAPersonOverTheStore(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		id   string

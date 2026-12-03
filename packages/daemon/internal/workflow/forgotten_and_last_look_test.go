@@ -23,11 +23,12 @@ import (
 // The notice to the architect and the controller is the session-forgotten record (workflow's
 // SessionForgottenNotice). It names the session, the role and the phase; why the session was
 // forgotten is only in the two prompts (architect-common.md, controller-root.md). Main's notice
-// said it (workflow/engine.go's sessionLost at a4cd4949: "its pod's launcher is older than this
+// said it (workflow/engine.go's sessionLost: "its pod's launcher is older than this
 // release and could not look the session up by its id, and Oh My Pi did not resume it by that
 // id"). Here the notice carries that fact as a field, as the CI texts carry INFRA-4135's
 // (skipped_ran_nothing).
 func TestASessionForgottenNoticeSaysWhyTheSessionWasForgotten(t *testing.T) {
+	t.Parallel()
 	notice := SessionForgottenNotice("LEGION-208", claim.RoleTester, phase.Testing, "01a1ed54-c1b4-73b0-89f1-a9327401d421")
 	raw, err := json.Marshal(notice)
 	if err != nil {
@@ -52,6 +53,7 @@ func TestASessionForgottenNoticeSaysWhyTheSessionWasForgotten(t *testing.T) {
 // The last look's task gives `last: true` and no field of the rule; the rule is in the checking
 // role's prompt alone.
 func TestTheLastLooksTaskStatesTheRuleOfItsVerdict(t *testing.T) {
+	t.Parallel()
 	for _, tc := range checkTaskWakes {
 		_, task := checkTaskFor(tc.cause, tc.detail, true)
 		lower := strings.ToLower(task)

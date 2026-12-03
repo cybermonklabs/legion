@@ -13,6 +13,8 @@ package proxy
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -42,7 +44,8 @@ const (
 	// serveConnect and servePlain: a minted capability's grant asked for a tunnel or a plain
 	// forward to anything but the one host its grant binds (mintedHostOnly).
 	codeMintedHostOnly = "MINTED_GRANT_HOST_ONLY"
-	// servePlain: plain HTTP to a host a name of the grant is bound to.
+	// servePlain: plain HTTP to a host a name of the password's grant, or of another live grant
+	// of its enrollment, is bound to (sessionBinds).
 	codePlainHTTP = "PLAIN_HTTP_TO_BOUND_HOST"
 	// serveConnect's 500: a connection the outer server cannot hand over.
 	codeNotHijackable = "CONNECTION_NOT_HIJACKABLE"
@@ -50,7 +53,8 @@ const (
 	codeUpstream = "UPSTREAM_UNREACHABLE"
 	// serveBound's 500: a decrypted connection whose CONNECT target was lost.
 	codeTargetLost = "CONNECT_TARGET_LOST"
-	// serveBound: a bound connection on which no name of the grant binds the host any more.
+	// serveBound: a bound connection on which no name of any live grant of its enrollment binds
+	// the host any more.
 	codeNoBoundName = "NO_NAME_BOUND"
 	// serveBound: a CONNECT, or an upgrade to h2c, on a connection the proxy decrypted - a request
 	// for a protocol whose bytes after the answer are no request the proxy reads.
@@ -60,9 +64,13 @@ const (
 	// serveBound: an azure access slot whose token this pod neither holds nor could exchange for
 	// (azureAccess).
 	codeAccessToken = "ACCESS_TOKEN_UNAVAILABLE"
+	// serveBound: a request that still carries a whole placeholder after the swap - one no live
+	// grant of the session swaps here, or one outside the headers its kind names
+	// (leftoverPlaceholder). It scans the default prefix and every kind's placeholder_prefix.
+	codePlaceholderLeft = "PLACEHOLDER_NOT_SWAPPED"
 	// serveBound: a request proxyrules.Decide refuses, in its own words.
 	codeNotAllowed = "REQUEST_NOT_ALLOWED"
-	// serveBound: a request to a host whose entry is of kind dpop that does not carry the grant's
+	// serveBound: a request to a host a dpop block binds that does not carry the grant's
 	// placeholder as its one Authorization header, DPoP <placeholder>.
 	codeNoPlaceholder = "NO_PLACEHOLDER"
 	// serveBound: an AWS call the airlock will not sign again (signAWS).
@@ -124,7 +132,7 @@ type answerWriter struct {
 func (s *Server) record(hijacked int, next func(http.ResponseWriter, *http.Request)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &answerWriter{ResponseWriter: w, id: answer.NewID(), hijacked: hijacked}
-		defer rec.count(s.answers)
+		defer rec.count(r.Context(), s.answers)
 		next(rec, r)
 		if rec.status == 0 {
 			// A handler that wrote nothing answers 200 with no body, which net/http sends once
@@ -134,17 +142,27 @@ func (s *Server) record(hijacked int, next func(http.ResponseWriter, *http.Reque
 	})
 }
 
-// count counts the answer on answers, under caller class airlock.
-func (w *answerWriter) count(answers *metrics.Counter) {
+// count counts the answer on answers, under caller class airlock. ctx is the context of the
+// request the answer is for, read once the handler has returned and before net/http ends it. An
+// answer of 500 and above the proxy wrote itself, rather than carried, to a request whose context
+// ended with context.Canceled reached nobody: its command closed its connection or ended its
+// request first, as GRANT_UNREADABLE's 503 to a command that left while its grant was read is. It
+// is counted cancelled under its code (answer.CountCallerEnded), as the API port counts an answer
+// whose caller had gone. Every other answer is counted by its status and its code, a 503 that a
+// read's bound ended among them, which is the broker's own failure.
+func (w *answerWriter) count(ctx context.Context, answers *metrics.Counter) {
 	status := w.status
 	if status == 0 {
 		status = http.StatusInternalServerError
 	}
-	if w.carried {
+	switch {
+	case w.carried:
 		answer.CountCarried(answers, status, answer.CallerAirlock)
-		return
+	case w.status >= http.StatusInternalServerError && errors.Is(ctx.Err(), context.Canceled):
+		answer.CountCallerEnded(answers, status, w.code, answer.CallerAirlock)
+	default:
+		answer.Count(answers, status, w.code, answer.CallerAirlock)
 	}
-	answer.Count(answers, status, w.code, answer.CallerAirlock)
 }
 
 // answerOf is the answerWriter w is or wraps, through Unwrap as http.ResponseController reaches

@@ -65,9 +65,7 @@ body: |-
   each claim that left the round's pod
   (`left_round: true`), whose suspension holds no pod; a phase-finished notice of a role's own move
   back says so whether or not the role gave words (`moved_back: true`), a let-go notice says of
-  each child whether Dispatch's listing still holds it (`listed`), an unslotted notice names why an
-  awaiting root cannot resume by a word (`unresumable: label-removed`, `left-workflow` or
-  `claimed`) with the holder of its Dispatch claim (`claimed_by`), an architect-stalled notice
+  each child whether Dispatch's listing still holds it (`listed`), an architect-stalled notice
   names its arm in the words the controller's skill quotes (`reason`) and, where it counted from a
   confirmation of its entry, that entry (`entry`), a pr-blocked notice names its conflict rounds
   not counted, 0 included (`conflict_rounds`), a merge-queue-removal message says that the event
@@ -87,7 +85,7 @@ body: |-
   document's own registration in the store, else from Dispatch when the daemon queues the start
   task, writes it again (where a decision it named left the tree, or a newer decision replaced one
   it named), publishes the catch-up or sends the news, else give the document's bare artifact
-  reference (`/api/v1/artifacts/<id>`); and a parked decision's
+  reference (`/api/v1/artifacts/<id>`); and a kept decision's
   notice names when the person made it (`at`). A relaunch note and a catch-up's `relaunch` of a
   cut turn say that its tool calls in flight were never answered and that the subagents and
   background jobs of that turn are gone (`in_flight_tool_calls: never_answered`,
@@ -109,7 +107,7 @@ body: |-
   and of the worker-died's own `detail`, `death` and `pod_end`, as Go writes them in a string
   (`\n`, `\\`) rather than joining lines with ` / `, so every character is kept; and a
   tree-stalled notice tells the controller to read the tree first (`first: read_tree`) and names
-  what it decides among (`decide: ask_role_what_it_waits_on,park_tree`). A
+  what it decides among (`decide: ask_role_what_it_waits_on,move_root_to_backlog`). A
   `memory-guard-kill` notice of one of the controller's own processes is a record of its own kind
   on the list, which names what stopped the process (`cause: guard`, `kernel` or
   `kernel-protected`), the process by its executable (`process`), its `pid`, its `size`, the pod's
@@ -155,7 +153,7 @@ body: |-
   and the pause's two notices to the controller (`project-paused`, `project-resumed`) are records on
   the list. So is the controller's `intake-gave-up` notice, which names the project key as its
   `issue` beside its `count` and its `giveUps`, and a `parked-decision` of a person's approval that
-  a later change of its parked root's status kept from queuing the root names, in place of a
+  a later change of its root's status kept from queuing the root names, in place of a
   reason, the approval's Dispatch event (`approval_seq`), the event that changed the root's status
   (`status_change_seq`), the status the root stood at (`status`), that it queued nothing
   (`not_queued: true`) and the issue whose `todo` brings the root back (`set_todo`). The update ask
@@ -179,10 +177,43 @@ body: |-
   the plan it runs (`runs`); `retro-held` (`low`) names each issue the retro waits for
   (`waiting_for`) and keeps the two texts on ending a child word for word. A `worker-stalled`
   notice whose replacement waits at its issue pod's start gate names `end: relaunch waits for its
-  pod`. The merger's merge-forward landed message names the head whose approval it waits for,
-  where its task has a reviewer step (`approval_owed`). No field of a daemon text holds NEXT LINE,
-  LINE SEPARATOR or PARAGRAPH SEPARATOR: the writer writes each as a space, so an issue's title that
-  holds one stays on its field's line. A queued changes request from an earlier release matches
-  the current request only if its whole reason matches. A shared prefix does not match.
+  pod`. The merger's task names the head that a forward merge left (`merged_forward` and
+  `landed`), which it merges once the checks the repository requires pass. The task that follows
+  the step of a role the deployment defines names that step's report in place of the tester's
+  verdict: its place (`report_step`), the role (`report_role`), its verdict (`report_verdict`) and
+  its summary, in a `report_summary` block by that role. No field of a daemon
+  text holds NEXT LINE, LINE SEPARATOR or PARAGRAPH SEPARATOR: the writer writes each as a space, so
+  an issue's title that holds one stays on its field's line. A queued changes request from an
+  earlier release matches the current request only if its whole reason matches. A shared prefix
+  does not match.
+  The texts that main added while this change was open state their facts as fields too, each a kind
+  on the one list: the `awaiting-children`, `basis-ended`, `basis-changes-requested`,
+  `resting-root`, `hook-prompt-undelivered`, `workspace-kept`, `workspace-taken`,
+  `claim-write-refused`, `owner-step` and `base-merged` notices, the `pod-kept`, `phase-ended`, `merge-forward-dropped`,
+  `merge-forward-withdrawn` and `conflict-notice` role messages, and the `children-merged` and
+  `resting-roots` parts of a task. An `owner-step` notice names the step's role (`role`), the phase
+  the issue stands in (`phase`) and the run it tells (`ownerStep`), and carries the task of the
+  owner's acceptance as the record a worker's task is, in a `reason` block by the daemon. A
+  `worker-died` of an issue's own architect at its acceptance names what the daemon did about it
+  (`owner_restart: now` or `queued`). A `worker-background-stalled` notice of a phase task's adoption
+  names what waits (`adopting`), the claim it waits on (`claim`) and that claim's holder (`holder`).
+  A `base-merged` notice, which tells the architect of stacked work that the pull request its pull
+  request is based on merged, is of the stacked issue (`issue`) and names the merged pull request
+  (`pull_request`), its issue (`merged_issue`), the merge commit (`merge_commit`), the branch
+  (`branch`) and the stacked pull request (`stacked_pull_request`); a row of it that an earlier
+  release queued, with these facts in `reason`, is published once as it is.
+  A gate that opens on Dispatch's verdict states the version an approval stands for as fields:
+  `approved_version` and `current_for` where a person approved a version below the document's
+  latest, `gate_approved_version` on the design news, `verdict_version`, `own_current_for` and
+  `registered_version` on `basis-ended`, whose `ended_by` can be `own-verdict` or
+  `ancestor-verdict`. A catch-up delivered while a version's digest is owed tells no kept approval,
+  and names `latest` at the gate's latest version once the digest settles.
+  An `awaiting-children` notice names what a held start was for in `held_for`, with no word of any
+  author's, and gives the words behind it, a review's body or the reason of a move back or of a
+  retry, in a `held_words` block by their author at their time; a root's resume of a step that an
+  ancestor's approval opened keeps `basis: opened` and names the approval the step stands on now in
+  `standing_document` and `standing_version`, `standing_document` saying that the step stands open
+  on another approval; and a `resting-root` notice with
+  `change: ended` is `med`, as `closed` and `left` are.
   A rollback past this release is a roll forward (docs/kubernetes.md, "Rolling back the release that
   carries a person's words in the daemon's texts").

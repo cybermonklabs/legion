@@ -51,7 +51,7 @@ func requireRoleNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attr, err := roleNamespaceAttr()
+	attr, err := roleNamespaceAttr(false)
 	var output []byte
 	if err == nil {
 		probe := exec.Command(self, reentry(t, "TestRoleNamespaceProbeHelper")...)
@@ -65,9 +65,12 @@ func requireRoleNamespaces(t *testing.T) {
 	skipOutsideCI(t, "a role's namespaces: %v: %s", err, output)
 }
 
-// skipOutsideCI skips a role-namespace test this machine cannot run, and fails it under
-// GITHUB_ACTIONS: the job that must run these tests is set up to run them, so anything that would
-// make it skip is a broken runner, never a green job with the proof gone from it.
+// skipOutsideCI skips a test this machine cannot run — a role-namespace test, a TestPGDisk test
+// with no server for legion-testpg (newPGDiskRig), or a test of a process of another mount
+// namespace with no unprivileged user namespaces for its holder's `unshare -Urm`
+// (requireUserNamespaces) — and fails it under GITHUB_ACTIONS: the job that must run these
+// tests is set up to run them, so anything that would make it skip is a broken runner, never a
+// green job with the proof gone from it.
 func skipOutsideCI(t *testing.T, format string, args ...any) {
 	t.Helper()
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
@@ -131,6 +134,33 @@ func useRoleLayout(t *testing.T, home, homeMounts, fixed string) {
 	})
 }
 
+// layOutRoles lays out under rolesDir what an issue pod's one container holds of each role tokens
+// names: its launcher directory, holding the role's token in LauncherTokenFile, and its gh,
+// private, state and agent-secrets directories; and, where fixed is not "", the fixed root's mount
+// points of the four directories a role is given its own of there. Every test that lays out an
+// issue pod's roles builds them here.
+func layOutRoles(rolesDir, fixed string, tokens map[string]string) error {
+	for role, token := range tokens {
+		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
+			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(token), 0o400); err != nil {
+			return err
+		}
+	}
+	if fixed == "" {
+		return nil
+	}
+	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
+		if err := os.MkdirAll(filepath.Join(fixed, name), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // roleInitHelperLaunch is roleInitLaunch for a test binary: it re-enters self as role-init, with
 // the flags the launcher would pass on the command line carried in roleInitEnv, and extra in its
 // environment besides. Each role-init it starts is a child of t, which ends before t's own
@@ -156,6 +186,7 @@ func roleInitHelperLaunch(t *testing.T, self string, extra ...string) func(RoleI
 // the stage clones it into a role's new namespaces, and it reads the flags it would have been
 // given on the command line from its environment.
 func TestRoleInitHelper(t *testing.T) {
+	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleInitEnv)
 	if encoded == "" {
 		return

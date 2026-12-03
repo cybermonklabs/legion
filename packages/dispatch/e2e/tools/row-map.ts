@@ -38,8 +38,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
-import { clockProjectNames, rowsOfListing, stubProjectNames } from "../configurations";
-import { movedRowNotes, unchangedByTheMove } from "../stub/moved-row-notes";
+import {
+  busProjectNames,
+  clockProjectNames,
+  rowsOfListing,
+  stubProjectNames,
+} from "../configurations";
+import { movedRowNotes, newInTheStubbedLayer, unchangedByTheMove } from "../stub/moved-row-notes";
 import { realStackReasons } from "../stub/real-stack-reasons";
 import {
   committedRecordings,
@@ -88,18 +93,24 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts).
-// They carry `default: false` since dispatch://INFRA-1280, so a listing that names no project
-// holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts` or
-// `nested-directive.e2e.ts` - 51 rows of those three files in this head's wall-clock listing -
-// and with the default listing alone this generation refused outright: "the listing names no
-// real-stack row in them: heavy-bodies.e2e.ts, nested-directive.e2e.ts", measured by running
-// the tool before the second listing was added, when those two were the whole of the set.
-// Neither listing names a process count, so both run one Dispatch process, which is
-// the only mode whose project list declares the wall-clock projects at all.
+// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
+// the bus project (`busProjectNames`, the same module), in one listing.
+// They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
+// project holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
+// `nested-directive.e2e.ts` or `answer-parties.bus.e2e.ts` - 51 rows of the first three files in
+// this head's wall-clock listing - and with the default listing alone this generation refused
+// outright: "the listing names no real-stack row in them: heavy-bodies.e2e.ts,
+// nested-directive.e2e.ts", measured by running the tool before the second listing was added,
+// when those two were the whole of the set. Neither listing names a process count, so both run
+// one Dispatch process, which is the only mode whose project list declares these projects at all.
 const [defaultListing, clockListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(clockProjectNames)),
+  listing(
+    import.meta.url,
+    "e2e/playwright.config.ts",
+    {},
+    projectArguments([...clockProjectNames, ...busProjectNames])
+  ),
 ]);
 const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
@@ -123,7 +134,7 @@ const movedLines = [
       [
         `\`e2e/${row.file}\``,
         row.title,
-        movedRowNotes[noteKey(row)] ?? unchangedByTheMove,
+        movedRowNotes[noteKey(row)] ?? newInTheStubbedLayer[row.file] ?? unchangedByTheMove,
         stubReason(row.file),
       ],
     ])
@@ -140,6 +151,14 @@ if (strayNotes.length > 0) {
   throw new Error(
     "e2e/stub/moved-row-notes.ts holds a note for these rows, and the listing names no moved " +
       `row of that file and title: delete each entry, or correct its key.\n  ${strayNotes.join("\n  ")}`
+  );
+}
+const stubFiles = new Set(moved.map((row) => row.file));
+const strayFiles = Object.keys(newInTheStubbedLayer).filter((file) => !stubFiles.has(file));
+if (strayFiles.length > 0) {
+  throw new Error(
+    "e2e/stub/moved-row-notes.ts calls these files new in the stubbed layer, and the listing " +
+      `names no stubbed row in them: delete each entry.\n  ${strayFiles.join("\n  ")}`
   );
 }
 
@@ -229,8 +248,9 @@ Each row's third column says what the move did to what it asserts. What a move c
 file the row lives in, the fixture it takes, the server behind it, and the \` @pr\` the title
 gained for the lane axis; usually it touches no line of what the row asserts, which is what
 makes "before and after" a mechanical claim rather than a prose one, and a row where something
-did change says so in that column. The reason a recording can answer it is its file's own
-header.
+did change says so in that column. A row of a file written in the stubbed layer from the start
+never moved, and that column says so instead. The reason a recording can answer it is its file's
+own header.
 
 ${table(["file", "row", "assertion before and after", "why a recording can answer it"], movedLines)}
 

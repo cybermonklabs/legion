@@ -41,13 +41,14 @@ test("/btw with a surviving mention strips its token and sends one comment-level
     await page.goto(`/issues/${issue.key}/conversation`);
     await selectMention(page, "/btw @", "planner");
     expect(await post(page)).toEqual({
-      body: "@planner",
+      body: "[@planner](dispatch://agent/s1)",
       delivery: "btw",
-      mentions: [{ target: "session:s1" }],
     });
     await expect
       .poll(() => listComments(issue.key))
-      .toMatchObject([{ body: "@planner", mentions: [{ target: "session:s1" }] }]);
+      .toMatchObject([
+        { body: "[@planner](dispatch://agent/s1)", mentions: [{ target: "session:s1" }] },
+      ]);
   } finally {
     await alice.close();
   }
@@ -92,9 +93,8 @@ test("an unsupported selected mode warns but does not prevent Send", async ({ br
     ).toBeVisible();
     await setSessionSendStatus("s2", 404);
     expect(await post(page)).toEqual({
-      body: "@worker",
+      body: "[@worker](dispatch://agent/s2)",
       delivery: "aside",
-      mentions: [{ target: "session:s2" }],
     });
   } finally {
     await alice.close();
@@ -149,6 +149,9 @@ test("/btw with nothing after it keeps an agent's direct composer from sending, 
     await field.press("Tab");
     await expect(send).toBeFocused();
     await send.click({ force: true });
+    // A forced press lands on whatever the page leaves at that point, so it is read where it
+    // landed: a refused Send that holds the focus is the Send that was pressed.
+    await expect(send).toBeFocused();
     await field.press("Control+Enter");
     // Neither the forced click nor Ctrl+Enter may send while `/btw ` strips to an empty message,
     // and a send that never happens marks nothing to wait on: this window is the check. A POST

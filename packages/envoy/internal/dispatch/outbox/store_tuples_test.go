@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -42,6 +41,7 @@ type claimTuple struct {
 // updates a row: both facts are rows of their own. Last, it reads the visibility and the state
 // of every node the store holds, the role and the page the publisher wrote among them.
 func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
+	t.Parallel()
 	const (
 		key    = "T-1"
 		role   = "store-tuples-role"
@@ -54,7 +54,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 	// A resolution that reads a live holder: the claim store names it, and its record was
 	// written now, so the holder is live by every window the resolution judges it with.
-	held := roleClaimStub{holder: holder, lastSeen: time.Now().UnixMilli()}
+	held := liveClaim(holder)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: held, Sessions: held}
 	appendEvent(t, database, broker, model.Event{
@@ -75,9 +75,8 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 	// A resolution that reads the role unclaimed ends the claim. The holder is gone from the
 	// claim store, which is what a session that stopped leaves behind it.
-	unheld := roleClaimStub{lastSeen: time.Now().UnixMilli()}
 	deps = Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
-		RoleClaims: unheld, Sessions: unheld}
+		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f11", IssueKey: new(key), Body: "for a role nobody holds"},
@@ -111,9 +110,12 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 // requireBaseAttributes fails unless the store holds each node of written, and unless every node
 // it holds carries visibility and state, both as the node row's columns and as current tuples,
-// naming the node that lacks either. Every node the store holds is read rather than the named
-// ones alone, so a node the record wrote that this test does not name is held to the same rule;
-// written is what the run must have written for the loop to read anything of the publisher's.
+// naming the node that lacks either. A node whose row names a project or parties carries that
+// attribute as a current tuple too, and a node whose row names neither carries no tuple of it: a
+// role, a page, a person or an attribute belongs to no project. Every node the store holds is
+// read rather than the named ones alone, so a node the record wrote that this test does not name
+// is held to the same rule; written is what the run must have written for the loop to read
+// anything of the publisher's.
 func requireBaseAttributes(t *testing.T, database *store.Store, written []graphstore.Node) {
 	t.Helper()
 	ctx := context.Background()
@@ -142,13 +144,20 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 			t.Errorf("%s %s carries visibility %q and state %q on its row, want both", node.Kind, node.ID,
 				read.Visibility, read.State)
 		}
+		carried := map[string]bool{
+			graphstore.AttributeVisibility: true, graphstore.AttributeState: true,
+			graphstore.AttributeProject: read.Project != "", graphstore.AttributeParties: len(read.Parties) > 0,
+		}
 		for _, attribute := range graphstoretest.BaseAttributes() {
 			value, ok, err := graphstore.CurrentValue(ctx, database.Pool, node.Kind, node.ID, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s %s: %v", attribute, node.Kind, node.ID, err)
 			}
-			if !ok || value == "" {
+			switch {
+			case carried[attribute] && (!ok || value == ""):
 				t.Errorf("%s %s carries no %s tuple", node.Kind, node.ID, attribute)
+			case !carried[attribute] && ok:
+				t.Errorf("%s %s carries a %s tuple %q its row does not name", node.Kind, node.ID, attribute, value)
 			}
 		}
 	}

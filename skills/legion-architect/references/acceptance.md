@@ -20,17 +20,21 @@ Read, against the goal, every check and every requirement:
 
 3. where a reviewer step comes before your acceptance, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
 
-4. `gh pr view <n> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
+4. `gh pr view <n> -R <owner>/<repo> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
+
+- Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
+  A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
+  Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
-- A `catch-up` whose `accepting` names an issue waiting for your acceptance is its wake: the `phase-finished` may never have reached you.
+- A `catch-up` whose `accepting` names an issue waiting for your acceptance, or its `owner-step`, is its wake: the `phase-finished` may never have reached you.
 
 - `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath still in the workflow: run each to done, and sign off again.
 
 - A finding ask holds the acceptance: one a worker sent you, or one `dispatch read` lists under `Open asks:` whose question opens `Finding from ` or `Clear defect from `.
-  Follow it (`dispatch follow --ask <id> --action follow`) and publish its reference to the controller topic.
-  Accept only once it is resolved, or carries the controller's reply (`Filed dispatch://`, `Handed dispatch://` or `Not filed:`):
+  Follow it (`dispatch follow --ask <id>`) and publish its reference to the controller topic.
+  Accept only once it is resolved, or carries the controller's reply (`Filed dispatch://` or `Not filed:`):
   a closed issue hides its open questions from the controller.
 
 - No `after_merge` result is asked here; the production check records it after the close.
@@ -63,13 +67,17 @@ The steps after your acceptance in the task run, then retro, then the merger mer
 A person's request after your sign-off is a requirement of this issue: the role that holds the phase makes the `request_backward_move`.
 When the merger reports:
 
-- the issue moved back with `request_backward_move`: its reason says why the fix is a change to the change's own logic that no merge of the base resolves; you start nothing;
+- the issue moved back with `request_backward_move`: you start nothing;
 
 - a merge GitHub refuses for a repository setting or an App permission:
   open a `dispatch ask` naming the pull request, the head and GitHub's refusal, and never bypass a rule;
 
 - a required approving review that no reviewer step gave: open a `dispatch ask` naming the base rule.
   Do not wait for a reviewer phase the task does not have;
+
+- a required check that fails on the base too:
+  the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
+  The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
 
 - a squash into a base other than the default branch:
   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
@@ -82,13 +90,11 @@ Until the task's last step has run, the daemon asks the implementer to merge the
 A conflict it does not act on yet is recorded: the task's steps go on at that head, and a reviewer step's approval of it ends its review round.
 Once every step has run, in `retro` or in `accepting` with no step after yours, the conflict waits, so accept the head as any other; once the issue enters `merging` the daemon asks the merger to merge the base forward,
 and a check the base's newer code breaks is the merger's to fix in that merge too.
-When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in (`phase`), the role asked (`asked`), the head (`head`), the base (`conflicts_with`) and why (`why`); in `implementing` no notice comes.
+When it asks, the daemon tells you once by `checks-red` (`phase`, `asked`, `head`, `conflicts_with`, `why`); in `implementing` no notice comes.
 You start nothing for the merge.
 
-Where the task's reviewer step already ran, the daemon asks the reviewer to read the merge and approve the new head by its SHA, or request changes; the merger merges the new head only once that approval is on the pull request.
-In `accepting`, wait for that approval before `sign_off`, and send the issue back with `request_backward_move` when the reviewer requests changes.
+A forward merge after the reviewer's approval asks no new review: in `accepting`, read the head it left and sign it off with no wait for a new approval, and the merger merges that head once the checks the repository requires pass.
 A reviewer step after yours reviews the new head when it runs.
-A task with no reviewer step has no review to await.
 
 ## A review thread GitHub will not resolve
 
@@ -98,7 +104,6 @@ When GitHub refuses its `resolveReviewThread`, open a `dispatch ask` with the th
 ## The close
 
 The merge closes the issue (`done`).
-The production check after the close is not yours.
 A root's close lingers the tree for `linger_hours`.
 
 ## Hand-over at a root's linger

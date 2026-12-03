@@ -54,10 +54,11 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 // A news-only start goes only where nothing else will carry the news, and never where the record
 // says nothing may: not to a claim owed its phase start (that start carries the news), not to a
 // retired or failed claim (the phase's own repair revives it with a start that carries the news),
-// not to a claim an operator suspended, and not into a tree that lingers or to an issue not at
-// work, which are owed nothing. The reconcile queues none for such a claim, and a news-only start
-// that meets one when it runs finishes without acting. The live claim is the control: the same
-// reconcile queues its start, and the same start hands it the news.
+// not to an agent a suspension that holds is over (the operator's or the controller's, which no
+// start the daemon queues gets past), and not into a tree that lingers or to an issue not at work,
+// which are owed nothing. The reconcile queues none for such a claim, and a
+// news-only start that meets one when it runs finishes without acting. The live claim is the
+// control: the same reconcile queues its start, and the same start hands it the news.
 func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -74,6 +75,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 		{name: "a retired claim", state: supervise.StateRetired, given: 1},
 		{name: "a failed claim", state: supervise.StateFailed, given: 1},
 		{name: "an operator-suspended claim", state: supervise.StateSuspended, by: supervise.SuspendedByOperator, given: 1},
+		{name: "an agent the controller suspended", state: supervise.StateSuspended, by: supervise.SuspendedByController, given: 1},
 		{name: "a lingering tree", state: supervise.StateIdle, given: 1, lingers: true},
 		{name: "an issue not at work", state: supervise.StateIdle, given: 1, held: true},
 	} {
@@ -134,7 +136,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 // reconcile queues its start, and the summary says a task tells it now. So is a claim that holds
 // only the daemon's own delivery of a relaunch's record, unconfirmed: that delivery is no task
 // (supervise.HoldsTask), and a newer task takes its place while no prompt of it waits on a result,
-// carrying its sentence in front of the news.
+// carrying its note in front of the news.
 func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -153,7 +155,7 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, "", 1)
 			// The phase's task names its phase and run; the relaunch's delivery names neither, and
-			// its text is the record's sentence alone (supervise's queueRelaunch).
+			// its text is the record's note alone (supervise's queueRelaunch).
 			id, task, generation, worked := "outbox:7", "Review the change.", 1, string(phase.Reviewing)
 			if tc.relaunch {
 				id, task, generation, worked = "relaunch:QXKZ7TRWJ5", "Your previous process ended.", 0, ""
@@ -356,5 +358,5 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 	if got, want := rec.member(reconcileChild), "LEGION-601 accepting told=now why= holder=architect architect_of=LEGION-601"; got != want {
 		t.Fatalf("the summary's member %s = %q, want %q", reconcileChild, got, want)
 	}
-	wantNewsLines(t, "summary's owed", rec.owed(), []string{"LEGION-601: spec " + reconcileDoc + " 5 taken=4 yours=true listed"})
+	wantNewsLines(t, "summary's owed", rec.owed(t), []string{"LEGION-601: spec " + reconcileDoc + " 5 taken=4 yours=true listed"})
 }

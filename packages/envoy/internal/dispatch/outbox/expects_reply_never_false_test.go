@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -42,7 +41,9 @@ import (
 //     The read is of each file's syntax tree, so the constant named in a comment - as
 //     commentExpectsReply's and envelope()'s say what removes the workaround - is not a hit.
 func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
+	t.Parallel()
 	t.Run("no envelope the outbox builds carries false", func(t *testing.T) {
+		t.Parallel()
 		types := dispatchEventTypes(t)
 		for _, eventType := range types {
 			for _, owner := range []struct {
@@ -55,9 +56,10 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 				}},
 			} {
 				t.Run(eventType+" "+owner.name, func(t *testing.T) {
+					t.Parallel()
 					event := owner.event
 					event.Type = eventType
-					event.CreatedAt = time.Now()
+					event.CreatedAt = fixtureTime
 					event.Payload = map[string]any{
 						"id":          "00000000-0000-0000-0000-000000000030",
 						"artifact_id": "00000000-0000-0000-0000-000000000040",
@@ -92,6 +94,7 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 	})
 
 	t.Run("no source under internal/dispatch names the value that marshals to false", func(t *testing.T) {
+		t.Parallel()
 		fileSet := token.NewFileSet()
 		err := filepath.WalkDir("..", func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {

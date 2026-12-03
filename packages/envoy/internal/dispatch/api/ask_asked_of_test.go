@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -140,9 +141,9 @@ func TestAskAskedOf(t *testing.T) {
 		target := "/api/v1/asks/" + askID + "/asked-of"
 
 		bearer := sessionRequest(t, handler, http.MethodPut, target, map[string]any{"asked_of": "bob"})
-		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+codeScopeRequired+`"`) {
+		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 			t.Fatalf("the deployment's shared bearer: status=%d body=%s, want 403 %s",
-				bearer.Code, bearer.Body.String(), codeScopeRequired)
+				bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 		if anonymous := handAskTo(t, handler, askID, "bob", ""); anonymous.Code != http.StatusUnauthorized {
 			t.Fatalf("an anonymous caller: status=%d body=%s, want 401", anonymous.Code, anonymous.Body.String())
@@ -481,12 +482,12 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The route is the person's in the table the gate reads, not only in the handler.
-	t.Run("routeScopes lists the route as person-scoped", func(t *testing.T) {
-		scopes, listed := routeScopes["PUT /api/v1/asks/{id}/asked-of"]
-		if !listed || !slices.Equal(scopes, routeScopeSet{model.ScopePerson}) {
-			t.Fatalf("the hand-on route's scopes are %v (listed=%t), want exactly %v",
-				scopes, listed, routeScopeSet{model.ScopePerson})
+	// The route is the person's in the declaration the gate reads, not only in the handler.
+	t.Run("the route's declaration names it person-scoped", func(t *testing.T) {
+		route, declared := declaredRoute("PUT /api/v1/asks/{id}/asked-of")
+		if !declared || !slices.Equal(route.OAuthScopes, routeScopeSet{model.ScopePerson}) {
+			t.Fatalf("the hand-on route's scopes are %v (declared=%t), want exactly %v",
+				route.OAuthScopes, declared, routeScopeSet{model.ScopePerson})
 		}
 	})
 

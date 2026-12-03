@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bearerCredential } from "@legion/envoy-client/bearer";
@@ -15,6 +15,12 @@ import {
   parseWindow,
   resolveDispatch,
 } from "./production-dispatch";
+import { fileRowLimit } from "./test-limit";
+
+// Each row reads and writes its files in this process, against a fake Dispatch, which a loaded
+// machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
+// what they wait for.
+setDefaultTimeout(fileRowLimit());
 
 const scratch = temporaryDirectory("production-dispatch");
 
@@ -155,6 +161,22 @@ test("a 429 or a 5xx is read again, and another status fails naming the read", a
   await expect(missing.issue("ACME-9")).rejects.toThrow(
     "GET /api/v1/issues/ACME-9 answered 404 NOT_FOUND: issue not found"
   );
+});
+
+// An outage (`@legion/contracts/http-status`: a 5xx, a 408 or a 429) is no answer about the read:
+// Dispatch, or a hop in front of it, may answer the same read the next time.
+test.each([408, 429, 500, 501, 503])("a read answered %i is read again", async (status) => {
+  let reads = 0;
+  const { fetch, sent } = fakeFetch(() =>
+    ++reads === 1 ? new Response("busy", { status }) : json({ markdown: "x", version: 1 })
+  );
+  const waits: number[] = [];
+  const dispatch = new ProductionDispatch(credentials, fetch, async (ms) => {
+    waits.push(ms);
+  });
+  expect((await dispatch.artifactText("art-1")).markdown).toBe("x");
+  expect(sent).toHaveLength(2);
+  expect(waits).toEqual([1000]);
 });
 
 /** A 200 whose body fails while it arrives: the connection closes after the headers. */

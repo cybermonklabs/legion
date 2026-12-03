@@ -72,11 +72,11 @@ func newNewsRig(t *testing.T) *newsRig {
 			{newsReviewed, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}},
 			{newsTested, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}},
 		} {
-			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, raisedTo(told.versions), time.Now()); err != nil {
+			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, "", raisedTo(told.versions), time.Now()); err != nil {
 				return err
 			}
 		}
-		if err := records.SettleOpening(r.ctx, tx, newsRoot, record.AudienceHolder, true); err != nil {
+		if err := records.SettleOpening(r.ctx, tx, newsRoot, record.AudienceHolder, "", true); err != nil {
 			return err
 		}
 		// What changed in the spec from version 3 to 5 is recorded; from 4 to 5 is not yet.
@@ -326,7 +326,7 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 
 	// The reconcile reads the history: the told row takes version 4, whose pair is not recorded yet.
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
+		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
 	task, carried = r.send(newsTested, claim.RoleTester, tester)
 	wantNewsLines(t, "items with the pair from version 4 not recorded", oneNewsRecord(t, task).items(), []string{unread})
@@ -375,7 +375,7 @@ func TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend(t *te
 		"LEGION-503 admitted told=nothing why=not_started holder= architect_of=",
 	})
 	// The tester's change set is not recorded, so it is owed news no item names yet.
-	wantNewsLines(t, "summary's owed", rec.owed(), []string{"LEGION-500: spec artifact-spec 5 taken=3 yours=true listed"})
+	wantNewsLines(t, "summary's owed", rec.owed(t), []string{"LEGION-500: spec artifact-spec 5 taken=3 yours=true listed"})
 	if carried == nil || len(carried.Items) != 1 {
 		t.Fatalf("the summary still carries %+v, want its one standing item", carried)
 	}
@@ -399,6 +399,34 @@ func TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing(t *te
 	task, _ := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
 	if got, want := newsRecordOf(t, task, "root_architect", newsRoot).member(newsTested),
 		"LEGION-502 testing told=nothing why=out_of_workflow holder= architect_of="; got != want {
+		t.Fatalf("the summary's member %s = %q, want %q:\n%s", newsTested, got, want, task)
+	}
+}
+
+// A parent in awaiting_children is owed nothing while a Dispatch child of it is open
+// (record.UntoldAwaitingChildren), and the root architect's summary names it told nothing for that
+// reason: the admission pass's return brings it back, not a restart, as it does a member in held.
+func TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing(t *testing.T) {
+	t.Parallel()
+	r := newNewsRig(t)
+	r.inTx(func(tx pgx.Tx) error {
+		tested, err := r.records.Issue(r.ctx, tx, newsTested)
+		if err != nil {
+			return err
+		}
+		waited := time.Now().UTC().Add(-time.Minute)
+		tested.Phase, tested.ChildrenWaitedAt = phase.AwaitingChildren, &waited
+		tested.ChildrenWait = &record.ChildrenWait{Start: phase.Testing, Task: "Continue Workflow. Issue: LEGION-502. Phase: testing.",
+			Reason: "LEGION-504 is open under LEGION-502.", Since: waited}
+		return r.records.PutIssue(r.ctx, tx, *tested)
+	})
+
+	task, _ := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
+	// The return that moves the parent back into its phase once no child of it is open carries what
+	// it is owed then, which is the readers' prompt's: the summary names the member told nothing
+	// for the reason awaiting_children.
+	want := "LEGION-502 awaiting_children told=nothing why=awaiting_children holder= architect_of="
+	if got := newsRecordOf(t, task, "root_architect", newsRoot).member(newsTested); got != want {
 		t.Fatalf("the summary's member %s = %q, want %q:\n%s", newsTested, got, want, task)
 	}
 }
@@ -444,7 +472,7 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 	}
 
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.SettleOpening(r.ctx, tx, newsTested, record.AudienceHolder, true)
+		return r.records.SettleOpening(r.ctx, tx, newsTested, record.AudienceHolder, "", true)
 	})
 	task, _ = r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
 	rec = newsRecordOf(t, task, "root_architect", newsRoot)
@@ -456,7 +484,7 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 		unchanged = texts.NewsChangesSameText
 	}
 	pair := "spec artifact-spec 5 taken=4 yours=false " + unchanged
-	if owed := rec.owed(); !slices.Contains(owed, "LEGION-502: "+pair) {
+	if owed := rec.owed(t); !slices.Contains(owed, "LEGION-502: "+pair) {
 		t.Fatalf("the summary's owed rows = %q, want the tester owed the pair from version 4, %s", owed, pair)
 	}
 	for _, named := range rec.named() {

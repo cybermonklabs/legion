@@ -135,24 +135,29 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	if len(events) != coldFeedComments {
 		b.Fatalf("the feed of %s holds %d events, want %d", key, len(events), coldFeedComments)
 	}
-	texts := eventDisplayTexts(nil, events...)
-	sums := make([][32]byte, 0, len(texts))
-	seen := make(map[[32]byte]struct{}, len(texts))
-	for _, text := range texts {
-		sum := pmdoc.TextSum(text)
-		if _, repeated := seen[sum]; repeated {
+	// Every text of the page is a comment's body, which is read and stored in the body mode, so
+	// each step below reads that mode; a text of another mode would be one the steps leave out.
+	entries := eventDisplayTexts(nil, events...)
+	keys := make([]texttrees.Key, 0, len(entries))
+	seen := make(map[texttrees.Key]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry.Mode != pmdoc.DisplayBody {
+			b.Fatalf("the feed of %s carries a non-body text (mode %d), which these steps do not read", key, entry.Mode)
+		}
+		textKey := texttrees.Key{Sum: pmdoc.TextSum(entry.Text), Mode: entry.Mode}
+		if _, repeated := seen[textKey]; repeated {
 			continue
 		}
-		seen[sum] = struct{}{}
-		sums = append(sums, sum)
+		seen[textKey] = struct{}{}
+		keys = append(keys, textKey)
 	}
 	table := texttrees.New(database.Pool)
-	stored, err := table.Read(ctx, pmdoc.DisplayLatest, sums)
+	stored, err := table.ReadKeys(ctx, keys)
 	if err != nil {
 		b.Fatalf("read the stored trees of %s: %v", key, err)
 	}
-	if len(stored) != len(sums) {
-		b.Fatalf("the table holds %d of the feed's %d trees, want all of them", len(stored), len(sums))
+	if len(stored) != len(keys) {
+		b.Fatalf("the table holds %d of the feed's %d trees, want all of them", len(stored), len(keys))
 	}
 	filler := coldFeedFiller()
 
@@ -161,8 +166,8 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		for b.Loop() {
 			reader := builtDisplayTrees(true)
 			attachEventTrees(events, reader)
-			if len(reader.texts) != len(sums) {
-				b.Fatalf("the page registered %d texts, want %d", len(reader.texts), len(sums))
+			if len(reader.texts) != len(keys) {
+				b.Fatalf("the page registered %d texts, want %d", len(reader.texts), len(keys))
 			}
 		}
 	})
@@ -170,7 +175,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the priming query", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, err := table.Read(ctx, pmdoc.DisplayLatest, sums); err != nil {
+			if _, err := table.ReadKeys(ctx, keys); err != nil {
 				b.Fatalf("read the stored trees: %v", err)
 			}
 		}
@@ -185,8 +190,8 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 			pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold stage benchmark's filler "+strconv.Itoa(round)),
 				pmdoc.DisplayLatest, filler)
 			b.StartTimer()
-			for _, sum := range sums {
-				pmdoc.PutStoredDisplayTree(sum, pmdoc.DisplayLatest, stored[sum])
+			for _, held := range keys {
+				pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
 			}
 		}
 	})
@@ -194,8 +199,8 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the trees of the answer", func(b *testing.B) {
 		b.ReportAllocs()
 		shaped := make([]model.Event, len(events))
-		for _, sum := range sums {
-			pmdoc.PutStoredDisplayTree(sum, pmdoc.DisplayLatest, stored[sum])
+		for _, held := range keys {
+			pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
 		}
 		for b.Loop() {
 			copy(shaped, events)
@@ -261,9 +266,9 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 			round++
 			coldFeedDisplayCache(filler, round)
 			b.StartTimer()
-			for _, text := range texts {
-				if tree := pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest); tree == nil {
-					b.Fatalf("no tree of %q", text)
+			for _, entry := range entries {
+				if tree := pmdoc.DisplayTreeToStore(entry.Text, pmdoc.DisplayBody); tree == nil {
+					b.Fatalf("no tree of %q", entry.Text)
 				}
 			}
 		}

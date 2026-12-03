@@ -14,9 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -68,12 +67,13 @@ func groupStands(t *testing.T) (iam, directory *httptest.Server) {
 // policy's groups admits the member alone; the machine lists the group for the member alone; its
 // chain check admits the member alone.
 func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
+	t.Parallel()
 	iam, directory := groupStands(t)
-	cfg := config.Config{SecretsPrefix: policytest.Prefix, DirectoryURL: directory.URL, DirectoryAccount: wiredReader}
+	cfg := config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), DirectoryURL: directory.URL, DirectoryAccount: wiredReader}
 	reader := newGroupReader(cfg, iam.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
 
-	local := secrets.NewLocal(policytest.Secret("TEAM_TOKEN", record.GroupPrefix+wiredGroup, policy.TierAgent, "team-v1"))
-	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, policytest.Store(local), policy.Profiles{}, metrics.New(), reader), reader, metrics.New(), firstGroupReadsWait)
+	local := memory.New(policytest.Secret("TEAM_TOKEN", record.GroupPrefix+wiredGroup, policy.TierAgent, "team-v1"))
+	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, policy.Profiles{}, metrics.New(), reader), reader, metrics.New(), firstGroupReadsWait)
 	if err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 		}
 	}
 	approver := record.GroupPrefix + wiredGroup
-	machine := newRequestMachine(cfg, nil, current, nil, nil, proxyrules.Rules{}, "", nil, nil, reader)
+	machine := newRequestMachine(cfg, nil, current, nil, nil, nil, nil, nil, reader)
 	for _, c := range []struct {
 		login string
 		want  bool

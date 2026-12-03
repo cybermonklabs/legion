@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,12 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// updateTexts rewrites testdata/texts.golden.json from the builders (go test ./internal/daemon
+// goldenTextsPath is the golden file of every kind on the one list (texts.Entries), which the
+// package's -update flag (updateStateFixtures) rewrites from the builders (go test ./internal/daemon
 // -run TestEveryKindOnTheListStatesItsFields -update). CI never passes it, so a builder whose text
-// changed fails the test until the file is written again and read in review.
-var updateTexts = flag.Bool("update", false, "rewrite testdata/texts.golden.json, the golden file of the daemon's texts")
-
-// goldenTextsPath is the golden file of every kind on the one list (texts.Entries). The envoy-client
+// changed fails the test until the file is written again and read in review. The envoy-client
 // test of the card reads it too: each task with its blocks marked, each notice and role message as
 // the payload the daemon publishes.
 const goldenTextsPath = "testdata/texts.golden.json"
@@ -56,8 +53,9 @@ type goldenSample struct {
 
 	// want is the value of each fact the builder was given, by the field path the sample names it
 	// at (goldenFields): what main's builder of the kind put in its text, which the sample must
-	// carry (goldenMainFacts). The test sets it from its own inputs, never from the builder's
-	// output.
+	// carry (goldenMainFacts), and, for words the builder was given past their bound, the words
+	// whole at path@whole (goldenWordsProblems). The test sets it from its own inputs, never from
+	// the builder's output.
 	want map[string]string
 }
 
@@ -83,20 +81,30 @@ func (s goldenSample) id() string {
 // different values in every field, written to the golden file. A tree of 60 issues with titles of
 // 1,000 characters (35 done, 5 children not yet released, 3 in accepting), 173 blocked issues and
 // 30 silent workers, a children-first notice of 30 open children, a CI settlement and a
-// review-stuck head of 60 checks with 25 that failed or were cancelled (the head has no skipped
-// conclusion yet, dispatch://INFRA-4135's R1, so none is skipped and the 35 others passed) and of
-// 30 commit statuses with 3 in state failure or error (cybermonklabs/legion#4299), and an
+// review-stuck head of 60 checks with 25 that failed or were cancelled, 5 that GitHub skipped (a
+// list of their own, dispatch://INFRA-4135's R1, texts.EachSkippedCheck) and 30 that passed, and of
+// 30 commit statuses with 3 in state failure or error, an awaiting-children notice and a
+// phase-ended message of a parent with 30 open children, the 25th of them blocked by an issue above
+// it on its own parent chain, the notice over a tester's completion with a handoff record and a
+// summary of 3,000 characters, and an
 // update round with a new image and 30 changed settings. The titles and words carry the hostile
-// values of TOON (true, null, -x, #x, 1e5, 0123, 123456e78901, a comma, a colon, a tab, a quote, a
+// values of TOON (true, null, -x, #x, 1e5, 0123, a number with a huge exponent, a comma, a colon, a tab, a quote, a
 // backslash, a character outside the Basic Multilingual Plane, an empty string).
 //
-// It fails on each rule of the check (goldenProblems, goldenPairProblems), on each fact main's
-// builders wrote that a sample lacks (goldenMainFacts), on each sentence and field R8 keeps that a
-// sample lacks (goldenKept), and on a golden file that differs from what the builders write now.
+// Each kind whose builder cuts another author's words (goldenWords) has a sample whose words go
+// past the bound, so the cut shows: for one act past texts.OneAct, where the text carries several
+// acts past texts.EachOfSeveral for one of them, and for a worker's summary past texts.Summary.
+//
+// It fails on each rule of the check (goldenProblems, goldenPairProblems), R1's rules of carried
+// words among them (goldenWordsProblems), on each fact main's builders wrote that a sample lacks
+// (goldenMainFacts), on a kind of the list that neither goldenMainFacts nor goldenKept names, on
+// each sentence and field R8 keeps that a sample lacks (goldenKept), on a kind of goldenWords with
+// no sample that shows its cut, and on a golden file that differs from what the builders write now.
 func TestEveryKindOnTheListStatesItsFields(t *testing.T) {
+	t.Parallel()
 	samples := goldenSamples(t)
 
-	rendered := map[texts.Kind]bool{}
+	rendered, cut := map[texts.Kind]bool{}, map[texts.Kind]bool{}
 	pairs := map[string][]*goldenSample{}
 	for i := range samples {
 		s := &samples[i]
@@ -106,10 +114,23 @@ func TestEveryKindOnTheListStatesItsFields(t *testing.T) {
 		for _, problem := range goldenProblems(s) {
 			t.Errorf("%s: %s", s.id(), problem)
 		}
+		if entry, ok := texts.Lookup(s.Kind); ok && goldenShowsCut(s, entry) {
+			cut[s.Kind] = true
+		}
+	}
+	for _, row := range goldenWords {
+		if row.bounded() && !cut[row.kind] {
+			t.Errorf("no sample of %s carries words past their bound, so none shows its builder's cut", row.kind)
+		}
 	}
 	for _, entry := range texts.Entries() {
 		if !rendered[entry.Kind] {
 			t.Errorf("kind %s of the list has no sample", entry.Kind)
+		}
+		if !slices.ContainsFunc(goldenMainFacts, func(f goldenFactsOf) bool { return f.kind == entry.Kind }) &&
+			!slices.ContainsFunc(goldenKept, func(k goldenKeptOf) bool { return k.kind == entry.Kind }) {
+			t.Errorf("kind %s of the list has no row in goldenMainFacts, the facts main's builder of it wrote (a row with no key where it wrote none), "+
+				"and none in goldenKept", entry.Kind)
 		}
 	}
 	for key, pair := range pairs {
@@ -139,7 +160,7 @@ func TestEveryKindOnTheListStatesItsFields(t *testing.T) {
 	if err := encoder.Encode(goldenFile{Samples: samples}); err != nil {
 		t.Fatalf("encode the golden file: %v", err)
 	}
-	if *updateTexts {
+	if *updateStateFixtures {
 		if err := os.MkdirAll(filepath.Dir(goldenTextsPath), 0o755); err != nil {
 			t.Fatalf("make the golden file's directory: %v", err)
 		}
@@ -228,6 +249,7 @@ func goldenProblems(s *goldenSample) []string {
 			problems = append(problems, kept.problems(s, fields)...)
 		}
 	}
+	problems = append(problems, goldenWordsProblems(s, fields)...)
 	return problems
 }
 
@@ -236,8 +258,12 @@ func goldenProblems(s *goldenSample) []string {
 type goldenFields struct {
 	// values is each field by its path: key, key[i], key[i].field, words.summary.by; a list's
 	// count at key# and a list of primitives joined by commas at key; a block's words at its
-	// field path (summary, kept[1].answer), and its attributes at path@by and path@at.
+	// field path (summary, kept[1].answer), and its attributes at path@by, path@at, path@rest and
+	// path@more.
 	values map[string]string
+	// words is the path of each field that carries another author's words, in their order: a
+	// task's blocks, and a payload's words fields (texts.WordsPaths).
+	words []string
 	// prose is what the text says that is neither a block's words nor a field that carries
 	// another author's words: a task's lines and a payload's string values but its words fields.
 	prose string
@@ -267,7 +293,7 @@ func goldenFieldsOf(s *goldenSample, entry texts.Entry) (goldenFields, []string)
 	return fields, goldenPayloadFields(s, entry, &fields)
 }
 
-// goldenOpenTag is a line that opens a block of R1 (texts.Block): the tag, then its attributes.
+// goldenOpenTag is a line that opens a block of R1 (texts.BlockUnder): the tag, then its attributes.
 var goldenOpenTag = regexp.MustCompile(`^<([a-z_]+(?:-[0-9]+)?)((?: [a-z_]+="[^"]*")*)>$`)
 
 // goldenAttribute is one attribute of an opening tag.
@@ -316,7 +342,7 @@ func goldenTaskFields(s *goldenSample, entry texts.Entry, fields *goldenFields) 
 			}
 			tag := goldenOpenTag.FindStringSubmatch(line)[1]
 			s.Spans = append(s.Spans, goldenSpan{Part: "block", Name: tag, Start: goldenUnits(text[:offset]), End: goldenUnits(text[:blockEnd])})
-			end, next = blockEnd, blockEnd+1
+			next = blockEnd + 1
 		default:
 			prose.WriteString(line)
 			prose.WriteString("\n")
@@ -355,7 +381,7 @@ func goldenTaskFields(s *goldenSample, entry texts.Entry, fields *goldenFields) 
 				}
 				prose.WriteString(text[next:rowEnd])
 				prose.WriteString("\n")
-				end, next = rowEnd, rowEnd+1
+				next = rowEnd + 1
 			}
 		}
 		offset = next
@@ -370,7 +396,7 @@ func goldenUnits(s string) int {
 }
 
 // goldenBlock reads the block of R1 whose opening tag is text[start:end]: the words up to the
-// first line that closes the tag, which the words cannot hold (texts.Block), and the attributes.
+// first line that closes the tag, which the words cannot hold (texts.BlockUnder), and the attributes.
 // It records the words at their path (the field attribute, else the block's name less its -N) and
 // returns where the block ends.
 func goldenBlock(text string, start, end int, fields *goldenFields) (int, string) {
@@ -396,13 +422,14 @@ func goldenBlock(text string, start, end int, fields *goldenFields) (int, string
 		path = field
 	}
 	fields.values[path] = words
+	fields.words = append(fields.words, path)
 	for key, value := range attributes {
 		fields.values[path+"@"+key] = value
 	}
 	return blockEnd, ""
 }
 
-// goldenUnescape is an attribute value as texts.Block escaped it.
+// goldenUnescape is an attribute value as texts.BlockUnder escaped it.
 func goldenUnescape(value string) string {
 	value = regexp.MustCompile(`&#([0-9]+);`).ReplaceAllStringFunc(value, func(ref string) string {
 		n, _ := strconv.Atoi(ref[2 : len(ref)-1])
@@ -588,6 +615,7 @@ func goldenPayloadFields(s *goldenSample, entry texts.Entry, fields *goldenField
 		return append(problems, fmt.Sprintf("its payload does not decode into the %s record: %v", s.Kind, err))
 	}
 	paths := texts.WordsPaths(held.Interface())
+	fields.words = paths
 	words, _ := payload["words"].(map[string]any)
 	for _, path := range paths {
 		meta, ok := words[path].(map[string]any)
@@ -911,7 +939,7 @@ func goldenSharedRun(a, b string, n int) string {
 }
 
 // goldenFactsOf is a kind's facts that main's builder of it wrote (each id, reference, version,
-// commit, phase and gate state), read from the builder named at b4a566cb, for the variants named
+// commit, phase and gate state), read from the builder each row names, for the variants named
 // (none: every variant). A key is the field path the sample carries the fact at. A link is a
 // Dispatch item, which the sample names by a dispatch:// link and never by a bare id.
 type goldenFactsOf struct {

@@ -13,7 +13,6 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-// inlineContext is where one run of inline nodes is written.
 type inlineContext struct {
 	// tableCell reports whether the run is a table cell, whose pipes are syntax.
 	tableCell bool
@@ -25,7 +24,6 @@ type inlineContext struct {
 	heading bool
 }
 
-// inline writes a paragraph's children, which begin their own markdown line.
 func (r *renderer) inline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
 }
@@ -36,12 +34,10 @@ func (r *renderer) headingInline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true})
 }
 
-// tableCellInline writes one cell, which sits after a `|` on a line the table owns.
 func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true})
 }
 
-// inlinePosition is where the inline writer stands inside one textblock.
 type inlinePosition struct {
 	// atLineStart reports whether the next text character is the first on a markdown line of its
 	// own, after any mark's marker, so that the line may read as a block. A heading's or a table
@@ -64,7 +60,6 @@ type inlinePosition struct {
 // only the whole line decides: the writer writes it unescaped, finishes the line, and then asks
 // the parser (endLine).
 type lineCandidate struct {
-	// at is where the character is written in the markdown.
 	at int
 	// char is the character.
 	char rune
@@ -568,7 +563,7 @@ func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 	var content strings.Builder
 	for _, node := range nodes[index:] {
-		if node.Type != "text" || !nodeHasMark(node, "inlineCode") {
+		if node.Type != "text" || !HasMark(node, "inlineCode") {
 			break
 		}
 		content.WriteString(node.Text)
@@ -635,7 +630,6 @@ func (r *renderer) writeSyntax(value string) {
 	r.b.WriteString(value)
 }
 
-// endsWith reports whether the markdown written so far ends with char.
 func (r *renderer) endsWith(char byte) bool {
 	rendered := r.b.Bytes()
 	return len(rendered) > 0 && rendered[len(rendered)-1] == char
@@ -646,7 +640,7 @@ func (r *renderer) writeText(value string) {
 }
 
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
-	if nodeHasMark(node, "inlineCode") {
+	if HasMark(node, "inlineCode") {
 		// A code span's text is written as it is; a line feed in it still ends a line. In a table
 		// cell each pipe is written `\|`, which both parsers read back as the code's pipe. Code
 		// holding an odd run of backslashes before a pipe has no spelling there, and tableRow takes
@@ -676,9 +670,6 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	value := node.Text
 	context.scan = newForwardScan(value)
 	segmentStart := 0
-	// Where the current line's text begins inside this node, or -1 when it began in an earlier
-	// one: lineStart for a line of its own whose first character is yet to be judged, and
-	// textLineStart for the writer's long-standing escapes.
 	lineStart, textLineStart := -1, -1
 	if position.atLineStart {
 		lineStart = 0
@@ -738,8 +729,6 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	r.writeText(value[segmentStart:])
 }
 
-// markdownLineStart is where the markdown line holding offset begins in written: after the last
-// line feed before it.
 func markdownLineStart(written []byte, offset int) int {
 	for index := offset - 1; index >= 0; index-- {
 		if written[index] == '\n' {
@@ -749,9 +738,6 @@ func markdownLineStart(written []byte, offset int) int {
 	return 0
 }
 
-// holdLineStart writes the text before a line's first character and holds that character for
-// endLine to judge once the line is written. first reports whether no text of the line comes before
-// it.
 func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first bool) {
 	r.writeText(before)
 	typed := r.scope().typed

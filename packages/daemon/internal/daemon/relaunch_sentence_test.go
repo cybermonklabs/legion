@@ -485,7 +485,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 	rig.report("subagent")
 
 	rig.observe(runtime.Gone, false)
-	rig.conn.RefusePrompt(keptBusyRefusal)
+	rig.conn.FailPrompt(keptBusy)
 	rig.boot()
 	rig.conn.FailPrompt(nil)
 
@@ -494,7 +494,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 		t.Fatalf("the relaunched tester holds %+v, want the daemon's own delivery of the relaunch's note", relaunch)
 	}
 
-	// The resume task's row takes the place of the sentence's delivery, and nothing goes into the
+	// The resume task's row takes the place of the note's delivery, and nothing goes into the
 	// turn the busy answer named.
 	sentBefore := len(rig.conn.Prompts())
 	rig.run()
@@ -552,7 +552,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	operatorAPI := api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: rig.sup, BootTokens: api.NewBootTokens(rig.st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: freshSessionOperatorToken, Controller: rig.st, Trees: rig.st, Releaser: rig.rt, Pool: rig.pool,
-		Record: rig.runner.records, Handlers: rig.runner.handlers, RoleFor: workflow.RoleFor, Log: quietLogger(),
+		Record: rig.runner.records, Handlers: rig.runner.handlers, Log: quietLogger(),
 	}).Handler
 	operator := func(request string) *httptest.ResponseRecorder {
 		t.Helper()

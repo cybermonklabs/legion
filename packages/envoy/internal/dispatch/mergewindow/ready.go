@@ -1,0 +1,62 @@
+package mergewindow
+
+import (
+	"fmt"
+	"slices"
+)
+
+// Ready applies the spec's rule of a ready pull request with required, the repository's required
+// checks. A queued pull request is ready on the "queued" basis whatever else is known, since queued
+// work lands, but only while its queue place was read: a queue place that was not read is never
+// that basis. Otherwise a draft is not ready, and a state or reviews fact that was not read at the
+// head answers Unread rather than a verdict. An approval counts at Head, or at a commit Head
+// carries by forward merges alone. With one, a checks fact must have been read: a failed check at
+// Head counts only when it is in required and is not CheckRunName, and a failure recorded at an
+// older head, or a check still running, does not hold it. A pull request that is not ready by its
+// approval, a draft included, while its queue place was not read answers Unread: it may be queued.
+func Ready(pr PullRequest, required []string) Readiness {
+	queueUnread := slices.Contains(pr.Unread, UnreadQueue)
+	if pr.Queued && !queueUnread {
+		return Readiness{Ready: true, Basis: "queued"}
+	}
+	var readiness Readiness
+	if !pr.Draft {
+		readiness = approvalReadiness(pr, required)
+	}
+	if queueUnread && !readiness.Ready && readiness.Unread == "" {
+		return Readiness{Unread: fmt.Sprintf("the queue of #%d", pr.Number)}
+	}
+	return readiness
+}
+
+// approvalReadiness is Ready's rule for a pull request that is not ready by its queue place.
+func approvalReadiness(pr PullRequest, required []string) Readiness {
+	short := pr.Head[:min(7, len(pr.Head))]
+	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
+		return Readiness{Unread: fmt.Sprintf("the state of #%d at %s", pr.Number, short)}
+	}
+	if slices.Contains(pr.Unread, UnreadReviews) {
+		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number)}
+	}
+	var approved string
+	for _, a := range pr.Approvals {
+		if a.Commit == pr.Head || pr.CarriedFrom[a.Commit] {
+			approved = a.Commit
+			break
+		}
+	}
+	if approved == "" {
+		return Readiness{}
+	}
+	if pr.ChecksHead == "" || slices.Contains(pr.Unread, UnreadChecks) {
+		return Readiness{Unread: fmt.Sprintf("the checks of #%d at %s", pr.Number, short)}
+	}
+	if pr.ChecksHead == pr.Head {
+		for _, name := range pr.FailedChecks {
+			if name != CheckRunName && slices.Contains(required, name) {
+				return Readiness{}
+			}
+		}
+	}
+	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))]}
+}

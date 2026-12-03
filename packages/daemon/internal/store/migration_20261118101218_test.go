@@ -13,13 +13,14 @@ import (
 // migrate through everything before it whatever lands beside it.
 const updateDriftItemsVersion = 20261118101218
 
-// 20261118101218 adds claims.update_drift, the drift an update round was opened for as items
+// 20261118101218_update_drift_items adds claims.update_drift, the drift an update round was opened for as items
 // (supervise.Claim.UpdateDrift), beside its text (claims.update_reasons). Before it, a write of the
 // column is refused: the column is not there. A claim in a round the release before opened reads
 // back after it with its text and no items, which is what that round recorded, so its ask and its
 // notice name the text. Items written after it read back whole for the round they were written
 // for, and items of any other round, which an older daemon's write leaves in place, read as none.
 func TestTheUpdateDriftMigrationLeavesAnOlderRoundWithItsTextAndTheItemsRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, updateDriftItemsVersion-1)
@@ -60,7 +61,7 @@ func TestTheUpdateDriftMigrationLeavesAnOlderRoundWithItsTextAndTheItemsRoundTri
 	}
 	c := claims[0]
 	items := []runtime.DriftItem{
-		{Key: runtime.DriftImage, Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("ab", 32)},
+		{Key: string(runtime.DriftImage), Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("ab", 32)},
 		{Key: "resources"}, {Key: "account"},
 	}
 	c.UpdateDrift = items

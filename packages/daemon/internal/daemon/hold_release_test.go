@@ -95,6 +95,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 // released hold finds the give-up committed, since the floor moves only once the message is
 // terminated after that commit.
 func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	conn := testnats.Connect(t, workflowNATS(t))
@@ -351,14 +352,11 @@ type pilotDispatch struct {
 func (d *pilotDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return d.summaries, nil
 }
-func (d *pilotDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *pilotDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
-func (d *pilotDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *pilotDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
-}
-func (d *pilotDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *pilotDispatch) PostMessage(context.Context, string, string) error { return nil }
 func (d *pilotDispatch) HandOver(context.Context, dispatch.Issue, string) error {
@@ -389,6 +387,9 @@ func (d *pilotDispatch) PutStep(context.Context, string, string, dispatch.StepWr
 	return nil
 }
 func (d *pilotDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *pilotDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
 	return nil
 }
 func (d *pilotDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
@@ -424,14 +425,11 @@ func (d *filteringDispatch) ListIssues(_ context.Context, _ string, statuses []s
 	}
 	return filtered, nil
 }
-func (d *filteringDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *filteringDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
-func (d *filteringDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *filteringDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
-}
-func (d *filteringDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *filteringDispatch) PostMessage(context.Context, string, string) error { return nil }
 func (d *filteringDispatch) HandOver(context.Context, dispatch.Issue, string) error {
@@ -466,6 +464,9 @@ func (d *filteringDispatch) PutStep(context.Context, string, string, dispatch.St
 	return nil
 }
 func (d *filteringDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *filteringDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
 	return nil
 }
 func (d *filteringDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {

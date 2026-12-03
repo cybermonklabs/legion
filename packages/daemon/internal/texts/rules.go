@@ -38,6 +38,19 @@ const (
 	HoldChildren = "children"
 )
 
+// The variant words of a resting-root notice: the event of the resting root that it tells. The
+// payload key is change (Variant.Change). RestingOpened is the root's first rest on the ancestor's
+// approval in its generation, RestingPending a registration whose step waits on the ancestor's
+// open approval request, RestingEnded the end, with no opening, of such a wait, RestingClosed the
+// root's close as done, and RestingLeft its leave of the workflow any other way.
+const (
+	RestingOpened  = "opened"
+	RestingPending = "pending"
+	RestingEnded   = "ended"
+	RestingClosed  = "closed"
+	RestingLeft    = "left"
+)
+
 // phaseFinishedUrgency is Low for the architect where the daemon has already started the next
 // phase: the phase of an implementer, a tester or a merger, a reviewer's request for changes (a
 // move to implementing), the design gate's opening (a move out of admitted) and the architect's
@@ -123,28 +136,48 @@ func checksRedUrgency(reader claim.Role, v Variant) Urgency {
 	return Med
 }
 
-// lowToController is Low for the controller and Med for every other reader: awaiting-person,
-// which is no reason to label or admit an issue.
-func lowToController(reader claim.Role, _ Variant) Urgency {
-	if reader == claim.RoleController {
+// restingRootUrgency is the resting-root notice's rule, read from the event it tells
+// (Variant.Change). For the ancestor's architect it is Low where a root came to rest or to wait on
+// the ancestor's approval (RestingOpened, RestingPending): the ancestor's sign-off and close wait
+// for a resting root by themselves, and a person answers the request, so nothing waits on the
+// architect. It is Med where the root stopped resting on the ancestor: it left the workflow
+// (RestingClosed, RestingLeft), or the wait ended without opening (RestingEnded), which clears the
+// root's basis (record.EndPendingBasis) so that the root no longer rests on the ancestor. Then the
+// ancestor's sign-off, close and retro no longer wait for that root, and the architect may be
+// waiting to act on them; the same holds for a row that names no event. It is Med for every other
+// reader.
+func restingRootUrgency(reader claim.Role, v Variant) Urgency {
+	if reader != claim.RoleArchitect {
+		return Med
+	}
+	switch v.Change {
+	case RestingOpened, RestingPending:
 		return Low
 	}
 	return Med
 }
 
-// ciSettledUrgency is the CI settlement's rule, read from the issue's phase (Variant.Phase). For
-// the architect it is Low while a worker holds the phase, and Med where none does (admitted,
-// accepting, held, awaiting_person). For a phase role it is Med where that role works the phase
-// and Low otherwise.
+// ciSettledUrgency is the CI settlement's rule, read from the issue's phase (Variant.Phase) and
+// the role of a running step where the issue stands, where the row names one (Variant.Role). The
+// worker of the phase is that role where the row names it, and phase.RoleFor's role of the phase
+// otherwise. For the architect it is Low while a worker that is not the architect holds the
+// phase, and Med where none does (admitted, accepting, held, awaiting_person, and step where no
+// role works a running step: dispatch://INFRA-3686/comment/f30fe5a6-adc6-419f-acdc-f6dc98b9960c).
+// For another role it is Med where that role works the phase, which is phase.RoleFor's role or the
+// role of a running step that Variant.Role names (a role the deployment defines at step), and Low
+// otherwise.
 func ciSettledUrgency(reader claim.Role, v Variant) Urgency {
 	worker := phase.RoleFor(v.Phase)
 	if reader == claim.RoleArchitect {
+		if v.Role != "" {
+			worker = v.Role
+		}
 		if worker != "" && worker != claim.RoleArchitect {
 			return Low
 		}
 		return Med
 	}
-	if reader == worker {
+	if reader == worker || reader == v.Role {
 		return Med
 	}
 	return Low

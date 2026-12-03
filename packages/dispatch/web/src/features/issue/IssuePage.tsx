@@ -1,3 +1,4 @@
+import * as React from "react";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
@@ -5,28 +6,29 @@ import { ApiError } from "../../api/client";
 import type { Artifact, IssuePriority } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { PlanTab } from "../plan/PlanTab";
 import {
-  buildReferencePath,
-  documentRoute,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
-} from "../refs/routes";
+  unknownToShell,
+} from "../refs/page-routes";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -46,12 +48,20 @@ import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
+/** Dashboard, today's first tab, in a chunk of its own that the browser fetches only when the
+ *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
+ *  today's page that reaches it (R14). */
+const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) {
     return <NotFoundPage />;
   }
+  // Today's page draws its not-found page for each address of the new issue page alone, as it
+  // does on main (dispatch://INFRA-5704 R18); `unknownToShell` lists those addresses.
+  if (unknownToShell(pathname)) return <NotFoundPage />;
   // key={route.key}: switching to a different issue remounts IssueDetail
   // fresh (discarding any unsaved local drafts); switching tabs within the
   // same issue keeps route.key unchanged, so it only re-renders.
@@ -221,18 +231,26 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     askId,
     commentId,
     conversationFocusItemId,
+    conversationHandoffId,
+    drawn,
     isPrimaryArtifactRoute,
     highlightTerm,
     issue,
-    primaryArtifact,
-    planArtifact,
-    selectedArtifact,
     state,
-    verificationArtifact,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
+  const page = useRef<HTMLElement>(null);
+  /** The box that scrolls this page: the column of a reading pane, or the page itself (`null`)
+   *  where the page scrolls it. A tab's place is recorded down that box and put back down the
+   *  same one (`whereTheReaderIs`, `features/doc/readers-place.ts`); recorded from the window
+   *  in a column it would be a number the reader never moves, and every tab would come back at
+   *  the same place. */
+  const theBoxThatScrollsIt = useCallback(
+    () => (page.current === null ? null : whatScrolls(page.current)),
+    []
+  );
   const [specShowDiff, setSpecShowDiff] = useState(false);
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
@@ -262,11 +280,18 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // its label names - the same handler a click reaches, offered while that control is. The
   // digits go through `useIssuePriority` on the route's key, the query key this page reads, so
   // a keyed priority lands in the same cache the picker writes. `IssueHeader` registers the
-  // palette-only issue actions into this same scope; it never pushes one of its own.
-  const priorityWrite = useIssuePriority(route.key, issuePriority(issue.data?.priority));
+  // palette-only issue actions into this same scope; it never pushes one of its own. Each says
+  // what it does to the reader (`effect`): a key that focuses a header control scrolls the page
+  // to it and a tab chord switches the tab, so both move the reader and the page lets go of
+  // their place for them, where the digits and the pin write without moving anybody.
+  const priorityWrite = useIssuePriority(
+    route.key,
+    issuePriority(issue.data ?? { priority: null })
+  );
   useKeymapScope("issue");
   useKeymap("issue", [
     {
+      effect: "moves the reader",
       id: "status",
       keys: "s",
       label: "Focus the status",
@@ -274,6 +299,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(STATUS_SELECT) !== null,
     },
     {
+      effect: "moves the reader",
       id: "priority",
       keys: "p",
       label: "Focus the priority",
@@ -281,6 +307,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(PRIORITY_SELECT) !== null,
     },
     {
+      effect: "moves nothing",
       id: "set-priority",
       keys: ["0", "1", "2", "3"],
       label: "Set priority P0–P3",
@@ -288,6 +315,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(PRIORITY_SELECT) !== null && outsideInputsAndAskCards(),
     },
     {
+      effect: "moves the reader",
       id: "labels",
       keys: "l",
       label: "Edit labels",
@@ -297,6 +325,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     {
       // The heading takes focus only while the issue is open: closed, its `tabIndex` is -1 and
       // `onFocus` does not open the editor, so the key is offered exactly while it edits.
+      effect: "moves the reader",
       id: "title",
       keys: "e",
       label: "Edit the title",
@@ -304,6 +333,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(TITLE_HEADING) !== null,
     },
     {
+      effect: "moves nothing",
       id: "pin",
       keys: "Shift+P",
       label: "Pin or unpin the issue",
@@ -314,7 +344,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       // `s` and `p` put focus in a native select, where every single-key binding is suspended
       // and the next keystroke is the select's own type-ahead - `t` would pick Todo or Testing
       // rather than start the tab chord. Escape is the way back out, as it is on the Inbox
-      // rows, the board's cards and the architecture rows.
+      // rows, the board's cards and the architecture rows. The blur takes the focus off the
+      // control and back to the page, which moves the reader.
+      effect: "moves the reader",
       id: "back",
       inEditable: true,
       keys: "Escape",
@@ -326,6 +358,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       },
     },
     ...tabChords.map(({ keys, label, tab }) => ({
+      effect: "moves the reader" as const,
       id: `tab-${tab}`,
       keys,
       label,
@@ -337,9 +370,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useLayoutEffect(() => {
     const top = panelScroll.current[activeTab];
     if (top !== undefined) {
-      window.scrollTo({ top });
+      putTheBoxAt(theBoxThatScrollsIt(), top);
     }
-  }, [activeTab]);
+  }, [activeTab, theBoxThatScrollsIt]);
 
   // Once a panel's tab has ever been active, keep rendering its content even
   // while hidden — that is what keeps the Spec document connected and the Conversation's read
@@ -351,6 +384,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     children: activeTab === "children",
     collaborators: activeTab === "collaborators",
     conversation: activeTab === "conversation",
+    dashboard: activeTab === "dashboard",
     decisions: activeTab === "decisions",
     plan: activeTab === "plan",
     spec: activeTab === "spec",
@@ -365,6 +399,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     [issue.data?.artifacts]
   );
 
+  // The title bar holds no markup, so an issue's key and title go in as the characters they
+  // are; the reading list's `issue-page-title` (`DISPATCH_READING_SURFACES`) says why.
   useDocumentTitle(
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
@@ -421,7 +457,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return <ItemLandingFailure landing={landing} route={route} />;
   }
 
-  if (primaryArtifact === undefined) {
+  // The page draws each tab's document as `issueDocuments` chooses it (`drawn`), the choice the
+  // dashboard's pages file is generated from.
+  const spec = drawn.spec;
+  const routeDocument = drawn.artifacts;
+  if (spec === undefined) {
     return <p className={dangerText}>Could not load this issue&apos;s primary document.</p>;
   }
 
@@ -432,9 +472,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
 
   return (
-    <section>
+    <section ref={page}>
       <IssueHeader
-        documentArtifact={primaryArtifact}
+        documentArtifact={spec}
         isClosed={isClosed}
         issue={issue.data}
         priorityWrite={priorityWrite}
@@ -445,7 +485,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         artifactCount={(issue.data.artifacts ?? []).length}
         issueKey={issueKey}
         onBeforeTabChange={(current) => {
-          panelScroll.current[current] = window.scrollY;
+          panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
         }}
         toolbar={
           activeTab === "spec" && specToolbar !== undefined ? (
@@ -454,10 +494,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               onShowDiffChange={setSpecShowDiff}
               onVersionChange={(version) => {
                 setSpecShowDiff(false);
-                selectDocumentVersion(primaryArtifact, version);
+                selectDocumentVersion(spec, version);
               }}
               reference={documentRoute(
-                primaryArtifact,
+                spec,
                 isPrimaryArtifactRoute ? artifactRoute?.version : undefined
               )}
               showDiff={specShowDiff}
@@ -468,6 +508,19 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         }
       />
       <div
+        aria-hidden={activeTab !== "dashboard"}
+        aria-labelledby="issue-dashboard-tab"
+        hidden={activeTab !== "dashboard"}
+        id="issue-dashboard-panel"
+        role="tabpanel"
+      >
+        {activatedTabs.dashboard ? (
+          <React.Suspense fallback={null}>
+            <DashboardTab issueKey={issueKey} page="today" />
+          </React.Suspense>
+        ) : null}
+      </div>
+      <div
         aria-hidden={activeTab !== "spec"}
         aria-labelledby="issue-spec-tab"
         hidden={activeTab !== "spec"}
@@ -477,7 +530,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
           <div className="space-y-4">
             <ArtifactDocument
-              artifact={primaryArtifact}
+              artifact={spec}
               askId={askId}
               commentId={commentId}
               highlightTerm={highlightTerm}
@@ -486,7 +539,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               owner={{ key: issueKey, kind: "issue" }}
               onVersionChange={(version) => {
                 setSpecShowDiff(false);
-                selectDocumentVersion(primaryArtifact, version);
+                selectDocumentVersion(spec, version);
               }}
               showDiff={specShowDiff}
               version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
@@ -499,7 +552,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         Tab={VerificationTab}
         activated={activatedTabs.verification}
         active={activeTab === "verification"}
-        artifact={verificationArtifact}
+        artifact={drawn.verification}
         isClosed={isClosed}
         issueKey={issueKey}
         onVersionChange={selectDocumentVersion}
@@ -509,7 +562,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         Tab={PlanTab}
         activated={activatedTabs.plan}
         active={activeTab === "plan"}
-        artifact={planArtifact}
+        artifact={drawn.plan}
         isClosed={isClosed}
         issueKey={issueKey}
         onVersionChange={selectDocumentVersion}
@@ -537,6 +590,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           <ConversationTab
             issueArtifacts={issueArtifacts}
             focusItemId={conversationFocusItemId}
+            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
             isClosed={isClosed}
             issueKey={issueKey}
             onFirstPlacement={forgetConversationScroll}
@@ -556,7 +610,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
-        artifact={selectedArtifact}
+        artifact={routeDocument}
         artifactRoute={artifactRoute}
         isClosed={isClosed}
         isPrimaryArtifactRoute={isPrimaryArtifactRoute}
@@ -566,9 +620,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         showDiff={artifactShowDiff}
         toolbar={artifactToolbar}
       >
-        {selectedArtifact?.kind === "doc" ? (
+        {routeDocument?.kind === "doc" ? (
           <ArtifactDocument
-            artifact={selectedArtifact}
+            artifact={routeDocument}
             askId={askId}
             commentId={commentId}
             highlightTerm={highlightTerm}
@@ -577,7 +631,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             owner={{ key: issueKey, kind: "issue" }}
             onVersionChange={(version) => {
               setArtifactShowDiff(false);
-              selectDocumentVersion(selectedArtifact, version);
+              selectDocumentVersion(routeDocument, version);
             }}
             showDiff={artifactShowDiff}
             version={artifactRoute?.version}
@@ -603,6 +657,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {activatedTabs.decisions ? (
           <DecisionsPanel
             artifacts={issue.data?.artifacts ?? []}
+            decisionsDocument={drawn.decisions}
             isClosed={isClosed}
             issueKey={issueKey}
           />

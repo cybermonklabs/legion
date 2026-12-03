@@ -68,9 +68,11 @@
 # and one line naming the bash it needs and the one it is, while 5.1 and 5.3 are taken, by the
 # gate the driver runs at its top; (q) a --project-access run points the broker at its own
 # Dispatch's access routes with a token of its own account, has Dispatch admit that account, and
-# starts the airlock in a container of its own, while a run without it sets none of it; (r) a
-# --project-access run whose airlock proxy bound another port than the one it picked stops,
-# naming both ports; (s) only --project-access needs the airlock's stands: it builds
+# starts the airlock in a container of its own, with a profiles file of the one kind priv and no
+# profile and that kind in its banner, while a run without it sets none of it; (r) a
+# --project-access run names the airlock's proxy by a front on a port of its own, gives the broker's
+# proxy port 0 and points the front at the address that proxy logged, and stops the front with
+# the rest; (s) only --project-access needs the airlock's stands: it builds
 # dev-airlock-stands beside the eight, given --binaries it needs that ninth binary there, and it
 # needs docker on PATH, refused before anything is created or started without either, while a
 # run without it builds no stands and needs no docker; (t) --callout and --project-access
@@ -79,15 +81,27 @@
 # readiness bound that is no whole number of seconds from 1 to 9999 (t2), naming the variable; (u)
 # every broker a run starts, the --callout run's second among them, lists the run's registrar as
 # the registrar of the pod's account and of nothing else (BROKER_POD_REGISTRARS), without which the
-# one registration the run makes is refused; and (v) a run on a PATH that holds a version manager's
+# one registration the run makes is refused; (v) a run on a PATH that holds a version manager's
 # python3 shim after the fakes, as a developer's box does (mise's), reaches ready and stops: the
 # fake python3 runs the real interpreter by the path that interpreter names for itself, never
-# through the shim, which would hand the call back to the fake. (q) and (r) run after (h), and (s)
-# and (t) after (i).
+# through the shim, which would hand the call back to the fake; and (w) await, which every start
+# waits on, reads again after 0.05, 0.1 and 0.2 s and then every 0.25 s, returns at the first read
+# that finds its value, fails at once when its process is gone, and gives up 60 s after it began,
+# held by the driver's own await under a clock of its own shell, as the stop's grace is. (q) and
+# (r) run after (h), and (s) and (t) after (i).
 #
 # The fake docker is scripts/lib/dev-stack-test-docker.sh's, and assert_project_access and the
 # --project-access cases are scripts/lib/dev-stack-test-project-access.sh's; this file sources
 # both, and is the one entry point that runs every case.
+#
+# The cases run in two parts, each after the setup above the first case and each starting every
+# stack it reads, so neither reads anything the other made: `stops`, the cases from (a) to (v) in
+# this file's order, and `options`, those from (h) to (p). `dev-stack.test.sh <part>` runs one
+# part, `dev-stack.test.sh` with no argument runs both, stops first, and `dev-stack.test.sh
+# --parts` prints the two names, one a line. CI runs each part as a pool entry of its own, named
+# `scripts/dev-stack.test.sh <part>` (.github/workflows/ci-job-envoy-go-checks.yaml). Some
+# controls of the part options stand in stops: instance 1, run without --binaries, --callout or
+# --project-access, and the rows (e3), (e7) and (e9a), which run with bounds the driver takes.
 set -euo pipefail
 # Monitor mode, for the two cases that signal an instance: a background command of a shell
 # without job control inherits SIGINT ignored, and a shell cannot trap a signal that was ignored
@@ -101,6 +115,36 @@ set -euo pipefail
 # reads the instance's own report that it was not started with SIGINT ignored, so the INT reaches
 # dev-stack.sh's trap exactly as a terminal's Ctrl-C does whatever started this test.
 set -m
+
+# The parts, in the order a run with no argument runs them. An argument that names no part, or
+# more than one argument, is refused with exit 2 before anything is created.
+part_names=(stops options)
+if (($# == 1)) && [[ "$1" == --parts ]]; then
+  printf '%s\n' "${part_names[@]}"
+  exit 0
+fi
+part=all
+if (($# > 0)); then
+  part=
+  if (($# == 1)); then
+    for listed in "${part_names[@]}"; do
+      [[ "$1" != "$listed" ]] || part=$1
+    done
+  fi
+fi
+if [[ -z "$part" ]]; then
+  {
+    if (($# == 1)); then
+      printf 'dev-stack.test.sh: %s is no part of this test\n' "$1"
+    else
+      printf 'dev-stack.test.sh: given %s arguments, where it takes one part or none\n' "$#"
+    fi
+    printf 'Run one part as dev-stack.test.sh <part>, <part> one of these (--parts prints them):\n'
+    printf '  %s\n' "${part_names[@]}"
+    printf 'and every part, in that order, as dev-stack.test.sh with no argument.\n'
+  } >&2
+  exit 2
+fi
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
@@ -171,7 +215,7 @@ EOF
 chmod +x "${fake_bin_dir}/psql"
 
 # --- Fake curl: dev-stack.sh curls its own broker's health and pod-session route, its own
-# listener's health and its own Dispatch's route index; record the exact command line (which names
+# listener's /readyz and its own Dispatch's route index; record the exact command line (which names
 # the port dev-stack.sh read from each process's own log) to the instance's own
 # DEV_STACK_TEST_CURL_CALL_FILE and answer success at once, so no readiness loop ever opens a
 # socket. The one exception is a port listed in DEV_STACK_TEST_UNSERVED_FILE, which a server stub
@@ -227,28 +271,26 @@ exec ${real_env} "\$@"
 EOF
 chmod +x "${fake_bin_dir}/env"
 
-# --- Fake python3, which dev-stack.sh runs as two things. As scripts/e2e/lib/held-port.py:
+# --- Fake python3, which dev-stack.sh runs as scripts/e2e/lib/held-port.py:
 # `keep` writes its own PID to the port file as the port it holds (two concurrent keepers have
 # distinct PIDs, as two kernel-chosen ports are distinct) and stays alive, writing that file last
 # as the real keeper does, which writes it only once it is serving; it writes the same port at
 # its --socket path, which stands in for the socket a server's start is handed. `exec` drops its
 # own options and executes the command after `--`, as the real one does once it has put the held
 # socket on descriptor 3; with --from, it reads the port that socket path holds and puts it for
-# each {port} in the command, as the real one puts the held socket's port. And as `python3 -c`,
-# which asks the kernel for a free port for the airlock's proxy: this one prints its own PID for
-# the same reason, and with DEV_STACK_TEST_PICKED_PORT set prints that instead. The lost port race
-# of (r) does not use it: there the broker's stub reports another address
-# (DEV_STACK_TEST_AIRLOCK_BOUND). No socket is opened either way.
+# each {port} in the command, as the real one puts the held socket's port. No socket is opened.
+# It answers `-c` with its own PID and nothing else: dev-stack.sh runs no `python3 -c`, and (v)'s
+# control asks `-c` through a shim to see which python3 answered.
 #
 # write_fake_python3 DIR writes that fake to DIR/python3. Its --pass branch runs the real
 # interpreter, which it names by the path that interpreter gives for itself (sys.executable),
 # asked through whatever python3 the PATH in effect finds and checked to be an executable file,
 # never by a lookup of python3 on PATH (command -v). On a developer's box that lookup finds a
 # version manager's shim (mise's), and the shim, run with this fake first on PATH, hands the call
-# to the next python3 on PATH, which is this fake: the fake got its own `-c` back, answered it with
-# its pid as it answers the airlock's port query, and exited, so the listener never started and
-# its log was that one pid (v). The interpreter runs in the environment dev-stack.sh starts
-# held-port.py with, the server's settings alone and no HOME, which a shim may need. ---
+# to the next python3 on PATH, which is this fake: the fake got its own call back in place of the
+# real interpreter, so the listener never started (v). The interpreter runs in the environment
+# dev-stack.sh starts held-port.py with, the server's settings alone and no HOME, which a shim may
+# need. ---
 write_fake_python3() {
   local dir="$1" real_python3
   if ! real_python3="$(python3 -I -c 'import sys; print(sys.executable)')"; then
@@ -267,7 +309,7 @@ script="${1:-}"
 case "$script" in
   */held-port.py) shift ;;
   -c)
-    printf '%s\n' "${DEV_STACK_TEST_PICKED_PORT:-$$}"
+    printf '%s\n' "$$"
     exit 0
     ;;
   *)
@@ -476,20 +518,19 @@ echo "fake broker: service-logins=${BROKER_SERVICE_LOGINS:-} project-access=${BR
 echo "fake broker: profiles=${BROKER_PROFILES_FILE:-} airlock-ca=${BROKER_AIRLOCK_CA_CERT_FILE:-} airlock-proxy=${BROKER_AIRLOCK_PROXY_URL:-} airlock-resolve=${BROKER_AIRLOCK_TEST_RESOLVE:-} airlock-dial=${BROKER_AIRLOCK_TEST_DIAL_ALLOW:-}" >&2
 echo "fake broker: nats=${BROKER_NATS_URLS:-} seeds=${BROKER_NATS_SEED_FILE:-},${BROKER_NATS_ISSUER_SEED_FILE:-},${BROKER_NATS_XKEY_SEED_FILE:-} nats-audience=${BROKER_NATS_K8S_AUDIENCE:-} services=${BROKER_NATS_SERVICES:-}" >&2
 echo "fake broker: pod-registrars=${BROKER_POD_REGISTRARS:-}" >&2
-# The proxy binds the address it was given, as the real one does, and only when a profile of the
-# profiles file has a proxy block, as the real one binds it. dev-stack.sh starts every
-# process with env -i, so nothing of this test's environment reaches the stub: the control for a
-# lost port race bakes the other address in at build time, as DEV_STACK_TEST_BROKER_FAILS does.
+echo "fake broker: airlock-listen=${BROKER_AIRLOCK_LISTEN_ADDR:-}" >&2
+# The proxy binds the address it was given, as the real one does, and only when the profiles file
+# declares a kind or holds a dpop block, as the real one binds it (config.AirlockSubjects). Given
+# port 0 it reports a port of its own choosing, which 1 and this stub's PID stand for, as a
+# kernel's choice is one nobody named.
 if [ -n "${BROKER_AIRLOCK_LISTEN_ADDR:-}" ] && [ -n "${BROKER_PROFILES_FILE:-}" ] &&
-  jq -e 'any(.profiles[]; .proxy != null)' "$BROKER_PROFILES_FILE" >/dev/null 2>&1; then
+  jq -e '(.kinds // []) != [] or any(.profiles[]; .proxy | type == "object" and .kind == "dpop")' "$BROKER_PROFILES_FILE" >/dev/null 2>&1; then
+  airlock_addr=$BROKER_AIRLOCK_LISTEN_ADDR
+  [ "${airlock_addr##*:}" != 0 ] || airlock_addr="${airlock_addr%:*}:1$$"
   printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"%s"}\n' \
-    "${AIRLOCK_BOUND_ADDR:-$BROKER_AIRLOCK_LISTEN_ADDR}" >&2
+    "$airlock_addr" >&2
 fi
 BROKER
-      if [[ -n "${DEV_STACK_TEST_AIRLOCK_BOUND:-}" ]]; then
-        # Written above the stub's own lines, so the proxy line it prints names this address.
-        sed -i "1a AIRLOCK_BOUND_ADDR=${DEV_STACK_TEST_AIRLOCK_BOUND}" "$target"
-      fi
       if [[ -n "${DEV_STACK_TEST_BROKER_FAILS:-}" ]]; then
         cat >>"$target" <<'REFUSES'
 echo "fake broker: refusing to start" >&2
@@ -589,7 +630,35 @@ echo "time=2026-01-01T00:00:00.000Z level=INFO msg=\"dispatch: listening\" addr=
 DISPATCH
       unanswered_after dispatch
       ;;
-    cipher | cipher-helper | natsprobe | dev-proxy-stands)
+    dev-proxy-stands)
+      # `front`, as the real one runs: it listens on --listen, which with port 0 is a port of its
+      # own choosing that this stub's PID stands for, prints its URL as JSON on standard output and
+      # its listening line on standard error, names the backends file it reads, and stays up until
+      # it is stopped. Every other subcommand, the stands the fake docker runs, exits 0.
+      cat >"$target" <<'STANDS'
+#!/usr/bin/env bash
+[[ "${1:-}" == front ]] || exit 0
+shift
+listen="" backends=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --listen) listen="$2" ;;
+    --backends-file) backends="$2" ;;
+    *)
+      echo "fake dev-airlock-stands front: unexpected argument $1" >&2
+      exit 2
+      ;;
+  esac
+  shift 2 || exit 2
+done
+port="${listen##*:}"
+[[ "$port" != 0 ]] || port=$$
+echo "fake front: listen=$listen backends-file=$backends" >&2
+printf '{"url":"http://127.0.0.1:%s"}\n' "$port"
+echo "dev-airlock-stands: front listening addr=127.0.0.1:$port" >&2
+STANDS
+      ;;
+    cipher | cipher-helper | natsprobe)
       cat >"$target" <<'CLIENT'
 #!/usr/bin/env bash
 exit 0
@@ -692,8 +761,6 @@ prepare_instance() {
     DEV_STACK_TEST_GO_CALL_FILE="${DEV_STACK_TEST_GO_CALL_FILE:-}"
     DEV_STACK_TEST_DOCKER_CALL_FILE="${DEV_STACK_TEST_DOCKER_CALL_FILE:-}"
     DEV_STACK_TEST_DOCKER_STATE="${DEV_STACK_TEST_DOCKER_STATE:-}"
-    DEV_STACK_TEST_PICKED_PORT="${DEV_STACK_TEST_PICKED_PORT:-}"
-    DEV_STACK_TEST_AIRLOCK_BOUND="${DEV_STACK_TEST_AIRLOCK_BOUND:-}"
     DEV_STACK_TEST_ARGV_FILE="${DEV_STACK_TEST_ARGV_FILE:-}"
     bash "$driver" --database-url "$admin_url")
 }
@@ -966,8 +1033,8 @@ assert_instance_ready() {
   # could wait on a port nothing serves any longer (e7).
   grep -qxF -e "-sf --max-time ${readiness_default} http://127.0.0.1:${process_port[broker]}/healthz" "$curl_call_file" ||
     fail "$label did not check its own broker's health at port ${process_port[broker]} with a ${readiness_default} s bound; it asked that port at $(calls_at_port "${process_port[broker]}" "$curl_call_file")"
-  grep -qxF -e "-sf --max-time ${readiness_default} http://127.0.0.1:${process_port[listener]}/healthz" "$curl_call_file" ||
-    fail "$label did not check its own listener's health at port ${process_port[listener]} with a ${readiness_default} s bound; it asked that port at $(calls_at_port "${process_port[listener]}" "$curl_call_file")"
+  grep -qxF -e "-sf --max-time ${readiness_default} http://127.0.0.1:${process_port[listener]}/readyz" "$curl_call_file" ||
+    fail "$label did not check its own listener's /readyz at port ${process_port[listener]} with a ${readiness_default} s bound; it asked that port at $(calls_at_port "${process_port[listener]}" "$curl_call_file")"
   grep -qxF -e "-sf --max-time ${readiness_default} http://127.0.0.1:${process_port[dispatch]}/api/v1" "$curl_call_file" ||
     fail "$label did not read its own Dispatch's route index at port ${process_port[dispatch]} with a ${readiness_default} s bound; it asked that port at $(calls_at_port "${process_port[dispatch]}" "$curl_call_file")"
 
@@ -1040,7 +1107,12 @@ curl_calls1="${temporary_dir}/curl-calls-1"
 curl_calls2="${temporary_dir}/curl-calls-2"
 go_calls1="${temporary_dir}/go-calls-1"
 argv1="${temporary_dir}/argv-1"
+# The file a refused run's output goes to: (f)'s run in the part stops, and refuse_run's in the
+# part options, which runs no (f) of its own.
+refusal="${temporary_dir}/refusal.log"
 
+# The part stops: the cases from (a) to (v).
+if [[ "$part" == all || "$part" == stops ]]; then
 # Both instances start before either is waited on: this is the scenario a port and a database of
 # each run's own exist to make safe, not two sequential runs that never contend for anything.
 # Instance 1 records its go calls, the control for (h): a run that builds is seen to call go; and
@@ -1081,7 +1153,7 @@ printf 'PASS: a run without --callout runs no auth service, no second broker and
 # the run started along the way (the fakes of both record theirs), where env -i put every
 # setting.
 declare -A want_environ=(
-  [broker]="BROKER_ACCESS_TOKEN_SECONDS BROKER_API_ACCOUNTS BROKER_DATABASE_URL BROKER_DRAIN_SECONDS BROKER_EXCHANGE_ACCOUNTS BROKER_EXCHANGE_K8S_AUDIENCE BROKER_FAKE_SECRETS_FILE BROKER_GOOGLE_OIDC_AUDIENCE BROKER_GOOGLE_OIDC_ISSUER BROKER_K8S_OIDC_AUDIENCE BROKER_K8S_OIDC_ISSUER BROKER_LISTEN_ADDR BROKER_MACHINE_LOGIN_URL BROKER_METRICS_LISTEN_ADDR BROKER_POD_REGISTRARS BROKER_PUBLIC_URL BROKER_SECRETS_KMS_KEY_ARN BROKER_SECRETS_PREFIX BROKER_SERVICE_LOGINS BROKER_SIGNIN_CLIENT_ID BROKER_SIGNIN_CLIENT_SECRET_FILE BROKER_SIGNIN_DEVICE_AUDIENCE BROKER_SIGNIN_DOMAIN BROKER_SIGNIN_ISSUER BROKER_VM_EXCHANGE_ACCOUNTS BROKER_VM_SERVICES PATH "
+  [broker]="BROKER_ACCESS_TOKEN_SECONDS BROKER_API_ACCOUNTS BROKER_DATABASE_URL BROKER_DISPATCH_SIGNIN BROKER_DRAIN_SECONDS BROKER_EXCHANGE_ACCOUNTS BROKER_EXCHANGE_K8S_AUDIENCE BROKER_GOOGLE_OIDC_AUDIENCE BROKER_GOOGLE_OIDC_ISSUER BROKER_K8S_OIDC_AUDIENCE BROKER_K8S_OIDC_ISSUER BROKER_LISTEN_ADDR BROKER_MACHINE_LOGIN_URL BROKER_MEMORY_SECRETS_FILE BROKER_METRICS_LISTEN_ADDR BROKER_POD_REGISTRARS BROKER_PUBLIC_URL BROKER_SECRETS_PREFIX BROKER_SECRETS_STORE BROKER_SERVICE_LOGINS BROKER_SIGNIN_CLIENT_ID BROKER_SIGNIN_CLIENT_SECRET_FILE BROKER_SIGNIN_DEVICE_AUDIENCE BROKER_SIGNIN_DOMAIN BROKER_SIGNIN_ISSUER BROKER_VM_EXCHANGE_ACCOUNTS BROKER_VM_SERVICES PATH "
   [listener]="ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE ENVOY_AGENT_SECRETS_URL ENVOY_API_TOKEN ENVOY_DISPATCH_PRINCIPAL ENVOY_HOST_BRIDGE ENVOY_LISTEN_FD ENVOY_LISTEN_HOST ENVOY_MACHINE_ID ENVOY_OIDC_AUDIENCE ENVOY_OIDC_ISSUER ENVOY_PUBLIC_URL NATS_URLS PATH "
   [dispatch]="DATABASE_URL DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE DISPATCH_AGENT_SECRETS_URL DISPATCH_AGENT_TOKEN DISPATCH_DEV_SIGNIN DISPATCH_IDENTITY DISPATCH_INSECURE_COOKIE DISPATCH_LISTEN_FD DISPATCH_LISTEN_HOST DISPATCH_SERVER_URL DISPATCH_WEB_DIST ENVOY_ACCOUNT_TOKEN_FILE ENVOY_TOKEN ENVOY_URL HOME NATS_URLS PATH XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME "
 )
@@ -1305,7 +1377,7 @@ collect_started() {
 # here (DEV_STACK_READINESS_REQUEST_SECONDS), which the row reads back from the request; every ready
 # row checks the default 5 s.
 for server in listener dispatch; do
-  asked_path=/healthz
+  asked_path=/readyz
   [[ "$server" == listener ]] || asked_path=/api/v1
   label="the run whose $server exited after it reported its address"
   : >"$unserved_file"
@@ -1344,9 +1416,10 @@ for _ in $(seq 1 150); do
   [[ -s "${unserved_file}.asked" ]] && break
   sleep 0.1
 done
-[[ -s "${unserved_file}.asked" ]] || fail "$label never sent it a health check, so the row tested nothing"
-grep -qxF -e "-sf --max-time 1 http://127.0.0.1:$(head -n1 "${unserved_file}.asked")/healthz" "$curl_calls1" ||
-  fail "$label asked its listener without the 1 s bound it was given"
+[[ -s "${unserved_file}.asked" ]] || fail "$label never sent it a readiness request, so the row tested nothing"
+asked_port="$(head -n1 "${unserved_file}.asked")"
+grep -qxF -e "-sf --max-time 1 http://127.0.0.1:${asked_port}/readyz" "$curl_calls1" ||
+  fail "$label asked its listener at $(calls_at_port "$asked_port" "$curl_calls1"), not at /readyz with the 1 s bound it was given"
 silent_work_dir="$(work_dir_of "$log1")"
 kill -TERM "${instance_pid[1]}"
 wait_for_exit 1 15 "$label"
@@ -1358,7 +1431,7 @@ assert_everything_stopped "$label"
 assert_databases_dropped "$label" "$psql_calls1" "$(suffix_of "$silent_work_dir")"
 : >"$unserved_file"
 : >"${unserved_file}.asked"
-printf 'PASS: SIGTERM to a run whose health check was outstanding at a listener that answers nothing stopped it with 143 inside 15 s, every process stopped and both databases dropped\n'
+printf 'PASS: SIGTERM to a run whose readiness request was outstanding at a listener that answers nothing stopped it with 143 inside 15 s, every process stopped and both databases dropped\n'
 
 # (e9a) A process of the stack that ignores SIGTERM, as a server stuck in its shutdown does: the
 # stop gives each process its grace after its SIGTERM, 2 s here (DEV_STACK_STOP_GRACE_SECONDS),
@@ -1478,17 +1551,21 @@ kill "$stranger" 2>/dev/null || true
 [[ "$(cat "$stop_out")" == returned ]] || fail "the stop's helpers printed more than they should: $(cat "$stop_out")"
 printf 'PASS: the stop stopped a running child, waited on no child that had exited, even one bash still listed, and left alone pid %s, which a process it never started held in place of one that exited\n' "$stranger"
 
-# (e10b) The stop's grace, the default and one a caller gives, held by what the stop does: the
-# same helpers run in a shell of their own on a child that ignores SIGTERM, under that shell's own
-# clock. EPOCHREALTIME, once unset, is a plain variable, and `sleep` there is a function that moves
-# it on by the 0.1 s the stop asks for and returns at once, so the whole grace passes in the stop's
-# own polls, with no real wait and no scheduler to wake it late, and its kill line names the time
-# by that clock. With DEV_STACK_STOP_GRACE_SECONDS unset it must be the pinned default exactly, and
-# with it set to 3, 3 s exactly: a stop that took another grace, a literal of its own, or killed
-# before its grace names another. The child says it ignores SIGTERM before the stop signals it, so
-# the signal cannot end it first, and the shell kills its own child on any way out, a timeout's
-# TERM included, and writes its pid where this row kills it if the shell itself was killed, so no
-# such child outlives a failing row.
+# (e10b) The stop's grace, the default and one a caller gives, and its naps, held by what the stop
+# does: the same helpers run in a shell of their own on a child that ignores SIGTERM, under that
+# shell's own clock. EPOCHREALTIME, once unset, is a plain variable, and `sleep` there is a
+# function that records the nap asked of it, moves the clock on by that nap and returns at once,
+# as (w)'s does, so the whole grace passes in the stop's own polls, with no real wait and no
+# scheduler to wake it late, and its kill line names the time by that clock. The record is named
+# apart from the stop's locals, which `sleep`, called from the stop, would otherwise write in their
+# place. With DEV_STACK_STOP_GRACE_SECONDS unset it must be the pinned default exactly, and with it
+# set to 3, 3 s exactly: a stop that took another grace, a literal of its own, or killed before its
+# grace names another. Its naps must be 0.02, 0.03 and 0.05 s and then 0.1 s each: the shell
+# checks its record and prints any other naps, which the row's comparison then fails on. The first
+# three add up to 0.1 s, so the grace still ends on a nap's end. The child says it ignores SIGTERM
+# before the stop signals it, so the signal cannot end it first, and the shell kills its own child
+# on any way out, a timeout's TERM included, and writes its pid where this row kills it if the
+# shell itself was killed, so no such child outlives a failing row.
 grace_by_clock() { # <want seconds> [DEV_STACK_STOP_GRACE_SECONDS value]
   local want="$1" out="${temporary_dir}/stop-grace-clock.out" child_file="${temporary_dir}/stop-grace-clock.pid"
   local -a grace_env=(-u DEV_STACK_STOP_GRACE_SECONDS)
@@ -1510,13 +1587,19 @@ for _ in $(seq 1 200); do [ -e "$ready" ] && break; sleep 0.05; done
 [ -e "$ready" ] || { echo "the child that ignores SIGTERM never said so"; exit 1; }
 unset EPOCHREALTIME
 EPOCHREALTIME=1000.000000
+slept=()
 sleep() {
-  local now=${EPOCHREALTIME//[!0-9]/}
-  now=$((now + 100000))
+  slept+=("$1")
+  local now=${EPOCHREALTIME//[!0-9]/} whole="${1%%.*}" fraction
+  fraction="${1#"$whole"}"
+  fraction="${fraction#.}000000"
+  now=$((now + 10#${whole:-0} * 1000000 + 10#${fraction:0:6}))
   printf -v EPOCHREALTIME "%d.%06d" $((now / 1000000)) $((now % 1000000))
 }
 stop_bounded "a child that ignores SIGTERM" "$stubborn"
 kill -0 "$stubborn" 2>/dev/null && echo "a child that ignores SIGTERM outlived the grace"
+[[ "${slept[*]}" =~ ^0\.02\ 0\.03\ 0\.05(\ 0\.1)+$ ]] ||
+  echo "the stop napped ${slept[*]}, not 0.02, 0.03 and 0.05 s and then 0.1 s each"
 exit 0' _ "${temporary_dir}/stop-grace-clock.ready" "$child_file" >"$out" 2>&1 || status=$?
   child="$(cat "$child_file" 2>/dev/null || true)"
   if [[ "$child" =~ ^[1-9][0-9]*$ ]] && kill -0 "$child" 2>/dev/null; then
@@ -1525,15 +1608,98 @@ exit 0' _ "${temporary_dir}/stop-grace-clock.ready" "$child_file" >"$out" 2>&1 |
   fi
   [[ "$status" -eq 0 ]] || fail "$label did not return within 15 s (status $status): $(cat "$out")"
   [[ "$(cat "$out")" == "dev-stack: a child that ignores SIGTERM (pid "*") did not stop within ${want} s of its SIGTERM; killing it ${want}.000 s after it" ]] ||
-    fail "$label did not kill a child that ignores SIGTERM ${want} s after its SIGTERM by its own clock: $(cat "$out")"
+    fail "$label did not kill a child that ignores SIGTERM ${want} s after its SIGTERM by its own clock, after naps of 0.02, 0.03 and 0.05 s and then 0.1 s each: $(cat "$out")"
 }
 grace_by_clock "$stop_grace_default"
 grace_by_clock 3 3
 printf "PASS: the stop killed a child that ignores SIGTERM exactly when its grace ran out by its own clock: %s s with no grace set, 3 s when given 3\n" "$stop_grace_default"
 
+# (w) await, which every start waits on, held by what it does: the driver's own await and its
+# awaited="" line are read out of it, as (e10) reads the stop's helpers, and run in a shell of
+# their own, under the driver's set -euo pipefail and a clock of that shell's own. No stub shows
+# await's naps, since each reports within milliseconds of its start, and no row waits out its
+# 60 s. SECONDS, once unset, is a plain variable, here 0, and `sleep` is a function that records
+# the nap asked of it and moves a count of microseconds on by it, putting SECONDS at that count's
+# whole seconds, so the deadline passes in await's own naps, with no real wait. The record and the
+# count are named apart from await's locals, which `sleep`, called from await, would otherwise
+# write in their place. The reader counts its reads in a file, since it runs in await's command
+# substitution, where a variable would not keep the count, and prints ready from its Nth read on.
+# A reader that prints at its first read is returned at once, with no nap; one that prints at its
+# fourth, its process alive, after naps of exactly 0.05, 0.1 and 0.2 s. One that never prints, its
+# process alive, is read after naps of 0.05, 0.1 and 0.2 s and then every 0.25 s, and await fails,
+# naming what it waited for, with its log, once the naps add up to 60 s: no sooner, and not a nap
+# later (before 60.25 s). One whose process has exited and been reaped fails at once, saying so,
+# with its log and no nap. The shell kills its live process on any way out, a timeout's TERM
+# included; a timeout reads as status 124.
+awaiter="$(sed -n -e '/^awaited=""$/p' -e '/^await() {$/,/^}$/p' "$driver")"
+grep -qx 'awaited=""' <<<"$awaiter" || fail 'dev-stack.sh defines no awaited="" at the start of a line'
+grep -qx 'await() {' <<<"$awaiter" || fail 'dev-stack.sh defines no await() at the start of a line'
+await_by_clock() { # <the read that first prints ready, 0 for none> <live|reaped>
+  local out="${temporary_dir}/await-clock.out" err="${temporary_dir}/await-clock.err"
+  local reads="${temporary_dir}/await-clock.reads" log="${temporary_dir}/await-clock.log"
+  local -a report
+  await_status=0
+  rm -f "$reads"
+  printf 'the log of a stub\n' >"$log"
+  # shellcheck disable=SC2016 # await's shell expands these, not this one
+  timeout -k 5 15 bash -c "$awaiter"$'\n''
+set -euo pipefail
+first="$1" which="$2" reads="$3" log="$4"
+slept=()
+clock_us=0
+command sleep 600 &
+live=$!
+report() {
+  kill "$live" 2>/dev/null || true
+  wait "$live" 2>/dev/null || true
+  printf "%s\n" "${slept[*]}" "$clock_us" "$awaited"
+}
+trap report EXIT
+trap "exit 1" TERM
+command sleep 0 &
+reaped=$!
+wait "$reaped"
+pid="$live"
+if [ "$which" = reaped ]; then pid="$reaped"; fi
+unset SECONDS
+SECONDS=0
+sleep() {
+  slept+=("$1")
+  local whole="${1%%.*}" fraction
+  fraction="${1#"$whole"}"
+  fraction="${fraction#.}000000"
+  clock_us=$((clock_us + 10#${whole:-0} * 1000000 + 10#${fraction:0:6}))
+  SECONDS=$((clock_us / 1000000))
+}
+ready_from() {
+  local -a marks
+  echo read >>"$2"
+  mapfile -t marks <"$2"
+  if (($1 > 0 && ${#marks[@]} >= $1)); then echo ready; fi
+}
+await "a stub" "$pid" "$log" "$reads" "its value" ready_from "$first"' _ "$1" "$2" "$reads" "$log" >"$out" 2>"$err" || await_status=$?
+  mapfile -t report <"$out"
+  await_naps="${report[0]:-}" await_clock="${report[1]:-}" await_value="${report[2]:-}" await_err="$(<"$err")"
+  await_got="status ${await_status}, naps '${await_naps}', clock ${await_clock} us, awaited '${await_value}', stderr '${await_err}'"
+}
+naps_settled='^0\.05 0\.1 0\.2( 0\.25)+$'
+await_by_clock 1 live
+[[ "$await_status" -eq 0 && -z "$await_naps" && "$await_value" == ready && -z "$await_err" ]] ||
+  fail "await on a reader that prints at its first read did not return 0 with ready at once: $await_got"
+await_by_clock 4 live
+[[ "$await_status" -eq 0 && "$await_naps" == '0.05 0.1 0.2' && "$await_value" == ready && -z "$await_err" ]] ||
+  fail "await on a reader that prints at its fourth read, its process alive, did not return 0 with ready after naps of exactly 0.05, 0.1 and 0.2 s: $await_got"
+await_by_clock 0 live
+[[ "$await_status" -eq 1 && "$await_naps" =~ $naps_settled && "$await_clock" -ge 60000000 && "$await_clock" -lt 60250000 &&
+  -z "$await_value" && "$await_err" == $'dev-stack: a stub did not report its value within 60s\nthe log of a stub' ]] ||
+  fail "await on a reader that never prints, its process alive, did not nap 0.05, 0.1 and 0.2 s and then 0.25 s and fail, naming its value, with its log, 60 s after it began by its own clock: $await_got"
+await_by_clock 0 reaped
+[[ "$await_status" -eq 1 && -z "$await_naps" && -z "$await_value" && "$await_err" == $'dev-stack: a stub exited during startup\nthe log of a stub' ]] ||
+  fail "await on a reader that prints nothing, its process gone, did not fail at once, saying so, with its log and no nap: $await_got"
+printf 'PASS: await reads again after 0.05, 0.1 and 0.2 s and then every 0.25 s, returns at the first read that finds its value, fails at once when its process is gone, and gives up 60 s after it began by its own clock\n'
+
 # (f) No database URL at all: the refusal names all three sources and exits 2, before anything is
 # created.
-refusal="${temporary_dir}/refusal.log"
 refusal_status=0
 env -u LEGION_TEST_PG_DSN -u DATABASE_URL PATH="${fake_bin_dir}:${PATH}" TMPDIR="$temporary_dir" \
   DEV_STACK_TEST_PSQL_CALL_FILE="${temporary_dir}/psql-calls-refusal" \
@@ -1593,7 +1759,10 @@ assert_everything_stopped "$label"
 assert_databases_dropped "$label" "$psql_calls1" "$run_suffix"
 printf 'PASS: a run whose PATH holds a python3 shim after the fakes, as a developer'"'"'s box does, reached ready (listener %s, dispatch %s) and stopped on INT\n' \
   "${process_port[listener]}" "${process_port[dispatch]}"
+fi
 
+# The part options: the cases from (h) to (p).
+if [[ "$part" == all || "$part" == options ]]; then
 # (h) Prebuilt binaries, as the builds farm makes them for a pod that compiles no Go: the fake go
 # makes a stub of each binary in a directory of its own, and a run given that directory with
 # --binaries calls no go at all, puts a copy of each in its own bin directory, and runs those.
@@ -1632,7 +1801,8 @@ assert_everything_stopped 'the --binaries run'
 assert_databases_dropped 'the --binaries run' "$psql_calls1" "$run_suffix"
 printf 'PASS: --binaries called no go, copied the %d prebuilt stubs into its own bin directory (%s/bin) and ran them\n' "${#prebuilt_packages[@]}" "$work_dir"
 
-# (q) --project-access, and (r) the port race it takes: lib/dev-stack-test-project-access.sh's.
+# (q) --project-access, and (r) the front its airlock's proxy is named by:
+# lib/dev-stack-test-project-access.sh's.
 project_access_run_cases
 
 # (i) A --binaries directory that does not hold each of those executable files is refused with
@@ -1702,13 +1872,13 @@ printf 'PASS: a --binaries directory with two unusable binaries names each of th
 # lib/dev-stack-test-project-access.sh's.
 project_access_binaries_cases
 
-# (t) --callout and --project-access together: both of --callout's brokers would take the airlock
-# proxy's one port, so the pair is refused with exit 2 and one line naming it, before anything is
+# (t) --callout and --project-access together: the airlock proxy's front points at the first
+# broker's proxy alone, and --callout starts two, so the pair is refused with exit 2 and one line naming it, before anything is
 # created or started. refuse_run holds it to no work directory and no psql, curl or go call, so no
 # stub is built or run; refuse_pair adds no docker call and nothing printed but that line. Both
 # orders, since the driver refuses the pair once it has read every option. The controls are (q)
 # and (j): each flag alone runs to ready.
-pair_line="dev-stack: --callout and --project-access cannot run together: both of --callout's brokers would take the airlock proxy's one port"
+pair_line="dev-stack: --callout and --project-access cannot run together: the airlock proxy's front points at the first broker's proxy alone, and --callout starts two"
 pair_docker_calls="${temporary_dir}/docker-calls-pair"
 refuse_pair() { # <dev-stack.sh arguments...>
   local label="a run given $*"
@@ -1743,6 +1913,21 @@ for bound in DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS; d
   done
 done
 printf 'PASS: a stop grace or readiness bound that is empty or no whole number of seconds from 1 to 9999 is refused with exit 2, naming the variable and the value, before anything is created or started\n'
+# (t2a) --approve beside --callout or --project-access, each of which takes the broker's proxy port,
+# and --approve-allow-all without --approve, whose block it opens: each refused with exit 2 and one
+# line naming it, before anything is created or started. The control is approve-check.sh, which
+# runs --approve and --approve-allow-all to ready against a real Postgres.
+approve_refused() { # <line> <dev-stack.sh arguments...>
+  local line="$1"
+  shift
+  refuse_run "a run given $*" 2 "$@"
+  [[ "$(<"$refusal")" == "$line" ]] || fail "a run given $* printed '$(<"$refusal")', not '$line'"
+}
+approve_pair_line="dev-stack: --approve runs alone of --callout and --project-access: each takes the broker's proxy port"
+approve_refused "$approve_pair_line" --approve --callout
+approve_refused "$approve_pair_line" --project-access --approve
+approve_refused "dev-stack: --approve-allow-all opens the allow list of --approve's block, so it needs --approve" --approve-allow-all
+printf 'PASS: --approve beside --callout or --project-access, and --approve-allow-all alone, are refused with exit 2 and one line each, before anything is created or started\n'
 
 # (j) --callout: natsd behind the auth callout with a monitor port, two brokers each running the
 # auth service on it with the listener and Dispatch listed under their machine ids, the issuer
@@ -1940,5 +2125,6 @@ wait_line="$(grep -n -E '^[[:space:]]*wait -n -p ' "$driver" | head -n1 | cut -d
 ((call_line < first_command_line && call_line < wait_line)) ||
   fail "dev-stack.sh calls its bash gate at line $call_line, after its first command ($first_command_line) or its wait -n -p ($wait_line)"
 printf 'PASS: bash 4.4 and 5.0 are refused with exit 2 and one line naming 5.1, 5.1 and 5.3 are taken, and the gate runs before the first command\n'
+fi
 
 printf 'ALL PASS: dev-stack.test.sh\n'

@@ -14,12 +14,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // This file is the one proof that a role message Dispatch's outbox could not deliver reaches the
@@ -89,10 +91,13 @@ func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatch
 }
 
 // runOutboxThrough is runOutbox publishing through publisher, for a test that takes a hand in
-// what one of the outbox's own publishes does (keptUnderAClaim).
+// what one of the outbox's own publishes does (keptUnderAClaim). The outbox judges each role
+// holder's record at the harness's session clock (roles.Windows.Now), the still fake the harness's
+// session registry stamps each registration with, so a holder the row registered live stays live
+// to the outbox however long the row runs.
 func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher) {
 	t.Helper()
-	holders := roles.NewBuckets(harness.client, roles.Windows{})
+	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -104,11 +109,7 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 	}()
 	t.Cleanup(func() {
 		cancel()
-		select {
-		case <-stopped:
-		case <-time.After(10 * time.Second):
-			t.Error("Dispatch's outbox did not stop")
-		}
+		testwait.Receive(t, "Dispatch's outbox to stop", stopped)
 	})
 }
 
@@ -129,6 +130,7 @@ func publishedEventAt(t *testing.T, database *dispatchstore.Store, eventID int64
 // an event has to a session. The copy carries the envelope Dispatch published, on its own role
 // topic, so the holder is handed the message as Dispatch sent it.
 func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role   = "kept-from-the-outbox"
@@ -141,7 +143,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	event := outboxRoleEvent(t, database, broker, key, role)
 	runOutbox(t, harness, database, broker)
 
-	waitFor(t, 30*time.Second, "Dispatch's outbox to publish the event of an unheld role", func() bool {
+	testwait.Eventually(t, "Dispatch's outbox to publish the event of an unheld role", func() bool {
 		return publishedEventAt(t, database, event.ID) != nil
 	})
 	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
@@ -151,7 +153,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
-	handed := lane.await(t, 1, 30*time.Second)
+	handed := lane.await(t, 1)
 
 	if handed[0].holder != holder {
 		t.Fatalf("the copy reached %s, want the role's next holder %s", handed[0].holder, holder)
@@ -225,6 +227,37 @@ func heldFallbackCopies(t *testing.T, database *dispatchstore.Store, commentID, 
 	return rows
 }
 
+// outboxMentionWait is how long a fallback pass holds back a copy whose mention's attempt it reads
+// as still live (mentionPendingDelay in internal/dispatch/outbox, unexported there): the pass
+// writes the copy's next_attempt_at that far past the database's now(). A pass's own claim of a
+// copy is written as a next_attempt_at too, a minute out (fallbackClaim there).
+const outboxMentionWait = 2 * time.Second
+
+// dueHeldCopy makes the comment's held copy due at once, and wakes the running outbox, when a
+// fallback pass has held it back for the mention's attempt (outboxMentionWait), and does nothing
+// to a copy that is due already, settled, or claimed by a pass under way, whose record is fenced
+// on that claim. The outbox's own tests make a copy due the same way. The wake is a notify on the
+// channel the outbox listens on (dispatchapi.EventsChannel, which every event commit announces):
+// it starts the outbox's next scan, whose fallback pass reads the attempt afresh.
+func dueHeldCopy(t *testing.T, database *dispatchstore.Store, commentID string) {
+	t.Helper()
+	ctx := context.Background()
+	held, err := database.Pool.Exec(ctx, `
+		update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
+		where comment_id = $1 and settled_at is null
+			and next_attempt_at > now() and next_attempt_at <= now() + make_interval(secs => $2)
+	`, commentID, outboxMentionWait.Seconds())
+	if err != nil {
+		t.Fatalf("make the comment's held copy due: %v", err)
+	}
+	if held.RowsAffected() == 0 {
+		return
+	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, dispatchapi.EventsChannel); err != nil {
+		t.Fatalf("wake the outbox on %s: %v", dispatchapi.EventsChannel, err)
+	}
+}
+
 // A copy Dispatch held for a role route, whose mention of a session failed, reaches that very
 // session through the listener's drain under the mention's own key, with no role forward's
 // prefix. The outbox's fallback pass finds the role unclaimed and keeps the copy on that role's
@@ -244,6 +277,7 @@ func heldFallbackCopies(t *testing.T, database *dispatchstore.Store, commentID, 
 // TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder is the other side of the
 // rule: a copy whose key names no session keeps the prefix, whoever its next holder is.
 func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role   = "kept-for-the-mentioned-session"
@@ -260,19 +294,25 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 
 	// The outbox publishes the comment's event with the route's copy held back for the mention
 	// still being resent; the resend then fails for good, so the next fallback pass publishes
-	// that copy, which for a role route means keeping it for the role's next holder.
-	waitFor(t, 30*time.Second, "Dispatch's outbox to hold the route's copy of the comment", func() bool {
+	// that copy, which for a role route means keeping it for the role's next holder. The failure
+	// is a write the outbox is not woken by, and the pass that held the copy back left it waiting
+	// out the mention wait, so the copy is made due and the outbox woken (dueHeldCopy), again
+	// whenever a pass that read the attempt before the failure holds it back once more.
+	testwait.Eventually(t, "Dispatch's outbox to hold the route's copy of the comment", func() bool {
 		return heldFallbackCopies(t, database, commentID, roleTopic) == 1
 	})
 	if _, err := database.Pool.Exec(context.Background(),
 		`update comment_deliveries set state = 'failed' where comment_id = $1`, commentID); err != nil {
 		t.Fatalf("fail the mention's resend: %v", err)
 	}
-	var kept contracts.Envelope
-	waitFor(t, 30*time.Second, "the fallback pass to keep the held copy for the role's next holder", func() bool {
-		item, ok := readKeptRoleMessage(t, harness.client, role)
-		kept = item
-		return ok && item.DedupeKey == mentionKey
+	ctx := testwait.Context(t)
+	kept := testwait.Until(t, "the fallback pass to keep the held copy for the role's next holder", func() (contracts.Envelope, bool) {
+		item, _, ok := readKeptRoleCopyWithin(ctx, t, harness.client, role)
+		if ok && item.DedupeKey == mentionKey {
+			return item, true
+		}
+		dueHeldCopy(t, database, commentID)
+		return item, false
 	})
 	if kept.Topic != roleTopic || kept.EventID != fmt.Sprintf("dispatch-%d", event.ID) {
 		t.Fatalf("the kept copy is event %q on topic %q, want the comment's event on the role topic Dispatch held it for",
@@ -281,7 +321,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
-	handed := lane.await(t, 1, 30*time.Second)
+	handed := lane.await(t, 1)
 
 	if handed[0].holder != holder {
 		t.Fatalf("the copy reached %s, want the mentioned session %s, which claimed the role", handed[0].holder, holder)
@@ -360,8 +400,7 @@ func takenForwards(t *testing.T, harness listenerDeliveryHarness, sessionID stri
 // the whole of it rather than its last copy (readKeptRoleMessage).
 func keptRoleCopies(t *testing.T, client *bus.Client, role string) []contracts.Envelope {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	var copies []contracts.Envelope
 	for seq := uint64(1); ; {
 		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
@@ -393,6 +432,7 @@ func keptRoleCopies(t *testing.T, client *bus.Client, role string) []contracts.E
 // here is made on the buckets rather than through POST /v1/roles/set, so no drain of this
 // listener's starts and the outbox's handover is the one path the copy has to the holder.
 func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role   = "kept-past-the-drains-cursor"
@@ -418,15 +458,15 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	// over: that walk is what writes the role's drain cursor.
 	first := outboxRoleEvent(t, database, broker, key, role)
 	runOutboxThrough(t, harness, database, broker, publisher)
-	waitFor(t, 30*time.Second, "Dispatch's outbox to publish the first event of an unheld role", func() bool {
+	testwait.Eventually(t, "Dispatch's outbox to publish the first event of an unheld role", func() bool {
 		return publishedEventAt(t, database, first.ID) != nil
 	})
 	firstKept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", first.ID))
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
-	lane.await(t, 1, 30*time.Second)
+	lane.await(t, 1)
 	var drained bus.StoredKeptRoleCursor
-	waitFor(t, 30*time.Second, "the listener's drain to write role "+role+"'s cursor", func() bool {
+	testwait.Eventually(t, "the listener's drain to write role "+role+"'s cursor", func() bool {
 		var err error
 		drained, err = harness.client.ReadKeptRoleCursor(ctx, role)
 		if err != nil {
@@ -444,7 +484,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	}
 	second := outboxIssueEvent(t, database, broker, key, "9f2c6e18-40b7-4d35-8a91-5e07c3b8df42", "the issue's next event")
 
-	waitFor(t, 30*time.Second, "Dispatch's outbox to publish the issue's next event", func() bool {
+	testwait.Eventually(t, "Dispatch's outbox to publish the issue's next event", func() bool {
 		return publishedEventAt(t, database, second.ID) != nil
 	})
 	secondKey := fmt.Sprintf("dispatch-%d", second.ID)
@@ -453,15 +493,11 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	// forwardRole does (newKeptLaneUnderClaim), and a drain's forward reached that subject here
 	// before the handover's did. Taking the first frame was an artifact of a stub that published
 	// nothing, not part of what this test holds, so the handover's copy is selected by the event
-	// it carries and every assertion below is made of that frame.
+	// it carries and every assertion below is made of that frame. The harness prints the
+	// listener's log, which says what the handover read, for a test that failed.
 	var handed contracts.Envelope
-	deadline := time.After(30 * time.Second)
 	for handed.EventID != secondKey {
-		select {
-		case handed = <-taken:
-		case <-deadline:
-			t.Fatalf("the holder was handed no forward of %s on its agent subject within 30s; the listener log says what the handover read:\n%s", secondKey, harness.logs.String())
-		}
+		handed = testwait.Receive(t, "a forward of "+secondKey+" to reach the holder on its agent subject", taken)
 	}
 	if handed.EventID != secondKey || handed.DedupeKey != roleForwardDedupePrefix+secondKey {
 		t.Fatalf("the holder was handed event %q under dedupe key %q, want the role forward of the kept %q",

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -40,18 +41,24 @@ const storeStepWait = 20 * time.Second
 //   - the settle of a comment mention's delivery (completeCommentDelivery) and of a targeted
 //     message's (completeMessageDelivery), each of which records the session it reached under
 //     its receipt, in the batch that appends the receipt (graphstore.QueueReached);
-//   - the follower route (changeAskFollower, through appendCausingEvent) and an ask's create
-//     (createAskFor), each of which follows the ask for a session before the event it appends and
-//     moves the node that follow made onto that event (graphstore.QueueCaused);
-//   - an approval request renewed (renewApprovalAsk), once on a retry, which follows the request
-//     for the session before it appends ask.follower_added and moves the follow's node onto that
-//     event (graphstore.QueueCaused), and once handing the request back, which follows after its
-//     event and states the node under it in the follow's own statement;
+//   - the follower route (changeAskFollower, through appendCausingEvent), which follows the ask
+//     for a session before the event it appends and moves the node that follow made onto that
+//     event (graphstore.QueueCaused), and an ask's create (createAskFor), whose node write states
+//     the asker's node beside the ask's (graphstore.AskFacts) and which moves both onto the event
+//     it appends;
+//   - an approval request renewed (renewApprovalAsk), once on a retry by a session that did not
+//     follow it, which follows it before the ask.follower_added it appends and moves the node
+//     onto that event, as the follower route does, once on a retry by a session that follows it
+//     already, which appends no event and states nothing of its follow, and once handing the
+//     request back, which follows after its event and states the node under it in the follow's
+//     own statement;
 //   - three writes of a document version, each of which runs the block index (refs'
 //     BlockIndexing.Queue) under the revision fence and appends what it stated under the event
 //     that recorded the version: an upload creating an issue's document (storeArtifact), an edit
 //     of a project document (editArtifact, through commitArtifactVersionEvent), and an issue's
-//     create with its spec (createIssue).
+//     create with its spec (createIssue). The upload and the create also write the node of what
+//     they create - the document's, and the issue's and its spec's - before the row that names
+//     it, and so before the version whose insert writes the fence row, which names that row.
 //
 // The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
 // graphstore's TestEveryStoreWriteTakesOneLockOrder reads: the owner's lock comes first; a node's
@@ -86,7 +93,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.commentCreate("createCommentFor on a project document", "/api/v1/artifacts/"+rig.document+"/comments",
 			ownerLockStep(store.ArtifactOwner(rig.document))),
 		rig.mentionReply(), rig.commentDeliverySettle(), rig.messageDeliverySettle(),
-		rig.askFollow(), rig.askCreate(), rig.approvalRetry(), rig.approvalHandBack(),
+		rig.askFollow(), rig.askCreate(), rig.approvalRetry(), rig.approvalFollowerRetry(), rig.approvalHandBack(),
 		rig.documentUpload(), rig.documentEdit(), rig.issueCreate(),
 	} {
 		t.Run(writer.name, func(t *testing.T) {
@@ -171,8 +178,9 @@ type storeWriter struct {
 	// started.
 	ready func(t *testing.T, ctx context.Context) storeWriterRun
 	// projectKeyShare says the path writes a row whose foreign key names a project - a new
-	// document's artifacts row names the project it is in - and so holds that project's row
-	// `for key share`, which conflicts with no lock an event's project is taken with.
+	// document's artifacts row names the project it is in, and an issue's row written a second time
+	// in one transaction has its foreign key into projects checked again - and so holds that
+	// project's row `for key share`, which conflicts with no lock an event's project is taken with.
 	projectKeyShare bool
 	// projectOwner says the path's owner is its project, whose row it writes: the issue's create,
 	// which numbers the issue on it.
@@ -208,6 +216,9 @@ const (
 	// tupleAppendStatement is graphstore's tuple append for a write that wrote nodes, which states
 	// their base attributes and moves them onto the cause in the same statement (queueAppend).
 	tupleAppendStatement = "with written as ("
+	// plainTupleAppendStatement is graphstore's tuple append for a write that wrote no nodes, a
+	// plain insert with nothing to move onto the cause (queueAppend).
+	plainTupleAppendStatement = "insert into graph_tuples ("
 	// followStatement is asks' follow statement: the follower row, with the store's node arm
 	// spliced in after it (graphstore.WriteArms, WriteArmsUncaused).
 	followStatement = "with followed as ("
@@ -441,15 +452,24 @@ func (r *storeWriterRig) askFollow() storeWriter {
 }
 
 // askCreate is an ask's create by a session no write has recorded (createAskFor). It takes its
-// owner's lock, writes the ask, follows it for its asker, whose node that follow makes marked for
-// its cause (asks.QueueFollowAuthor), appends ask.opened, and then moves the asker's node onto that
-// event and appends its two base attributes under it (graphstore.QueueCaused).
+// owner's lock, and in its write phase writes the ask's node and its asker's in one write, at the
+// sentinel and before the asks row (graphstore.AskFacts, which states the ask's author beside it
+// through AuthorFacts, queued through graphstore.QueueNodes), writes the ask, follows it for its
+// asker, whose node that follow finds there (asks.PlanFollowAuthor), appends ask.opened, and
+// then moves both nodes onto that event and appends what their write stated under it
+// (graphstore.QueueCaused). The ask's id is drawn inside its own transaction, so its node and its
+// row are not held; the session is new, so its node is held as a row another transaction inserted
+// and has not committed, which the node write reaches after the ask's in ascending (kind, id).
 func (r *storeWriterRig) askCreate() storeWriter {
 	return storeWriter{
 		name: "createAskFor",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
-			followNodeStep("the asker's node"),
+			{
+				name: "the asker's node", order: nodeStep,
+				hold: holdNewNode, at: nodeWriteStatement,
+				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
+			},
 			eventAppendStep(),
 			tupleAppendStep(),
 		},
@@ -474,7 +494,7 @@ func (r *storeWriterRig) askCreate() storeWriter {
 // ask.follower_added as the follower route does. The renewal takes its owner's lock
 // (requireOpenOwner), follows the request for that session with the node marked for its cause,
 // since the follow is queued before its event, appends the event, and then moves the node onto it
-// and appends the node's two base attributes under it (graphstore.QueueCaused).
+// and appends the node's two base attributes and the followed_by under it (graphstore.QueueCaused).
 func (r *storeWriterRig) approvalRetry() storeWriter {
 	return storeWriter{
 		name: "renewApprovalAsk on a retry",
@@ -495,6 +515,44 @@ func (r *storeWriterRig) approvalRetry() storeWriter {
 					return statusOrError(sessionRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 						map[string]any{"actor": map[string]any{"kind": "session", "id": session}}), http.StatusOK)
 				},
+			}
+		},
+	}
+}
+
+// approvalFollowerRetry is the spec's approval request renewed unchanged while it waits on the
+// person by a session that follows it already (renewApprovalAsk), the retry that appends no event
+// and adds no follower: each run first renews the request as a session no write has recorded,
+// through the rig's own server, which makes that session a follower and its node, and then renews
+// it again as that session. The renewal takes its owner's lock (requireOpenOwner), and its follow
+// finds the follower row marked and the session's node there, so it states nothing of either; the
+// facts it holds for the node are appended at the sentinel (graphstore.QueueCaused), for a node
+// this follow made, which is none. The path takes no event step and no node step, and its tuple
+// append carries no event.
+func (r *storeWriterRig) approvalFollowerRetry() storeWriter {
+	return storeWriter{
+		name: "renewApprovalAsk on a retry by a follower",
+		steps: []storeStep{
+			ownerLockStep(store.IssueOwner(r.issue)),
+			{
+				name: "the tuple append", order: tupleStep,
+				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
+			},
+		},
+		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
+			session := r.fresh("lock-steps-follower-requester")
+			actor := model.Actor{Kind: "session", ID: session}
+			renew := func(handler http.Handler) error {
+				return statusOrError(sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
+					map[string]any{"actor": map[string]any{"kind": "session", "id": session}}), http.StatusOK)
+			}
+			if err := renew(r.handler); err != nil {
+				t.Fatalf("make %s a follower of the approval request: %v", session, err)
+			}
+			return storeWriterRun{
+				made:  graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
+				write: func() error { return renew(r.call) },
 			}
 		},
 	}
@@ -540,32 +598,43 @@ func (r *storeWriterRig) approvalHandBack() storeWriter {
 }
 
 // documentUpload is an upload creating a document of the issue (storeArtifact). It takes the
-// issue's row, writes the document and its text, then its version, whose insert writes the
-// document's revision fence row (document_block_versions_owe), and indexes that version: the
-// fence row again (refs' queueStand), the blocks' nodes in ascending (kind, id), then their
-// document_blocks rows, which name those nodes (refs' BlockIndexing.Queue). It then appends
-// artifact.created and appends what the index stated under it (graphstore.QueueCaused). The document
-// is new, so no transaction can hold its fence row, its nodes or its rows before the upload
-// writes them, and each of those steps is held as the table it writes. Its artifacts row names
-// the issue's project, so the upload holds that project's row `for key share` (projectKeyShare).
+// issue's owner lock, writes the document's node and then the document's row, which names it, the
+// document's text, then its version, whose insert writes the document's revision fence row
+// (document_block_versions_owe), and indexes that version: the fence row again (refs'
+// queueStand), the blocks' nodes in ascending (kind, id), then their document_blocks rows, which
+// name those nodes (refs' BlockIndexing.Queue). It then appends artifact.created and appends what
+// the node write and the index stated under it (graphstore.QueueCaused). The document's node comes
+// before the fence: the fence row's foreign key names the document's row, whose node comes before
+// it, and the fence orders the document's block statement alone. The document is new, so no
+// transaction can hold its node, its row, its fence row or its block rows before the upload writes
+// them, and each of those steps is held as the table it writes. The block nodes are the second
+// write of graph_nodes, so they are held by the node of the block the run's document names
+// (heldBlockNodesStep). Its artifacts row names the issue's project, so the upload holds that
+// project's row `for key share` (projectKeyShare). Its controls are the document's node written
+// after its row, and after the fence and the block index: held at the document's node, the upload
+// then already holds the locks of the later steps it took first, and held at its row or the fence,
+// it holds no lock of its node.
 func (r *storeWriterRig) documentUpload() storeWriter {
 	return storeWriter{
 		name: "storeArtifact creating a document", projectKeyShare: true,
-		steps: []storeStep{
-			ownerLockStep(store.IssueOwner(r.issue)),
+		steps: append(append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
+			objectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]...),
 			newFenceStep(),
-			blockNodesStep(),
+			heldBlockNodesStep(),
 			blockRowsStep(),
 			eventAppendStep(),
 			blockTuplesStep(),
-		},
+		),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			name := r.fresh("Lock steps upload")
-			return storeWriterRun{write: func() error {
-				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
-					"name": name, "content": "# " + name + "\n\nWhat the upload indexes.\n",
-				}, "alice"), http.StatusCreated)
-			}}
+			return storeWriterRun{
+				made: r.heldBlockNode(graphstore.ArtifactRefKey(r.issue, "", "", model.ArtifactSlug(name))),
+				write: func() error {
+					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
+						"name": name, "content": "# " + name + "\n\n" + heldBlockMarkdown("What the upload indexes."),
+					}, "alice"), http.StatusCreated)
+				},
+			}
 		},
 	}
 }
@@ -607,29 +676,58 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 }
 
 // issueCreate is an issue's create with a spec (createIssue). The issue does not exist before it,
-// so the owner it takes first is its project, whose row numbers the issue; it then writes the
-// issue, its spec and the spec's version 1, whose insert writes the spec's fence row, indexes that
-// version as an upload does, appends issue.created, and appends what the index stated under it.
-// Each run's create is forced past the near-copy gate, which would otherwise take each run's
-// issue for a copy of the one before it.
+// so the owner it takes first is its project, whose row numbers the issue. It then writes the
+// issue's node and its spec's in one write, then the issue's row and the spec's row, which name
+// them, and the spec's version 1, whose insert writes the spec's fence row. It indexes that
+// version as an upload does, appends issue.created, and appends what the index and the node write
+// stated under it. The nodes come before the fence for the reason an upload's does. The spec's
+// block nodes are held by the node of the block the spec names, whose address is the spec's: the
+// issue's key is its project's next number, read before the run. Each run's create is forced past
+// the near-copy gate, which would otherwise take each run's issue for a copy of the one before it.
+// Its control is the two nodes written after the issue's row, which fails as the upload's controls
+// do.
 func (r *storeWriterRig) issueCreate() storeWriter {
+	const nodes = "the issue's and its spec's nodes"
 	return storeWriter{
 		name: "createIssue", projectOwner: true,
 		steps: []storeStep{
 			ownerLockStep(store.ProjectOwner(r.project)),
+			{
+				name: nodes, order: nodeStep,
+				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
+			},
+			{
+				name: "the issue's row", order: projectionStep, names: nodes,
+				hold: holdTableWrites("issues"), at: "insert into issues (",
+				takes: []tableLock{{"issues", rowExclusiveMode}},
+			},
+			{
+				name: "the spec's row", order: projectionStep, names: nodes,
+				hold: holdTableWrites("artifacts"), at: "insert into artifacts (",
+				takes: []tableLock{{"artifacts", rowExclusiveMode}},
+			},
 			newFenceStep(),
-			blockNodesStep(),
+			heldBlockNodesStep(),
 			blockRowsStep(),
 			eventAppendStep(),
 			blockTuplesStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			title := r.fresh("The lock steps of a created issue")
-			return storeWriterRun{write: func() error {
-				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
-					"project": r.project, "title": title, "spec": "# Spec\n\nWhat " + title + " holds.\n", "force": true,
-				}, "alice"), http.StatusCreated)
-			}}
+			var next int
+			if err := r.database.Pool.QueryRow(ctx, `select next_number from projects where key = $1`, r.project).Scan(&next); err != nil {
+				t.Fatalf("read the number project %s gives its next issue: %v", r.project, err)
+			}
+			key := fmt.Sprintf("%s-%d", r.project, next)
+			return storeWriterRun{
+				made: r.heldBlockNode(graphstore.ArtifactRefKey(key, r.project, "", "spec")),
+				write: func() error {
+					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
+						"project": r.project, "title": title, "spec": "# Spec\n\n" + heldBlockMarkdown("What "+title+" holds."), "force": true,
+					}, "alice"), http.StatusCreated)
+				},
+			}
 		},
 	}
 }
@@ -731,6 +829,36 @@ func blockNodesStep() storeStep {
 		name: "the block nodes", order: nodeStep, fenced: true,
 		hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
 		takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
+	}
+}
+
+// heldBlockNodesStep is the block index's node write in a path that wrote the node of what it
+// creates before it: holding graph_nodes would stop the path at that earlier write, so the step is
+// held by one node of the statement, the run's held block (heldBlockNode), whose upsert waits for
+// the holder's uncommitted row of the same key.
+func heldBlockNodesStep() storeStep {
+	step := blockNodesStep()
+	step.hold = holdNewNode
+	return step
+}
+
+// heldBlockID is the id the run's document gives one of its blocks, a callout, so the address of
+// that block's node is known before the write makes it: the document's ref_key, '#' and this id
+// (refs' blockNodeAddress). Every other block's id is drawn when its document is written.
+const heldBlockID = "held-by-the-lock-steps"
+
+// heldBlockMarkdown is the callout of id heldBlockID, holding text.
+func heldBlockMarkdown(text string) string {
+	return ":::callout{#" + heldBlockID + ` kind="note" title=""}` + "\n" + text + "\n:::\n"
+}
+
+// heldBlockNode is the node of the held callout of the document at refKey, in the rig's project,
+// as refs.IndexBlocks writes a block's node.
+func (r *storeWriterRig) heldBlockNode(refKey string) graphstore.Node {
+	return graphstore.Node{
+		Kind: refs.BlockNodeKind, ID: refKey + "#" + heldBlockID, Supertag: refs.BlockSupertag,
+		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: r.project,
+		MadeAt: time.Now().UTC(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}
 }
 

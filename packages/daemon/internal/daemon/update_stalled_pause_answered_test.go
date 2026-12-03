@@ -20,6 +20,7 @@ import (
 // the tester: the pause did, and the round's holds say so (podHolds.owedLaunch). pauseStopped
 // marks `pause` only where podHolds.owes holds, which adds !answered.
 func TestAnUpdateStalledNoticeNamesNoClaimAPauseStoppedAnIdleRelease(t *testing.T) {
+	t.Parallel()
 	const answeredRole = claim.RoleTester
 	rig := newPodUpdateRig(t, releasedUnasked(pauseStoppedRole),
 		podlessMember(answeredRole, supervise.StateSuspended, supervise.SuspendedByReleased, true))

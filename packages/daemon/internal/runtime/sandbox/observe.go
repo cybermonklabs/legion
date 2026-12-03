@@ -71,7 +71,11 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 
 // evaluate is one observation of loc's process from the stores: Uncertain while they cannot answer
 // (view), otherwise the verdict the mapping reads from them, said Displaced when the daemon's own
-// replacement of the recorded pod is what ended the process (displaced).
+// replacement of the recorded pod is what ended the process (displaced), and carrying what the
+// daemon read about the cause of the pod's end where the process ended with its pod
+// (runtime.Observation.EndReading, captureEndReading). Under dispatch_token_broker, a verdict that
+// saw the recorded generation running keeps for the claim whether that generation's start carried
+// a Dispatch token, as its address record says (observeDispatchToken).
 //
 // The pod store and the Sandbox store are fed by two informers nothing orders, so a pod's end can
 // reach the runtime before the Suspended patch that named it does. A final verdict (ends) whose
@@ -139,6 +143,27 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 		obs.Displaced = true
 		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s to launch another role there", loc.Sandbox.PodUID)
 	}
+	// What ended the pod the process ran in, as the informer saw that end (captureEndReading), read
+	// here for every claim of the pod and for every kind of pod, since the reading is of the cause
+	// of the end and not of the kind of pod. The supervisor reads neither field; the reading reaches
+	// a claim only as the words added to its detail. An end of the pod's own memory or disk use
+	// carries its cause beside it (endReading.death), read there because the kubelet's message it
+	// comes from leaves with the pod; a cause the verdict read off the container itself
+	// (markOutOfMemory) is the nearer one and stands.
+	if endsProcess(obs.Kind) {
+		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
+			if end.reading != "" {
+				obs.EndReading = end.reading
+				obs.Detail += "; " + end.detail()
+			}
+			if obs.Cause.Kind == "" {
+				obs.Cause = end.death
+			}
+		}
+	}
+	if obs.running {
+		r.observeDispatchToken(loc, obs.dispatchToken)
+	}
 	return obs.Observation
 }
 
@@ -155,9 +180,9 @@ func (r *Runtime) readSandbox(ctx context.Context, name string) (*sandbox, error
 }
 
 // observation is one verdict of the mapping: the runtime.Observation the caller receives, beside
-// the one classification only this package acts on. No runtime consumer reads it — the supervisor
-// reads Kind, Displaced, OutOfMemory and PodEnd beside the detail — so it stays here rather than on
-// the cross-runtime contract.
+// the classifications only this package acts on. No runtime consumer reads them — the supervisor
+// reads Kind, Displaced, OutOfMemory and PodEnd beside the detail — so they stay here rather than
+// on the cross-runtime contract.
 type observation struct {
 	runtime.Observation
 	// initFailed is a Gone whose process never started because an init container of its pod ended
@@ -170,12 +195,28 @@ type observation struct {
 	// was running — a non-zero termination of the daemon's own making, which read as a failed init
 	// would charge every role of that pod a death.
 	initFailed bool
+	// running is whether the verdict saw the recorded generation running, its launcher connected
+	// and reporting it, and dispatchToken, where it did, whether that generation's start carried
+	// DISPATCH_TOKEN, as the address record the verdict read for its addresses says
+	// (movedEnvironment). evaluate keeps the second for the claim (observeDispatchToken), which is
+	// how a restarted daemon counts the generations an earlier one started
+	// (Runtime.DispatchTokens).
+	running, dispatchToken bool
 }
 
 // ends reports whether obs is a final verdict the daemon's own replacement of a pod can account
 // for: a Gone or NotRecordedProcess, never one a failed init container made.
 func ends(obs observation) bool {
-	return (obs.Kind == runtime.Gone || obs.Kind == runtime.NotRecordedProcess) && !obs.initFailed
+	return endsProcess(obs.Kind) && !obs.initFailed
+}
+
+// endsProcess reports whether kind is a final verdict on the recorded process: it is not running
+// and nothing of it will run again, whatever ended it. It is what ends reads before excluding the
+// ends a failed init container made, and what the reading of a pod's end is attached to
+// (evaluate): a pod the cluster ended under its init containers ended through no fault of the
+// roles in it either.
+func endsProcess(kind runtime.ObservationKind) bool {
+	return kind == runtime.Gone || kind == runtime.NotRecordedProcess
 }
 
 // names reports whether s names loc's recorded pod as the live pod a relaunch replaced
@@ -241,11 +282,11 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 // that predate the update round's contract and have no way to signal. Every role of such a pod
 // reads so, so each is relaunched uncharged and they move into one new pod together, rather than
 // the first relaunch for some other reason replacing the pod under the rest. A pod that has merely
-// drifted from the configuration is never StaleAddress (PodDrift): its roles keep running until
-// its update round replaces it, once every worker of the pod has answered, no turn runs and no
-// claim's activity report holds it (internal/daemon's roundEnd.holding), or at the round's
-// bound, which is the whole point of the round — repointing one of them would end the pod's turns
-// mid-flight, which this verdict must never do.
+// drifted from the configuration is never StaleAddress (PodDrift): its roles keep running, until
+// a release of the pod where its drift only drains, and until its update round replaces it where
+// a kind of it breaks the pod, once every worker of the pod has answered, no turn runs and no
+// claim's activity report holds it (internal/daemon's roundEnd.holding), or at the round's bound
+// — repointing one of them would end the pod's turns mid-flight, which this verdict must never do.
 // In a pod no update round covers (roundCovers, today the project controller's) movedInPod holds
 // every facet, so each of those reads StaleAddress there and its launch replaces the pod, which is
 // what keeps such a pod from being left behind by a configuration it cannot carry.
@@ -258,7 +299,8 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return observation{Observation: runtime.Observation{Locator: loc, Kind: kind, At: r.now(), Detail: fmt.Sprintf(format, args...)}}
 	}
 	name, container := loc.Sandbox.Name, loc.Sandbox.Container
-	role, _ := loc.Claim.Role()
+	slot, _ := loc.Claim.Slot()
+	role := claim.Role(slot)
 	switch {
 	case v.sandbox == nil:
 		return observe(runtime.Gone, "sandbox %s/%s is absent", r.namespace, name)
@@ -273,7 +315,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		detail, ranOutOfMemory := r.ended(ctx, v, container, role, initName, initExit)
 		ended := observe(runtime.Gone, "%s", detail)
 		ended.initFailed = initExit != nil && pod.DeletionTimestamp == nil
-		ended.OutOfMemory = ranOutOfMemory
+		ended.markOutOfMemory(pod, ranOutOfMemory)
 		// The pod's own reason for the end, apart from the detail, which ends with a tail of the
 		// role's log: this is what the claim keeps and what the worker-died notice names
 		// (runtime.Observation.PodEnd).
@@ -315,21 +357,25 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	// Kubernetes restarts it.
 	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
 	if connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
-		moved, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
-		if err != nil {
-			return observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, whose addresses cannot be compared: %v",
+		moved, carried, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
+		var obs observation
+		switch {
+		case err != nil:
+			obs = observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, whose addresses cannot be compared: %v",
 				name, pod.UID, role, state.Child.Generation, err)
-		}
-		if len(moved) > 0 {
-			return observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, started with addresses a generation started now is not handed: %s",
+		case len(moved) > 0:
+			obs = observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, started with addresses a generation started now is not handed: %s",
 				name, pod.UID, role, state.Child.Generation, describeMoved(moved))
+		default:
+			obs = observe(runtime.Alive, "pod %s (uid %s) role %s runs generation %d", name, pod.UID, role, state.Child.Generation)
 		}
-		return observe(runtime.Alive, "pod %s (uid %s) role %s runs generation %d", name, pod.UID, role, state.Child.Generation)
+		obs.running, obs.dispatchToken = true, carried
+		return obs
 	}
 	if ended := status.State.Terminated; ended != nil {
 		gone := observe(runtime.Gone, "pod %s (uid %s) container %s terminated (%s, exit code %d); last lines of %s:\n%s",
 			name, pod.UID, container, ended.Reason, ended.ExitCode, role, r.roleLog(ctx, name, container, role))
-		gone.OutOfMemory = outOfMemory(container, ended)
+		gone.markOutOfMemory(pod, outOfMemory(container, ended))
 		return gone
 	}
 	if !connected {
@@ -360,7 +406,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		// state for each connection (accept) — so the container did not end under it, and the
 		// role's process ended on its own.
 		gone := observe(runtime.Gone, "pod %s (uid %s) role %s's launcher reports no child%s", name, pod.UID, role, containerRestarts(status))
-		gone.OutOfMemory = outOfMemory(container, status.LastTerminationState.Terminated)
+		gone.markOutOfMemory(pod, outOfMemory(container, status.LastTerminationState.Terminated))
 		return gone
 	}
 }
@@ -448,7 +494,7 @@ func (r *Runtime) ended(ctx context.Context, v view, container string, role clai
 		fmt.Fprintf(&detail, "; sandbox Finished=%s %s", finished.Status, finished.Reason)
 	}
 	if initExit != nil {
-		if container == fetchContainer {
+		if container == initContainer {
 			detail.WriteString(r.fetchCacheState(pod))
 		}
 		fmt.Fprintf(&detail, "; last lines of %s:\n%s", container, r.logTail(ctx, pod.Name, container))
@@ -473,10 +519,29 @@ func outOfMemory(container string, state *corev1.ContainerStateTerminated) bool 
 	return container == runtime.IssuePodContainer && state != nil && state.Reason == "OOMKilled"
 }
 
-// fetchCacheState is what a failed workspace-fetch's detail says of the repository cache it fills
-// a fresh feed from: that cache's state, with the kubelet's reason while it is failing, or that the
-// repository has none. The repository is the one the pod's fetch container names
-// (fetchRepository); a pod whose fetch names none says nothing.
+// markOutOfMemory marks o, a Gone of a process in pod, with an out-of-memory end where ranOut says
+// the end is one the note is for (outOfMemory): OutOfMemory, and its cause
+// (runtime.Observation.Cause), the memory limit pod's spec holds the issue pod's one container to
+// (runtime.DeathMemoryLimit), which is the limit the kubelet ended it for passing. ranOut is true
+// only for that container, so its limit is the one read. A container the spec gives no memory limit
+// carries no cause: the kernel ended it for the node's memory, under no limit of its own, and there
+// is no number to carry.
+func (o *observation) markOutOfMemory(pod *corev1.Pod, ranOut bool) {
+	o.OutOfMemory = ranOut
+	if !ranOut {
+		return
+	}
+	for _, c := range pod.Spec.Containers {
+		if limit := c.Resources.Limits.Memory().Value(); c.Name == runtime.IssuePodContainer && limit > 0 {
+			o.Cause = runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: limit}
+		}
+	}
+}
+
+// fetchCacheState is what a failed workspace-init's detail says of the repository cache that fills
+// its clone: that cache's state, with the kubelet's reason while it is failing, or that the
+// repository has none. The repository is the one workspace-init names (fetchRepository); a pod
+// whose workspace-init names none says nothing.
 func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 	repo, ok := fetchRepository(pod)
 	if !ok {
@@ -484,25 +549,38 @@ func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 	}
 	status, found := r.RepositoryCache(repo)
 	if !found {
-		return fmt.Sprintf("; %s has no repository cache, which a fresh feed comes from alone", repo)
+		// Every issue pod is given its repository's cache address (prepare), so a pod whose cache
+		// the runtime cannot find waits for one that never answers and fails at CacheWaitTimeout.
+		return fmt.Sprintf("; the runtime knows no repository cache of %s, which workspace-init waits for", repo)
 	}
-	state := fmt.Sprintf("; the repository cache of %s, which a fresh feed comes from alone, is %s", repo, status.State)
+	state := fmt.Sprintf("; the repository cache of %s, which workspace-init fills the clone from, is %s", repo, status.State)
 	if status.Reason != "" {
 		state += ": " + status.Reason
 	}
 	return state
 }
 
-// fetchRepository is the repository pod's fetch container names (--repo), which the runtime wrote
-// there; false for a pod whose fetch names none that parses.
+// fetchRepository is the repository workspace-init names (--repo), which the runtime wrote there;
+// false for a pod whose workspace-init names none that parses.
 func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
 	for _, c := range pod.Spec.InitContainers {
-		if at := slices.Index(c.Command, "--repo"); c.Name == fetchContainer && at >= 0 && at+1 < len(c.Command) {
+		if at := slices.Index(c.Command, "--repo"); c.Name == initContainer && at >= 0 && at+1 < len(c.Command) {
 			repo, err := ghrepo.Parse("--repo", c.Command[at+1])
 			return repo, err == nil
 		}
 	}
 	return ghrepo.Repository{}, false
+}
+
+// fetchRepositoryName is the repository pod's fetch container names (fetchRepository) as
+// `<owner>/<name>`, and "" for a pod whose fetch names none that parses: an unknown, which its one
+// reader, PodRepository, answers as no name at all.
+func fetchRepositoryName(pod *corev1.Pod) string {
+	repo, named := fetchRepository(pod)
+	if !named {
+		return ""
+	}
+	return repo.String()
 }
 
 func containerStatus(pod *corev1.Pod, name string) *corev1.ContainerStatus {
@@ -599,7 +677,7 @@ func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim
 	if quote == "" {
 		quote = fmt.Sprintf("(none of the container's last %d lines is %s's)", tail, role)
 	}
-	if own := containerLines(text, logTailLines); own != "" {
+	if own := containerLines(text, logTailLines, r.issueRoles); own != "" {
 		quote += "\n" + containerLinesHeader + "\n" + own
 	}
 	if bounded {
@@ -702,26 +780,31 @@ func roleLines(log string, role claim.Role, n int) string {
 	return strings.Join(own[max(0, len(own)-n):], "\n")
 }
 
-// containerLines is the last n lines of an issue pod's one container's log that no role wrote:
-// every role's output reaches the log behind its `<role>: ` prefix, so a line with none of them is
-// the launcher's own, PID 1's.
-func containerLines(log string, n int) string {
+// containerLines is the last n lines of an issue pod's one container's log that no role of roles
+// wrote (the runtime's issue roles, Legion's six and each role the deployment defines): every
+// role's output reaches the log behind its `<role>: ` prefix, so a line with none of them is the
+// launcher's own, PID 1's.
+func containerLines(log string, n int, roles []claim.Role) string {
 	var own []string
 	for line := range strings.Lines(log) {
-		if line = strings.TrimRight(line, "\n"); !rolePrefixed(line) {
+		if line = strings.TrimRight(line, "\n"); !rolePrefixed(line, roles) {
 			own = append(own, line)
 		}
 	}
 	return strings.Join(own[max(0, len(own)-n):], "\n")
 }
 
-// rolePrefixed is whether line begins with a workflow role's `<role>: ` prefix.
-func rolePrefixed(line string) bool {
-	return slices.ContainsFunc(claim.Roles, func(role claim.Role) bool { return strings.HasPrefix(line, string(role)+": ") })
+// rolePrefixed is whether line begins with the `<role>: ` prefix of a role of roles.
+func rolePrefixed(line string, roles []claim.Role) bool {
+	return slices.ContainsFunc(roles, func(role claim.Role) bool { return strings.HasPrefix(line, string(role)+": ") })
 }
 
 // events are the pod's events, "<type> <reason>: <message>" joined by " | ", or why they could
-// not be read.
+// not be read. A FailedMount on the providers volume naming a missing key is printed with the key
+// replaced by the settings that name it (providersMountedKeyShown); every other message is printed
+// as written. The kubelet's message quotes the key (`references non-existent secret key: <key>`),
+// and a provider_keys value is such a key and can be a provider's key pasted where its name goes;
+// these lines reach the daemon's log and its relaunch refusals.
 func (r *Runtime) events(ctx context.Context, pod *corev1.Pod) string {
 	events, err := r.podEvents(ctx, pod)
 	if err != nil {
@@ -729,12 +812,30 @@ func (r *Runtime) events(ctx context.Context, pod *corev1.Pod) string {
 	}
 	parts := make([]string, 0, len(events))
 	for _, event := range events {
-		parts = append(parts, fmt.Sprintf("%s %s: %s", event.Type, event.Reason, event.Message))
+		parts = append(parts, fmt.Sprintf("%s %s: %s", event.Type, event.Reason, r.providersMountedKeyShown(event)))
 	}
 	if len(parts) == 0 {
 		return "(none)"
 	}
 	return strings.Join(parts, " | ")
+}
+
+// providersMountedKeyShown is event's message as events prints it: for a FailedMount on the
+// providers volume that names a missing key, the message up to the kubelet's missingSecretKey
+// wording, then the settings whose key it is, or "one no setting names" (missingProvidersKey); any
+// other message as written.
+func (r *Runtime) providersMountedKeyShown(event corev1.Event) string {
+	if event.Reason != "FailedMount" || !strings.Contains(event.Message, `volume "`+providersVolume+`"`) {
+		return event.Message
+	}
+	before, setting, missing := r.missingProvidersKey(event.Message)
+	if !missing {
+		return event.Message
+	}
+	if setting == "" {
+		setting = "one no setting names"
+	}
+	return before + "references a key the Secret does not hold: the key of " + setting
 }
 
 // podEvents lists the events the API server holds for pod, this incarnation's only.

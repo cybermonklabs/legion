@@ -21,13 +21,17 @@ const (
 // urgency of the row it copies. The json names are the payload keys the facts come from, so
 // json.Unmarshal of a notice's payload gives its variant.
 type Variant struct {
-	// Role is the worker role that the notice names.
+	// Role is the worker role that the notice names. A ci-settled message names a role of a
+	// running step where the issue stands in its own phase: its reader's own where the reader
+	// works one, and, for the architect, the first such role that is not the architect. While the
+	// issue is held it names no role.
 	Role claim.Role `json:"role,omitempty"`
 	// Phase is the phase that the text names: the phase that ended, or the issue's phase.
 	Phase phase.Phase `json:"phase,omitempty"`
 	// To is the phase that a phase-finished notice's move went to.
 	To phase.Phase `json:"to,omitempty"`
-	// Change is the variant word of a child-status notice (ChangeTodo and the others).
+	// Change is the variant word of a child-status notice (ChangeTodo and the others) and of a
+	// resting-root notice (RestingOpened and the others).
 	Change string `json:"change,omitempty"`
 	// Hold is the variant word of a held notice (HoldFailure and the others), and what holds the
 	// held issue a checks-red notice is of.

@@ -120,9 +120,9 @@ func fullSweep() record.VolumeNearFull {
 // issue's own architect, carrying everything the architect needs to act as fields of its record:
 // which pod, how full, what the sweep freed, why it stopped, the /proc read the kernel refused, and
 // what is on the volume with the two age splits that tell a working set from cold bytes. It writes
-// no sentence of them: the architect's prompt says how to read the fields, the kind of size those
-// are among them (texts_steps_test.go).
+// no sentence of them.
 func TestASweepThatLeavesTheVolumeFullTellsTheArchitectOnce(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	rig.report(t, fullSweep())
 
@@ -168,6 +168,7 @@ func TestASweepThatLeavesTheVolumeFullTellsTheArchitectOnce(t *testing.T) {
 // A second sweep of the same pod inside the hour tells nobody: a filling pod reports every
 // reading interval, and each notice is a wake of the architect's session.
 func TestASecondSweepInsideTheHourTellsNobody(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	rig.report(t, fullSweep())
 	rig.clock.now = volumeAt.Add(59 * time.Minute)
@@ -196,6 +197,7 @@ func TestASecondSweepInsideTheHourTellsNobody(t *testing.T) {
 // Three notices for one trimmer and episode is all an architect hears of that episode, however
 // long it runs: a fourth says nothing the third did not.
 func TestAFourthSweepOfOneTrimmerAndEpisodeTellsNobodyHoweverLongItWaits(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	for at := range VolumeNoticeCap {
 		rig.clock.now = volumeAt.Add(time.Duration(at) * 2 * time.Hour)
@@ -219,6 +221,7 @@ func TestAFourthSweepOfOneTrimmerAndEpisodeTellsNobodyHoweverLongItWaits(t *test
 // own: the fourth report of the old trimmer is silent and the first of the new one is told, in
 // the same hour.
 func TestANewTrimmerStartsTheCountOver(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	for at := range VolumeNoticeCap {
 		rig.clock.now = volumeAt.Add(time.Duration(at) * 2 * time.Hour)
@@ -249,6 +252,7 @@ func TestANewTrimmerStartsTheCountOver(t *testing.T) {
 // and at no smaller climb (internal/launcher's riseAt), so no rise follows an anchor above 95%, a
 // reading being at most 100%; what this case holds is what the daemon does with the word.
 func TestARiseRaisedSweepIsToldAtOnce(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	rig.report(t, fullSweep())
 	rig.clock.now = volumeAt.Add(time.Minute)
@@ -277,6 +281,7 @@ func TestARiseRaisedSweepIsToldAtOnce(t *testing.T) {
 // A recovery — the volume fell under its low mark and filled again — waits for the hour: it is
 // the volume doing what it did before, and the architect already heard it once.
 func TestARecoveryRaisedSweepWaitsForTheHour(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	rig.report(t, fullSweep())
 	rig.clock.now = volumeAt.Add(time.Minute)
@@ -304,6 +309,7 @@ func TestARecoveryRaisedSweepWaitsForTheHour(t *testing.T) {
 // each on one line with its line breaks written as Go writes them (VolumeNearFullNotice), and the
 // last reading.
 func TestASwitchedOffTrimmerIsToldWhateverTheCountsStandAt(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	for at := range VolumeNoticeCap {
 		rig.clock.now = volumeAt.Add(time.Duration(at) * 2 * time.Hour)
@@ -349,6 +355,7 @@ func TestASwitchedOffTrimmerIsToldWhateverTheCountsStandAt(t *testing.T) {
 // engine writes the row and knows nothing of holders; what this drives is that the store's count
 // moved with the row and not with any delivery.
 func TestTheCountIsSpentWithTheRowWhateverBecomesOfIt(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	pods := wakePods(t, rig.pool)
 	if counts := counted(t, pods, rig.pool, "trim-1", 1); counts.Notices != 0 {
@@ -370,6 +377,7 @@ func TestTheCountIsSpentWithTheRowWhateverBecomesOfIt(t *testing.T) {
 // is driven as the daemon restarts — a second store handle and a second engine over the same
 // database — and the fourth report of the episode is still silent.
 func TestTheBoundsHoldAcrossARestartOfTheDaemon(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	for at := range VolumeNoticeCap {
 		rig.clock.now = volumeAt.Add(time.Duration(at) * 2 * time.Hour)
@@ -403,6 +411,7 @@ func TestTheBoundsHoldAcrossARestartOfTheDaemon(t *testing.T) {
 // An issue the daemon does not record, and one whose tree lingers after leaving the workflow,
 // write nothing: there is nobody in such a tree to act on the notice.
 func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	rig.reports++
 	rig.apply("volume-unknown", intake.VolumeNearFull{Issue: "LEGION-999", PodUID: volumePod, Report: fullSweep()})
@@ -428,7 +437,7 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 // card's encoder quotes, and never inside a sentence of the daemon's, where it could read like the
 // daemon's own words: the notice writes no sentence, and each name is on one line with every
 // character of it kept, each line break written as Go writes it in a string, as main's sentence
-// quoted the name at 708ca88c. A value of a daemon text holds no line break, so no value of the
+// quoted the name. A value of a daemon text holds no line break, so no value of the
 // card that shows it is a line of its own or an escaped new line. The golden file's
 // volume-near-full samples hold such a name, so the card's own test of every golden payload reads
 // it on one line. The negative control is VolumeNearFullNotice carrying the report as it came,
@@ -440,6 +449,7 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 // neither one's contents (shimwire.LauncherVolumeReport.Validate): what keeps them out of the
 // notice's own voice is that each is a field value, rather than the sender being that launcher.
 func TestANameTheRoleChoseReachesTheArchitectAsAFieldValue(t *testing.T) {
+	t.Parallel()
 	rig := newVolumeRig(t)
 	// What a role could make with one mkdir under /legion/scratch, written as the walk would
 	// read it back.
@@ -511,7 +521,8 @@ func TestANameTheRoleChoseReachesTheArchitectAsAFieldValue(t *testing.T) {
 // unreadable directory's bytes given as the directory's own. Each case's volume crosses the outbox
 // row, which a later daemon decodes strictly.
 func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T) {
-	const pack, under = "/legion/feed/pack", "/legion/feed/pack/under"
+	t.Parallel()
+	const pack, under = "/legion/repos/pack", "/legion/repos/pack/under"
 	for _, tc := range []struct {
 		name  string
 		sweep func(*record.VolumeNearFull)
@@ -573,9 +584,11 @@ func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T)
 // The bytes a sweep freed are its first reading's used bytes less its last's, which are negative
 // when the volume's used bytes grew, and the notice carries that number as the report gave it, a
 // negative one included: the architect's prompt reads it as the volume growing by that many bytes
-// while the sweep ran, and the notice as a past sweep. The negative control is the sentence at
-// b7085e21, which told "-1048576 freed by this sweep".
+// while the sweep ran, and the notice as a past sweep. The test holds the freed bytes to the
+// report's value, the negative one too, which a sentence that told "-1048576 freed by this sweep"
+// would state as a sweep's yield.
 func TestAVolumeNoticeCarriesWhatTheSweepFreedAsTheReportGaveIt(t *testing.T) {
+	t.Parallel()
 	for _, freed := range []int64{3 << 30, -1 << 20} {
 		t.Run(fmt.Sprint(freed), func(t *testing.T) {
 			rig := newVolumeRig(t)
@@ -599,9 +612,11 @@ func TestAVolumeNoticeCarriesWhatTheSweepFreedAsTheReportGaveIt(t *testing.T) {
 // them as the report gave them beside switchedOff, with the faults that stopped the trimmer and no
 // size, and the architect's prompt says what of it is a sweep's and what is not: the episode, what
 // raised it and the freed bytes say nothing of a sweep, and both readings at zero is a trimmer
-// that made no reading. The negative control is the sentence at b7085e21, which read `0 bytes
-// used, 0 free, 0 freed by this sweep` for a trimmer that made no reading.
+// that made no reading. The test holds the notice to the report as it came, zero used and free bytes
+// for a trimmer that made no reading, which a sentence that read `0 bytes used, 0 free, 0 freed by
+// this sweep` would state as a sweep's.
 func TestASwitchedOffNoticeCarriesTheLastReadingAsTheReportGaveIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		used, free int64
@@ -638,6 +653,7 @@ func TestASwitchedOffNoticeCarriesTheLastReadingAsTheReportGaveIt(t *testing.T) 
 // state none, as main's sentence left the time out where it was zero, rather than a walk measured
 // at 0001-01-01, which the architect's prompt reads as the time the walk measured the sizes.
 func TestASwitchedOffVolumeNoticeStatesNoTimeOfAWalk(t *testing.T) {
+	t.Parallel()
 	notice := VolumeNearFullNotice("LEGION-208", record.VolumeNearFull{Trimmer: "t", Episode: 1, RaisedBy: "first", SwitchedOff: true,
 		StopReason: "the trimmer switched itself off after 3 panics in a row of sweeps", Faults: []string{"panic: a", "panic: b", "panic: c"}})
 	payload, err := json.Marshal(notice)

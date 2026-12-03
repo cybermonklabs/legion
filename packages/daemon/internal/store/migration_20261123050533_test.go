@@ -14,6 +14,19 @@ const keepsNoWorkspaceVersion = 20261123050533
 // failure to read that block names it.
 const keepsNoWorkspaceRelease = "the release that keeps no saved workspace"
 
+// toldPodVersion is the version of the migration that adds idle_release_declines.told_pod, whose
+// way back a rollback past keepsNoWorkspaceVersion runs first.
+const toldPodVersion = 20261125023041
+
+// podReplacementsVersion is the version of the migration that adds pod_replacements, whose way
+// back a rollback past keepsNoWorkspaceVersion runs before toldPodVersion's.
+const podReplacementsVersion = 20261125023100
+
+// podReplacementHoldVersion is the version of the migration that adds pod_replacements.pause_hold_id,
+// whose way back a rollback past keepsNoWorkspaceVersion runs first of all, before
+// podReplacementsVersion's.
+const podReplacementHoldVersion = 20261129151407
+
 // The release before's two writes of workspace_bundles, as its store made them: the save's insert
 // (PutWorkspaceBundle), which names every column the save wrote, and the take's record of an
 // attempt (TakeWorkspaceBundleForRestore), which writes the three attempt columns together.
@@ -45,6 +58,7 @@ const workspaceBundlesShape = `select c.column_name || ' ' || c.data_type || ' '
 // again with every column and constraint they had, and a roll forward runs the migration once
 // more: the table goes and idle_release_declines and turn_start come back.
 func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, keepsNoWorkspaceVersion-1)
@@ -80,6 +94,15 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 		}
 		return found
 	}
+	holdColumn := func() bool {
+		t.Helper()
+		var found bool
+		if err := store.Pool().QueryRow(ctx, `select exists (select 1 from information_schema.columns
+			where table_schema = 'public' and table_name = 'pod_replacements' and column_name = 'pause_hold_id')`).Scan(&found); err != nil {
+			t.Fatalf("read whether pod_replacements.pause_hold_id exists: %v", err)
+		}
+		return found
+	}
 	if turnStart() {
 		t.Fatal("the release before's issue_releases already has turn_start; the migration has nothing to add")
 	}
@@ -104,6 +127,19 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 		values ('legion', 'LEGION-1', 1, 18, 20, 22, 3, 'implementer', now(), now() - interval '1 hour')`)
 	t.Logf("the migration dropped workspace_bundles with its row and made idle_release_declines")
 
+	// A rollback past this release runs the way back of each migration above it first, newest first:
+	// the hold a record of a pod replacement names, the records of pod replacements, then the told
+	// pod of a decline, so their version rows go and the roll forward makes the table and adds the
+	// columns again.
+	exec(wayBackOf(t, podReplacementHoldVersion, "the pause hold of a pod replacement's record"))
+	if holdColumn() {
+		t.Fatal("after its way back pod_replacements.pause_hold_id exists, want it dropped")
+	}
+	exec(wayBackOf(t, podReplacementsVersion, "the records of pod replacements"))
+	if exists("pod_replacements") {
+		t.Fatal("after its way back pod_replacements exists, want it dropped")
+	}
+	exec(wayBackOf(t, toldPodVersion, "the told pod of a decline"))
 	exec(wayBackOf(t, keepsNoWorkspaceVersion, keepsNoWorkspaceRelease))
 	if !exists("workspace_bundles") || exists("idle_release_declines") || turnStart() || versionApplied() {
 		t.Fatalf("after the way back workspace_bundles exists = %t, idle_release_declines exists = %t, turn_start exists = %t, version applied = %t; want the first back and the other three gone",
@@ -140,11 +176,20 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	t.Logf("the way back made workspace_bundles again in the release before's shape, dropped idle_release_declines and turn_start and deleted the version row")
 
 	applied, err := store.Migrate(ctx)
-	if err != nil || applied != 1 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the one the way back re-armed", applied, err)
+	if err != nil || applied != 4 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the way backs re-armed", applied, err)
+	}
+	if !exists("pod_replacements") || !holdColumn() {
+		t.Fatalf("after the roll forward pod_replacements exists = %t, pause_hold_id stands = %t; want the table made again with the column",
+			exists("pod_replacements"), holdColumn())
 	}
 	if exists("workspace_bundles") || !exists("idle_release_declines") || !turnStart() || !versionApplied() {
 		t.Fatalf("after the roll forward workspace_bundles exists = %t, idle_release_declines exists = %t, turn_start exists = %t, version applied = %t; want the first gone and the other three there",
 			exists("workspace_bundles"), exists("idle_release_declines"), turnStart(), versionApplied())
+	}
+	var toldPod bool
+	if err := store.Pool().QueryRow(ctx, `select exists (select 1 from information_schema.columns
+		where table_schema = 'public' and table_name = 'idle_release_declines' and column_name = 'told_pod')`).Scan(&toldPod); err != nil || !toldPod {
+		t.Fatalf("after the roll forward idle_release_declines.told_pod exists = %t, %v; want it there", toldPod, err)
 	}
 }

@@ -2,6 +2,8 @@ package gcp_test
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"slices"
 	"testing"
 
@@ -9,9 +11,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+func TestMain(m *testing.M) {
+	code := cmdtest.Main(m)
+	if err := natschart.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 const (
 	kubernetesProviderType = "pulumi:providers:kubernetes"
@@ -103,21 +118,6 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, slices.Concat(clusteredHubTypes, []string{priorityClassType}), m.Types())
-}
-
-// The chart is nats 2.15.1 from the NATS project's repository, installed under the release name
-// name, so the chart's selector labels are clusteredHubSelector's, in the hub's namespace.
-func TestClusteredNatsHubInstallsThePinnedChart(t *testing.T) {
-	m := runClusteredHub(t, clusteredArgs())
-	chart := m.Named(t, chartType, "envoy-nats").Inputs.Mappable()
-	delete(chart, "values")
-	require.Equal(t, map[string]any{
-		"chart":          "nats",
-		"version":        "2.15.1",
-		"repositoryOpts": map[string]any{"repo": "https://nats-io.github.io/k8s/helm/charts/"},
-		"name":           "envoy-nats",
-		"namespace":      "envoy",
-	}, chart)
 }
 
 // wantChartValues is the chart's values for clusteredArgs, given no storage class, no priority
@@ -441,7 +441,9 @@ func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 }
 
 // Google Managed Prometheus scrapes the exporter of each hub pod: the PodMonitoring selects the
-// hub pods by the chart's selector labels and scrapes the exporter's named port every 30 s.
+// hub pods by the chart's selector labels, scrapes the exporter's named port every 30 s and drops
+// each consumer series, which TestTheHubsScrapeKeepsNoConsumerSeriesOnEveryRender applies to what
+// the exporter serves.
 func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 	m := runClusteredHub(t, clusteredArgs())
 	r := m.Named(t, podMonitoringType, "envoy-nats")
@@ -451,8 +453,13 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 		"kind":       "PodMonitoring",
 		"metadata":   map[string]any{"name": "envoy-nats", "namespace": "envoy"},
 		"spec": map[string]any{
-			"selector":  map[string]any{"matchLabels": hubPodLabels},
-			"endpoints": []any{map[string]any{"port": "prom-metrics", "interval": "30s"}},
+			"selector": map[string]any{"matchLabels": hubPodLabels},
+			"endpoints": []any{map[string]any{
+				"port": "prom-metrics", "interval": "30s",
+				"metricRelabeling": []any{map[string]any{
+					"action": "drop", "sourceLabels": []any{"__name__"}, "regex": "nats_consumer_.+",
+				}},
+			}},
 		},
 	}, r.Inputs.Mappable())
 }

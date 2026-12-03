@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { DECLARED_NOTICE_KINDS } from "@legion/envoy-client/notice-text";
 import type { PiApi } from "@legion/pi-shared/pi-types";
 import {
   restartMessage,
@@ -10,7 +11,7 @@ import {
   WORKSPACE_RECREATED_NOTICE,
   WORKSPACE_RECREATED_VARIABLE,
 } from "@legion/pi-shared/workspace-recreated";
-import { noticeProblems } from "@legion/test-fixtures/notice-fields";
+import { noticeProblems, noticesDeclaredUnder } from "@legion/test-fixtures/notice-fields";
 import { createStallAborter } from "./stall-abort";
 import { workspaceRecreatedMessage, workspaceRecreatedNotice } from "./workspace-recreated";
 
@@ -51,7 +52,10 @@ function call(toolName: string, toolCallId: string): StallCall {
 
 // Each notice this plugin shows its session, as it shows it, each variant of it rendered twice
 // from different values in every field: a sentence the same in every notice of its kind is what
-// two renderings would share.
+// two renderings would share. This plugin declares no notice of its own and shows those of
+// Legion's plugins, which pi-shared declares, so the kinds rendered are every kind a file of this
+// package or of pi-shared declares (`DECLARED_NOTICE_KINDS`): a kind declared with no rendering
+// here fails, named.
 test("every plugin notice states its fields", async () => {
   const renderings = [
     {
@@ -88,6 +92,13 @@ test("every plugin notice states its fields", async () => {
       ],
     },
   ] as const;
+  const piShared = new URL("../", import.meta.resolve("@legion/pi-shared/workspace-recreated"));
+  expect(
+    (await noticesDeclaredUnder(DECLARED_NOTICE_KINDS, [new URL("../", import.meta.url), piShared]))
+      .map(({ kind }) => kind)
+      .sort(),
+    "the notice kinds this package and pi-shared declare"
+  ).toEqual(renderings.map(({ declared }) => declared.kind).sort());
   for (const { declared, variants } of renderings) {
     expect(noticeProblems(declared, variants)).toEqual([]);
   }

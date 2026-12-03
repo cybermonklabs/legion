@@ -61,11 +61,12 @@ func seedSettlingRound(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // settledCI is what a ci-settled message of a settlement at head names of its checks and its
-// commit statuses: the checks that did not pass (notPassed), the checks GitHub skipped (skipped,
-// beside which the message says once that a skipped check ran nothing), the statuses that did not
-// pass (statuses), the count of the checks that passed (passed) and the count of the statuses that
-// passed (passedStatuses).
+// commit statuses: the head it settled at, where it is not head (head), the checks that did not
+// pass (notPassed), the checks GitHub skipped (skipped, beside which the message says once that a
+// skipped check ran nothing), the statuses that did not pass (statuses), the count of the checks
+// that passed (passed) and the count of the statuses that passed (passedStatuses).
 type settledCI struct {
+	head           string
 	passed         int
 	passedStatuses int
 	notPassed      []texts.CheckConclusion
@@ -73,12 +74,16 @@ type settledCI struct {
 	statuses       []texts.StatusState
 }
 
-// statusesTold is the ci-settled message of a settlement of LEGION-208's pull request 42 at head,
-// in phase at, to each of roles at the urgency the settlement's rule gives it there, naming what
-// settled says.
+// statusesTold is the ci-settled message of a settlement of LEGION-208's pull request 42 at the
+// head settled names (head where it names none), in phase at, to each of roles at the urgency the
+// settlement's rule gives it there, naming what settled says.
 func statusesTold(t *testing.T, roles []claim.Role, at phase.Phase, settled settledCI) []roleTold {
 	t.Helper()
-	told := settledTold(t, roles, at, "head", settled.passed, settled.notPassed...)
+	head := settled.head
+	if head == "" {
+		head = "head"
+	}
+	told := settledTold(t, roles, at, head, settled.passed, settled.notPassed...)
 	for i := range told {
 		rec := told[i].Record.(texts.CISettledRecord)
 		rec.Skipped, rec.NotPassedStatuses, rec.PassedStatuses = settled.skipped, settled.statuses, settled.passedStatuses
@@ -105,6 +110,7 @@ func tell(t *testing.T, told []roleTold, settled settledCI) []roleTold {
 // settlement in which only a status changed state, a newer status of its context, says something
 // new, and is told again.
 func TestTheCIMessageNamesEachStatus(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedSettlingRound(t, pool)
 	engine := mergingEngine()
@@ -136,7 +142,7 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 
 // R2 (a fact main's builder gave stays a field) and R3 (a CI settlement counts the checks and
 // statuses that passed): main's settlement of a head on which no check ran said so, "CI settled at
-// <head> reporting no check", beside the head's statuses (review.go's settledChecks at f8a5195a).
+// <head> reporting no check", beside the head's statuses (review.go's settledChecks).
 // Every text that tallies a head's CI counts its checks and its commit statuses apart, so a head
 // with no check run and three successful statuses reads passed: 0, with no check named, and
 // passed_statuses: 3, never the passed: 3 of three checks that passed. The settlement is told to
@@ -144,6 +150,7 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 // daemon sends only for a head with settled runs, share the tally (tallyChecks), which their
 // builders show on the same record.
 func TestACISettlementOfAHeadWithNoCheckRunCountsItsStatusesApart(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedSettlingRound(t, pool)
 	fact := naming(settledRunsAt("head", 1, nil), status("ci", "success", 1), status("deploy", "success", 1), status("lint", "success", 1))
@@ -201,23 +208,25 @@ func stuckApprovedRound(t *testing.T, pool *pgxpool.Pool) (texts.ApprovedRoundSt
 // The notice of a head GitHub will not merge, and the reviewer's message of it, name each commit
 // status the record keeps for that head in state failure or error, with its state, and count the
 // others apart from the head's own check runs that passed, when the checked head is the current
-// head; they name and count none of another head's. Three records: the head settled with two
-// statuses; the branch moved on to a new head whose own settlement names none, which starts the
-// head's fence afresh and the statuses with it; and the record an earlier release leaves after a
-// rollback, whose checked head and runs it moved to the head while the statuses stayed stamped with
-// the head before, which the stamp alone keeps out of the notice.
+// head; they name and count none of another head's. Three records, each of a head GitHub answers
+// `behind` for, a state the round does not end on: the head settled with two statuses; the branch
+// moved on to a new head whose own settlement names none, which starts the head's fence afresh and
+// the statuses with it; and the record an earlier release leaves after a rollback, whose checked
+// head and runs it moved to the head while the statuses stayed stamped with the head before, which
+// the stamp alone keeps out of the notice.
 func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
+	t.Parallel()
 	const earlier = "0000000000000000000000000000000000000abc"
-	// stuckNames holds the one review-stuck notice and the reviewer's approved-round-stuck message
-	// to the statuses that did not pass, statuses, the checks that passed, passed, and the
-	// statuses that passed, passedStatuses.
-	stuckNames := func(t *testing.T, pool *pgxpool.Pool, passed, passedStatuses int, statuses ...texts.StatusState) {
+	// stuckNames holds the one review-stuck notice, which names head, and the reviewer's
+	// approved-round-stuck message to the statuses that did not pass, statuses, the checks that
+	// passed, passed, and the statuses that passed, passedStatuses.
+	stuckNames := func(t *testing.T, pool *pgxpool.Pool, head string, passed, passedStatuses int, statuses ...texts.StatusState) {
 		t.Helper()
 		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || told[0].Passed == nil || *told[0].Passed != passed || told[0].PassedStatuses != passedStatuses ||
+		if len(told) != 1 || told[0].Head != head || told[0].Passed == nil || *told[0].Passed != passed || told[0].PassedStatuses != passedStatuses ||
 			len(told[0].NotPassed) != 0 || !reflect.DeepEqual(told[0].NotPassedStatuses, statuses) {
-			t.Fatalf("review-stuck notices %+v, want one naming the statuses %+v that did not pass and counting %d checks and %d statuses that passed",
-				told, statuses, passed, passedStatuses)
+			t.Fatalf("review-stuck notices %+v, want one naming the head %s and the statuses %+v that did not pass and counting %d checks and %d statuses that passed",
+				told, head, statuses, passed, passedStatuses)
 		}
 		message, found := stuckApprovedRound(t, pool)
 		if !found || message.Passed != passed || message.PassedStatuses != passedStatuses || len(message.NotPassed) != 0 ||
@@ -228,17 +237,17 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 	}
 	t.Run("the current head's statuses", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateBlocked)
+		seedMergeStateRound(t, pool, record.MergeStateBehind)
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit tests", ID: 2}}),
 			status("deploy", "success", 1), status("ci", "failure", 1)))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
-		stuckNames(t, pool, 1, 1, red("ci", "failure"))
+		stuckNames(t, pool, headOne, 1, 1, red("ci", "failure"))
 	})
 	t.Run("a new head whose settlement names none", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateBlocked)
+		seedMergeStateRound(t, pool, record.MergeStateBehind)
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit tests", ID: 2}}), status("ci", "failure", 1)))
 		apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"})
@@ -249,22 +258,22 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("settled-new-head", settledRunsAt(headTwo, 1, []record.AttemptRun{{Name: "unit tests", ID: 3}}))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo,
 			HeadSHA: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo)})
-		apply("blocked", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked})
-		stuckNames(t, pool, 1, 0)
+		apply("behind", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
+		stuckNames(t, pool, headTwo, 1, 0)
 	})
 	t.Run("a list an earlier release left beside its checked head", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateBlocked)
+		seedMergeStateRound(t, pool, record.MergeStateBehind)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked,
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBehind,
 			CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}},
 			Statuses: []record.CommitStatus{keptStatus("ci", "failure", 1, earlier)}})
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
-		stuckNames(t, pool, 1, 0)
+		stuckNames(t, pool, headOne, 1, 0)
 	})
 }
 
@@ -273,6 +282,7 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 // decide what it means, and nothing else happens - no phase moves, no notice reaches the
 // architect, no worker is started and no return is counted.
 func TestAFailedStatusMovesNoIssue(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		from   phase.Phase
 		status string
@@ -321,6 +331,7 @@ func TestAFailedStatusMovesNoIssue(t *testing.T) {
 // after it whose list the daemon could not read names no status, so the green list stays as it is
 // and no red name comes back, and it says nothing new, so nobody is told again.
 func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedSettlingRound(t, pool)
 	engine := mergingEngine()
@@ -370,6 +381,7 @@ func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 // as they are, rather than telling the role the head passed every check. A settlement that names
 // no failed status names no status, and counts the ones that passed.
 func TestTheWakeTaskNamesAFailedStatus(t *testing.T) {
+	t.Parallel()
 	checks := func(failing, cancelled []string, statuses ...record.CommitStatus) intake.PullRequestChecks {
 		fact := settlement("head1", failing...)
 		fact.Cancelled, fact.Statuses = cancelled, statuses
@@ -457,6 +469,7 @@ func TestTheWakeTaskNamesAFailedStatus(t *testing.T) {
 // changed status, and the newer settlement delivered again after it changes nothing, tells nobody
 // and marks no movement of the issue (record.Issue.MovedAt).
 func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
+	t.Parallel()
 	build1, build2 := []record.AttemptRun{{Name: "build", ID: 1}}, []record.AttemptRun{{Name: "build", ID: 2}}
 	e2e := []texts.CheckConclusion{{Check: "e2e", Conclusion: string(record.RunCancelled)}}
 	ciFailed := []texts.StatusState{red("ci", "failure")}
@@ -541,6 +554,7 @@ func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 // keeps the failure at its own numbering, 4 and head-4, and the daemon names that failed status to
 // the roles.
 func TestARecreatedRecordStillNamesARedStatus(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedSettlingRound(t, pool)
 	engine := mergingEngine()
@@ -574,6 +588,7 @@ func TestARecreatedRecordStillNamesARedStatus(t *testing.T) {
 // names no failed status; and tellChecks sends no CI message to the role the settlement woke, so
 // that role never learns that ci failed.
 func TestAWakeTaskNamesAKeptFailedStatusASettlementLeftOut(t *testing.T) {
+	t.Parallel()
 	rig := newWakeRig(t)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}, Cancelled: []string{},

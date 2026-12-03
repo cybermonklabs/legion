@@ -10,10 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// The architect's ruling (as for phase-finished, dispatch://INFRA-3686/comment/f52a57a0-eb03-4d96-87af-d761dff39286):
-// a row that does not show that the architect's act can wait is med for the architect.
+// The architect's ruling (as for phase-finished,
+// dispatch://INFRA-3686/comment/f52a57a0-eb03-4d96-87af-d761dff39286): a row that does not show
+// that the architect's act can wait is med for the architect.
 //
-// Main writes a checks-red row with no `hold` and no `head` (workflow's mergeForward at f8a5195a:
+// Main writes a checks-red row with no `hold` and no `head` (workflow's mergeForward:
 // role, phase and a reason "the head <sha> conflicts with <base> (<why>): the <role> is asked to
 // merge <base> forward, and the issue stays in <phase>"), and for an issue held from a worker's
 // phase the reason ends "stays held from <phase>". So a row main queued for a held issue, still
@@ -29,6 +30,7 @@ import (
 // The first case, the row this release writes for the same conflict (it names `hold` and `head`),
 // is the control.
 func TestAChecksRedRowAnEarlierReleaseQueuedForAHeldIssueWakesTheArchitect(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		notice record.Notice
@@ -44,11 +46,11 @@ func TestAChecksRedRowAnEarlierReleaseQueuedForAHeldIssueWakesTheArchitect(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher := &outboxPublisher{}
-			runner, sup, pool := runnerIn(t, phase.Held, "in_progress", publisher, quietLogger())
+			runner, _, pool := runnerIn(t, phase.Held, "in_progress", publisher, quietLogger())
 			putOutboxIssue(t, pool, runner.records, record.Issue{Key: urgencyIssue, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: "LEGION", Tree: urgencyIssue, Title: "Workflow", Phase: phase.Held,
 				Hold: &record.Hold{From: phase.Testing}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5})
-			architect := releasedClaim(t, sup, claim.RoleArchitect)
+			architect := recordedReleasedClaim(t, runner, claim.RoleArchitect)
 			urgencyEnqueue(t, pool, runner.records, urgencyIssue, tc.notice)
 
 			if err := runner.RunOnce(context.Background()); err != nil {

@@ -91,7 +91,7 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record
 	var blocked []record.BlockedIssue
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if _, blocked, _, err = admission.tickRows(context.Background(), tx); err != nil {
+		if _, blocked, _, err = admission.tickRows(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) }); err != nil {
 			t.Fatalf("read what is blocked: %v", err)
 		}
 	})
@@ -218,7 +218,7 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 		t.Fatalf("children-first notices = %+v, want exactly one", told)
 	}
 	if got := namedChildren(told[0]); !slices.Equal(got, []string{cfFirst + " (backlog)"}) {
-		t.Fatalf("the children-first notice names %v, want %s alone: the parked child %s holds nothing", got, cfFirst, parked)
+		t.Fatalf("the children-first notice names %v, want %s alone: the child %s, which left the workflow, holds nothing", got, cfFirst, parked)
 	}
 	if want := []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst}}}; !reflect.DeepEqual(blockedNow(t, pool, admission), want) {
 		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
@@ -274,10 +274,10 @@ func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
 	}
 }
 
-// A5. One children-first notice per parent per run: every fact, tick and boot runs the admission
-// pass again, and a child filed later during one wait is no second telling, while a run the tree
-// has not had yet — the one a re-admission opens, and the one a hand-over gives a sub-parent in a
-// tree of its own — is.
+// A5. One children-first notice per parent per run: every pass (the pass rule, Admission.Apply)
+// and boot runs the admission pass again, and a child filed later during one wait is no second
+// telling, while a run the tree has not had yet — the one a re-admission opens, and the one a
+// hand-over gives a sub-parent in a tree of its own — is.
 func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
@@ -384,10 +384,7 @@ func TestTheWaitingLineLeavesOutAParentWhoseChildrenAreOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		waits, err := record.ChildWaitsOf(context.Background(), tx, record.NewStore(), testProject, issues, facts)
-		if err != nil {
-			t.Fatalf("judge the child waits: %v", err)
-		}
+		waits := record.ChildWaitsOf(facts)
 		if wait, waiting := waits[cfRoot]; !waiting || len(wait.Open) != 1 || wait.Open[0].Key != cfFirst || wait.Open[0].Status != "backlog" {
 			t.Fatalf("the judgement of %s = %+v, want it waiting on %s in backlog", cfRoot, waits[cfRoot], cfFirst)
 		}

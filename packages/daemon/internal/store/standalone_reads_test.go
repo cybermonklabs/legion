@@ -40,6 +40,7 @@ func (s *sentStatements) statements() []string {
 // what they send. Controller is the control: a read that opened read-only before the others were
 // held to it.
 func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
+	t.Parallel()
 	seed := migratedStore(t)
 	for _, read := range []struct {
 		name string
@@ -64,6 +65,10 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 		// The reads that run through ReadOnly, the one form of a standalone read.
 		{name: "SchemaVersion", run: func(ctx context.Context, s *Store) error {
 			_, err := s.SchemaVersion(ctx)
+			return err
+		}},
+		{name: "FleetAlertLines", run: func(ctx context.Context, s *Store) error {
+			_, err := s.FleetAlertLines(ctx, "legion")
 			return err
 		}},
 		{name: "Boots", run: func(ctx context.Context, s *Store) error {

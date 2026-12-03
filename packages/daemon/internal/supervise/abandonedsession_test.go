@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
@@ -53,7 +54,7 @@ func (h *harness) wantAbandonedToldBy(by, when string) {
 func (h *harness) abandonSession() string {
 	h.t.Helper()
 	h.reach(StateIdle)
-	h.must(RequestStop{Claim: h.token})
+	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
 	h.wantState(StateRetired)
 	h.must(RequestRetry{Claim: h.token, FreshSession: true})
 	return "the retry asked for a new session"
@@ -112,21 +113,27 @@ func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *
 }
 
 // Whoever abandons a session, the claim records which one and why in that one's own words: an
-// operator's `legion claims forget-session`, and an operator's retry in a new session, which fails
-// nothing and so has no failure to name.
+// operator's forget, from `legion claims forget-session` or its retry --fresh-session, the forget
+// of the controller's fresh session, which no operator asked for, and an operator's retry in a new
+// session, which fails nothing and so has no failure to name.
+//
+// The negative control is forgottenBy answering the operator's sentence for every asker: the
+// controller's row then records that an operator cleared the session.
 func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		event Event
 		why   string
 	}{
-		{"the operator forgetting the session", RequestForgetSession{Claim: testToken, Session: session}, "forget-session"},
+		{"the operator forgetting the session", RequestForgetSession{Claim: testToken, Session: session, By: SuspendedByOperator}, "forget-session"},
+		{"the controller's fresh session", RequestForgetSession{Claim: testToken, Session: session, By: SuspendedByController},
+			"the project's controller asked for a fresh session of this agent"},
 		{"a retry asking for a new session", RequestRetry{Claim: testToken, FreshSession: true}, "the retry asked for a new session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)
-			h.must(RequestStop{Claim: h.token})
+			h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
 			h.wantState(StateRetired)
 
 			h.must(tc.event)
@@ -144,11 +151,11 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 
 // A prompt the agent refused reached nobody, so the abandoned session is still owed to the fresh
 // agent: the task goes back in the queue and the claim and the store both still record the
-// sentence as untold. The prompt the agent does acknowledge carries it again, and the turn that
+// note as untold. The prompt the agent does acknowledge carries it again, and the turn that
 // takes that prompt is what marks it told — not the acknowledgement, which Oh My Pi gives at a
 // prompt's admission and can still follow with a busy answer — so the task after it is the task
 // alone. Marking it where the send started instead left the first task the fresh session actually
-// read without the branch, the handoffs and the sentence that says an older session existed at all
+// read without the branch, the handoffs and the note that says an older session existed at all
 // (dispatch://INFRA-714).
 func TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	h := newHarness(t)
@@ -188,7 +195,7 @@ func TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	}
 }
 
-// The abandoned session's sentence is told at the confirmation of the prompt that carried it, by
+// The abandoned session's note is told at the confirmation of the prompt that carried it, by
 // the rule the record of a let-go follows (confirmCarrying). The pinned Oh My Pi acknowledges a
 // prompt at its admission and can then answer it busy (lateRefused): the fresh agent is in a turn
 // of its own and never read that prompt, so the abandonment is still untold and the task the
@@ -208,7 +215,7 @@ func TestAnAbandonedSessionsSentenceIsToldAtConfirmation(t *testing.T) {
 	wantSays(t, first.Message, says...)
 	h.wantAbandonedToldBy("", "at the acknowledgement")
 
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first.DeliveryID, Error: busyAnswer})
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 	h.wantAbandonedToldBy("", "after the busy answer")
 
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
@@ -218,7 +225,7 @@ func TestAnAbandonedSessionsSentenceIsToldAtConfirmation(t *testing.T) {
 	h.wantAbandonedToldBy(second.DeliveryID, "once the task's turn began")
 
 	// Oh My Pi answers that prompt busy after all: the turn that confirmed it was another input's.
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: second.DeliveryID, Error: busyAnswer})
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: second.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending after the late busy answer = %+v, want the confirmation taken back", p)
 	}

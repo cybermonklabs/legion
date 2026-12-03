@@ -1,20 +1,19 @@
 import { expect, test } from "bun:test";
-import { noticeProblems } from "@legion/test-fixtures/notice-fields";
+import { noticeProblems, noticesDeclaredUnder } from "@legion/test-fixtures/notice-fields";
 import { decode, encode } from "@toon-format/toon";
-import {
-  GAP_NOTICE,
-  gapNoticeText,
-  INBOUND_RESTORED_NOTICE,
-  INBOUND_UNAVAILABLE_NOTICE,
-  inboundRestoredNoticeText,
-  inboundUnavailableNoticeText,
-} from "../consumer-delivery";
+import { GAP_NOTICE, gapNoticeText } from "../consumer-delivery";
 import {
   type FailureNotice,
   failureNoticeText,
   MESSAGE_NOT_SHOWN_NOTICE,
 } from "../delivery-ledger";
-import { encodeFields } from "../notice-text";
+import {
+  INBOUND_RESTORED_NOTICE,
+  INBOUND_UNAVAILABLE_NOTICE,
+  inboundRestoredNoticeText,
+  inboundUnavailableNoticeText,
+} from "../inbound-outage";
+import { DECLARED_NOTICE_KINDS, encodeFields } from "../notice-text";
 import { refusedTopicsNoticeText, TOPICS_REFUSED_NOTICE } from "../relay-registration";
 
 /** A frame given up on, with every fact of its notice its own. */
@@ -24,7 +23,9 @@ function failure(facts: Omit<FailureNotice, "envelope">): FailureNotice {
 
 // Each notice Envoy's client builds, each variant of it rendered twice from different values in
 // every field: a sentence the same in every notice of its kind is what two renderings would share.
-test("every plugin notice states its fields", () => {
+// The kinds rendered are every kind a file of this package declares (`DECLARED_NOTICE_KINDS`), so a
+// kind declared with no rendering here fails, named.
+test("every plugin notice states its fields", async () => {
   const renderings = [
     {
       declared: GAP_NOTICE,
@@ -63,16 +64,34 @@ test("every plugin notice states its fields", () => {
       declared: INBOUND_UNAVAILABLE_NOTICE,
       variants: [
         [
-          inboundUnavailableNoticeText("the listener answered 503: consumer limit reached"),
-          inboundUnavailableNoticeText("fetch failed: connection refused"),
+          inboundUnavailableNoticeText({
+            kind: "refused",
+            why: "the listener answered 503: consumer limit reached",
+          }),
+          inboundUnavailableNoticeText({
+            kind: "no_relay",
+            why: "fetch failed: connection refused",
+          }),
+        ],
+        [
+          inboundUnavailableNoticeText({
+            kind: "unrecorded",
+            why: "envoy bus unanswered: the listener's message bus did not answer in time",
+          }),
+          inboundUnavailableNoticeText({
+            kind: "github_withheld",
+            why: "the edge could not read the repositories of the session's projects",
+          }),
         ],
       ],
     },
     {
-      // A notice of no fact but its kind: its two renderings are one text, which holds its kind
-      // line alone.
+      // The kind of the outage that ended is the notice's one fact.
       declared: INBOUND_RESTORED_NOTICE,
-      variants: [[inboundRestoredNoticeText(), inboundRestoredNoticeText()]],
+      variants: [
+        [inboundRestoredNoticeText("unrecorded"), inboundRestoredNoticeText("github_withheld")],
+        [inboundRestoredNoticeText("refused"), inboundRestoredNoticeText("no_relay")],
+      ],
     },
     {
       declared: MESSAGE_NOT_SHOWN_NOTICE,
@@ -118,14 +137,23 @@ test("every plugin notice states its fields", () => {
       ],
     },
   ] as const;
+  expect(
+    (await noticesDeclaredUnder(DECLARED_NOTICE_KINDS, [new URL("../../", import.meta.url)]))
+      .map(({ kind }) => kind)
+      .sort(),
+    "the notice kinds this package declares"
+  ).toEqual(renderings.map(({ declared }) => declared.kind).sort());
   for (const { declared, variants } of renderings) {
     expect(noticeProblems(declared, variants)).toEqual([]);
   }
 });
 
-// The inbound-restored notice declares no field, so its text is its root and its kind line, whole.
-test("the inbound-restored notice states its kind alone", () => {
-  expect(inboundRestoredNoticeText()).toBe(`envoy:\n  notice: ${INBOUND_RESTORED_NOTICE.kind}`);
+// The inbound-restored notice declares one field, the kind of the outage that ended, so its text
+// is its root, its kind line and that field, whole.
+test("the inbound-restored notice states its kind and the outage that ended", () => {
+  expect(inboundRestoredNoticeText("refused")).toBe(
+    `envoy:\n  notice: ${INBOUND_RESTORED_NOTICE.kind}\n  outage: refused`
+  );
 });
 
 // The topics-refused notice states the topics it names as a list, each topic an item of its own,

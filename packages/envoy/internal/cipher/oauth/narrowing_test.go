@@ -17,12 +17,15 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // tradeKinds is every kind of trade the exchange mints a token for, under the subject token type
@@ -147,23 +150,20 @@ var narrowingRows = map[string]narrowingRow{
 // configuration last.
 func newNarrowingFixture(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicyReading(t,
-			[]exchange.AccountEntry{
-				{Account: account, Project: project, Person: person},
-				{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
-				{Account: otherAccount, Project: otherProject, Person: otherPerson},
-				{Account: personlessAccount, Session: personlessSession},
-			},
-			[]exchange.ReadEntry{{Account: readAccount, Service: readService, Session: readSession}},
-			[]exchange.WorkflowEntry{
-				{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
-				{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
-			},
-			exchange.GoogleEntry{Account: signInMachine, Service: signInFleet},
-			exchange.GoogleEntry{Account: pinnedMachine, Service: pinnedFleet, Project: project, Person: person})
-		adjust(c)
-	})
+	return newSignInFixtureWith(t, adjust, listingWithReads(
+		[]kubernetes.AccountEntry{
+			{Account: account, Project: project, Person: person},
+			{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
+			{Account: otherAccount, Project: otherProject, Person: otherPerson},
+			{Account: personlessAccount, Session: personlessSession},
+		},
+		[]kubernetes.ReadEntry{{Account: readAccount, Service: readService, Session: readSession}},
+		[]github.WorkflowEntry{
+			{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
+			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
+		},
+		google.GoogleEntry{Account: signInMachine, Service: signInFleet},
+		google.GoogleEntry{Account: pinnedMachine, Service: pinnedFleet, Project: project, Person: person}))
 }
 
 // personTrade is a person's sign-in trade on signInMachine, with fresh tokens of both halves.
@@ -234,6 +234,31 @@ func narrowedAnswer(t *testing.T, kind, jkt, session string, exp int64) oauthwir
 	return answer
 }
 
+// withRecordedAccount copies into want what the broker answers beside a token whose credential
+// records it, after holding each to what the trade made: for kind person-sign-in, the Google
+// account of the sign-in (the issuer of this suite's Google stand-in and the person token's sub),
+// and for kind machine-login, when its machine login was made (within a minute of now, the broker's
+// clock in this test). A golden answer and a literal hold neither, since the issuer's URL and the
+// time change at every run; every other kind records neither, and want is left as it is.
+func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oauthwire.Introspection, want *oauthwire.Introspection) {
+	t.Helper()
+	switch kind {
+	case "person-sign-in":
+		issuer, subject := oidc.CanonicalIssuer(f.googleIssuer.URL()), "109"+person
+		if answer.AccountIssuer != issuer || answer.AccountSubject != subject {
+			t.Errorf("the sign-in's token answers the account %q %q, want %q %q, the account its person token named",
+				answer.AccountIssuer, answer.AccountSubject, issuer, subject)
+		}
+		want.AccountIssuer, want.AccountSubject = answer.AccountIssuer, answer.AccountSubject
+	case "machine-login":
+		made := time.Unix(answer.CredentialCreatedAt, 0)
+		if since := time.Since(made); since < -time.Minute || since > time.Minute {
+			t.Errorf("the token answers its credential was made at %s, %s from now; want within a minute of now", made, since)
+		}
+		want.CredentialCreatedAt = answer.CredentialCreatedAt
+	}
+}
+
 // TestEveryTradeKindNarrowsOnRequest holds narrowingRows to every kind of trade the exchange
 // mints a token for. The kinds are those of every subject token type the exchange client accepts,
 // read from the client's own registration (oauthstore, GetClient), with the read entry beside the
@@ -243,7 +268,18 @@ func narrowedAnswer(t *testing.T, kind, jkt, session string, exp int64) oauthwir
 // each of them.
 func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 	// GetClient reads nothing of the store's own state: the two clients are the code's.
-	client, err := (&oauthstore.Store{}).GetClient(context.Background(), oauthwire.ExchangeClientID)
+	// The exchange client may present the subject token types this broker's identity providers
+	// register, which the provider tells the store at boot (oauth.New, oauthstore.Store
+	// .ExchangeTypes). A reader of that list says the same thing first, with every provider
+	// registered: a store told of none accepts the broker's own access token alone, and the walk
+	// below would read one type and call every row of narrowingRows unreachable.
+	registry, err := identities{}.build()
+	if err != nil {
+		t.Fatalf("the identity registry of every provider: %v", err)
+	}
+	store := &oauthstore.Store{}
+	store.ExchangeTypes(registry.TokenTypeNames())
+	client, err := store.GetClient(context.Background(), oauthwire.ExchangeClientID)
 	if err != nil {
 		t.Fatalf("GetClient(%s): %v", oauthwire.ExchangeClientID, err)
 	}
@@ -316,6 +352,7 @@ func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 			status, body := f.send(t, tr, oauthwire.ScopeRead, c.cut)
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			want := narrowedAnswer(t, c.answer, thumbprint(t, tr.readKey()), tr.session, answer.ExpiresAt)
+			withRecordedAccount(t, f, c.kind, answer, &want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want the golden answer %+v", answer, want)
 			}
@@ -470,10 +507,9 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		down := newFakeAccess()
 		down.kinds[person] = projectaccess.MemberRestricted
 		down.down = true
-		f := newNarrowingFixture(t, func(c *oauth.Config) {
-			c.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet})
+		f := newSignInFixtureWith(t, func(c *oauth.Config) {
 			c.Exchange.Projects = down
-		})
+		}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}))
 		f.registers(t, account, "pod-uid-public", "public-session-1")
 		_, status, body := both(t, f, func() narrowingTrade {
 			return narrowingTrade{form: exchangeForm(f.podToken(t, "pod-uid-public", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), key: newKey(t)}
@@ -562,11 +598,11 @@ func TestANarrowedTokenExpiresNoLaterThanItsSubject(t *testing.T) {
 	expires := func(claims map[string]any, at time.Time) { claims["exp"] = at.Unix() }
 	googleToken := func(t *testing.T, account, audience, sub string, at time.Time, extra map[string]any) string {
 		claims := map[string]any{
-			"iss": f.google.URL(), "sub": sub, "aud": audience, "iat": time.Now().Add(-time.Minute).Unix(), "exp": at.Unix(),
+			"iss": f.googleIssuer.URL(), "sub": sub, "aud": audience, "iat": time.Now().Add(-time.Minute).Unix(), "exp": at.Unix(),
 			"email": account, "email_verified": true,
 		}
 		maps.Copy(claims, extra)
-		return f.google.Mint(t, f.googleKey, claims)
+		return f.googleIssuer.Mint(t, f.googleKey, claims)
 	}
 	for _, c := range []struct {
 		name  string

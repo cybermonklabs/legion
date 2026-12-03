@@ -72,7 +72,9 @@ func parseNewsRecords(text string) ([]newsRecord, error) {
 			}
 			columns := strings.Split(header, ",")
 			var n int
-			fmt.Sscan(count, &n)
+			if _, err := fmt.Sscan(count, &n); err != nil {
+				return nil, fmt.Errorf("the table %s of a news record counts %q rows: %w", key, count, err)
+			}
 			for range n {
 				i++
 				if i >= len(lines) || !strings.HasPrefix(lines[i], "  ") {
@@ -206,13 +208,17 @@ func (r newsRecord) member(issue string) string {
 	return ""
 }
 
-// owed is each item a member is owed on one line: the member and the line of the item (items).
-func (r newsRecord) owed() []string {
+// owed is each item a member is owed on one line: the member and the line of the item (items). A
+// row whose item is no number fails t.
+func (r newsRecord) owed(t testing.TB) []string {
+	t.Helper()
 	items := r.items()
 	lines := make([]string, len(r.rows["owed"]))
 	for i, row := range r.rows["owed"] {
 		var at int
-		fmt.Sscan(row["item"], &at)
+		if _, err := fmt.Sscan(row["item"], &at); err != nil {
+			t.Fatalf("the owed row %d of a news record names the item %q: %v", i, row["item"], err)
+		}
 		item := "no item"
 		if at < len(items) {
 			item = items[at]

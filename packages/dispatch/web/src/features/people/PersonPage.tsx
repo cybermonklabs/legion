@@ -8,18 +8,21 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
-import { EditedMark, PostPreview } from "../refs/PostBody";
+} from "../../theme/shell-classes";
+import { PostPreview } from "../refs/PostBody";
+import { EditedMark } from "../refs/PostMarks";
+import { parseIssuePath, unknownToShell } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
+import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
 const PAGE_SIZE = 50;
@@ -92,12 +95,24 @@ export function PersonPage(): ReactNode {
                     <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
                   ))}
                 </div>
+                {/* The line reaches the page with no tree: the person nodes read sends none, so
+                    the preview parses it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`). */}
                 <PostPreview
                   className="mt-2 text-sm"
                   deleted={deleted}
                   fullTitle
                   lines={2}
                   markdown={row.title}
+                  source={textSourceOf(
+                    textSourceKind(row.kind),
+                    row.id,
+                    // The row carries no issue key; a comment on an issue links to that issue's
+                    // conversation, so a role reference in its line is read by that issue.
+                    // An address of the new issue page alone, which no row's link is, names no
+                    // issue here, as on `main` (`unknownToShell`).
+                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
+                  )}
+                  surface="person-node-title"
                 />
                 <Link
                   className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}

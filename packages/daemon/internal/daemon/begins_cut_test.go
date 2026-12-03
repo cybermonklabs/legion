@@ -46,6 +46,7 @@ var cause = &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no route f
 // daemon's characters in the asker's block, and a cut asker's words are marked in the block by
 // that ellipsis rather than by the words object's own mark of a cut (texts.WordsMeta: rest, more).
 func TestTheBeginsBlockHoldsOnlyWhatTheAskerWrote(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("the fuzz suite hangs on this input ", 10) // 350 runes
 	for _, words := range []string{"The fuzz suite hangs on input", strings.TrimSpace(long)} {
 		reason := moveSentence(phase.Testing, phase.Implementing) + ": " + words

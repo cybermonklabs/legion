@@ -7,15 +7,9 @@ import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
-  borderDefault,
-  calloutDangerBorder,
   calloutSuccessBorder,
-  card,
   dangerHoverText,
-  dangerText,
   inlineWarningText,
-  linkHoverText,
-  linkText,
   quoteAccentBorder,
   quoteBodyText,
   selectedCardBg,
@@ -26,10 +20,19 @@ import {
   suggestionAddedText,
   suggestionRemovedBg,
   suggestionRemovedText,
-  textMutedOnSurfaceMuted,
   textPrimaryOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/classes";
+import {
+  borderDefault,
+  calloutDangerBorder,
+  card,
+  dangerText,
+  linkHoverText,
+  linkText,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
+import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
@@ -37,15 +40,17 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
-import { composerNameOf } from "../conversation/useKeptDrafts";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { EditedMark, PostBody, PostPreview } from "../refs/PostBody";
+import { MarkdownBody } from "../refs/MarkdownBody";
+import { PostBody, PostPreview } from "../refs/PostBody";
+import { EditedMark } from "../refs/PostMarks";
+import { buildProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { buildIssuePath, buildProjectPath, itemRoute } from "../refs/routes";
+import { ReferenceHostIs } from "../refs/reference-host";
+import { issueArtifactItemPath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { Unfurl } from "../refs/Unfurl";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -68,7 +73,12 @@ const suggestionActionButton =
   "min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed xl:min-h-8 xl:py-1";
 
 /** The replacement a suggestion proposes: the anchored text struck through, the new text
- *  beneath. `clamp` keeps a collapsed card's preview to two lines of each. */
+ *  beneath. `clamp` keeps a collapsed card's preview to two lines of each.
+ *
+ *  A diff is one of the four shapes a host can have (`ReferenceHostIs`): what it swaps is the
+ *  exact characters of each side, so a `dispatch://` address in either reads as those
+ *  characters and no title is drawn over it. Accepting the suggestion writes those characters
+ *  into the document, and a reader has to see what they would be. */
 function SuggestionDiff({
   clamp,
   quote,
@@ -84,18 +94,24 @@ function SuggestionDiff({
   // inner span (leaving the padding on the outer element) avoids that.
   const clampClass = clamp ? "line-clamp-2" : "";
   return (
-    <>
+    // No `source` on either side: why a suggestion's two sides are no record is the reading
+    // list's `margin-suggestion-diff` (`DISPATCH_READING_SURFACES`).
+    <ReferenceHostIs host="diff">
       <del
         className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
       >
-        {quote}
+        <MarkdownBody markdown={quote} surface="margin-suggestion-diff" variant="inline" />
       </del>
       <ins
         className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
       >
-        {suggestion.replace_with}
+        <MarkdownBody
+          markdown={suggestion.replace_with}
+          surface="margin-suggestion-diff"
+          variant="inline"
+        />
       </ins>
-    </>
+    </ReferenceHostIs>
   );
 }
 
@@ -173,9 +189,9 @@ function CollapsedRootPreview({
         className="min-w-0 flex-1"
         deleted={deleted}
         lines={lines}
-        links="live"
         markdown={comment.body}
-        source={textSourceOf("comment", comment.id)}
+        source={textSourceOf("comment", comment.id, comment.issue_key)}
+        surface="margin-thread-preview"
         tree={comment.body_tree}
       />
       <EditedMark
@@ -206,10 +222,12 @@ function CommentBody({
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
+    const item = { id: comment.id, kind: "comment" } as const;
     const originalPath =
       comment.issue_key === null
         ? owner.kind === "document"
           ? buildProjectPath({
+              item,
               kind: "document",
               project: owner.project,
               slug: owner.slug,
@@ -218,17 +236,12 @@ function CommentBody({
           : undefined
         : artifactSlug === undefined
           ? undefined
-          : buildIssuePath({
-              key: comment.issue_key,
-              kind: "artifact",
-              slug: artifactSlug,
-              version: anchor.version,
-            });
+          : issueArtifactItemPath(comment.issue_key, artifactSlug, anchor.version, item);
     orphanNotice =
       originalPath === undefined ? null : (
         <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>
           Text changed.{" "}
-          <Link className="underline" to={`${originalPath}&comment=${comment.id}`}>
+          <Link className="underline" to={originalPath}>
             View original text
           </Link>
         </p>
@@ -238,6 +251,7 @@ function CommentBody({
     <>
       {anchor === null ? null : (
         <blockquote className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}>
+          {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
           {anchor.quote}
         </blockquote>
       )}
@@ -246,7 +260,8 @@ function CommentBody({
         <PostBody
           deleted={deleted}
           markdown={comment.body}
-          source={textSourceOf("comment", comment.id)}
+          source={textSourceOf("comment", comment.id, comment.issue_key)}
+          surface="margin-comment-body"
           tree={comment.body_tree}
         />
       ) : null}
@@ -258,14 +273,14 @@ function CommentBody({
               <PostBody
                 deleted={deleted}
                 markdown={comment.body}
-                source={textSourceOf("comment", comment.id)}
+                source={textSourceOf("comment", comment.id, comment.issue_key)}
+                surface="margin-comment-body"
                 tree={comment.body_tree}
               />
             </div>
           )}
         </div>
       ) : null}
-      <Unfurl body={comment.body} source={textSourceOf("comment", comment.id)} />
       <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
         <span>
           <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
@@ -377,7 +392,9 @@ export function ThreadCard({
   const rootSuggestion = root.suggestion;
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
   // The server refuses accept and reject on an orphaned anchor (409 ANCHOR_ORPHANED), so the
-  // card offers neither; the thread is closed with Resolve like a comment.
+  // card offers neither; the thread is closed with Resolve like a comment. It refuses accept on a
+  // suggestion tied to no text ("accept requires an anchored suggestion"), and takes its reject,
+  // so the card offers Reject alone there.
   const actionableSuggestion =
     !isClosed &&
     rootSuggestion !== null &&
@@ -419,6 +436,7 @@ export function ThreadCard({
     (editingId === comment.id || heldEdits.some((held) => held.request.edit?.id === comment.id));
   const renderEditor = (comment: ThreadComment) => (
     <MentionComposer
+      box="margin-comment-edit"
       edit={{ body: comment.body, id: comment.id }}
       kind="comment"
       mutationKey={[...COMMENT_EDIT_SEND_KEY, comment.id]}
@@ -462,6 +480,7 @@ export function ThreadCard({
     expanded && rootDeleted === null ? (
       <div className="contents" hidden={hideReplyComposer}>
         <MentionComposer
+          box="margin-thread-reply"
           closed={isClosed}
           finishing={terminalSuggestion}
           frame={composerClassName}
@@ -566,14 +585,16 @@ export function ThreadCard({
             <Pill>Suggestion</Pill>
             {actionableSuggestion ? (
               <span className="flex items-center gap-2">
-                <button
-                  aria-label="Accept suggestion"
-                  className={`${suggestionActionButton} ${calloutSuccessBorder} ${successText} ${successHoverText}`}
-                  onClick={() => onAction(root.id, "accept")}
-                  type="button"
-                >
-                  Accept
-                </button>
+                {root.anchor === null ? null : (
+                  <button
+                    aria-label="Accept suggestion"
+                    className={`${suggestionActionButton} ${calloutSuccessBorder} ${successText} ${successHoverText}`}
+                    onClick={() => onAction(root.id, "accept")}
+                    type="button"
+                  >
+                    Accept
+                  </button>
+                )}
                 <button
                   aria-label="Reject suggestion"
                   className={`${suggestionActionButton} ${calloutDangerBorder} ${dangerText} ${dangerHoverText}`}
@@ -640,8 +661,9 @@ export function ThreadCard({
             {shown.length === 0 ? null : (
               <ol aria-label="Replies" className={`mt-3 space-y-2 border-t pt-3 ${borderDefault}`}>
                 {shown.map((reply) => {
-                  // The quoted post, read once: its author names the quote, and its deletion and
-                  // its edit mark it.
+                  // The quoted post, read once in the thread's own items: its author names the
+                  // quote, its deletion and its edit mark it, and the record its text is names
+                  // the quote's source.
                   const quoted =
                     reply.reply_block == null
                       ? undefined
@@ -667,6 +689,7 @@ export function ThreadCard({
                               deleted={postDeletion(quoted)}
                               edited={quoted?.edited_at}
                               excerpt=""
+                              source={textSourceOf("comment", quoted?.id, quoted?.issue_key)}
                             />
                           )}
                           <CommentBody
@@ -692,6 +715,11 @@ export function ThreadCard({
             )}
           </>
         ) : (
+          // The collapsed card is a record a reader reads - it is the Conversation tab's whole
+          // default view of a turn - so its references are links, as they were before the host
+          // decided it (`links="live"` at both previews below). The button around it opens the
+          // thread; it is not the link-or-button shape R6 names, which is a reference drawn
+          // inside a control that navigates somewhere else.
           <button
             aria-expanded={false}
             className={`block w-full text-left ${textPrimaryOnSurface}`}
@@ -733,11 +761,11 @@ export function ThreadCard({
                     <blockquote
                       className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}
                     >
+                      {/* The document's own words: the reading list's `anchor-quote`. */}
                       {root.anchor.quote}
                     </blockquote>
                   )}
                   <CollapsedRootPreview comment={root} deleted={rootDeleted} lines={2} />
-                  <Unfurl body={root.body} source={textSourceOf("comment", root.id)} />
                 </>
               )}
               {thread.replies.length === 0 ? null : (

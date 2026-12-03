@@ -63,8 +63,7 @@
 #
 #   2. Each row agrees with the pin that decides which version a job installs.
 #      Every `bun-*` row's `version` is the content of .bun-version.
-#      The `mise` row's `version` is `ARG MISE_VERSION` of
-#      packages/daemon/docker/worker.Dockerfile without its leading `v`, and its `digest` is that
+#      The `mise` row's `version` is `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` without its leading `v`, and its `digest` is that
 #      file's `ARG MISE_SHA256`, so the copy this repository fills and the mise the worker image
 #      builds with are one set of bytes.
 #      The `jj` row's `version` is the part of that file's `ARG JJ_TOOL` after the `@`.
@@ -72,8 +71,7 @@
 #      file's `ARG UV_SHA256`, the same pair the mise row answers to and for the same reason:
 #      the image's own toolchain stage builds uv from those two ARGs, so the row and the image
 #      install one tool and check one archive.
-#      The `pulumi-docker` row's `version` is `const DockerPluginVersion` of
-#      packages/envoy/infra/internal/pulumitest/pulumitest.go, the constant the live programs
+#      The `pulumi-docker` row's `version` is `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live programs
 #      pin the plugin at.
 #      The `helm` row's `version` is the version of the last
 #      `HELM=helm.sh/helm/v<major>/cmd/helm@v<version>` line of
@@ -83,8 +81,8 @@
 #      helm the render passes over for the one it builds with `go run`. That file is read only
 #      where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
-#      The `crane`, `changie`, `elan` and `pulumi-cli` rows are their own pins: their installs
-#      hold no version of their own and install the version the row names.
+#      The crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
+#      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one
@@ -123,8 +121,7 @@
 #      written in a shell script under .github/scripts/ is invisible to this gate.
 #      The narrower reach is deliberate: the class this rule closes is GitHub release assets,
 #      and this repository writes the npm registry's address outside those two directories for
-#      reasons that fetch nothing (.github/scripts/check-bun-version.sh:137 lists
-#      `registry.npmjs.org/@oven/bun` as a string to detect).
+#      reasons that fetch nothing (`.github/scripts/check-bun-version.sh#registry.npmjs.org/@oven/bun` is a string it detects).
 #
 #      A URL ON A DOWNLOAD HOST A ROW NAMES is refused unless its text is exactly a row's
 #      `primary`, `mirror_from` or `second_url`, in the release-asset half's reach and not the
@@ -168,8 +165,8 @@
 #        * its `digest` is 64 lower-case bare hex, the file `pinned_in` names can be read as
 #          text, and that digest occurs in it, each refused in its own words, so one source
 #          never means no checksum;
-#        * where its `pinned_in` is a Dockerfile (a file named `Dockerfile`, `Dockerfile.<x>` or
-#          `<x>.Dockerfile`), it carries `pinned_as: ARG <NAME>`, and its `digest` is the value
+#        * where its `pinned_in` is a Dockerfile (a file named `<x>.Dockerfile`, `Dockerfile.<x>`
+#          or plain `Dockerfile`), it carries `pinned_as: ARG <NAME>`, and its `digest` is the value
 #          of the last `ARG <NAME>=` line of that file, exactly. A Dockerfile checks a digest it
 #          holds as a build argument, and an occurrence alone is met by a comment that kept an
 #          old digest after the ARG moved; an entry with no `pinned_as` is refused naming the
@@ -246,6 +243,7 @@ def key_line(mapping: object, name: str) -> int:
 
 # ---------------------------------------------------------------- data
 CI_TOOLS = Path(".github/ci-tools.yaml")
+MODEL_TOOLS = Path(".github/actions/install-model-tools")
 CI_IMAGES = Path(".github/ci-images.yaml")
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
@@ -814,8 +812,8 @@ def last_arg(pattern: re.Pattern[str], text: str) -> str:
 
 
 def is_dockerfile(path: Path) -> bool:
-    """Whether <path> is named as Docker names a build file: `Dockerfile`, `Dockerfile.<x>` or
-    `<x>.Dockerfile`, the three forms this repository's Dockerfiles take."""
+    """Whether <path> is named as Docker names a build file: `<x>.Dockerfile`, `Dockerfile.<x>` or
+    plain `Dockerfile`, the three forms this repository's Dockerfiles take."""
     name = path.name
     return name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
 
@@ -855,6 +853,21 @@ if pulumitest_text is not None:
 rows_by_name: dict[str, dict] = {}
 for row in readable:
     rows_by_name.setdefault(str(row["name"]).strip(), row)
+
+if MODEL_TOOLS.is_dir() or any(
+    name.removesuffix("-aarch64") in {"quint", "quint-evaluator", "apalache"} for name in rows_by_name
+):
+    pairing = subprocess.run(
+        ["bash", "-c", 'source "$1" && ci_tools_check_quint_pairing "$2"', "ci-tools", HELPER, str(CI_TOOLS)],
+        capture_output=True, text=True,
+    )
+    if pairing.returncode:
+        problems.append(f"{CI_TOOLS}:1: cannot check the Quint release pairing: {pairing.stderr.strip()}")
+    else:
+        for entry in pairing.stdout.splitlines():
+            name, field, message = entry.split("\t", 2)
+            line = key_line(rows_by_name.get(name), field) or key_line(document, "tools")
+            problems.append(f"{CI_TOOLS}:{line}: {message}")
 
 # render-nats.sh is read only where a helm row exists: a tree that holds no helm row holds no
 # version that file decides, so nothing here depends on it.

@@ -168,7 +168,7 @@ func (r *renderer) addBlock(name string, value reflect.Value, path string) {
 		value = value.Elem()
 	}
 	words := value.Interface().(Words)
-	if words.empty() {
+	if words.Empty() {
 		return
 	}
 	if path != "" {

@@ -16,8 +16,10 @@ import type {
   PriorityRow,
 } from "../../api/types";
 import { PAGE_COLORS } from "../../theme/classes";
+import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
+import { issuePriority } from "../issue/issue-priority";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { MarginProvider } from "../margin/margin-context";
 import { NoTooltips } from "./NoTooltips";
@@ -83,37 +85,6 @@ export function holdsItsLine(element: Element): string[] {
     ? [...held, "flex-shrink: 0"]
     : held;
 }
-
-/** `theme/no-raw-colors.test.ts`'s `COLOR_FAMILIES` and `RAW_COLOR_PATTERN`, copied as they
- *  stand there: they are constants of that test file, which exports nothing. The pattern is the
- *  palette guard's own reading of a raw Tailwind colour. */
-const COLOR_FAMILIES = [
-  "slate",
-  "sky",
-  "rose",
-  "amber",
-  "emerald",
-  "red",
-  "orange",
-  "yellow",
-  "lime",
-  "green",
-  "teal",
-  "cyan",
-  "blue",
-  "indigo",
-  "violet",
-  "purple",
-  "fuchsia",
-  "pink",
-  "gray",
-  "zinc",
-  "neutral",
-  "stone",
-] as const;
-export const RAW_COLOR_PATTERN = new RegExp(
-  `\\b(?:text|bg|border|ring|placeholder|divide|outline|caret|accent|decoration|from|via|to)-(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black|transparent)\\b`
-);
 
 /** The variants of a focus indicator, kept inside `NoTooltips`: `focusVisibleRing`,
  *  `hasFocusVisibleRing` and `main`'s focus rule on a field stay, since the page's palette holds
@@ -188,7 +159,7 @@ export function offPageColours(
     for (const token of classOf(element)) {
       const { utility, variants } = splitToken(token);
       if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-      if (RAW_COLOR_PATTERN.test(utility)) {
+      if (isRawColorUtility(utility)) {
         offenders.push(`${where} ${token}: a raw colour`);
         continue;
       }
@@ -402,7 +373,7 @@ export const idlePriorityWrite: IssuePriorityWrite = {
   failed: false,
   pending: false,
   retry: () => undefined,
-  shown: null,
+  shown: issuePriority({ priority: null }),
   stopped: undefined,
   submit: () => undefined,
 };

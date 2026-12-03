@@ -1,0 +1,61 @@
+# Notes for the image candidate workflow
+
+The derivations of `.github/workflows/image-candidate.yaml`, which points into this file. Each
+`# why:` line of that workflow names the section below that holds what its step or its job rests
+on, in the order the lines stand in the workflow file. In the text here, "this workflow" refers to
+`.github/workflows/image-candidate.yaml`.
+
+## What this workflow pushes, and why on workflow_run
+
+A job that runs dependency code holds no write scope (.github/scripts/check-release-credentials.sh),
+so release-envoy-listener.yaml's image legs, docker and merge_window_docker, push nothing: each
+hands its image over as an OCI archive, and on main docker_push and merge_window_push push it
+(.github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main).
+A branch still needs its image: the load test pulls `envoy:<full sha>` of a branch head
+(packages/envoy/loadtest/README.md, "An image for a commit"), and 96 of the 100 dispatches of
+release-envoy-listener.yaml from 2026-11-07T06:08Z to 2026-11-27T18:33Z were from branches (read
+with `gh run list --workflow release-envoy-listener.yaml --event workflow_dispatch --limit 100` at
+2026-11-30T09:05Z).
+
+This workflow pushes such a branch's images once its run has ended. It is GitHub's split of an
+unprivileged build from a privileged follow-up
+([`workflow_run`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run),
+[preventing pwn requests](https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/)):
+GitHub runs the default branch's copy of this file whatever the branch's copy says, so a branch
+cannot change what the job holding packages: write does. The job checks out nothing and runs no code
+of the run it reads; it reads the archives as data, with tar and jq, and pushes their bytes with
+skopeo. The images it pushes carry no attestation: a consumer that verifies one, as
+.github/ci-notes/release-envoy-listener.md#what-the-image-attestation-proves-and-why-attest-stays-in-this-file
+says, refuses a candidate.
+
+## Which runs it admits
+
+The job's `if:` admits a run of Release Envoy Listener that concluded `success`, so every leg
+passed its smoke test and its tripwire, and that is a run of this repository's own code
+(`head_repository.full_name == github.repository`), of a branch other than the default one (main
+publishes through its own push jobs, and its images are attested), from a dispatch. Only a
+dispatch's run builds the branch head its tag names: a pull request's run builds the merge ref
+`refs/pull/<n>/merge`, not its head, and release-envoy-listener.yaml has no `pull_request` trigger,
+so such a run would come only from an edited copy; no merge group's or push's run is a candidate
+either. The last three terms and the absence of any checkout are rule 9 of
+.github/scripts/check-release-credentials.sh, so dropping one fails the
+lint job. A branch whose head is a commit main has published, such as a branch made at main's tip,
+is admitted too: its candidate then moves `envoy:<that commit>` to an unattested index of the same
+source, which a consumer that verifies the attestation refuses. A dispatch from such a branch did
+the same before this workflow existed, through its own image_index.
+
+Another image joins as a job of its own: its workflow's name under `workflow_run.workflows`, and
+an `if:` that names that workflow and holds the same terms, the dispatch-only one among them.
+
+## What the push checks
+
+The job validates everything it reads before a command uses it. The run's head commit must be a
+full sha, since it becomes the tag. The run must hand over as many archives as the image has legs
+(`legs`, two for both listener images: one per platform). Each archive's `index.json` must name one
+manifest with a sha256 digest, and skopeo pushes the archive to `<image>@<that digest>` with `--all
+--preserve-digests`: by digest, with the platform manifest and the attestation manifest, and with no
+conversion, so skopeo refuses an archive whose manifest has another digest. The job reads each
+manifest back from the registry and hashes it, as docker_push does. `docker buildx imagetools
+create` then writes the legs' index under the tag `<image>:<full head sha>`, the form main's
+image_index writes and the load test reads, and the job checks the index's digest and writes
+`<image>:<sha> is <image>@<digest>` to the run's summary.

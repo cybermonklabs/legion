@@ -61,7 +61,7 @@
 #                                member's machine login enrolls nothing), which the broker's
 #                                build must hold.
 #   OUTSIDE_DISPATCH_COMMITS     the merge commits, blank-separated, that Dispatch's build must
-#                                hold: the change that gives no broker token the approve scope,
+#                                hold: the change that added the approve scope gate,
 #                                and the change that refuses a restricted member an issue's
 #                                repository.
 #   OUTSIDE_TAILNET_BROKER_URL   the broker's origin on the private network.
@@ -285,7 +285,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 work=$(mktemp -d "${TMPDIR:-/tmp}/outside-agent-tailnet.XXXXXX") || work=''
 tools="$work/tools"
-[ -z "$work" ] || real_tools "$tools" bun omp tmux agent-secrets agent-secrets-helper
+# A program real_tools could not link holds every row from the pins on, as a missing scratch
+# directory does: the helper, the probe and the peer all start under that PATH.
+tools_problem=''
+[ -z "$work" ] || tools_problem=$(real_tools "$tools" bun omp tmux agent-secrets agent-secrets-helper)
 
 emit "row${tab}want${tab}got${tab}verdict"
 
@@ -342,6 +345,7 @@ want_pins="the broker's pin holds ${commit:-<OUTSIDE_ENROLL_REFUSAL_COMMIT>}; Di
 problem=$(lacking OUTSIDE_PINS OUTSIDE_ENROLL_REFUSAL_COMMIT OUTSIDE_DISPATCH_COMMITS OUTSIDE_TAILNET_DISPATCH_URL)
 [ -n "$project" ] || problem="${problem:+$problem; }the project key (\$1) is not given"
 [ -n "$work" ] || problem="${problem:+$problem; }mktemp -d made no scratch directory"
+[ -z "$tools_problem" ] || problem="${problem:+$problem; }$tools_problem"
 if [ -z "$problem" ] && [ ! -r "$OUTSIDE_PINS" ]; then
   problem="OUTSIDE_PINS names $OUTSIDE_PINS, which cannot be read"
 fi
@@ -384,8 +388,8 @@ $pins_text
 EOF
 checkout=${OUTSIDE_LEGION_CHECKOUT:-$here}
 # The broker's build must hold the enrollment refusal (T2), and Dispatch's build each commit
-# OUTSIDE_DISPATCH_COMMITS names: the change that gives no broker token the approve scope, which
-# P7's refusal and its control rest on, and the change that refuses a restricted member an issue's
+# OUTSIDE_DISPATCH_COMMITS names: the approve scope gate, which P7's refusal and its control test,
+# and the change that refuses a restricted member an issue's
 # repository, which decides the repositories P5 and the sweep's GitHub proxy rows read. Dispatch's
 # build is the one its /healthz says it serves, which must be its pin's and every process's: a
 # deployment that serves another build than its pin, or is half rolled out, holds the gate.
@@ -581,10 +585,12 @@ EOF
 fi
 
 # --- The full member's browser session (OUTSIDE_FULL_COOKIE_FILE) at Dispatch's private origin.
-# No broker token approves, so the positive controls of T3 and P7 read with it; the browser gate's
-# owner acts are made with it where their commands are unset; and the sweep's GitHub proxy reads
-# use it where it is given and the full member's token (below) where it is not, which a build of
-# Dispatch that reads the proxy as a browser's person alone refuses. The cookie reaches curl in a
+# A machine's broker token holds approve only where its person confirmed approve for that sign-in.
+# The harness uses no such token, so the positive controls of T3 and P7 use the browser session. The
+# browser gate's owner acts use it where their commands are unset. The sweep's GitHub
+# proxy reads use it where it is given and the full member's token (below) where it is not, which a
+# build of Dispatch that reads the proxy as a browser's person alone refuses. The cookie reaches curl
+# in a
 # header file of mode 0600 alone, never on a command line. whoami names the member, whose address
 # is the operator of the full member's helper (T3 and P7's control). The pins row has already held
 # OUTSIDE_TAILNET_DISPATCH_URL. ---
@@ -714,9 +720,9 @@ owner_by_browser() {
       return
       ;;
     *)
-      # Dispatch's refusal names its code, or, where its body holds none (the router's own, such as
-      # 403 `invalid request origin` for a cookie write whose Origin is not the origin called), its
-      # words, which hold no link.
+      # Dispatch's refusal names its code (403 ORIGIN_REFUSED for a cookie write whose Origin is not
+      # the origin called), or, where a body holds none (a proxy's, or a Dispatch from before the
+      # router named its codes), its words, which hold no link.
       each=$(json_field code "$answer")
       [ -n "$each" ] || each=$(json_field error "$words" | tr -cd 'A-Za-z0-9_ ')
       printf '%s %s\n' "$status" "$each" >"$out"
@@ -1069,10 +1075,10 @@ else
   esac
 fi
 
-# --- The full member's helper, the positive control of T3 and of P7. No broker token approves, the
-# full member's own included, so the 403 OAUTH_SCOPE_REQUIRED that P7 reads for the agent's token
-# says something about that token only where a browser session is answered on the same routes. The
-# full member's browser mints a personal agent token (201), revoked again at once, and approves a
+# --- The full member's helper, the positive control of T3 and of P7. The harness holds no broker
+# token confirmed for approve, so P7 reads the agent token's 403 OAUTH_SCOPE_REQUIRED as evidence
+# about that token only if a browser session succeeds on the same routes.
+# The full member's browser mints a personal agent token (201), revoked again at once, and approves a
 # machine login (200) of a scratch helper whose operator is that member and whose broker is
 # OUTSIDE_TAILNET_BROKER_URL, the broker T2's scratch helper enrolls at. T3 enrolls through that
 # helper, and then its login is revoked and the helper stopped. T3 needs the helper alone

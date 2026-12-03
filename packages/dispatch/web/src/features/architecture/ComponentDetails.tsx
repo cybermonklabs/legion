@@ -11,8 +11,8 @@ import type {
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
+import { badgeLow, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  badgeLow,
   borderDefault,
   card,
   dangerText,
@@ -20,16 +20,16 @@ import {
   linkHoverText,
   linkText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
+import { placeInView } from "../doc/readers-place";
 import { GitHubLink } from "../issue/GitHubLink";
 import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { referenceTriggerProps } from "../refs/RefPreview";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
-import { expansionStorageKey, placeChild, splitWork } from "./architecture-model";
+import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";
 
 function readExpansion(storageKey: string): string[] {
   try {
@@ -67,7 +67,8 @@ export function ComponentDetails({
   const [showDone, setShowDone] = useState(false);
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
-    section.current?.scrollIntoView({ block: "nearest" });
+    const drawn = section.current;
+    if (drawn !== null) placeInView(drawn, { block: "nearest" });
   }, []);
   const toggleExpanded = (key: string) => {
     setExpanded((current) => {
@@ -175,7 +176,13 @@ export function ComponentDetails({
         <p className={`mt-1 text-sm ${textMutedOnSurface}`}>No description in the model.</p>
       ) : (
         <div className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
-          <MarkdownBody markdown={component.prose} tree={component.prose_tree} />
+          {/* No `source`: why a component's prose is no record is the reading list's
+              `component-prose` (`DISPATCH_READING_SURFACES`). */}
+          <MarkdownBody
+            markdown={component.prose}
+            surface="component-prose"
+            tree={component.prose_tree}
+          />
         </div>
       )}
       <dl

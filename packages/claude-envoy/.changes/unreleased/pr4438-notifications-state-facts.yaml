@@ -8,6 +8,10 @@ body: |-
   has a label of its own, so a card after a person's message is not read as the person's. Each
   of Envoy's notices names on its kind line the tool whose description gives its step (`notice:
   message not shown (envoy_inbox)`).
+  The two notices a session gets for an edge listener's 503 `repositories_unknown` refusal are
+  `Envoy inbound unavailable (envoy_inbox)` with `outage: github_withheld`, and, after the accepted
+  registration, `Envoy inbound restored (envoy_inbox)` with the same `outage`; no session receives
+  a notice named "Envoy GitHub topics withheld".
   A card over 96 KiB that `codex queue` takes as its start and a line naming the file holding all
   of it is cut with no block left open (`cutDrawn`), so its words, a copy of that line among them,
   stay inside their block and the line after the card is the plugin's. The SessionStart open-asks

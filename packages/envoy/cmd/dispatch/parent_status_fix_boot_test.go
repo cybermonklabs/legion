@@ -61,6 +61,7 @@ const (
 // shows that the rule the boot answered reached the server: a write that breaks the rule is
 // refused with the setting on and taken with it off.
 func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
+	t.Parallel()
 	t.Run("on, with a row that the fix writes locked", func(t *testing.T) {
 		database := breakTheRule(t)
 		// The fix's first step unlinks ACME-2, so its write waits for this lock of the row.
@@ -320,7 +321,7 @@ func holdFixLease(t *testing.T, database *store.Store) (end func() bool) {
 	var passed bool
 	go func() {
 		defer close(finished)
-		passed = duty.Exclusive(context.Background(), leases, "parent-status-fix", time.Time{}, 0, func(context.Context) {
+		passed = duty.Exclusive(context.Background(), nil, leases, "parent-status-fix", time.Time{}, 0, func(context.Context) {
 			close(entered)
 			<-done
 		})

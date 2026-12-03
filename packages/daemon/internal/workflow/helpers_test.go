@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 )
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
@@ -182,7 +183,7 @@ var (
 func readTaskOf(t *testing.T, task string) readTask {
 	t.Helper()
 	t.Logf("task:\n%s", task)
-	read := readTask{fields: map[string]string{}}
+	var read readTask
 	lines := strings.Split(task, "\n")
 	if last := lines[len(lines)-1]; len(lines) > 1 && strings.HasPrefix(last, reviewround.CommitLabel+": ") {
 		read.round, lines = last, lines[:len(lines)-1]
@@ -190,15 +191,8 @@ func readTaskOf(t *testing.T, task string) readTask {
 	i := 0
 	for ; i < len(lines) && !blockOpening.MatchString(lines[i]); i++ {
 		read.lines = append(read.lines, lines[i])
-		key, value, ok := strings.Cut(lines[i], ": ")
-		if !ok || strings.HasPrefix(lines[i], " ") {
-			continue
-		}
-		if unquoted, err := strconv.Unquote(value); err == nil && strings.HasPrefix(value, `"`) {
-			value = unquoted
-		}
-		read.fields[key] = value
 	}
+	read.fields = testfield.Fields(strings.Join(read.lines, "\n"))
 	for i < len(lines) {
 		opening := blockOpening.FindStringSubmatch(lines[i])
 		if opening == nil {

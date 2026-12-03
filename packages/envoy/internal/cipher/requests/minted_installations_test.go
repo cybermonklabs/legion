@@ -81,6 +81,7 @@ func requestRows(t *testing.T, m *Machine) (rows, records int) {
 // The named revert: drop the minted-source rule from gitHubScope, and the repository target is
 // granted an installation-wide token the caller did not ask for.
 func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIsRefusedWithItsOwnError(t *testing.T) {
+	t.Parallel()
 	m, enrollmentID, key := mintedFixture(t, policy.TierAgent, storedTokens(t, readPermissions, "acme", "ada"), tokensRead)
 
 	_, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada/proofs"), "")
@@ -115,6 +116,7 @@ func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIsRefusedWithItsO
 // The named revert: keep the check to github-app names, and the wider token's request goes to
 // its approver.
 func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneIsAsked(t *testing.T) {
+	t.Parallel()
 	wider := maps.Clone(readPermissions)
 	wider["administration"] = "write"
 	m, enrollmentID, key := mintedFixture(t, policy.TierHuman, storedTokens(t, wider, "acme", "ada"), tokensRead)
@@ -138,6 +140,7 @@ func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneI
 // one value slot, and the installations object one slot per account, so the proxy swaps the
 // stored token in where the session holds its placeholder, and a command's log is redacted of it.
 func TestAMintedInstallationsValueSplitsAsAGitHubAppValue(t *testing.T) {
+	t.Parallel()
 	split, err := airlockSplitOf("", policy.TypeGitHubInstallations, githubname.ValueToken, "ghs_stored_ada")
 	if err != nil || !maps.Equal(split.values, map[string]string{SlotValue: "ghs_stored_ada"}) {
 		t.Fatalf("the split of a bare token = %v, %v; want the one value slot holding it", split.values, err)
@@ -146,5 +149,29 @@ func TestAMintedInstallationsValueSplitsAsAGitHubAppValue(t *testing.T) {
 	split, err = airlockSplitOf("", policy.TypeGitHubInstallations, githubname.ValueInstallations, installations)
 	if err != nil || !slices.Equal(split.slots(), []string{SlotGitHubPrefix + "ada"}) || split.values[SlotGitHubPrefix+"ada"] != "ghs_stored_ada" {
 		t.Fatalf("the split of an installations object = %v, %v; want ada's slot holding its token", split.values, err)
+	}
+}
+
+// TestAnInstallationsSlotIsTheOneTheProxyReadsForItsOwner: the release writes each installation's
+// slot with GitHubSlot, the function the proxy reads the slot of the account a request's path
+// names with (proxy's accountSlot), so an owner GitHub answered in capitals has the slot a path
+// naming it in any case reads. The fold is ASCII's alone: an owner written with U+212A KELVIN SIGN
+// keeps it, where strings.ToLower, which the release folded with before, would fold it onto "k"
+// and give it the slot of the ASCII login "kelvin-org".
+func TestAnInstallationsSlotIsTheOneTheProxyReadsForItsOwner(t *testing.T) {
+	t.Parallel()
+	const kelvin = "\u212aelvin-org"
+	if got := GitHubSlot("Acme-Org"); got != SlotGitHubPrefix+"acme-org" {
+		t.Fatalf("GitHubSlot(Acme-Org) = %q; want %q", got, SlotGitHubPrefix+"acme-org")
+	}
+	if got := GitHubSlot(kelvin); got != SlotGitHubPrefix+kelvin {
+		t.Fatalf("GitHubSlot(%q) = %q; want the owner kept, %q: only A-Z is lowered", kelvin, got, SlotGitHubPrefix+kelvin)
+	}
+	installations := `{"installations":{"Acme-Org":{"installation_id":42,"token":"ghs_acme","expires_at":"2026-11-22T13:00:00Z"},` +
+		`"` + kelvin + `":{"installation_id":43,"token":"ghs_kelvin","expires_at":"2026-11-22T13:00:00Z"}}}`
+	split, err := airlockSplitOf("", policy.TypeGitHubApp, githubname.ValueInstallations, installations)
+	want := map[string]string{GitHubSlot("ACME-ORG"): "ghs_acme", GitHubSlot(kelvin): "ghs_kelvin"}
+	if err != nil || !maps.Equal(split.values, want) {
+		t.Fatalf("the split of installations Acme-Org and %q = %v, %v; want %v, each slot GitHubSlot's", kelvin, split.values, err, want)
 	}
 }

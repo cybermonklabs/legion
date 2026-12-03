@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -115,6 +114,7 @@ func TestHubListenerStartupProbePassesOnlyOnceV1Serves(t *testing.T) {
 	t.Parallel()
 	command, path := hubStartupProbe(t)
 	const gauge = "envoy_active_interests"
+	const stoppedGauge = "envoy_stopped_interests"
 	run := func(t *testing.T, state, scrape string, want int) {
 		t.Helper()
 		status, args := runHubStartupProbe(t, command, scrape)
@@ -133,18 +133,23 @@ func TestHubListenerStartupProbePassesOnlyOnceV1Serves(t *testing.T) {
 	if value, ok := gaugeSample(t, met.Handler(), gauge); ok {
 		t.Fatalf("/metrics has %s %d before openV1Routes, want no sample", gauge, value)
 	}
+	if value, ok := gaugeSample(t, met.Handler(), stoppedGauge); ok {
+		t.Fatalf("/metrics has %s %d before openV1Routes, want no sample", stoppedGauge, value)
+	}
 	run(t, "before /v1 opens", metricsScrape(t, met.Handler()), 1)
 
 	interestHeld, releaseInterest := newRelease(t)
 	rig := newListRig(t, listRigOptions{release: map[string]<-chan struct{}{"interest": interestHeld}})
 	assertListRefilling(t, rig.get("/v1/interests/"))
 	rig.assertNoSample(t, gauge)
+	rig.assertNoSample(t, stoppedGauge)
 	run(t, "while the interest copy's first read is held", metricsScrape(t, rig.handler), 1)
 
 	releaseInterest()
-	waitFor(t, 5*time.Second, "GET /v1/interests/ to answer 200 once the interest copy's read completed", func() bool {
+	waitFor(t, "GET /v1/interests/ to answer 200 once the interest copy's read completed", func() bool {
 		return rig.get("/v1/interests/").StatusCode == http.StatusOK
 	})
 	rig.assertSample(t, gauge, 0)
+	rig.assertSample(t, stoppedGauge, 0)
 	run(t, "once /v1 serves the interest list", metricsScrape(t, rig.handler), 0)
 }

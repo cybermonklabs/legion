@@ -25,16 +25,36 @@ import (
 // fact unspent (intake.Result.Unspent): the report can move between the sweep's read and this
 // transaction, and can clear — the reminder comes due and starts no turn — while the last step
 // and the launch the id is keyed on stand still. Spent, that id would be skipped at every later
-// sweep and the worker never repaired. Every other refusal spends it.
+// sweep and the worker never repaired.
+//
+// A claim unpromptedPhaseWorker holds whose issue the daemon records as waiting on another issue
+// (record.Issue.ReleasedForWaitAt) leaves the repair fact unspent too, at any length of quiet,
+// and writes nothing. The repair's start cannot be delivered before the issue holds a slot
+// again (startOrOwe marks it NeedsSlot), and while it waits it holds the pod from its idle
+// release (IdleHoldDelivery). The mark clears when admission gives the issue a slot again
+// (ClearReleasedForWait), and the first sweep after that applies this same fact under the same id,
+// which then writes the start row and the notice, since SilenceBound reads the configured bound
+// again. Such a worker's architect is told of the silence by the wait notice instead
+// (workerSilentWaiting), once it is past WaitSilenceBound. Every other refusal spends the fact.
+//
+// A silence of an architect's claim is an owner's (ownerSilent): no worker is started for it, and
+// what it can owe is the acceptance of the owner's its issue stands in.
 func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
+	if fact.Role == claim.RoleArchitect {
+		return e.ownerSilent(ctx, tx, fact)
+	}
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role)
 	if err != nil || read == nil {
 		return intake.Result{}, err
 	}
 	issue, now := read.issue, e.now()
-	if unpromptedPhaseWorker(issue, read.root, read.gate, fact.Role, read.run) &&
-		ReportExplainsQuiet(read.run.Claim.ActivityBackground, read.run.Claim.ActivityNextReminderAt, now) {
-		return intake.Result{Unspent: true}, nil
+	if unpromptedPhaseWorker(issue, read.root, read.gate, fact.Role, read.run) {
+		if ReportExplainsQuiet(read.run.Claim.ActivityBackground, read.run.Claim.ActivityNextReminderAt, now) {
+			return intake.Result{Unspent: true}, nil
+		}
+		if issue.ReleasedForWaitAt != nil && !fact.Waiting {
+			return intake.Result{Unspent: true}, nil
+		}
 	}
 	if !SilentPhaseWorker(issue, read.root, read.gate, fact.Role, read.run, fact.Bound, now) {
 		return intake.Result{}, nil
@@ -44,14 +64,56 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 	if read.run.Claim.Step.LastStep().After(fact.LastStep) {
 		return intake.Result{}, nil
 	}
+	if fact.Waiting {
+		return intake.Result{}, e.workerSilentWaiting(ctx, tx, issue, fact, now)
+	}
 	return intake.Result{}, e.repairSilence(ctx, tx, issue, read.root, read.run, read.row, fact, now)
+}
+
+// workerSilentWaiting writes the wait notice of a silent worker whose issue the daemon records as
+// waiting on another issue: one `worker-silent` notice to its architect that names
+// WaitSilenceBound, and no start row. workerSilent has already judged the worker silent against
+// that bound (SilentPhaseWorker, SilenceBound). The fact is spent once the notice is written, so
+// the next minute's sweep, which skips an applied id (internal/daemon's applySweepFacts), writes
+// no second notice of the same silence. One fact cannot both wait for the day and tell, because
+// a fact left unspent is applied again at every sweep and Engine.notice writes a notice at every
+// application.
+//
+// It writes nothing once the mark has cleared: the issue holds a slot again, and the repair fact
+// of the same silence writes the start row and the notice at the next sweep.
+func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.WorkerSilent, now time.Time) error {
+	if issue.ReleasedForWaitAt == nil {
+		return nil
+	}
+	silent := WorkerSilentWaitNotice(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep))
+	if err := e.notice(ctx, tx, issue.Key, silent); err != nil {
+		return err
+	}
+	e.warnOnCommit(ctx, "workflow: a phase worker of an issue waiting on another issue was found silent past the day; its architect is told",
+		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "last_step", fact.LastStep, "silent_for", silent.SilentFor, "sent", silent.Sent)
+	return nil
+}
+
+// WorkerSilentWaitNotice is the worker-silent notice of role, the phase worker of issue, which the
+// daemon records as waiting on another issue (record.Issue.ReleasedForWaitAt): when its agent last
+// stepped, for how long it has been silent (to the minute), the bound it passed (WaitSilenceBound),
+// that the issue gave its admission slot back to wait on another issue (ReleasedForWait), and
+// that the daemon wrote no start row (texts.SentNone), since a start would wait for that slot and
+// hold the pod meanwhile. The first sweep after the issue holds a slot again sends the worker its
+// phase's task if it is still quiet (repairSilence).
+func WorkerSilentWaitNotice(issue record.Issue, role claim.Role, lastStep time.Time, silent time.Duration) texts.WorkerSilentRecord {
+	return texts.WorkerSilentRecord{NoticeHead: texts.NoticeHead{Kind: texts.WorkerSilent, Issue: issue.Key}, Role: role, Phase: issue.Phase,
+		LastStep: lastStep.UTC(), SilentFor: silent.Round(time.Minute).String(), Bound: WaitSilenceBound.String(), Sent: texts.SentNone,
+		ReleasedForWait: true}
 }
 
 // phaseWorkerRecord reads what both silence facts are decided from: the issue, its tree root, the
 // tree's design gate, the role's run and its phase row. It answers nil where there is nothing to
-// do: no such issue, another run of it, a role that does not work its phase, a worker owed no
-// turn (PhaseWorkerOwedTurn), or a key that yields no claim token. The two cheap refusals come
-// before the other reads because the sweep cannot make them: a supervise.Claim carries no phase.
+// do: no such issue, another run of it, a role that works none of its steps that take work
+// (OpenStepsOf), a worker owed no turn (PhaseWorkerOwedTurn), or a key that yields no claim token.
+// The two cheap refusals come before the other reads because the sweep cannot make them: a
+// supervise.Claim carries no phase. The issue it answers stands at the phase the worker's step runs
+// as (IssueAtStep), which for an issue of one task is the issue's own.
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -60,14 +122,19 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if issue.Generation != generation {
 		return nil, nil
 	}
-	if working := OpenPhaseRole(issue.Phase); working == "" || working != role {
+	step, ok := readyStep(*issue, role)
+	if !ok {
 		return nil, nil
 	}
+	// The root is the issue as recorded where the issue is its own root; the worker's step is read
+	// at the phase it runs as (IssueAtStep).
+	root := issue
+	standing := IssueAtStep(*issue, step)
+	issue = &standing
 	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, role)
 	if err != nil || !owed {
 		return nil, err
 	}
-	root := issue
 	if issue.Tree != issue.Key {
 		if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
 			return nil, err
@@ -154,6 +221,11 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root recor
 			return err
 		}
 	}
+	// A held worker that stopped as its hold says is up between turns with no task, so the work
+	// goes with the hold, by the rule of every start (holdSentWorker).
+	if err := e.holdSentWorker(ctx, tx, issue, fact.Role); err != nil {
+		return err
+	}
 	silent := WorkerSilentNotice(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), fact.Bound, behind, row.Entry, given)
 	if err := e.notice(ctx, tx, issue.Key, silent); err != nil {
 		return err
@@ -170,8 +242,8 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root recor
 // wrote, read from the entry the phases row names (entry) and the one the claim was last given
 // (given): the work of that entry where the claim is behind it (texts.SentOwedEntry), the phase's
 // task again otherwise (texts.SentPhaseTask). It names the start row and not a prompt: a
-// suspension held over the claim refuses the start when the outbox runs it (supervise's
-// RuleHolds), which no record this handler reads shows.
+// suspension the operator or the controller holds over the agent refuses the start when the
+// outbox runs it (supervise's RuleHolds), which no record this handler reads shows.
 func WorkerSilentNotice(issue record.Issue, role claim.Role, lastStep time.Time, silent, bound time.Duration, behind bool, entry, given int64) texts.WorkerSilentRecord {
 	sent := texts.SentPhaseTask
 	if behind {

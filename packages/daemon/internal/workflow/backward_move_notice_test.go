@@ -11,13 +11,14 @@ import (
 )
 
 // A worker's own move back tells the architect that it is that move whatever its words. Main's
-// notice said "moved back to <to> by the <role>" before the role's words (noticeFor at d46ec4e0),
+// notice said "moved back to <to> by the <role>" before the role's words (noticeFor),
 // and the record said it only through the reason block, which a move whose role gave no words
 // leaves out. Such a notice named the role, the phase and the phase it moved to alone: what a
 // tester's fail, or a reviewer's request for changes, names when its completion carries no
 // summary. A worker's move back says so (moved_back: true), with words or none; a completion that
 // moves the issue to the same earlier phase does not.
 func TestAWorkersMoveBackSaysSoWithNoWords(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
@@ -34,7 +35,7 @@ func TestAWorkersMoveBackSaysSoWithNoWords(t *testing.T) {
 			handoff: record.PhaseRow{Role: claim.RoleTester, Verdict: "fail"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			notice, err := record.NoticeOf(NoticeFor("LEGION-208", tc.trigger, tc.from, phase.Implementing, tc.handoff, tc.reason, now))
+			notice, err := record.NoticeOf(NoticeFor("LEGION-208", tc.trigger, tc.from, phase.Implementing, tc.handoff, tc.reason, phase.RoleFor(tc.from), now))
 			if err != nil {
 				t.Fatal(err)
 			}

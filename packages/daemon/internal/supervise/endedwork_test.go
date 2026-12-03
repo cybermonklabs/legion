@@ -651,7 +651,7 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 				h.reportActivity(row.kinds...)
 				h.advance(time.Second)
 			}
-			h.conn.RefusePrompt(busyAnswer)
+			h.conn.FailPrompt(busyRefusal())
 			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 			h.wantState(StateWorking)
 			answered := h.clock.Now()
@@ -693,9 +693,9 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 // says it is streaming. Either the task still holds, and the answer confirms it (sendPending's
 // askFirst branch), or the issue has left its phase, and the drop puts the claim in working with
 // no task (answerAskFirstAfterDrop). The process dies in that turn. The record names the turn,
-// says the daemon has no report of it (EndedWork.Reported false), and the sentence says so. The
+// says the daemon has no report of it (EndedWork.Reported false), and the note says so. The
 // control is a report read after the answer: it is the turn's own, counted as a report, and the
-// sentence says that the turn's subagents and background jobs are gone, with no word that the
+// note says that the turn's subagents and background jobs are gone, with no word that the
 // daemon has no report.
 func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *testing.T) {
 	for _, through := range []struct {
@@ -721,7 +721,7 @@ func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *te
 			t.Run(through.name+": "+row.name, func(t *testing.T) {
 				h := newBareHarness(t)
 				holds := true
-				h.deps.PhaseHolds = func(context.Context, string, phase.Phase, uint64) (bool, error) { return holds, nil }
+				h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 				if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 					t.Fatal(err)
 				}
@@ -1072,7 +1072,7 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantEndedLine(cause)
 			sent := len(h.prompts())
-			h.must(RequestResume{Claim: h.token})
+			h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 			h.reach(StateReady)
 			told := h.wantPrompts(sent + 1)[sent]
 			if tc.turn && !strings.Contains(told.Message, saysTaskTurn) {

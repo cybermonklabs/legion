@@ -127,7 +127,13 @@ func runDispatchForPlan(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks 
 // makes, fails the test: it is no registration this derivation plans.
 func dispatchPlanBetween(t *testing.T, before, after *pulumitest.Mocks) dispatchPlan {
 	t.Helper()
-	first, second := dispatchPlanRequests(t, before), dispatchPlanRequests(t, after)
+	return dispatchPlanOf(t, dispatchPlanRequests(t, before), dispatchPlanRequests(t, after))
+}
+
+// dispatchPlanOf is dispatchPlanBetween's derivation on two runs' register requests by key
+// (dispatchPlanRequests).
+func dispatchPlanOf(t *testing.T, first, second map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest) dispatchPlan {
+	t.Helper()
 	plan := dispatchPlan{}
 	for key, request := range first {
 		next, ok := second[key]
@@ -370,4 +376,24 @@ func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
 		{globalAddressType, "example-dispatch-services"}: stepDelete,
 		{connectionType, "example-dispatch-services"}:    stepDelete,
 	})
+}
+
+// TestDispatchRouterNatAllocatesPortsOnDemand reads the RouterNat's registered inputs and fails
+// unless they hold every value of want: an unset endpoint-independent mapping reads nil, so it
+// fails as an enabled one does.
+func TestDispatchRouterNatAllocatesPortsOnDemand(t *testing.T) {
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	nat := m.Named(t, routerNatType, "example-dispatch")
+	want := map[string]any{
+		"minPortsPerVm":                    1024.0,
+		"maxPortsPerVm":                    65536.0,
+		"enableDynamicPortAllocation":      true,
+		"enableEndpointIndependentMapping": false,
+	}
+	got := map[string]any{}
+	for key := range want {
+		got[key] = normalizedProperty(nat.Inputs[resource.PropertyKey(key)])
+	}
+	require.Equal(t, want, got, "the Cloud NAT sets 1,024 ports per VM at least, dynamic port allocation up to 65,536 and endpoint-independent mapping off")
 }

@@ -45,10 +45,12 @@ var (
 	toArchitectAndController = []claim.Role{claim.RoleArchitect, claim.RoleController}
 	toReviewer               = []claim.Role{claim.RoleReviewer}
 	toMerger                 = []claim.Role{claim.RoleMerger}
+	toImplementer            = []claim.Role{claim.RoleImplementer}
 	toMergeForwardAskers     = []claim.Role{claim.RoleImplementer, claim.RoleMerger}
-	toHoldingWorkers         = []claim.Role{claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
+	toHoldingWorkers         = []claim.Role{claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 	toCheckRoles             = []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	toPhaseWorkers           = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
+	toHeldPhaseWorkers       = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	toPodRoles               = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 	toEveryRole              = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleController}
 )

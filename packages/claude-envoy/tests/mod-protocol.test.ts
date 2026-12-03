@@ -254,8 +254,8 @@ test("a message before a card opens no element of the tag of the card's answer b
 // Each card of this prompt has its blocks drawn again against everything in front of it
 // (`inFront`), and each such draw reads the whole prompt built so far, every earlier card's words
 // included, so the prompt took time quadratic in what it quotes: one session's message of 1 MiB
-// whose words hold many `<message-N` tags, then 100 small cards, took 2.5 to 2.6 s at d393bbea
-// in a Legion pod, where the same cards joined with no redraw (`inFront` returning the plain join)
+// whose words hold many `<message-N` tags, then 100 small cards, once took 2.5 to 2.6 s in a Legion
+// pod, where the same cards joined with no redraw (`inFront` returning the plain join)
 // passed this test, 198 ms for the whole file. The mod builds
 // this prompt in Claude Code's own process when a turn ends, for every row that turn did not read,
 // and nothing bounds how many rows there are or how long each is.

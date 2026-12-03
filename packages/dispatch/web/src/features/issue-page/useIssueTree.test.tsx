@@ -1,4 +1,4 @@
-import { expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -18,23 +18,44 @@ import type {
   DispatchEvent,
   DisplayTree,
   EventType,
+  IssueAskRow,
   IssueDetails,
   ReferenceTarget,
 } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { CitedPost } from "../refs/post-citation";
 import type { PostDeletion } from "../refs/post-marks";
-import type { TreeNode } from "./issue-tree";
-import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import {
+  type KnownReferences,
+  type PublishedReferences,
   ReferenceNamesProvider,
-  useKnownAmbiguousReferences,
   useKnownDeletedReferences,
   useKnownEditedReferences,
-  useKnownReferenceName,
-  useKnownReferenceNames,
-  usePublishReferenceNames,
-} from "./reference-names";
+  useKnownReferences,
+} from "../refs/reference-names";
+import type { TreeNode } from "./issue-tree";
+import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
+import { Publisher, publishedNames } from "./projection-fixture";
 import { nodesInOrder } from "./tree-keys";
 import { useIssueTree } from "./useIssueTree";
+
+/** The name the page published for `reference`, as a surface under the store reads it, or
+ *  `undefined` where it published none. */
+function useKnownReferenceName(reference: string): string | undefined {
+  return useKnownReferences().names.get(reference);
+}
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+// A row that pins the clock (`setSystemTime`) and is ended by the command's guard never reaches
+// its own `finally`, so the real clock comes back here too, before the next row.
+afterEach(() => {
+  setSystemTime();
+});
 
 /**
  * The names of the issue page's tree, across a change to the tree itself. The batched name read
@@ -89,6 +110,7 @@ const issue: IssueDetails = {
   created_by: { id: "alice", kind: "user" },
   decisions_artifact_id: "",
   design_gates: [],
+  due_date: null,
   external_links: [],
   holder_state: null,
   key: KEY,
@@ -101,6 +123,8 @@ const issue: IssueDetails = {
   plan_artifact_id: plan.id,
   primary_artifact_id: "",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   progress: { children: null, tasks: null },
   project: "CORE",
   rank: "U",
@@ -161,9 +185,11 @@ function stubTreeReads(
     targets: ReferenceTarget[];
   }>,
   {
+    asks = [],
     comments = [],
     held,
   }: {
+    readonly asks?: readonly IssueAskRow[];
     readonly comments?: readonly Comment[];
     readonly held?: { readonly read: TreeRead; readonly until: Promise<void> };
   } = {}
@@ -191,7 +217,7 @@ function stubTreeReads(
     }),
     spyOn(api, "listIssueAsks").mockImplementation(async () => {
       await answered("asks");
-      return [];
+      return [...asks];
     }),
     spyOn(api, "listComments").mockImplementation(async () => {
       await answered("comments");
@@ -354,6 +380,45 @@ test("a names read that fails for a tree that grew keeps the names in hand, and 
   }
 });
 
+// A names read back on a set of addresses whose failure the names line has counted holds no
+// answer there, so the line stands on it, busy while it runs again, but that failure is one the
+// line has said, so its count stays (`useLineRefusals`).
+test("a names read back on a set of addresses whose failure the line counted stands busy with its failure unchanged", async () => {
+  // Where set, a names read stays out until it settles; every one of them fails.
+  let out: Promise<void> | undefined;
+  const stubs = stubTreeReads(async () => {
+    await out;
+    throw new Error("the names read failed");
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const held = Promise.withResolvers<void>();
+  try {
+    const view = renderHook(() => useIssueTree(issue).namesFailure, { wrapper });
+    await waitFor(() => expect(view.result.current?.failure).toBe(1));
+    expect(view.result.current?.speaks, "the line's first failure was not said").toBe(true);
+    // A comment arrives, and the names read of the tree's new set fails too.
+    await act(async () => client.setQueryData(["comments", KEY], [comment]));
+    await waitFor(() => expect(view.result.current?.failure).toBe(2));
+    // The new set's names read answers, the one active read holding none, and the line leaves.
+    await act(async () => client.setQueriesData({ type: "active" }, (d) => d ?? { targets: [] }));
+    await waitFor(() => expect(view.result.current).toBeUndefined());
+    // The comment goes: the read moves back to the first set, whose failure the line counted, and
+    // is out.
+    out = held.promise;
+    await act(async () => client.setQueryData(["comments", KEY], []));
+    await waitFor(() => expect(view.result.current?.retrying).toBe(true));
+    expect(view.result.current?.failure, "the first set's failure was said again").toBe(2);
+    expect(view.result.current?.speaks, "the line said again a failure it had said").toBe(false);
+    view.unmount();
+  } finally {
+    held.resolve();
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
 /** What the batched name read answers for `refs`: the plan task's words for its address, and
  *  words of their own for every other. */
 function namedTargets(refs: readonly string[]): { targets: ReferenceTarget[] } {
@@ -464,7 +529,7 @@ test("The names are read in one batched request, after every other read has answ
 // The batched read resolves an id a comment writes short in the owner the reference names, and
 // answers under the reference as the request wrote it. So the names read is asked for the short
 // address itself, and the page publishes its answer under that address, which is the one a row
-// links it by.
+// links it by: a comment's citation, from the author it answers.
 test("a short address a comment cites is read as written and named from that answer", async () => {
   const cited = `dispatch://${KEY}/comment/c0b271c7`;
   const asked: string[][] = [];
@@ -474,7 +539,12 @@ test("a short address a comment cites is read as written and named from that ans
       return {
         targets: namedTargets(refs).targets.map((target) =>
           target.ref === cited
-            ? { ...target, kind: "comment", name: "The comment its short id names" }
+            ? {
+                ...target,
+                author: { id: "bob", kind: "user" },
+                kind: "comment",
+                name: "The comment its short id names",
+              }
             : target
         ),
       };
@@ -495,7 +565,7 @@ test("a short address a comment cites is read as written and named from that ans
       },
       { wrapper }
     );
-    await waitFor(() => expect(view.result.current).toBe("The comment its short id names"));
+    await waitFor(() => expect(view.result.current).toBe(`${KEY} · comment by bob`));
     expect(asked[0]).toContain(cited);
     view.unmount();
   } finally {
@@ -533,7 +603,7 @@ test("the page publishes an ambiguous reference a comment cites as ambiguous, a 
       () => {
         useIssueTree(issue);
         return {
-          ambiguous: useKnownAmbiguousReferences(),
+          ambiguous: useKnownReferences().ambiguous,
           names: [useKnownReferenceName(ambiguous), useKnownReferenceName(gone)],
           task: useKnownReferenceName(TASK_REF),
         };
@@ -551,9 +621,9 @@ test("the page publishes an ambiguous reference a comment cites as ambiguous, a 
   }
 });
 
-// R2 of dispatch://INFRA-1523: the page publishes an edited post a comment cites by its words
-// alone, and the post among the references whose post its author edited, so a link cuts the
-// words to its own length and marks what the cut left ` · edited`.
+// The page publishes an edited post a comment cites by its name alone - its citation - and the
+// post among the references whose post its author edited, so a link marks what its own cut left
+// ` · edited`.
 test("the page publishes an edited post a comment cites by its words, among the edited references", async () => {
   const cited = `dispatch://${KEY}/comment/c0ffee00`;
   const stubs = stubTreeReads(
@@ -561,7 +631,13 @@ test("the page publishes an edited post a comment cites by its words, among the 
       targets: namedTargets(refs).targets.map(
         (target): ReferenceTarget =>
           target.ref === cited
-            ? { ...target, edited_at: "2026-11-05T02:00:00Z", kind: "comment", name: "Hold it." }
+            ? {
+                ...target,
+                author: { id: "alice", kind: "user" },
+                edited_at: "2026-11-05T02:00:00Z",
+                kind: "comment",
+                name: "Hold it.",
+              }
             : target
       ),
     }),
@@ -586,7 +662,7 @@ test("the page publishes an edited post a comment cites by its words, among the 
       { wrapper }
     );
     await waitFor(() => expect([...view.result.current.edited]).toEqual([cited]));
-    expect(view.result.current.name).toBe("Hold it.");
+    expect(view.result.current.name).toBe(`${KEY} · comment by alice`);
     // A target nobody edited is published by its name and left out of the set.
     expect(view.result.current.task).toBe(NODE_TYPE_NAMES.plan_task);
     view.unmount();
@@ -596,8 +672,8 @@ test("the page publishes an edited post a comment cites by its words, among the 
 });
 
 // R3 of dispatch://INFRA-1523, and INFRA-1196's decision 342: the page publishes a deleted post a
-// comment cites by its deleted line, and the post among the deleted references by its delete, so
-// a row's words draw the line with its actor named as the page names an author.
+// comment cites by its citation and its deleted line, and the post among the deleted references
+// by its delete, so a row's words draw the line with its actor named as the page names an author.
 test("the page publishes a deleted post a comment cites by its deleted line, among the deleted references", async () => {
   const cited = `dispatch://${KEY}/comment/c0ffee00`;
   const deletion = { at: "2026-11-05T02:00:00Z", by: { id: "alice", kind: "user" } };
@@ -608,6 +684,7 @@ test("the page publishes a deleted post a comment cites by its deleted line, amo
           target.ref === cited
             ? {
                 ...target,
+                author: { id: "bob", kind: "user" },
                 deleted_at: deletion.at,
                 deleted_by: deletion.by,
                 kind: "comment",
@@ -637,7 +714,7 @@ test("the page publishes a deleted post a comment cites by its deleted line, amo
       { wrapper }
     );
     await waitFor(() => expect([...view.result.current.deleted]).toEqual([[cited, deletion]]));
-    expect(view.result.current.name).toBe("Deleted by alice");
+    expect(view.result.current.name).toBe(`${KEY} · comment by bob · Deleted by alice`);
     // A target nobody deleted is published by its name and left out of the map.
     expect(view.result.current.task).toBe(NODE_TYPE_NAMES.plan_task);
     view.unmount();
@@ -645,41 +722,25 @@ test("the page publishes a deleted post a comment cites by its deleted line, amo
     for (const stub of stubs) stub.mockRestore();
   }
 });
-
-/** What one surface publishes: the names it read, the references it read as ambiguous, the
- *  references among the names it read edited, and those it read deleted, none where absent. */
-interface Published {
-  readonly ambiguous: ReadonlySet<string>;
-  readonly deleted?: ReadonlyMap<string, PostDeletion>;
-  readonly edited?: ReadonlySet<string>;
-  readonly names: ReadonlyMap<string, string>;
-}
-
 /** What a link under the provider read on its latest render. */
 interface Seen {
   ambiguous?: ReadonlySet<string>;
+  cited?: ReadonlyMap<string, CitedPost>;
   deleted?: ReadonlyMap<string, PostDeletion>;
   edited?: ReadonlySet<string>;
+  known?: KnownReferences;
   names?: ReadonlyMap<string, string>;
-}
-
-/** A surface that publishes `published` for as long as it is mounted. */
-function Publisher({ published }: { readonly published: Published }): ReactNode {
-  usePublishReferenceNames(
-    published.names,
-    published.ambiguous,
-    published.edited,
-    published.deleted
-  );
-  return null;
 }
 
 /** A link under the provider, which writes what it reads into `seen` on every render. */
 function Reader({ seen }: { readonly seen: Seen }): ReactNode {
-  seen.ambiguous = useKnownAmbiguousReferences();
-  seen.deleted = useKnownDeletedReferences();
-  seen.edited = useKnownEditedReferences();
-  seen.names = useKnownReferenceNames();
+  const known = useKnownReferences();
+  seen.ambiguous = known.ambiguous;
+  seen.cited = known.cited;
+  seen.deleted = known.deleted;
+  seen.edited = known.edited;
+  seen.known = known;
+  seen.names = known.names;
   return null;
 }
 
@@ -687,31 +748,41 @@ function Reader({ seen }: { readonly seen: Seen }): ReactNode {
 // a sheet that draws the outline beside it each read the tree and publish what they read. One of
 // them leaving - the sheet closing, or a pane unmounting at a narrow width while the outline
 // stays - withdraws only what it published itself, so every link keeps the names the surfaces
-// still mounted read, and draws the references they read as ambiguous as written.
+// still mounted read, and draws the references they read as ambiguous as written. A comment is
+// named by its citation, from the author each surface's read answered.
 test("one publisher leaving keeps the names and ambiguous references another published", () => {
   const shared = `dispatch://${KEY}/comment/c0ffee00`;
   const other = "dispatch://CORE-7";
   const pageAmbiguous = `dispatch://${KEY}/comment/c0b271c7`;
   const sheetAmbiguous = `dispatch://${KEY}/ask/a5`;
-  const page: Published = {
+  // What each surface read - the names, the author it read of the comment both name, and the
+  // references it read as ambiguous - and what it publishes of that, made once, so a render in
+  // which no surface reads again publishes the same value.
+  const page = {
     ambiguous: new Set([pageAmbiguous]),
+    cited: new Map([[shared, { author: { id: "alice", kind: "user" } }]]),
     names: new Map([
       [TASK_REF, TASK_WORDS],
       [shared, "Hold the deploy."],
     ]),
   };
-  const sheet: Published = {
+  const sheet = {
     ambiguous: new Set([sheetAmbiguous]),
+    cited: new Map([[shared, { author: { id: "bob", kind: "user" } }]]),
     names: new Map([
       [other, "Another issue"],
       [shared, "Hold the deploy until Friday."],
     ]),
   };
+  const published = {
+    page: publishedNames(page.names, { ambiguous: page.ambiguous, cited: page.cited }),
+    sheet: publishedNames(sheet.names, { ambiguous: sheet.ambiguous, cited: sheet.cited }),
+  };
   const seen: Seen = {};
   const surfaces = (mounted: { readonly page: boolean; readonly sheet: boolean }) => (
     <ReferenceNamesProvider>
-      {mounted.page && <Publisher published={page} />}
-      {mounted.sheet && <Publisher published={sheet} />}
+      {mounted.page && <Publisher published={published.page} />}
+      {mounted.sheet && <Publisher published={published.sheet} />}
       <Reader seen={seen} />
     </ReferenceNamesProvider>
   );
@@ -721,7 +792,7 @@ test("one publisher leaving keeps the names and ambiguous references another pub
   expect(seen.names).toEqual(
     new Map([
       [TASK_REF, TASK_WORDS],
-      [shared, "Hold the deploy until Friday."],
+      [shared, `${KEY} · comment by bob`],
       [other, "Another issue"],
     ])
   );
@@ -735,7 +806,12 @@ test("one publisher leaving keeps the names and ambiguous references another pub
   // The sheet closes: the page's names stay, its own for the reference both named among them,
   // and so does the reference it read as ambiguous.
   view.rerender(surfaces({ page: true, sheet: false }));
-  expect(seen.names).toEqual(page.names);
+  expect(seen.names).toEqual(
+    new Map([
+      [TASK_REF, TASK_WORDS],
+      [shared, `${KEY} · comment by alice`],
+    ])
+  );
   expect(seen.ambiguous).toEqual(page.ambiguous);
 
   // The page leaves too: nothing is published.
@@ -745,26 +821,71 @@ test("one publisher leaving keeps the names and ambiguous references another pub
   view.unmount();
 });
 
+// A page publishes again each time one of its reads answers anew, its readings made anew with
+// it, though nothing it read of a post changed. A link is handed the same map of what the read
+// answered of each post, compared by value, and so the same value, so no surface draws again; a
+// fact of a post that does change hands it a new map.
+test("the same posts published again in new objects hand a link the same map of them", () => {
+  const comment = `dispatch://${KEY}/comment/c0ffee00`;
+  const part = `dispatch://${KEY}/ask/c0ffee01#b-a1`;
+  // Every object made anew on each call, as the page's read makes them.
+  const published = (askPart: CitedPost["askPart"]): PublishedReferences =>
+    publishedNames(
+      new Map([
+        [comment, "Hold the deploy."],
+        [part, "Yes"],
+      ]),
+      {
+        cited: new Map<string, CitedPost>([
+          [
+            comment,
+            {
+              author: { id: "planner", kind: "session", origin: { session_title: "Planner" } },
+            },
+          ],
+          [part, { askPart, author: { id: "alice", kind: "user" } }],
+        ]),
+      }
+    );
+  const seen: Seen = {};
+  const surface = (value: PublishedReferences) => (
+    <ReferenceNamesProvider>
+      <Publisher published={value} />
+      <Reader seen={seen} />
+    </ReferenceNamesProvider>
+  );
+  const view = render(surface(published("answer")));
+  expect(seen.names?.get(part)).toBe(`${KEY} · answer by alice`);
+  const { cited, known } = seen;
+  view.rerender(surface(published("answer")));
+  expect(seen.cited, "the same posts published anew handed a link a new map").toBe(cited);
+  expect(seen.known, "the same posts published anew handed a link a new value").toBe(known);
+
+  view.rerender(surface(published("option")));
+  expect(seen.cited).not.toBe(cited);
+  expect(seen.cited?.get(part)?.askPart).toBe("option");
+  view.unmount();
+});
+
 // A name and its edit mark come from one read. Where two surfaces name one post, the mark of the
 // one whose name stands - the last to publish - stands with it: the page read a comment edited,
 // and the sheet, publishing after it, read the comment deleted, whose deleted line takes no
-// mark, so a link reads that line unmarked and not as `Deleted by alice · edited`. Once the sheet
-// closes, the page's name and its mark stand again.
+// mark, so a link reads that line unmarked and not as `… · Deleted by alice · edited`. Once the
+// sheet closes, the page's name and its mark stand again.
 test("the edited mark a link reads is the one of the publisher whose name stands", () => {
   const deleted = `dispatch://${KEY}/comment/c0ffee00`;
   const edited = `dispatch://${KEY}/comment/c0ffee01`;
-  const page: Published = {
-    ambiguous: new Set(),
-    edited: new Set([deleted, edited]),
-    names: new Map([
+  const deletion = { at: "2026-11-05T02:00:00Z", by: { id: "alice", kind: "user" } };
+  const page = publishedNames(
+    new Map([
       [deleted, "Hold the deploy."],
       [edited, "Ship it."],
     ]),
-  };
-  const sheet: Published = {
-    ambiguous: new Set(),
-    names: new Map([[deleted, "Deleted by alice"]]),
-  };
+    { edited: new Set([deleted, edited]) }
+  );
+  const sheet = publishedNames(new Map([[deleted, ""]]), {
+    deleted: new Map([[deleted, deletion]]),
+  });
   const seen: Seen = {};
   const surfaces = (mounted: { readonly page: boolean; readonly sheet: boolean }) => (
     <ReferenceNamesProvider>
@@ -775,12 +896,12 @@ test("the edited mark a link reads is the one of the publisher whose name stands
   );
 
   const view = render(surfaces({ page: true, sheet: true }));
-  expect(seen.names?.get(deleted)).toBe("Deleted by alice");
+  expect(seen.names?.get(deleted)).toBe(`${KEY} · comment · Deleted by alice`);
   expect(seen.edited).toEqual(new Set([edited]));
 
   // The sheet closes: the page's own set stands, as it published it.
   view.rerender(surfaces({ page: true, sheet: false }));
-  expect(seen.names?.get(deleted)).toBe("Hold the deploy.");
+  expect(seen.names?.get(deleted)).toBe(`${KEY} · comment`);
   expect(seen.edited).toBe(page.edited);
 
   view.rerender(surfaces({ page: false, sheet: false }));
@@ -790,30 +911,28 @@ test("the edited mark a link reads is the one of the publisher whose name stands
 
 // A name and its delete come from one read, as a name and its edit mark do. Where two surfaces
 // name one post, the delete of the one whose name stands - the last to publish - stands with it:
-// the page read a comment standing, and the sheet, publishing after it, read it deleted, so a
-// row's words draw the sheet's deleted line from its delete. A post the sheet named standing,
-// which the page read deleted before, is read standing. Once the sheet closes, the page's names
-// and its own map stand again.
+// the page read a comment standing, and the sheet, publishing after it, read it deleted, so its
+// citation ends on the sheet's deleted line and a row's words draw that line from its delete. A
+// post the sheet named standing, which the page read deleted before, is read standing. Once the
+// sheet closes, the page's names and its own map stand again.
 test("the delete a link reads is the one of the publisher whose name stands", () => {
   const deleted = `dispatch://${KEY}/comment/c0ffee00`;
   const restored = `dispatch://${KEY}/comment/c0ffee01`;
   const deletion = { at: "2026-11-05T02:00:00Z", by: { id: "alice", kind: "user" } };
-  const page: Published = {
-    ambiguous: new Set(),
-    deleted: new Map([[restored, deletion]]),
-    names: new Map([
+  const page = publishedNames(
+    new Map([
       [deleted, "Hold the deploy."],
-      [restored, "Deleted by alice"],
+      [restored, ""],
     ]),
-  };
-  const sheet: Published = {
-    ambiguous: new Set(),
-    deleted: new Map([[deleted, deletion]]),
-    names: new Map([
-      [deleted, "Deleted by alice"],
+    { deleted: new Map([[restored, deletion]]) }
+  );
+  const sheet = publishedNames(
+    new Map([
+      [deleted, ""],
       [restored, "Ship it."],
     ]),
-  };
+    { deleted: new Map([[deleted, deletion]]) }
+  );
   const seen: Seen = {};
   const surfaces = (mounted: { readonly page: boolean; readonly sheet: boolean }) => (
     <ReferenceNamesProvider>
@@ -824,12 +943,14 @@ test("the delete a link reads is the one of the publisher whose name stands", ()
   );
 
   const view = render(surfaces({ page: true, sheet: true }));
-  expect(seen.names?.get(deleted)).toBe("Deleted by alice");
+  expect(seen.names?.get(deleted)).toBe(`${KEY} · comment · Deleted by alice`);
+  expect(seen.names?.get(restored)).toBe(`${KEY} · comment`);
   expect(seen.deleted).toEqual(new Map([[deleted, deletion]]));
 
   // The sheet closes: the page's own map stands, as it published it.
   view.rerender(surfaces({ page: true, sheet: false }));
-  expect(seen.names?.get(deleted)).toBe("Hold the deploy.");
+  expect(seen.names?.get(deleted)).toBe(`${KEY} · comment`);
+  expect(seen.names?.get(restored)).toBe(`${KEY} · comment · Deleted by alice`);
   expect(seen.deleted).toBe(page.deleted);
 
   view.rerender(surfaces({ page: false, sheet: false }));
@@ -838,9 +959,10 @@ test("the delete a link reads is the one of the publisher whose name stands", ()
 });
 
 // R21: the batched read names an ask by its question as stored, which is markdown, and every
-// link that reads the page's published names draws the name as it is, so the page publishes the
-// question's plain words, the name a chip naming the ask draws (`targetNaming`).
-test("a published name of an ask is its question's plain words, never its markdown", async () => {
+// surface that reads the page's published names draws the name as it is, so the page publishes
+// the ask's citation - its issue's key, "question" and its asker - as a link to the ask's address
+// reads it (R8), never the question's words and never its markdown.
+test("a published name of an ask is its citation, never its question's markdown", async () => {
   const cited = `dispatch://${KEY}/ask/ask-9`;
   const stubs = stubTreeReads(
     async (refs) => ({
@@ -848,6 +970,7 @@ test("a published name of an ask is its question's plain words, never its markdo
         target.ref === cited
           ? {
               ...target,
+              author: { id: "alice", kind: "user" },
               kind: "ask",
               name: "**Hold** the `deploy` until [the plan](https://example.com/plan) lands",
             }
@@ -870,7 +993,7 @@ test("a published name of an ask is its question's plain words, never its markdo
       },
       { wrapper }
     );
-    await waitFor(() => expect(view.result.current).toBe("Hold the deploy until the plan lands"));
+    await waitFor(() => expect(view.result.current).toBe(`${KEY} · question by alice`));
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
@@ -1355,7 +1478,7 @@ test("A plan with no role that the issue names by its id has its blocks read and
     expect(api.getArtifactBlocks).toHaveBeenCalledWith(roleless.id);
     // A comment citing the whole plan carries a chip that names it as the plan.
     const chips = nodesInOrder(view.result.current).find((node) => node.id === comment.id)?.chips;
-    expect(chips?.map(({ name, ref }) => ({ name, ref }))).toEqual([
+    expect(chips?.map((chip) => ({ name: chip.reading?.chipWord, ref: chip.ref }))).toEqual([
       { name: PRESET_NAMES.plan, ref: cites },
     ]);
     view.unmount();
@@ -1364,11 +1487,117 @@ test("A plan with no role that the issue names by its id has its blocks read and
   }
 });
 
+// A link titles another issue's whole spec by that issue's title (`issueOrDocumentTitle`), which
+// the batched read answers only under the issue's own address. So where a comment cites such a
+// spec alone, the page asks the one read for the issue beside it, and publishes the spec by the
+// issue's title for every plain line it feeds, with the page's word for a document beside it for
+// a chip to draw (`targetNaming`).
+test("another issue's spec a comment cites alone is read with its issue and published by the issue's title", async () => {
+  const other = "dispatch://CORE-9";
+  const cited = `${other}/spec`;
+  const title = "Other issue title";
+  const asked: string[][] = [];
+  const stubs = stubTreeReads(
+    async (refs) => {
+      asked.push([...refs]);
+      // The spec by its file name and the issue by its title, each where it is asked for.
+      return {
+        targets: namedTargets(refs).targets.map((target): ReferenceTarget => {
+          if (target.ref === cited) return { ...target, kind: "artifact", name: "spec.md" };
+          return target.ref === other ? { ...target, kind: "issue", name: title } : target;
+        }),
+      };
+    },
+    { comments: [{ ...comment, body: `Wait for ${cited} to be approved.` }] }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const view = renderHook(
+      () => {
+        useIssueTree(issue);
+        const known = useKnownReferences();
+        return { line: known.lines.get(cited), name: known.names.get(cited) };
+      },
+      { wrapper }
+    );
+    await waitFor(() => expect(view.result.current.name).toBeDefined());
+    expect(asked, "the names were read more than once").toHaveLength(1);
+    expect(asked[0]).toContain(cited);
+    expect(asked[0], "the names read was not asked for the spec's issue").toContain(other);
+    expect(view.result.current).toEqual({ line: NODE_TYPE_NAMES.document, name: title });
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+// A declined ask's note is drawn under its row in the Decisions view from the asks read, not from
+// a node of the tree, so the page asks the one names read for what the note cites, and no row
+// reads it itself. The ask is the row the server answers for a decline: `resolved`, with a
+// resolution of kind `declined` (the database's `asks_state_check` holds no `declined` state).
+test("what a declined ask's note cites is asked for in the one names read", async () => {
+  const cited = "dispatch://CORE-9";
+  const asked: string[][] = [];
+  const declined = {
+    anchor: null,
+    answer: null,
+    artifact_id: null,
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: { id: "session-1", kind: "session" },
+    block_id: null,
+    created_at: "2026-11-10T09:00:00Z",
+    edited_at: null,
+    id: "a-declined",
+    issue_key: KEY,
+    kind: "question",
+    last_reply: null,
+    multiple: false,
+    options: null,
+    question: "On a phone, where does the box sit?",
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-11-13T09:00:00Z",
+      kind: "declined",
+      reason: `Ask about ${cited} first.`,
+    },
+    state: "resolved",
+    urgency: "normal",
+  } satisfies IssueAskRow;
+  const stubs = stubTreeReads(
+    async (refs) => {
+      asked.push([...refs]);
+      return namedTargets(refs);
+    },
+    { asks: [declined] }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const view = renderHook(() => useIssueTree(issue), { wrapper });
+    await waitFor(() => expect(asked).toHaveLength(1));
+    expect(asked[0], "the names read was not asked for what the note cites").toContain(cited);
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
 // The batched read names a typed block by its stored excerpt, which opens on the block's
-// directive line. Every link that reads the page's published names draws the name as it is, so
-// the page publishes the name a chip naming the block draws (`targetNaming`): the first line of
-// the server's reading where the read sends one, and the page's word for the block's kind where
-// it sends none - never the directive line.
+// directive line. Every surface that reads the page's published names draws the name as it is,
+// so the page publishes the name a chip naming the block is cut from (`targetNaming`): the first
+// block of the server's reading where the read sends one, whole, and the page's word for the
+// block's kind where it sends none - never the directive line.
 test("A published name of a typed block is never its directive line", async () => {
   const opener = `:::plan_task{#t1 serves="dispatch://${KEY}/spec#b-r1"}`;
   const reading: DisplayTree = {
@@ -1485,13 +1714,12 @@ test("a tree mounted again past 30 s reads nothing, and a comment event reads th
     setSystemTime(Date.now() + 31_000);
     const again = renderHook(() => useIssueTree(issue).root, { wrapper });
     expect(taskWords(again.result.current)).toBe(TASK_WORDS);
-    // Long enough for a read the mount started to have been sent.
-    await act(async () => {
-      const waited = Promise.withResolvers<void>();
-      setTimeout(waited.resolve, 50);
-      await waited.promise;
-    });
-    expect(client.isFetching()).toBe(0);
+    // What a read the mount started would change: React Query starts a read the mount calls for
+    // in the mount's own effect, which `act` flushes, and calls its function as it starts it, so
+    // the state and the count read here are the ones such a read would have changed; no clock
+    // decides it.
+    await act(async () => {});
+    expect(client.isFetching(), "a read the mount started").toBe(0);
     expect(requests(), "no read is sent for a slot mounted again").toBe(loaded);
 
     // The comment is edited, and the feed refreshes what that event names.
@@ -1659,12 +1887,12 @@ const roadmap = issueDocument("artifact-roadmap", "roadmap-md", {
 
 // A project document's event is on the document and what it owns, each written under
 // `dispatch://CORE/artifact/roadmap-md`. A rename, a removal, a comment's edit and delete, the
-// edit of an ask its anchor puts on the document, or of a block ask through the ask's own route,
-// and an approval request's rewording carry the slug, so they leave a read naming another
-// document of the project alone too, `roadmap-md-2` among them; a new version and the edit of a
-// question asked of the document as a whole name the document by its id alone, as a version's
-// rewording of a block ask does, so they are held to the project's documents, which leaves
-// another project's documents and every issue alone.
+// edit of an ask its anchor puts on the document, or of a block ask through the ask's own route
+// or by a version's rewording, and an approval request's rewording carry the slug, so they leave
+// a read naming another document of the project alone too, `roadmap-md-2` among them; a new
+// version and the edit of a question asked of the document as a whole name the document by its
+// id alone, so they are held to the project's documents, which leaves another project's
+// documents and every issue alone.
 test("a project document's event refreshes the names reads naming that document, and none naming another", () => {
   const onDocument = { artifact_id: roadmap.id, issue_key: null };
   const naming = [
@@ -1805,8 +2033,9 @@ test("an artifact.created event refreshes the names read that cites that documen
 
 // The same rule on the page: every read of the tree is kept fresh by events, so a comment a
 // node's words cite, edited under the same address, is named anew only by the feed's rule for
-// the edit. The edit reads the names once more, and the page publishes the comment's new words
-// under its address, which every link beside the tree draws.
+// the edit. The edit reads the names once more, and the page publishes the new answer under its
+// address, which every link beside the tree draws: the comment's citation, which its words are no
+// part of, now marked edited.
 test("a cited comment's edit reads the names once more, and the page publishes its new words", async () => {
   const cited: Comment = { ...comment, body: "Hold the deploy.", id: "comment-2" };
   const address = `dispatch://${KEY}/comment/${cited.id}`;
@@ -1818,7 +2047,13 @@ test("a cited comment's edit reads the names once more, and the page publishes i
       return {
         targets: namedTargets(refs).targets.map((target) =>
           target.ref === address
-            ? { ...target, kind: "comment", name: stored[1]?.body ?? "" }
+            ? {
+                ...target,
+                author: stored[1]?.author,
+                kind: "comment",
+                name: stored[1]?.body ?? "",
+                ...(stored[1]?.edited_at ? { edited_at: stored[1].edited_at } : {}),
+              }
             : target
         ),
       };
@@ -1835,11 +2070,12 @@ test("a cited comment's edit reads the names once more, and the page publishes i
     const view = renderHook(
       () => {
         useIssueTree(issue);
-        return useKnownReferenceName(address);
+        return { edited: useKnownEditedReferences(), name: useKnownReferenceName(address) };
       },
       { wrapper }
     );
-    await waitFor(() => expect(view.result.current).toBe("Hold the deploy."));
+    await waitFor(() => expect(view.result.current.name).toBe(`${KEY} · comment by alice`));
+    expect([...view.result.current.edited]).toEqual([]);
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const named = asked.length;
 
@@ -1857,7 +2093,8 @@ test("a cited comment's edit reads the names once more, and the page publishes i
     await act(async () => {
       refreshQueries(client, eventRefreshTargets(event, "alice"));
     });
-    await waitFor(() => expect(view.result.current).toBe("Hold the deploy until Friday."));
+    await waitFor(() => expect([...view.result.current.edited]).toEqual([address]));
+    expect(view.result.current.name).toBe(`${KEY} · comment by alice`);
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(asked.length, "the edit sends one names read").toBe(named + 1);
     expect(asked.at(-1)).toContain(address);
@@ -1873,7 +2110,7 @@ test("a cited comment's edit reads the names once more, and the page publishes i
 // answer it held while the refetch is out, and TanStack keeps that answer when the refetch fails.
 // So the feed writes the correction's own facts into the answer it keeps (`markCorrectedPost`):
 // after a failed refetch the kept answer and the page's published name give a deleted post's
-// deleted line, never its old words, and mark an edited post edited.
+// deleted line after its citation, never its old words, and mark an edited post edited.
 
 /** A comment a turn cites by its whole id, as Dispatch stores one: a correction names the post by
  *  that id. */
@@ -1935,7 +2172,7 @@ async function openCorrectedPage(stored: Comment[]) {
       { wrapper }
     );
     unmount = view.unmount;
-    await waitFor(() => expect(view.result.current.name).toBe(OLD_WORDS));
+    await waitFor(() => expect(view.result.current.name).toBe(`${KEY} · comment`));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const socket = sockets.latest();
     act(() => socket.open());
@@ -2003,7 +2240,7 @@ test("a deleted post's names read whose refetch fails names the deleted line, ne
       published: page.view.result.current.name,
     }).toEqual({
       cached: [{ ...deleted.marks, gone: false, kind: "comment", name: "", ref: CITED }],
-      published: "Deleted by alice",
+      published: `${KEY} · comment · Deleted by alice`,
     });
   } finally {
     page.restore();
@@ -2039,7 +2276,7 @@ test("an edited post's names read whose refetch fails marks the post edited", as
 // The same where a new turn has changed the tree's set of addresses while every names read
 // fails: the page draws the answer the cache holds for the set it answered last
 // (`useLastAnswered`), and a delete that arrives only then writes its mark into that answer, so
-// the page names the deleted line there too, never the old words.
+// the page names the deleted line there too, after the citation, never the old words.
 test("a delete after a grown tree's names read failed names the deleted line, never the old words", async () => {
   const cited: Comment = { ...comment, body: OLD_WORDS, id: CITED_ID };
   const stored: Comment[] = [{ ...comment, body: `Read ${CITED} first.` }, cited];
@@ -2049,7 +2286,7 @@ test("a delete after a grown tree's names read failed names the deleted line, ne
     const second: Comment = { ...comment, body: "A second turn.", id: "comment-3" };
     stored.push(second);
     await page.deliver(feedEvent("comment.created", { ...second, artifact_name: "" }));
-    expect(page.view.result.current).toMatchObject({ name: OLD_WORDS, namesFailed: true });
+    expect(page.view.result.current).toMatchObject({ name: `${KEY} · comment`, namesFailed: true });
 
     const deleted = deletionOf(cited);
     stored[1] = deleted.stored;
@@ -2059,7 +2296,7 @@ test("a delete after a grown tree's names read failed names the deleted line, ne
       published: page.view.result.current.name,
     }).toEqual({
       cached: [{ ...deleted.marks, gone: false, kind: "comment", name: "", ref: CITED }],
-      published: "Deleted by alice",
+      published: `${KEY} · comment · Deleted by alice`,
     });
   } finally {
     page.restore();

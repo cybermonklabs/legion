@@ -26,3 +26,6 @@ body: |-
   routed to it.
   Dispatch fetches the identity token it presents to the listener within the call's own window, so
   a metadata server that does not answer no longer holds a registry read past that window.
+  A send that the listener hands to a stopped Legion agent's daemon names as its sender the session
+  its broker token proved, as a delivered send does, so the card the agent reads names whom it is
+  from where the send's body names no source session.

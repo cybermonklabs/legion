@@ -106,7 +106,7 @@ func sixtyCheckTexts(t *testing.T) []checksTally {
 	t.Helper()
 	fact, _, _ := sixtyChecks()
 	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBlocked)
+	seedMergeStateRound(t, pool, record.MergeStateBehind)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	apply("settled", fact)
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
@@ -138,7 +138,7 @@ func sixtyCheckTexts(t *testing.T) []checksTally {
 	}
 	reviewing := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing}
 	assignment := PhaseAssignment(reviewing, WorkingCopy(reviewing, nil), record.PhaseRow{}, &pr,
-		PhaseMove{Retried: "architect", Stuck: &StuckRound{Cause: texts.CauseMergeState, Head: headOne, MergeState: string(record.MergeStateBlocked)}})
+		PhaseMove{Retried: "architect", Stuck: &StuckRound{Cause: texts.CauseMergeState, Head: headOne, MergeState: string(record.MergeStateBehind)}})
 	kept := keptStatuses(pr, headOne)
 	wakeFact := fact
 	wakeFact.Statuses = kept
@@ -170,6 +170,7 @@ func sixtyCheckTexts(t *testing.T) []checksTally {
 // checks that passed and, apart from them, the 27 statuses that passed, names gh pr checks with
 // the pull request and its repository, and the settlement and the wake name the phase.
 func TestEveryTextOfASixtyCheckHeadNamesItsSkippedChecksSkipped(t *testing.T) {
+	t.Parallel()
 	_, skipped, conclusion := sixtyChecks()
 	for _, got := range sixtyCheckTexts(t) {
 		if !slices.Equal(got.skipped, skipped) {
@@ -209,6 +210,7 @@ func TestEveryTextOfASixtyCheckHeadNamesItsSkippedChecksSkipped(t *testing.T) {
 // (workflow/review.go's skippedRanNothing, "a skipped check ran nothing on this head"). Here each
 // text of a head with a skipped check carries it as a field.
 func TestEachTextOfAHeadWithASkippedCheckSaysOnceThatItRanNothing(t *testing.T) {
+	t.Parallel()
 	for _, got := range sixtyCheckTexts(t) {
 		if got.text == "phase-assignment" {
 			continue // INFRA-4135 R1 names the CI settled line, the notice of the head, and the wake task

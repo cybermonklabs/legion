@@ -31,6 +31,7 @@ import (
 // whatever roles it suspended: the debt has ended, the low message to a released role finishes
 // undelivered, and nothing launches the implementer.
 func TestAResumeLaunchesARoleThePauseStoppedForItsHeldLowMessageAfterAReleaseOfAnotherRole(t *testing.T) {
+	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	worker := r.token(issue, claim.RoleImplementer)

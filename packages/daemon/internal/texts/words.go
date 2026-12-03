@@ -112,11 +112,11 @@ func wordsPathsOf(paths []string, v reflect.Value, path string) []string {
 		}
 		switch {
 		case field.Type == wordsType:
-			if !value.Interface().(Words).empty() {
+			if !value.Interface().(Words).Empty() {
 				paths = append(paths, name)
 			}
 		case field.Type == wordsPtrType:
-			if !value.IsNil() && !value.Elem().Interface().(Words).empty() {
+			if !value.IsNil() && !value.Elem().Interface().(Words).Empty() {
 				paths = append(paths, name)
 			}
 		case field.Tag.Get("texts") == wordsTag:
@@ -158,15 +158,46 @@ func Carry(text string, limit int, more bool) Words {
 	return Words{Text: head, Rest: rest}
 }
 
-// Block draws w in a block of its own, the block that carries another author's words after a
-// text's fields (dispatch://INFRA-3686/spec R1), as the whole of its text: its tag is the one
-// blockTags gives a block with nothing before it and no other block beside it. The opening tag
-// carries the attributes by, at, field, rest and more, in that order, each only where it is set.
-// Then come a new line, the words exactly as given, a new line and the closing tag. Render draws
-// the blocks of a text together (drawBlocks), since the tag of each is chosen against the lines
-// before them and the words of them all.
-func Block(name string, w Words) string {
-	return drawBlock(blockTags(nil, []block{{name: name, words: w}})[0], w)
+// BlockUnder draws w in a block of its own under tag, the block that carries another author's words
+// after a text's fields (dispatch://INFRA-3686/spec R1). The opening tag carries the attributes by,
+// at, field, rest and more, in that order, each only where it is set. Then come a new line, the
+// words exactly as given, a new line and the closing tag. The tag is the caller's: a caller that
+// draws one block again in a text it holds chooses it against the rest of that text with BlockTag
+// (workflow's withTaskTextBlock), and Render draws the blocks of a text together (drawBlocks),
+// since the tag of each is chosen against the lines before them and the words of them all.
+func BlockUnder(tag string, w Words) string {
+	var b strings.Builder
+	b.Grow(len(tag)*2 + len(w.Text) + 64)
+	b.WriteString("<")
+	b.WriteString(tag)
+	if w.By != "" {
+		writeAttribute(&b, "by", w.By)
+	}
+	if !w.At.IsZero() {
+		writeAttribute(&b, "at", formatTime(w.At))
+	}
+	if w.Field != "" {
+		writeAttribute(&b, "field", w.Field)
+	}
+	if w.Rest > 0 {
+		writeAttribute(&b, "rest", strconv.Itoa(w.Rest))
+	}
+	if w.More {
+		writeAttribute(&b, "more", "true")
+	}
+	b.WriteString(">\n")
+	b.WriteString(w.Text)
+	b.WriteString("\n</")
+	b.WriteString(tag)
+	b.WriteString(">")
+	return b.String()
+}
+
+// BlockTag is the tag a block of w named name takes in a text whose other parts are rest, the
+// parts of the text the block joins that are not the block itself: the one blockTags gives it
+// against rest as the lines before it, so neither a part nor w's words open or close it.
+func BlockTag(name string, w Words, rest ...string) string {
+	return blockTags(rest, []block{{name: name, words: w}})[0]
 }
 
 // block is one block of a text: the name of the field that holds the words, and the words.
@@ -181,7 +212,7 @@ func drawBlocks(before []string, blocks []block) []string {
 	tags := blockTags(before, blocks)
 	drawn := make([]string, len(blocks))
 	for i, b := range blocks {
-		drawn[i] = drawBlock(tags[i], b.words)
+		drawn[i] = BlockUnder(tags[i], b.words)
 	}
 	return drawn
 }
@@ -351,7 +382,7 @@ func joinParts(parts []string, drawn func(part int) bool) string {
 		from := 0
 		for _, d := range found[i] {
 			b.WriteString(part[from:d.start])
-			// The block as drawBlock draws it, its opening tag's attributes as that tag wrote them.
+			// A block as BlockUnder draws it, its opening tag's attributes as that tag wrote them.
 			b.WriteString("<")
 			b.WriteString(tags[0])
 			b.WriteString(d.attributes)
@@ -368,11 +399,11 @@ func joinParts(parts []string, drawn func(part int) bool) string {
 	return b.String()
 }
 
-// drawnOpening is the opening tag of a block as drawBlock draws it, a line of its own: the tag,
+// drawnOpening is the opening tag of a block as BlockUnder draws it, a line of its own: the tag,
 // then each attribute as writeAttribute writes it, whose value holds no double quote and no angle
 // bracket, since writeAttribute escapes all three. It is the TypeScript reader's rule too
-// (OPENING, packages/envoy-client/src/words-block.ts), and testdata/in-front.json holds the two
-// to one output: a line whose value holds a raw <, > or " opens no block for either.
+// (OPENING, packages/envoy-client/src/words-block.ts), and testdata/in-front.json holds the two to
+// one output: a line whose value holds a raw <, > or " opens no block for either.
 var drawnOpening = regexp.MustCompile(`^<([A-Za-z_][A-Za-z0-9_]*(?:-[1-9][0-9]*)?)((?: [a-z]+="[^"<>]*")*)>$`)
 
 // drawnBlock is one block of a drawn text: where its opening line starts and where its closing
@@ -424,29 +455,8 @@ func drawnBlocks(text string) []drawnBlock {
 			}
 			at += line + 1
 		}
-		ran := -1
-		for at < len(text) && text[at] == '<' {
-			opened := strings.IndexByte(text[at:], '\n')
-			if opened < 0 {
-				break
-			}
-			match := drawnOpening.FindStringSubmatch(text[at : at+opened])
-			if match == nil {
-				break
-			}
-			wordsAt := at + opened + 1
-			closing := "\n</" + match[1] + ">"
-			closed := strings.Index(text[wordsAt:], closing)
-			if closed < 0 {
-				break
-			}
-			end := wordsAt + closed + len(closing)
-			if end < len(text) && text[end] != '\n' {
-				break
-			}
-			blocks = append(blocks, drawnBlock{start: at, end: end, tag: match[1], attributes: match[2], words: text[wordsAt : wordsAt+closed]})
-			at, ran = end+1, end
-		}
+		run, ran := blockRun(text, at)
+		blocks = append(blocks, run...)
 		if ran < 0 || !strings.HasPrefix(text[ran:], "\n\n") {
 			break
 		}
@@ -455,37 +465,78 @@ func drawnBlocks(text string) []drawnBlock {
 	return blocks
 }
 
-// drawBlock draws w under tag.
-func drawBlock(tag string, w Words) string {
-	var b strings.Builder
-	b.Grow(len(tag)*2 + len(w.Text) + 64)
-	b.WriteString("<")
-	b.WriteString(tag)
-	if w.By != "" {
-		writeAttribute(&b, "by", w.By)
+// blockRun is the run of blocks of text whose first opening line starts at at, in their order, and
+// where the last of them ends (ran), -1 where the line at at opens no block: each block closes on
+// the first line after its opening that is its closing tag, the next opens on the line after, and
+// the run ends at the first line that opens no block or at a block that never closes.
+func blockRun(text string, at int) (blocks []drawnBlock, ran int) {
+	ran = -1
+	for at < len(text) && text[at] == '<' {
+		opened := strings.IndexByte(text[at:], '\n')
+		if opened < 0 {
+			break
+		}
+		match := drawnOpening.FindStringSubmatch(text[at : at+opened])
+		if match == nil {
+			break
+		}
+		wordsAt := at + opened + 1
+		closing := "\n</" + match[1] + ">"
+		closed := strings.Index(text[wordsAt:], closing)
+		if closed < 0 {
+			break
+		}
+		end := wordsAt + closed + len(closing)
+		if end < len(text) && text[end] != '\n' {
+			break
+		}
+		blocks = append(blocks, drawnBlock{start: at, end: end, tag: match[1], attributes: match[2], words: text[wordsAt : wordsAt+closed]})
+		at, ran = end+1, end
 	}
-	if !w.At.IsZero() {
-		writeAttribute(&b, "at", formatTime(w.At))
-	}
-	if w.Field != "" {
-		writeAttribute(&b, "field", w.Field)
-	}
-	if w.Rest > 0 {
-		writeAttribute(&b, "rest", strconv.Itoa(w.Rest))
-	}
-	if w.More {
-		writeAttribute(&b, "more", "true")
-	}
-	b.WriteString(">\n")
-	b.WriteString(w.Text)
-	b.WriteString("\n</")
-	b.WriteString(tag)
-	b.WriteString(">")
-	return b.String()
+	return blocks, ran
 }
 
-// empty says whether w carries nothing at all: no words, no cut and no mark that more follows.
-func (w Words) empty() bool {
+// Span is one block of a text Render drew, as FirstRecord reads it: where its opening line starts
+// and where its closing tag ends in the text, its tag and its words.
+type Span struct {
+	Start, End int
+	Tag, Words string
+}
+
+// Name is the name of the field whose words the span holds: its tag without the -n that a step
+// past held tags added.
+func (s Span) Name() string {
+	return drawnBlock{tag: s.Tag}.name()
+}
+
+// FirstRecord reads the first record of text, a text Render drew (Drawn), the way drawnBlocks reads
+// each record of a text: fields is where the record's fields end, the line break after the last
+// field line, and blocks is the record's run of blocks in their order, none where it has none. A
+// record's fields are the lines before its first line that starts with <, or before the first
+// blank line where no block comes first, since Render joins one record to the next by a blank line
+// and ends a record with its last block. The run ends at the first line that opens no block, so
+// what follows it, a reviewer's round line or another record, is not the record's.
+func FirstRecord(text string) (fields int, blocks []Span) {
+	fields = len(text)
+	if blank := strings.Index(text, "\n\n"); blank >= 0 {
+		fields = blank
+	}
+	at := strings.Index(text, "\n<")
+	if at < 0 || at >= fields {
+		return fields, nil
+	}
+	run, _ := blockRun(text, at+1)
+	for _, d := range run {
+		blocks = append(blocks, Span{Start: d.start, End: d.end, Tag: d.tag, Words: d.words})
+	}
+	return at, blocks
+}
+
+// Empty says whether w carries nothing at all: no words, no cut and no mark that more follows. It
+// is the rule for a Words value, which a block is left out by and a wait's words are kept by
+// (record.WaitWordsOf). A string words field has no such rule but its text: it is set when it is
+// not empty (WordsPaths, awaitingChildrenNotice).
+func (w Words) Empty() bool {
 	return w.Text == "" && w.Rest == 0 && !w.More
 }
 

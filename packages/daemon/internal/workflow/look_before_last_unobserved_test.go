@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Main's checkTask (workflow/check.go at d46ec4e0) said on every look, the last or not: "a
+// Main's checkTask (workflow/check.go) said on every look, the last or not: "a
 // requirement observed as not met, or still unobserved when no look follows this one, whether or
 // not production carries the merge, is a defect". INFRA-3686's R8 keeps dispatch://INFRA-4533's R1
 // whole (the architect's ruling), whose first sentence is "Each text below states R7", and
@@ -14,6 +14,7 @@ import (
 // check, and one not met there, or still not observed at the last look, fails that check." The
 // branch's task of a look before the last says only not_met_requirement: fail.
 func TestALookBeforeTheLastStatesTheLastLooksFailOfAnUnobservedRequirement(t *testing.T) {
+	t.Parallel()
 	for _, tc := range checkTaskWakes {
 		_, task := checkTaskFor(tc.cause, tc.detail, false)
 		if !strings.Contains(task, "unobserved") {

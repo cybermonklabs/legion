@@ -17,7 +17,8 @@ import { UNESCAPED_LINE_BREAKS } from "./line-text";
  * the device, so the kind line says which one holds the step.
  *
  * Each kind is declared once, where its notice is built (`noticeKind`), and `noticeText` writes a
- * notice of it from a value for each field the kind declares.
+ * notice of it from a value for each field the kind declares. Every kind declared is in one list,
+ * `DECLARED_NOTICE_KINDS`.
  */
 export interface NoticeKind<Field extends string> {
   /** The key the notice's lines sit under. */
@@ -32,13 +33,49 @@ export interface NoticeKind<Field extends string> {
  *  states as a list. `undefined` leaves the field out of this notice. */
 export type NoticeValue = string | number | boolean | readonly string[] | undefined;
 
-/** Declares a notice kind: the one place that names its root, its kind and its fields. */
+/** A notice kind as `noticeKind` declared it, with the file of the module that declared it. */
+export interface DeclaredNoticeKind {
+  /** The file of the module whose top level declared the kind, as the call stack names it. */
+  readonly module: string;
+  readonly notice: NoticeKind<string>;
+}
+
+const declared: DeclaredNoticeKind[] = [];
+
+/**
+ * Every notice kind `noticeKind` has declared in this process, in the order their modules loaded:
+ * the one list of the plugins' notices. Each package that declares notices ranges it in its test
+ * `'every plugin notice states its fields'` for the kinds its own files declare (`module`), and
+ * fails each one the test renders none of, so a kind declared with no rendering fails there.
+ */
+export const DECLARED_NOTICE_KINDS: readonly DeclaredNoticeKind[] = declared;
+
+/** Declares a notice kind: the one place that names its root, its kind and its fields. The kind
+ *  goes into `DECLARED_NOTICE_KINDS`. */
 export function noticeKind<const Field extends string>(
   root: "envoy" | "legion",
   kind: string,
   fields: readonly Field[]
 ): NoticeKind<Field> {
-  return { root, kind, fields };
+  const notice = { root, kind, fields };
+  declared.push({ module: declaringModule(), notice });
+  return notice;
+}
+
+/** The file of the module that called `noticeKind`: the frame below `noticeKind`'s own, read
+ *  through the call-site API Bun and V8 share (`Error.captureStackTrace`,
+ *  `CallSite.getFileName`). A kind is declared at the top level of its module, so that frame is
+ *  the module's. */
+function declaringModule(): string {
+  const prepare = Error.prepareStackTrace;
+  const trace: { stack?: unknown } = {};
+  try {
+    Error.prepareStackTrace = (_error, frames) => frames[0]?.getFileName() ?? "";
+    Error.captureStackTrace(trace, noticeKind);
+    return typeof trace.stack === "string" ? trace.stack : "";
+  } finally {
+    Error.prepareStackTrace = prepare;
+  }
 }
 
 /**

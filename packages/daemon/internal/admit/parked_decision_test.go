@@ -534,7 +534,8 @@ func TestARootReadmittedOnAnOlderApprovalIsToldBothVersions(t *testing.T) {
 			starts := architectStartRows(t, pool)
 			// tc.want is what the start names of what the tree is owed, in the kept-decisions task
 			// that leads the root's own first task (workflow.ArchitectStartTask).
-			want := architectStart(t, pool, admission, "LEGION-ROOT", workflow.KeptDecisionsTask("LEGION-ROOT", tc.want))
+			keptTask, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, admission.engine.GatedSteps(), "LEGION-ROOT", tc.want)
+			want := architectStart(t, pool, admission, "LEGION-ROOT", keptTask)
 			if len(starts) != 1 || starts[0].Task != want {
 				t.Fatalf("architect starts %#v, want one whose task is %q", starts, want)
 			}
@@ -616,8 +617,7 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 // starts its architect naming both versions: the second re-admission finds no gate and keeps the
 // pair the first kept, which the undelivered start released.
 func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *testing.T) {
-	versions := workflow.KeptDecisionsTask("LEGION-ROOT", record.KeptDecisions{
-		KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 3, Latest: 4}})
+	versions, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, config.DesignGateRootIssues.Steps(), "LEGION-ROOT", keptVersions(3, 4))
 	ctx := context.Background()
 	pool := migratedPool(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -649,6 +649,69 @@ func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *test
 	if starts := architectStartRows(t, pool); len(starts) != 1 ||
 		starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT", versions) {
 		t.Fatalf("second architect starts %#v, want one whose task names %q", starts, versions)
+	}
+}
+
+// keptVersions is what a start names of the person's approval of version approved of LEGION-ROOT's
+// primary document, which has moved on to version latest (workflow.KeptDecisionsTask): the step, its
+// document and both versions.
+func keptVersions(approved, latest int) record.KeptDecisions {
+	return record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: approved, Latest: latest}}
+}
+
+// The approval a re-admission keeps is the person's own (record.DesignGate.ApprovedByPerson), never
+// the version an ancestor's approval opened the step at (dispatch://INFRA-3320, R2 and R3). A step
+// that stands open on a basis at version 4 holds the person's approval of version 2 apart, and the
+// new generation's start task names that approval and the version the document has reached, ahead
+// of the first act of the shape the record gives the root
+// (workflow.ArchitectStartTask). A step on a basis that holds no person's approval names none, and
+// so names no approval of version 4. A step whose basis a new version closed falls back to the
+// person's approval, and the task names it at the new version.
+func TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis(t *testing.T) {
+	basis := record.GateBasis{Issue: "LEGION-UP", ArtifactID: "artifact-up", Version: 3, Approval: record.EventMark{Seq: 40, At: fixedNow},
+		Approver: "user:alice", RegisteredAt: fixedNow}
+	// The person approved version 2 of LEGION-ROOT's primary document; the basis opened version 4.
+	personal := record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(2),
+		ApprovedMark: record.EventMark{Seq: 3, At: fixedNow}}
+	closed := record.CloseBasis(record.OpenOnBasis(personal, basis))
+	closed.LatestVersion = 5
+	for _, tc := range []struct {
+		name     string
+		gate     record.DesignGate
+		want     record.KeptDecisions
+		approved int
+	}{
+		{"a step open on a basis that keeps the person's approval of version 2", record.OpenOnBasis(personal, basis), keptVersions(2, 4), 2},
+		{"a step open on a basis with no person's approval",
+			record.OpenOnBasis(record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4}, basis), record.KeptDecisions{}, 0},
+		{"a step whose basis a new version closed", closed, keptVersions(2, 5), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool := migratedPool(t)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+				Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil)
+			admission := New(record.NewStore(), engine, 1, testProject, nil)
+			admission.now = func() time.Time { return fixedNow }
+			parkedRoot(t, pool)
+			seedGate(t, pool, tc.gate)
+
+			readmitRoot(t, pool, admission)
+
+			starts := architectStartRows(t, pool)
+			decided, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, admission.engine.GatedSteps(), "LEGION-ROOT", tc.want)
+			if want := architectStart(t, pool, admission, "LEGION-ROOT", decided); len(starts) != 1 || starts[0].Task != want {
+				t.Fatalf("architect starts %#v, want one whose task is %q", starts, want)
+			}
+			if tc.want.Approved == 0 && hasField(starts[0].Task, "approval_step") {
+				t.Fatalf("the start task = %q, want it to name no approval: no person approved a version of the root's document", starts[0].Task)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				if approved, _, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != tc.approved {
+					t.Fatalf("kept approval after the re-admission = %d, %v; want %d", approved, err, tc.approved)
+				}
+			})
+		})
 	}
 }
 

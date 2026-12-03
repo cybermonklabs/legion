@@ -50,8 +50,8 @@
 // its own, and waits for it to hold no task and run no turn before it drives it (awaitQuiet), so
 // a step that failed leaves the next one a claim it can read.
 //
-// What a step reads of the relaunch it reads where no new Go symbol is needed: the words of the
-// sentence as literals (relaunchDiedWords and its siblings), and the claim row's `ended_work`
+// What a step reads of the relaunch it reads where no new Go symbol is needed: the lines of the
+// note as literals (relaunchDiedWords and its siblings), and the claim row's `ended_work`
 // through SQL (readEndedWork), so over the base commit, whose schema has no such column, the read
 // itself is the failure of the assertion that reads it rather than a driver that does not build.
 package daemon
@@ -79,16 +79,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -131,11 +127,31 @@ const relaunchFirstPromptWithin = 90 * time.Second
 // (pi-legion/extensions/legion.ts, SESSION_ACTIVITY_PERIOD_MS).
 const relaunchReportWithin = time.Minute
 
-// deepWorkerSystemLine is the first line of packages/pi-legion/agents/deep-worker.md's body, which
-// Oh My Pi puts in the system prompt of a `task` subagent of that agent, and nowhere else: it is
-// how the stand-in tells the subagent's own request from a turn of the role's, as the plugins'
-// own pin test does (packages/pi-legion/extensions/legion-session-activity-omp.test.ts).
-const deepWorkerSystemLine = "You are an autonomous coding worker"
+// deepWorkerSystemLine is the first line of packages/pi-legion/agents/deep-worker.md's body, below
+// its frontmatter, which Oh My Pi puts in the system prompt of a `task` subagent of that agent,
+// and nowhere else: it is how the stand-in tells the subagent's own request from a turn of the
+// role's, as the plugins' own pin tests do (isRequestOf, packages/pi-shared/test/omp-harness.ts).
+// It is read from the file the pane loads, so this proof holds no word of the definition.
+func deepWorkerSystemLine(t *testing.T, root string) string {
+	t.Helper()
+	file := filepath.Join(root, "packages", "pi-legion", "agents", "deep-worker.md")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	text := string(data)
+	_, body, ok := strings.Cut(text, "\n---\n")
+	if !ok || !strings.HasPrefix(text, "---\n") {
+		t.Fatalf("%s has no frontmatter", file)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	t.Fatalf("%s has no body below its frontmatter", file)
+	return ""
+}
 
 // The lines of the relaunch note a step reads, as supervise.RelaunchNote renders them at this head
 // for a death (endDied, supervise/endedwork.go). They are literals rather than calls of
@@ -208,6 +224,7 @@ type busyPane struct {
 // recall, a turn of the agent's own, a newer task in a late turn, a worker in no turn, and the
 // three relaunches.
 func TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newBusyRelaunchLive(t)
 	r.run("busy-late-turn", r.busyLateTurn)
@@ -269,6 +286,7 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 		strings.TrimSpace(string(version)), omp)
 
 	root := proofCheckoutRoot(t)
+	subagentMark := deepWorkerSystemLine(t, root)
 	r.note("the daemon, legion and both plugins are this checkout's: %s", root)
 	work := t.TempDir()
 	r.legion = buildProofLegion(t, root, work)
@@ -277,7 +295,7 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 	installProofPlugins(t, root, work, r.home, r.profile, omp)
 	r.hindsight = newHindsightStandin(t)
 	for _, pane := range r.panes {
-		pane.stand = newScriptedStandin(t, pane.provider)
+		pane.stand = newScriptedStandin(t, pane.provider, subagentMark)
 	}
 	r.writeOmpProfile()
 	r.overlays = r.writeOverlays(work)
@@ -288,7 +306,7 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 
 	r.seed()
 	r.daemon = newRecordingLog(r.log())
-	r.d = startDaemonWithin(t, r.cfg, r.overrides(), slog.New(r.daemon), 60*time.Second)
+	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
 	for _, pane := range r.panes {
 		r.awaitReady(pane.token)
 	}
@@ -302,20 +320,13 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 	return r
 }
 
-// overrides is the daemon this proof boots: the local runtime over the real worker stream, the API
-// listener the fixture holds, and the workflow's App tokens stood in for. The clock is the real
-// one: the daemon's wait for a turn is what a held recall outlasts, and it is measured where it is
-// real.
+// overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), and
+// the workflow's App tokens stood in for. The clock is the real one: the daemon's wait for a turn
+// is what a held recall outlasts, and it is measured where it is real.
 func (r *busyRelaunchLive) overrides() overrides {
-	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source,
-			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-			r.rt.conns, r.rt.stream = listener, address
-			return r.rt, nil
-		},
-		listen:         heldListen,
-		workflowTokens: &workflowTokenRecorder{},
-	}
+	o := r.rt.daemonOverrides(r.rt)
+	o.workflowTokens = &workflowTokenRecorder{}
+	return o
 }
 
 // seed records the five issues as the daemon would hold them at the moment each one's worker
@@ -631,7 +642,7 @@ func (r *busyRelaunchLive) idleControl() {
 }
 
 // relaunchSubagentWorker is a phase worker holding no delivery whose process dies while a `task`
-// subagent it started runs. The first prompt its relaunched process is sent carries the sentence
+// subagent it started runs. The first prompt its relaunched process is sent carries the note
 // naming the subagent and the death (sentence), and the claim row holds the record (claim-row).
 func (r *busyRelaunchLive) relaunchSubagentWorker() {
 	pane := r.pane(r.worker)
@@ -650,12 +661,12 @@ func (r *busyRelaunchLive) relaunchSubagentWorker() {
 
 // relaunchSubagentArchitect is the same death at a root architect, twice: once holding no
 // delivery, and once holding a task in its turn when the process dies. Each time the first prompt
-// the relaunched process is sent carries the sentence (sentence), the catch-up notice the daemon
+// the relaunched process is sent carries the note (sentence), the catch-up notice the daemon
 // publishes at that process's ready opens with it (catch-up), and the claim row holds the record
 // (claim-row). The second time the subagent was started in the turn before the task's, and Oh My
 // Pi reports only when what runs changes and at a turn's end (pi-legion's legion.ts), so the
 // newest report, which names the subagent, is older than the task's turn: the row keeps the
-// subagent and records no report of that turn (supervise's recordEnd), and the sentence says that
+// subagent and records no report of that turn (supervise's recordEnd), and the note says that
 // the daemon has no report of that turn and that its subagents and background jobs are gone.
 func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	pane := r.pane(r.root)
@@ -699,7 +710,7 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 
 // relaunchTask is a worker whose process dies in its task's turn with an `async` bash job
 // running. The claim row holds the record of the turn and the job (claim-row), and the task is
-// sent again behind the sentence naming the turn, the job and the death (sentence).
+// sent again behind the note naming the turn, the job and the death (sentence).
 func (r *busyRelaunchLive) relaunchTask() {
 	pane := r.pane(r.task)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -851,7 +862,7 @@ func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.T
 // firstPromptAfter is the first prompt the stand-in received after killed — a role turn's request
 // whose last message is the prompt itself — waited for from ready for
 // relaunchFirstPromptWithin. A relaunched process that is sent no prompt in that time fails the
-// step's sentence assertion: the sentence is what the first prompt was to carry.
+// step's sentence assertion: the note is what the first prompt was to carry.
 func (r *busyRelaunchLive) firstPromptAfter(pane *busyPane, killed, ready time.Time) seenRequest {
 	r.t.Helper()
 	deadline := ready.Add(relaunchFirstPromptWithin)
@@ -997,8 +1008,7 @@ func (r *busyRelaunchLive) busyDeliveries(token claim.Token, from int) []string 
 
 // busyRefusal matches the daemon's lines for Oh My Pi's busy answer to a send of the claim's task:
 // supervise's refused, lateRefused and promptResulted, at the base and at this head alike, and
-// this head's waitedOutAnswer, which reads such an answer to a prompt whose wait for its turn had
-// already run out and names Oh My Pi's own words in its why.
+// this head's waitedOutAnswer, which logs the typed outcome when an answer follows a wait timeout.
 func busyRefusal(token claim.Token) func(loggedRecord) bool {
 	return func(record loggedRecord) bool {
 		if record.Attrs["claim"] != string(token) || !strings.HasPrefix(record.Message, "supervise: ") {
@@ -1007,7 +1017,7 @@ func busyRefusal(token claim.Token) func(loggedRecord) bool {
 		return strings.Contains(record.Message, "it is in a turn of its own") ||
 			strings.Contains(record.Message, "it is busy with the turn of an earlier prompt of this task") ||
 			(strings.HasPrefix(record.Message, "supervise: a prompt whose wait for its turn ran out was answered with no turn") &&
-				strings.Contains(fmt.Sprint(record.Attrs["why"]), "Agent is already processing"))
+				loggedOutcome(record, "agent_busy", "Agent is already processing"))
 	}
 }
 
@@ -1041,8 +1051,17 @@ func promptCharged(token claim.Token) func(loggedRecord) bool {
 // (supervise's noTurn).
 func promptWaitRanOut(token claim.Token) func(loggedRecord) bool {
 	return func(record loggedRecord) bool {
-		return promptCharged(token)(record) && strings.HasPrefix(fmt.Sprint(record.Attrs["why"]), "acknowledged, and no turn started within")
+		return promptCharged(token)(record) && loggedOutcome(record, "no_turn_started", "acknowledged, and no turn started within")
 	}
+}
+
+// The negative-control binary predates the outcome field. Read its old reason only when the
+// field is absent. A typed answer at this head must not match on its words.
+func loggedOutcome(record loggedRecord, outcome, oldReason string) bool {
+	if got, present := record.Attrs["outcome"]; present {
+		return got == outcome
+	}
+	return strings.Contains(fmt.Sprint(record.Attrs["why"]), oldReason)
 }
 
 // recordAttrs is each record's attributes, for a failure that names what the daemon wrote.
@@ -1204,6 +1223,9 @@ func subagentCall(marker string) map[string]any {
 type scriptedStandin struct {
 	*paneStandin
 
+	// subagentMark is what only a `task` subagent's own system prompt holds (deepWorkerSystemLine).
+	subagentMark string
+
 	mu      sync.Mutex
 	rules   []*standinRule
 	seen    []seenRequest
@@ -1243,9 +1265,9 @@ type seenRequest struct {
 	side, subagent bool
 }
 
-func newScriptedStandin(t *testing.T, name string) *scriptedStandin {
+func newScriptedStandin(t *testing.T, name, subagentMark string) *scriptedStandin {
 	t.Helper()
-	s := &scriptedStandin{paneStandin: &paneStandin{modelStandin: &modelStandin{name: name}}, stopped: make(chan struct{})}
+	s := &scriptedStandin{paneStandin: &paneStandin{modelStandin: &modelStandin{name: name}}, subagentMark: subagentMark, stopped: make(chan struct{})}
 	s.serve(t, s)
 	// Registered after the server's own close, so it runs first: a request still held when the
 	// run ends is let go, and the server's close does not wait on it.
@@ -1263,7 +1285,7 @@ func (s *scriptedStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	seen := readStandinRequest(body, time.Now())
+	seen := readStandinRequest(body, time.Now(), s.subagentMark)
 	s.mu.Lock()
 	rule := s.ruleFor(seen)
 	seen.conversation = ""
@@ -1401,8 +1423,9 @@ func (h *heldRequest) let() {
 	h.once.Do(func() { close(h.release) })
 }
 
-// readStandinRequest reads a Messages request's body as a step reads it back.
-func readStandinRequest(body []byte, at time.Time) seenRequest {
+// readStandinRequest reads a Messages request's body as a step reads it back: a request whose
+// system prompt holds subagentMark is a `task` subagent's own.
+func readStandinRequest(body []byte, at time.Time, subagentMark string) seenRequest {
 	seen := seenRequest{at: at, side: isSideQuestion(string(body))}
 	var request struct {
 		System   json.RawMessage `json:"system"`
@@ -1414,7 +1437,8 @@ func readStandinRequest(body []byte, at time.Time) seenRequest {
 	if json.Unmarshal(body, &request) != nil || len(request.Messages) == 0 {
 		return seen
 	}
-	seen.subagent = strings.Contains(string(request.System), deepWorkerSystemLine)
+	system, _ := contentText(request.System)
+	seen.subagent = strings.Contains(system, subagentMark)
 	var conversation strings.Builder
 	for _, message := range request.Messages {
 		text, _ := contentText(message.Content)

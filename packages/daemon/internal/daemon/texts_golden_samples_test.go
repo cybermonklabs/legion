@@ -40,7 +40,7 @@ var goldenRenderings = [2]goldenRendering{
 }
 
 // goldenHostile are the values TOON must quote or escape, which the two renderings carry among
-// their titles and words: true, null, -x, #x, 1e5, 0123, 123456e78901, a comma, a colon, a tab, a
+// their titles and words: true, null, -x, #x, 1e5, 0123, a number with a huge exponent, a comma, a colon, a tab, a
 // quote, a backslash, a character outside the Basic Multilingual Plane, an empty string.
 var goldenHostile = [2][]string{
 	{"true", "-x", "1e5", "123456e78901", "a, b", "a: b", "tab\there", "\U0001F600 outside the plane"},
@@ -55,13 +55,11 @@ func (r goldenRendering) at(minutes int) time.Time {
 	return r.base.Add(time.Duration(minutes) * time.Minute)
 }
 
-// stamp is at(minutes) as the texts write a time.
-func (r goldenRendering) stamp(minutes int) string { return r.at(minutes).Format(time.RFC3339Nano) }
-
 // random is the source of label's values in this rendering: the same values at every run.
 func (r goldenRendering) random(label string) *rand.Rand {
 	h := fnv.New64a()
-	fmt.Fprintf(h, "%d/%s", r.n, label)
+	// A hash's Write never fails (hash.Hash), so the write has no error to check.
+	_, _ = fmt.Fprintf(h, "%d/%s", r.n, label)
 	seed := h.Sum64()
 	return rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
 }
@@ -138,6 +136,7 @@ func goldenSamples(t *testing.T) []goldenSample {
 		b.notices(r)
 		b.controllerNotices(r)
 		b.roleMessages(r)
+		b.newKinds(r)
 	}
 	order := map[texts.Kind]int{}
 	for i, entry := range texts.Entries() {
@@ -270,9 +269,9 @@ func (b *goldenBuild) published(r goldenRendering, kind texts.Kind, variant stri
 		Urgency: urgency, Issue: issue, Summary: noticeSummary(kind, issue), Payload: encoded, want: want})
 }
 
-// queuedRow is row as a builder queues it, read back from its outbox row into a fresh value of its
-// type, which the outbox's executor decodes.
-func queuedRow[P record.OutboxPayload](t *testing.T, issue string, row P) P {
+// queuedPayload is row as a builder queues it, read back from its outbox row into a fresh value of
+// its type, which the outbox's executor decodes.
+func queuedPayload[P record.OutboxPayload](t *testing.T, issue string, row P) P {
 	t.Helper()
 	encoded, err := record.NewOutboxRow(issue, row, time.Now())
 	if err != nil {
@@ -341,6 +340,19 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 				"handoff_version", handoff.HandoffVersion, "handoff_commit", handoff.HandoffCommit, "tester_verdict", handoff.Verdict,
 				"pull_request", texts.PullRequestRef(r.repo, request.Number)))
 	}
+	// phase-assignment, the start of the phase a role the deployment defines sent its work back to:
+	// the role's step reported a verdict with no handoff record, so the task names its step, its
+	// role and its verdict, and its summary by that role.
+	{
+		issue := record.Issue{Key: r.key(21), Title: hostile[7], Phase: phase.Implementing}
+		reporter := claim.Role([]string{"checker", "auditor"}[r.n-1])
+		summary := r.words("step-report/summary", 200) + " " + hostile[6]
+		handoff := record.PhaseRow{Role: reporter, HandoffCommit: r.sha("step-report/commit"), Verdict: "fail", StepPlace: 2 + r.n, Summary: summary, CompletedAt: r.at(7)}
+		b.task(r, "step-report", claim.RoleImplementer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), handoff, nil, workflow.PhaseMove{}),
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "handoff_commit", handoff.HandoffCommit, "report_step", handoff.StepPlace,
+				"report_role", reporter, "report_verdict", handoff.Verdict, "report_summary", strings.TrimSpace(summary), "report_summary@by", reporter,
+				"report_summary@at", r.at(7)))
+	}
 	// A worker's move back, with its words.
 	{
 		issue := record.Issue{Key: r.key(2), Title: hostile[1], Phase: phase.Implementing}
@@ -364,30 +376,34 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			review.Author, review.Person, review.Body = "a-person-"+r.words("person", 5), true, r.words("rejected/body", 4500)
 			by, body = review.Author, review.Body[:texts.OneAct]
 		}
+		want := goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "reviewed_head", head, "review_id", review.ID,
+			"pull_request", texts.PullRequestRef(r.repo, 60+r.n), "body", body, "body@by", by, "body@at", r.at(9))
+		if review.Person {
+			want["body@whole"] = review.Body
+		}
 		b.task(r, "review-rejected", claim.RoleImplementer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(60+r.n, "rejected"),
-			workflow.PhaseMove{Review: &review}),
-			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "reviewed_head", head, "review_id", review.ID,
-				"pull_request", texts.PullRequestRef(r.repo, 60+r.n), "body", body, "body@by", by, "body@at", r.at(9)))
+			workflow.PhaseMove{Review: &review}), want)
 	}
-	// A merger started in merging at the head a merge forward landed after the review, while the
-	// review that landing asked of the reviewer stands for that head.
+	// A merger started in merging at the head a merge forward landed: it merges that head once the
+	// checks the repository requires pass, with no new review.
 	{
 		issue := record.Issue{Key: r.key(4), Title: hostile[3], Phase: phase.Merging}
 		request := pr(70+r.n, "merge-forward")
 		request.MergeForward = &record.MergeForward{Head: r.sha("merge-forward/old"), Base: request.Base, Phase: phase.Retro,
-			Why: record.ConflictMergeNext, Landed: request.HeadSHA, ReviewAsked: true}
-		b.task(r, "merge-forward-review", claim.RoleMerger, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, request, workflow.PhaseMove{}),
+			Why: record.ConflictMergeNext, Landed: request.HeadSHA}
+		b.task(r, "merged-forward", claim.RoleMerger, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, request, workflow.PhaseMove{}),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "merged_forward", request.Base,
-				"approval_owed", request.HeadSHA, "pull_request", texts.PullRequestRef(r.repo, request.Number)))
+				"landed", request.HeadSHA, "pull_request", texts.PullRequestRef(r.repo, request.Number)))
 	}
-	// A retry of a held phase, with the architect's words or none (the operator's).
+	// A retry of a held phase, with the architect's words or none (the operator's), given at the
+	// time of the retry, as retryPhase gives them (PhaseMove.At).
 	{
 		issue := record.Issue{Key: r.key(5), Title: hostile[4], Phase: phase.Testing}
 		retried := []string{workflow.RetriedByArchitect, workflow.RetriedByOperator}[r.n-1]
 		words := r.words("retried", 200)
 		b.task(r, "retried", claim.RoleTester, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil,
-			workflow.PhaseMove{Retried: retried, Reason: words}),
-			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retried", retried, "reason", words))
+			workflow.PhaseMove{Retried: retried, Reason: words, At: r.at(11)}),
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retried", retried, "reason", words, "reason@at", r.at(11)))
 	}
 	// A stopped task started again at its first step (workflow's restartTask): by a todo written on
 	// the held issue, and by a later version of the owner's plan that changed the stopped tasks.
@@ -402,6 +418,18 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			workflow.PhaseMove{Restarted: workflow.RestartedByPlan, PlanVersion: version, StoppedTasks: stopped}),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "restarted", workflow.RestartedByPlan, "plan_version", version,
 				"stopped_tasks", stopped))
+	}
+	// The retro after an issue's close (workflow's retroAfterCloseTask): the issue is
+	// closed, so the retro moves it nowhere, and a requirement it finds unmet goes to the tree
+	// root's architect on its role topic. The role of its agent is the implementer's.
+	{
+		issue := record.Issue{Key: r.key(26), Title: hostile[6], Phase: phase.Retro}
+		topic := "notifications.role." + string(r.token(b.t, issue.Key, claim.RoleArchitect))
+		closed := workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(90+r.n, "retro-closed"), workflow.PhaseMove{})
+		closed.Closed, closed.FindingsTo = true, topic
+		b.task(r, "retro-after-close", claim.RoleImplementer, issue.Key, closed,
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "closed", true, "findings_to", topic,
+				"pull_request", texts.PullRequestRef(r.repo, 90+r.n)))
 	}
 	// A retry of a review round that nothing ends, in each of its causes.
 	for i, stuck := range []struct {
@@ -525,116 +553,6 @@ func goldenStepWalk(t *testing.T, r goldenRendering) (record.Issue, workflow.Wal
 var goldenStepPhase = map[claim.Role]phase.Phase{claim.RoleImplementer: phase.Implementing, claim.RoleReviewer: phase.Reviewing,
 	claim.RoleTester: phase.Testing}
 
-// rootResumes adds the resume of an answered root in each act that answers a wait.
-func (b *goldenBuild) rootResumes(r goldenRendering) {
-	key := r.key(10)
-	version := 4 + r.n
-	approved := version
-	art := "artifact-" + r.id("gate")
-	open := &record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: art, LatestVersion: version, ApprovedVersion: &approved}
-	closed := &record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: art, LatestVersion: version}
-	ask := func(label string) string { return r.id("resume/" + label) }
-	spec := "dispatch://" + key + "/spec"
-	still := record.RootAsk{Issue: key, Ask: ask("still"), Kind: record.AskQuestion, Open: true, WaitingOn: "human", ByTree: true, Seq: 6}
-	yours := record.RootAsk{Issue: key, Ask: ask("yours"), Kind: record.AskQuestion, Open: true, WaitingOn: "agent", ByTree: true, Seq: 7}
-	request := record.RootAsk{Issue: key, Ask: ask("request"), Kind: record.AskApproval, Artifact: art, Open: true, WaitingOn: "human", Seq: 5}
-	person := "user:" + r.words("person", 8)
-	words := func(label string, n int) *record.ActWords {
-		return &record.ActWords{Text: r.words("resume/"+label, n) + " </answer " + goldenHostile[r.n-1][6], By: person, At: r.at(20)}
-	}
-	link := func(id string) string { return "dispatch://" + key + "/ask/" + id }
-	base := func(want map[string]string, gate *record.DesignGate) map[string]string {
-		want["issue"] = key
-		if gate != nil {
-			want["document"] = spec
-			want["document_version"] = strconv.Itoa(gate.LatestVersion)
-			want["gate_open"] = strconv.FormatBool(record.GateOpen(*gate))
-			want["gate_armed"] = "true"
-		}
-		return want
-	}
-	at := r.at(15)
-	add := func(variant string, waiting record.Awaiting, gate *record.DesignGate, asks []record.RootAsk, want map[string]string) {
-		waiting.AnsweredAt = &at
-		b.task(r, variant, claim.RoleArchitect, key, workflow.RootResume(key, waiting, record.DesignStepSpec, gate, []string{art}, asks, true),
-			base(want, gate))
-	}
-
-	// A person's approval, with the gate open: the resume is the root's design-approved wake.
-	add("approved", record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByApproval,
-		AnsweredDetail: fmt.Sprintf("version %d", version)}, open, []record.RootAsk{still},
-		goldenWant("act", texts.ActApproved, "document", spec, "version", version, "with_person[0]", link(still.Ask)))
-	// An approval of a step with no gate row yet (the next gated step, which nobody has registered,
-	// after the approval of the first answered the wait): no gate state but whether the design gate
-	// is armed, which says whether a person approved, armed in the first rendering and off in the
-	// second.
-	{
-		armed := r.n == 1
-		waiting := record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByApproval,
-			AnsweredDetail: fmt.Sprintf("version %d", version), AnsweredAt: &at}
-		b.task(r, "approved-no-gate", claim.RoleArchitect, key, workflow.RootResume(key, waiting, record.DesignStepSpec, nil, []string{art}, nil, armed),
-			goldenWant("issue", key, "act", texts.ActApproved, "document", spec, "version", version, "gate_armed", armed))
-	}
-	// A changes request, with its reason by the person who asked.
-	{
-		reason := r.words("resume/changes", 600) + " " + goldenHostile[r.n-1][4]
-		gate := *closed
-		gate.ToldChangesVersion, gate.ToldChangesReason, gate.ToldChangesBy = &version, reason, person
-		gate.ToldChangesMark = record.EventMark{Seq: 9, At: r.at(18)}
-		add("changes-requested", record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByChanges,
-			AnsweredDetail: fmt.Sprintf("version %d: %q", version, reason), Since: record.EventMark{Seq: 3}}, &gate,
-			[]record.RootAsk{request, yours},
-			goldenWant("act", texts.ActChangesRequested, "document", spec, "version", version, "by", person, "at", r.at(18),
-				"reason", reason, "approval_request", version, "request_open", true, "waiting_on_you[0]", link(yours.Ask)))
-	}
-	// A newer version that handed the approval request back.
-	add("version", record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByVersion,
-		AnsweredDetail: fmt.Sprintf("version %d", version+1)}, closed, []record.RootAsk{request},
-		goldenWant("act", texts.ActVersion, "document", spec, "version", version+1, "approval_request", version))
-	// An ask retracted with its decision block.
-	add("retracted", record.Awaiting{Ask: ask("retracted"), AnsweredBy: record.AnsweredByRetraction}, open, nil,
-		goldenWant("act", texts.ActRetracted, "ask", link(ask("retracted"))))
-	// An ask closed by an agent.
-	closer := "session:" + r.id("closer")
-	add("closed", record.Awaiting{Ask: ask("closed"), AnsweredBy: record.AnsweredByClosed, AnsweredDetail: closer}, open, nil,
-		goldenWant("act", texts.ActClosed, "ask", link(ask("closed")), "closed_by", closer))
-	// A person's answer of the awaited ask, with the options it chose.
-	{
-		answer := words("answer", 700)
-		answer.Options = []string{"option " + r.words("option/1", 6), "option " + r.words("option/2", 6)}
-		row := record.RootAsk{Issue: key, Ask: ask("answered"), Kind: record.AskQuestion, Open: false, ByTree: true, Seq: 8,
-			PersonAnswerSeq: 9, PersonAnswerWords: answer}
-		add("ask", record.Awaiting{Ask: row.Ask, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: row.Ask}, open,
-			[]record.RootAsk{row, still},
-			goldenWant("act", texts.ActAsk, "ask", link(row.Ask), "by", person, "at", r.at(20), "options", answer.Options,
-				"answer", answer.Text, "with_person[0]", link(still.Ask)))
-	}
-	// A person's reply in the thread of another ask.
-	{
-		reply := words("reply", 120)
-		row := record.RootAsk{Issue: key, Ask: ask("replied"), Kind: record.AskQuestion, Open: true, WaitingOn: "agent", Seq: 8,
-			PersonSeq: 11, PersonWords: reply}
-		add("reply", record.Awaiting{Ask: ask("awaited"), AnsweredBy: record.AnsweredByReply, AnsweredDetail: row.Ask}, open,
-			[]record.RootAsk{row},
-			goldenWant("act", texts.ActReply, "ask", link(row.Ask), "by", person, "at", r.at(20), "reply", reply.Text))
-	}
-	// A session's reply that handed the question to the architect's turn.
-	add("turn", record.Awaiting{Ask: ask("awaited"), AnsweredBy: record.AnsweredByTurn, AnsweredDetail: ask("turned")}, closed,
-		[]record.RootAsk{yours},
-		goldenWant("act", texts.ActTurn, "ask", link(ask("turned")), "waiting_on_you[0]", link(yours.Ask)))
-	// A person's decline, with the sentences Dispatch wrote for the asking agent and their note.
-	{
-		note := words("note", 400)
-		row := record.RootAsk{Issue: key, Ask: ask("declined"), Kind: record.AskQuestion, Open: false, Seq: 8,
-			ClosedBy: record.ClosedByPerson, ClosedSeq: 12, PersonSeq: 12, PersonWords: note,
-			Decline: &record.AskDecline{Note: note.Text, Words: goldenDeclineDispatchWords}}
-		add("declined", record.Awaiting{Ask: ask("awaited"), AnsweredBy: record.AnsweredByDecline, AnsweredDetail: row.Ask}, closed,
-			[]record.RootAsk{row},
-			goldenWant("act", texts.ActDeclined, "ask", link(row.Ask), "by", person, "at", r.at(20), "dispatch_words", row.Decline.Words,
-				"note", note.Text))
-	}
-}
-
 // goldenDeclineDispatchWords is what Dispatch writes beside a person's note when they decline to
 // answer, word for word as packages/envoy/internal/dispatch/model/model.go's DeclineDispatchWords
 // holds it. This package cannot import that internal package, so the fixture carries a copy: the
@@ -650,9 +568,9 @@ func (b *goldenBuild) checkLooks(r goldenRendering) {
 	issue := record.Issue{Key: r.key(20), Title: r.title("look")}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: r.repo, Number: 300 + r.n, MergeSHA: r.sha("look/merge"),
 		OpenedAt: r.at(0), BoundAt: r.at(0).Add(time.Duration(2+r.n) * 24 * time.Hour), Role: []claim.Role{claim.RoleTester, claim.RoleImplementer}[r.n-1],
-		Looks: 2 + r.n}
+		Looks: 2 + r.n, LookID: r.sha("look/id")}
 	want := func(woken string) map[string]string {
-		return goldenWant("issue", issue.Key, "title", issue.Title, "look", check.Looks, "woken_by", woken,
+		return goldenWant("issue", issue.Key, "title", issue.Title, "look", check.Looks, "look_id", check.LookID, "woken_by", woken,
 			"pull_request", texts.PullRequestRef(r.repo, check.Number), "merge_commit", check.MergeSHA,
 			"bound_days", 2+r.n, "last_look", check.BoundAt)
 	}
@@ -764,16 +682,20 @@ func (b *goldenBuild) keptDecisions(r goldenRendering) {
 			Issue: r.key(41 + i), Decision: decision, Actor: person, Options: []string{"keep " + r.words(fmt.Sprintf("kept/%d/option", i), 5)},
 			Answer: r.words(fmt.Sprintf("kept/%d/answer", i), n) + " " + goldenHostile[r.n-1][i%len(goldenHostile[0])], AnswerAt: r.at(40 + i)}
 	}
+	keptTask := func(kept record.KeptDecisions) string {
+		task, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, []record.DesignStep{record.DesignStepSpec}, root, kept)
+		return task
+	}
 	one := record.KeptDecisions{Decisions: []record.DecisionMark{mark(0, record.DecisionAskAnswered, 4500)}}
 	answer, _ := texts.Bound(one.Decisions[0].Answer, texts.OneAct)
-	b.taskText(r, texts.KeptDecisions, "one", claim.RoleArchitect, root, workflow.KeptDecisionsTask(root, one),
+	b.taskText(r, texts.KeptDecisions, "one", claim.RoleArchitect, root, keptTask(one),
 		goldenWant("issue", root, "kept[0].ref", one.Decisions[0].Ref, "kept[0].issue", one.Decisions[0].Issue,
 			"kept[0].decision", string(record.DecisionAskAnswered), "kept[0].by", person, "kept[0].at", r.at(40),
-			"kept[0].answer", answer))
+			"kept[0].answer", answer, "kept[0].answer@whole", one.Decisions[0].Answer))
 	several := record.KeptDecisions{Decisions: []record.DecisionMark{mark(1, record.DecisionAskReply, 300), mark(2, record.DecisionAskResolved, 1500)},
 		KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 2 + r.n, Latest: 4 + r.n}}
 	second, _ := texts.Bound(several.Decisions[1].Answer, texts.EachOfSeveral)
-	b.taskText(r, texts.KeptDecisions, "several", claim.RoleArchitect, root, workflow.KeptDecisionsTask(root, several),
+	b.taskText(r, texts.KeptDecisions, "several", claim.RoleArchitect, root, keptTask(several),
 		goldenWant("issue", root, "kept[0].ref", several.Decisions[0].Ref, "kept[0].issue", several.Decisions[0].Issue,
 			"kept[0].decision", string(record.DecisionAskReply), "kept[1].ref", several.Decisions[1].Ref,
 			"kept[1].decision", string(record.DecisionAskResolved), "kept[1].answer", second,
@@ -801,21 +723,27 @@ func (b *goldenBuild) podWakes(r goldenRendering) {
 	session := r.id("wake/session")
 	b.taskText(r, texts.PodWake, "agent-message", claim.RoleArchitect, issue, workflow.WakeTask(issue, pods.WakeAgentMessage, session, stop),
 		goldenWant("issue", issue, "wake", pods.WakeAgentMessage, "stopped_by", stoppedBy, "session", session))
+	topic := "notifications.team-" + r.id("wake/topic")
+	b.taskText(r, texts.PodWake, "followed-topic", claim.RoleTester, issue, workflow.WakeTask(issue, pods.WakeFollowedTopic, topic, stop),
+		goldenWant("issue", issue, "wake", pods.WakeFollowedTopic, "stopped_by", stoppedBy, "topic", topic))
 	role := []claim.Role{claim.RolePlanner, claim.RoleMerger}[r.n-1]
 	b.taskText(r, texts.PodWake, "backstop", role, issue, workflow.WakeTask(issue, pods.WakeBackstop, string(role), stop),
 		goldenWant("issue", issue, "wake", pods.WakeBackstop, "stopped_by", stoppedBy, "armed_for", role))
+	// The owner's backstop (workflow's ownerBackstopFired) wakes the architect with the same task,
+	// armed for the architect's own role.
+	b.taskText(r, texts.PodWake, "owner-backstop", claim.RoleArchitect, issue, workflow.WakeTask(issue, pods.WakeBackstop, string(claim.RoleArchitect), stop),
+		goldenWant("issue", issue, "wake", pods.WakeBackstop, "stopped_by", stoppedBy, "armed_for", claim.RoleArchitect))
 }
 
 // goldenChecks is a head's 60 check runs: 15 that failed and 10 that were cancelled, the 25 that
 // did not pass, 5 that GitHub skipped (dispatch://INFRA-4135's R1), and 30 that passed. The first
-// rendering's runs each carry the word GitHub gave them, as the listener sends it since
-// cybermonklabs/legion#4541 - failure or timed_out, cancelled, skipped, success or neutral - and a
-// text names a check that did not pass by that word; the second rendering's carry none, as a
-// listener of an earlier release sends them, and a text names such a check by the daemon's
-// conclusion. Hostile names are among them. Beside them the head carries 30 commit statuses
-// (cybermonklabs/legion#4299, dispatch://INFRA-1997's R7), each stamped with the head as the pull
-// request keeps it: 3 in state failure or error, the ones that did not pass, a hostile context
-// among them, and 27 that passed, in context order.
+// rendering's runs each carry the word GitHub gave them, as the listener sends it now - failure or
+// timed_out, cancelled, skipped, success or neutral - and a text names a check that did not pass by
+// that word; the second rendering's carry none, as a listener of an earlier release sends them, and
+// a text names such a check by the daemon's conclusion. Hostile names are among them. Beside them
+// the head carries 30 commit statuses (dispatch://INFRA-1997's R7), each stamped with the head as
+// the pull request keeps it: 3 in state failure or error, the ones that did not pass, a hostile
+// context among them, and 27 that passed, in context order.
 type goldenCheckRuns struct {
 	runs               []record.AttemptRun
 	failing, cancelled []string
@@ -958,6 +886,6 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 		goldenWant("issue", issue, "reason", texts.OutOfMemoryReason))
 
 	status := []int{529, 503}[r.n-1]
-	b.task(r, "status", claim.RolePlanner, issue, supervise.ProviderErrorNote(issue, status), goldenWant("issue", issue, "http_status", status))
-	b.task(r, "no-status", claim.RoleMerger, r.key(62), supervise.ProviderErrorNote(r.key(62), 0), goldenWant("issue", r.key(62)))
+	b.task(r, "status", claim.RolePlanner, issue, supervise.ProviderErrorNote(issue, status, ""), goldenWant("issue", issue, "http_status", status))
+	b.task(r, "no-status", claim.RoleMerger, r.key(62), supervise.ProviderErrorNote(r.key(62), 0, ""), goldenWant("issue", r.key(62)))
 }

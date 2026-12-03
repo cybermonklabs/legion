@@ -1,9 +1,20 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
 
+import { issue } from "../../__tests__/issue-picks";
 import type { DispatchEvent } from "../../api/types";
 import { activityDescription } from "../activity/activity-model";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { eventDescription } from "./event-description";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+/** The record an ask event's question is: the ask itself, on its issue. */
+const ASK_SOURCE = { id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
 
 function commentEvent(type: "comment.reopened" | "comment.edited"): DispatchEvent {
   return {
@@ -76,8 +87,78 @@ test("eventDescription labels an edited comment", () => {
   expect(eventDescription(commentEvent("comment.edited"))).toEqual(["Comment edited"]);
 });
 
+test("a recorded deploy names its program and build without claiming a check passed", () => {
+  const payload = {
+    repo: "acme/widgets",
+    program: "worker",
+    commit: "c".repeat(40),
+    deployed_at: "2026-10-25T00:00:00Z",
+    source: "route" as const,
+  };
+  const recorded: DispatchEvent = {
+    ...commentEvent("comment.edited"),
+    type: "deploy.recorded",
+    payload,
+  };
+  expect(eventDescription(recorded)).toEqual([
+    `Recorded a deploy of worker in acme/widgets at ${payload.commit}, deployed ${payload.deployed_at}.`,
+  ]);
+  expect(activityDescription(recorded)).toEqual([
+    `recorded a deploy of worker in acme/widgets at ${payload.commit}, deployed ${payload.deployed_at}.`,
+  ]);
+});
+
+// A result's role is the one the recording session holds on the issue it recorded on, and empty
+// where it holds none there. The line names that issue in place of a role named "", and a
+// person, who holds no role, reads as a person. The Activity tab's line: activity-model.test.ts.
+test("eventDescription says a session or a person with no role recorded with no role of the issue", () => {
+  const payload = {
+    result_id: "res-1",
+    issue: "CORE-9",
+    check_issue: "CORE-1",
+    check_artifact_id: "artifact-1",
+    check_block_id: "k1",
+    check_version: 1,
+    when: "before_merge" as const,
+    verdict: "pass" as const,
+    role: "tester",
+    commit_sha: "1".repeat(40),
+  };
+  const recorded = (role: string, actor: DispatchEvent["actor"]): DispatchEvent => ({
+    ...commentEvent("comment.edited"),
+    actor,
+    type: "result.recorded",
+    payload: { ...payload, role },
+  });
+  const session = { id: "ses-none", kind: "session" } as const;
+  const person = { id: "alice", kind: "user" } as const;
+
+  expect(eventDescription(recorded("tester", session))).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by tester on CORE-9`,
+  ]);
+  expect(eventDescription(recorded("", session))).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role of CORE-9`,
+  ]);
+  expect(eventDescription(recorded("", person))).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by a person with no role of CORE-9`,
+  ]);
+});
+
 test("eventDescription labels an edited ask with its new question", () => {
-  expect(eventDescription(editedAskEvent())).toEqual(["Ask edited: Publish?"]);
+  // The question is a part of its own, which the one reader draws (`SentenceParts`): the line
+  // never carries the question's source.
+  expect(eventDescription(editedAskEvent())).toEqual([
+    "Ask edited: ",
+    { prose: "Publish?", source: ASK_SOURCE, tree: undefined },
+  ]);
+});
+
+test("eventDescription hands an ask's question the tree its event carries", () => {
+  const tree = { content: [], type: "doc" };
+  expect(eventDescription({ ...editedAskEvent(), trees: { "payload.question": tree } })).toEqual([
+    "Ask edited: ",
+    { prose: "Publish?", source: ASK_SOURCE, tree },
+  ]);
 });
 
 // The line of a deleted post's event says who deleted it, where its body would be. The read of
@@ -125,8 +206,15 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
   expect(eventDescription(post("message.deleted", { deleted_at: deleted.deleted_at }))).toEqual([
     "Message deleted",
   ]);
-  // The same payload with no marks is a post that stands, and its line is its body.
-  expect(eventDescription(post("message.created", {}))).toEqual(["Ship it on Friday."]);
+  // The same payload with no marks is a post that stands, and its line is its body, a part of its
+  // own that the one reader draws (`SentenceParts`).
+  expect(eventDescription(post("message.created", {}))).toEqual([
+    {
+      prose: "Ship it on Friday.",
+      source: { id: "post-1", issue: "CORE-1", kind: "message" },
+      tree: undefined,
+    },
+  ]);
 });
 
 function answeredAskEvent(
@@ -166,7 +254,8 @@ function answeredAskEvent(
 }
 
 test("eventDescription says an answer changed when it replaced an earlier one", () => {
-  expect(eventDescription(answeredAskEvent())).toEqual(["Ask answered: Publish?"]);
+  const question = { prose: "Publish?", source: ASK_SOURCE, tree: undefined };
+  expect(eventDescription(answeredAskEvent())).toEqual(["Ask answered: ", question]);
   expect(
     eventDescription(
       answeredAskEvent({
@@ -176,7 +265,7 @@ test("eventDescription says an answer changed when it replaced an earlier one", 
         user: "alice",
       })
     )
-  ).toEqual(["Answer changed: Publish?"]);
+  ).toEqual(["Answer changed: ", question]);
 });
 
 test("eventDescription labels a malformed decision", () => {
@@ -500,6 +589,14 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
 
   expect(eventDescription(sessionEvent("subscription.removed"))).toEqual(["Unsubscribed ", agent]);
   expect(eventDescription(sessionEvent("ask.follower_added"))).toEqual([agent, " follows an ask"]);
+  expect(eventDescription(sessionEvent("thread.follower_added"))).toEqual([
+    agent,
+    " follows a thread",
+  ]);
+  expect(eventDescription(sessionEvent("thread.follower_removed"))).toEqual([
+    agent,
+    " left a thread",
+  ]);
 });
 
 const receipt = (
@@ -558,4 +655,62 @@ test("the issue log reads a receipt the post's delete appended as the delete end
   expect(
     eventDescription(receipt("message.delivery", "failed", false, "no live session planner"))
   ).toEqual(["Message failed: Aside"]);
+});
+
+test.each([
+  {
+    changed: ["resolved_priority"],
+    resolved_priority: 0,
+    priority_from: "ACME-1",
+    line: "Priority now P0, from ACME-1",
+  },
+  {
+    changed: ["resolved_priority", "priority_from"],
+    resolved_priority: null,
+    priority_from: null,
+    line: "Priority now none",
+  },
+  {
+    changed: ["priority_from"],
+    resolved_priority: 0,
+    priority_from: "ACME-3",
+    line: "Priority now P0, from ACME-3",
+  },
+])("the issue activity line says $line", ({ line, ...change }) => {
+  const payload = {
+    ...issue,
+    ...change,
+    key: "ACME-2",
+    number: 2,
+    priority: null,
+    parent: change.priority_from,
+    project: "ACME",
+    labels: [],
+    blocked_by: [],
+    external_links: [],
+    claim: null,
+    components: {
+      mode: "inherit" as const,
+      ids: [],
+      unknown: [],
+      reason: null,
+      inherited_from: null,
+    },
+    created_by: { id: "alice", kind: "user" as const },
+    changed: [...change.changed],
+  };
+  const event: DispatchEvent = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-11-02T09:15:00Z",
+    id: 11,
+    issue_key: payload.key,
+    notify: false,
+    payload,
+    project: payload.project,
+    seq: 11,
+    type: "issue.updated",
+  };
+  expect(eventDescription(event), "issue activity line for the inherited-priority change").toEqual([
+    line,
+  ]);
 });

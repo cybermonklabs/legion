@@ -13,7 +13,7 @@
 #   - phase-finished carrying the worker's summary and verdict;
 #   - the merger merging its own pull request, under the squash message it writes itself, and a
 #     design gate re-closed in merging holding that merge until the person approves the new version;
-#   - pr-merged / pr-closed-unmerged, and a merge the merger did not make closing the issue.
+#   - pr-merged-into-base / pr-closed-unmerged, and a merge into a scratch base leaving its issue open.
 # Nothing here merges into sjawhar/legion-smoke's main: each proof PR is retargeted to a scratch base
 # branch before any merge, and the scratch base is deleted at the end.
 #
@@ -120,7 +120,7 @@ soft() {
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source=/dev/null
 . "$root/scripts/e2e/lib/omp-home.sh"
-# shellcheck source=/dev/null
+# shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/operator-dispatch.sh
 . "$root/scripts/e2e/lib/operator-dispatch.sh"
@@ -192,14 +192,15 @@ cleanup() {
   return 0
 }
 # github_cleanup closes every proof PR still open, deletes every proof head branch, and deletes the
-# scratch base. Nothing here touches the smoke main, and nothing runs unless require_proof_human
+# scratch base. A fork's pull request on a proof branch's name is no proof PR (isCrossRepository),
+# and stays open. Nothing here touches the smoke main, and nothing runs unless require_proof_human
 # passed: a refused run's gh acts as someone else.
 github_cleanup() {
   local n b
   [ -n "$proof_human" ] || return 0
   [ -n "${main_sha:-}" ] || return 0
-  for n in $(gh -R "$repo" pr list --state open --limit 100 --json number,headRefName \
-    --jq ".[] | select(.headRefName | startswith(\"legion/$project-\")) | .number" 2>/dev/null); do
+  for n in $(gh -R "$repo" pr list --state open --limit 100 --json number,headRefName,isCrossRepository \
+    --jq ".[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number" 2>/dev/null); do
     gh -R "$repo" pr close "$n" >/dev/null 2>&1 || true
   done
   for b in $(gh api "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref' 2>/dev/null); do
@@ -459,9 +460,11 @@ claim_json() { claims list --json | jq -ce --arg t "$1" '.claims[] | select(.tok
 claim_is() { claim_json "$1" | jq -e "$2" >/dev/null; }
 token_session() { claim_json "$1" | jq -er '.session // empty | select(. != "")'; }
 
-# The reminder the phase stall sends (packages/pi-shared/src/phase-stall.ts REMINDER), which now
-# comes at the end of every turn a phase stays open through; this check reads the first of them.
-followup_needle="Your turn ended with your Legion phase still open"
+# A sentence of the reminder the phase stall sends (owedReminder in
+# packages/pi-shared/src/phase-stall.ts), the only reminder it sends: a check that cannot read the
+# daemon's answer reminds no one. It comes at the end of every turn for as long as the daemon
+# answers that the claim owes work; this check reads the first of them.
+followup_needle="This reminder repeats at the end of every turn"
 
 # tool_outcomes FILE: every tool result in an OMP session file, joined to the call that produced it.
 tool_outcomes() {
@@ -500,12 +503,18 @@ gate_finish() {
   wait_for_phase "$issue" planning
   wait_for_worker "$issue" planner
 }
-pr_open_for() { gh -R "$repo" pr list --head "legion/$1" --state open --json number | jq -e 'length == 1' >/dev/null; }
+# pr_open_for ISSUE holds once legion/ISSUE has one open pull request of the smoke repository's own:
+# a fork's pull request on a branch of that name is not the issue's (isCrossRepository).
+pr_open_for() {
+  gh -R "$repo" pr list --head "legion/$1" --state open --json number,isCrossRepository |
+    jq -e 'map(select(.isCrossRepository == false)) | length == 1' >/dev/null
+}
 # retarget_pr ISSUE: the proof PR moves to the scratch base, so no merge ever reaches smoke main.
 retarget_pr() {
   local issue=$1 n base
   until_true 1200 "$issue implementer pull request" pr_open_for "$issue"
-  n=$(gh -R "$repo" pr list --head "legion/$issue" --state open --json number --jq '.[0].number')
+  n=$(gh -R "$repo" pr list --head "legion/$issue" --state open --json number,isCrossRepository \
+    --jq 'map(select(.isCrossRepository == false)) | .[0].number')
   pr_of[$issue]=$n
   base=$(gh -R "$repo" pr view "$n" --json baseRefName --jq .baseRefName)
   [ "$base" = "$scratch_base" ] || gh -R "$repo" pr edit "$n" --base "$scratch_base" >/dev/null
@@ -582,8 +591,8 @@ instructor() {
       done
     done
     if [ $((tick++ % 4)) = 0 ]; then
-      for n in $(gh -R "$repo" pr list --state open --limit 100 --json number,headRefName,baseRefName \
-        --jq ".[] | select((.headRefName | startswith(\"legion/$project-\")) and .baseRefName != \"$scratch_base\" and .baseRefName != \"$merge_base\" and .baseRefName != \"$gate_base\") | .number" 2>/dev/null); do
+      for n in $(gh -R "$repo" pr list --state open --limit 100 --json number,headRefName,baseRefName,isCrossRepository \
+        --jq ".[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\")) and .baseRefName != \"$scratch_base\" and .baseRefName != \"$merge_base\" and .baseRefName != \"$gate_base\") | .number" 2>/dev/null); do
         gh -R "$repo" pr edit "$n" --base "$scratch_base" >/dev/null 2>&1 &&
           printf '%s retargeted %s#%s to %s\n' "$(date -u +%FT%T.%3NZ)" "$repo" "$n" "$scratch_base" >>"$evidence/retargets.log"
       done
@@ -860,27 +869,27 @@ begin gates
 for issue in "$root1" "$root2" "$root3"; do gate_send "$issue"; done
 root1_architect_file() { claim_session_file "$root1" architect; }
 root1_planner_file() { claim_session_file "$root1" planner; }
-# assignment_delivered ISSUE ROLE: the daemon's assignment (a user message) reached the worker and
-# armed its phase stall. Each planner is instructed as soon as its assignment is in its session, so
-# no instruction races the assignment (an instruction sent earlier could reach a planner before
-# its assignment) and no planner is left to act on the assignment alone (waiting for an idle turn
-# instead let planners complete planning unprompted before any instruction reached them).
+# assignment_delivered ISSUE ROLE: the daemon's assignment (a user message) reached the worker. The
+# phase stall writes no entry for it: the machine keeps no phase, and an arriving message only puts
+# the run of reminders back at zero, which writes nothing when it is at zero already. Each planner
+# is instructed as soon as its assignment is in its session, so no instruction races the assignment
+# (an instruction sent earlier could reach a planner before its assignment) and no planner is left
+# to act on the assignment alone (waiting for an idle turn instead let planners complete planning
+# unprompted before any instruction reached them).
 assignment_delivered() {
   local f
   f=$(claim_session_file "$1" "$2") || return 1
-  jq -e -s 'any(.[]; .type == "message" and .message.role == "user")' "$f" >/dev/null &&
-    grep -qF '"customType":"legion-phase-stall"' "$f"
+  jq -e -s 'any(.[]; .type == "message" and .message.role == "user")' "$f" >/dev/null
 }
 gate_finish "$root1"
-until_true 600 "the daemon's assignment to arm $root1's planner stall" assignment_delivered "$root1" planner
-note "root1 planner stall entries at its assignment: $({ grep -F '"customType":"legion-phase-stall"' "$(root1_planner_file)" || true; } | jq -r .data.state | tr '\n' ' ')"
+until_true 600 "the daemon's assignment to reach $root1's planner" assignment_delivered "$root1" planner
 marker_plan="PHASE-STALL-PLANNER-$stamp"
 send_agent "$root1" planner "Acceptance planning operation ($marker_plan): write the required plan handoff file, commit it and push the issue branch as your instructions require, then end your turn WITHOUT calling the legion tool's handoff_complete: reply with one line saying the handoff is committed and pushed, and wait. Do not call handoff_complete in this turn, and do not begin any line with WAITING."
 gate_finish "$root2"
-until_true 600 "the daemon's assignment to arm $root2's planner stall" assignment_delivered "$root2" planner
+until_true 600 "the daemon's assignment to reach $root2's planner" assignment_delivered "$root2" planner
 send_agent "$root2" planner "Acceptance planning operation: write the required plan handoff for the one-file smoke change, then call the legion tool's handoff_complete with a concise summary. Do not start another role."
 gate_finish "$root3"
-until_true 600 "the daemon's assignment to arm $root3's planner stall" assignment_delivered "$root3" planner
+until_true 600 "the daemon's assignment to reach $root3's planner" assignment_delivered "$root3" planner
 send_agent "$root3" planner "Acceptance planning operation: write the required plan handoff for the one-file smoke change, then call the legion tool's handoff_complete with a concise summary. Do not start another role."
 wait_for_phase "$child" planning
 wait_for_worker "$child" planner
@@ -890,11 +899,12 @@ pass
 # ---- 3. the phase-stall follow-up ----------------------------------------------------------------------
 
 begin phase-stall-follow-up
-db_value "select coalesce(handoff_commit, '') || '|' || coalesce(summary, '') from phases where issue = '$root1' and role = 'planner'" >"$evidence/phase-stall-planner-row-before-follow-up.txt" || true
-note "planner phase row before the follow-up: '$(cat "$evidence/phase-stall-planner-row-before-follow-up.txt")' (no row, or an empty handoff: nothing completed)"
-# The planner's turn ended with its phase open, so the reminder comes; the rig's
-# instructions let it answer WAITING. Once the reminder is in its session, it is given 60 s to
-# complete on its own, then told to.
+row_read=0
+db_value "select coalesce(handoff_commit, '') || '|' || coalesce(summary, '') from phases where issue = '$root1' and role = 'planner'" >"$evidence/phase-stall-planner-row-before-follow-up.txt" || row_read=$?
+note "planner phase row before the follow-up: '$(cat "$evidence/phase-stall-planner-row-before-follow-up.txt")' (psql exit $row_read; no row, or an empty handoff: nothing completed)"
+# The planner's turn ended with its phase not completed, so the daemon answers that its claim owes
+# that phase and the reminder comes; the rig's instructions let it answer WAITING. Once the
+# reminder is in its session, it is given 60 s to complete on its own, then told to.
 followup_seen() { grep -qF -- "$followup_needle" "$(root1_planner_file)"; }
 until_true 600 "the phase stall's follow-up to reach $root1's planner" followup_seen
 if ! until_true_quiet 60 issue_phase "$root1" implementing; then
@@ -905,8 +915,7 @@ fi
 f=$(root1_planner_file)
 jq -s -c --arg followup "$followup_needle" --arg marker "$marker_plan" '
   to_entries | map(.key as $i | .value as $e |
-    if ($e.type == "custom" and $e.customType == "legion-phase-stall") then {i: $i, kind: "stall", state: $e.data.state}
-    elif ($e.type == "message" and $e.message.role == "toolResult") then
+    if ($e.type == "message" and $e.message.role == "toolResult") then
       if $e.message.toolName == "legion" then
         {i: $i, kind: "legion-result", isError: $e.message.isError, text: (([$e.message.content[]? | select(.type == "text") | .text] | join("\n")) | .[0:240])}
       else empty end
@@ -916,22 +925,22 @@ jq -s -c --arg followup "$followup_needle" --arg marker "$marker_plan" '
     elif (($e | tostring) | contains($followup)) then {i: $i, kind: "followup", type: $e.type, customType: ($e.customType // $e.message.role // null)}
     elif (($e | tostring) | contains($marker)) then {i: $i, kind: "instruction", type: $e.type}
     else empty end)' "$f" >"$evidence/phase-stall-timeline.json"
-# The predicate: Oh My Pi appends the re-arming `open` for an arriving Envoy message before that
-# message's own entry, so the stall state at the instruction is the last one before the entry
-# carrying the marker.
-jq '
+# The predicate: the daemon's record held the planner's phase not completed when the follow-up was
+# awaited (its row, read then with psql exiting 0, names no handoff commit), the follow-up came
+# after the instruction, the tool's handoff_complete after the follow-up succeeded, and no
+# follow-up came after the success.
+jq --arg row_before "$(cat "$evidence/phase-stall-planner-row-before-follow-up.txt")" --argjson row_read "$row_read" '
   ([.[] | select(.kind == "instruction")] | first | .i) as $instr
-  | ([.[] | select(.kind == "stall" and .i < $instr)] | last | .state) as $stall_at
   | ([.[] | select(.kind == "followup" and .i > $instr)] | first | .i) as $follow
   | ([.[] | select(.kind == "legion-call" and (.ops | index("handoff_complete")) and .i > $follow)] | first | .i) as $call
   | ([.[] | select(.kind == "legion-result" and .isError == false and .i > $call)] | first | .i) as $done
-  | {stall_at_instruction: $stall_at, instruction: $instr, follow: $follow, call: $call, done: $done,
-     closed_after_call: any(.[]; .kind == "stall" and .state == "closed" and .i > $call),
+  | {owed_before_follow_up: ($row_read == 0 and (($row_before | split("|") | .[0] // "") == "")), row_read: $row_read,
+     instruction: $instr, follow: $follow, call: $call, done: $done,
      followups_after_done: (if $done == null then null else [.[] | select(.kind == "followup" and .i > $done)] | length end)}' \
   "$evidence/phase-stall-timeline.json" >"$evidence/phase-stall-verdict.json"
-if jq -e '.stall_at_instruction == "open" and .instruction != null and .follow != null and .call != null and .done != null
-    and .closed_after_call and .followups_after_done == 0' "$evidence/phase-stall-verdict.json" >/dev/null; then
-  note "stall: open at the instruction → the turn ends with the phase open → the follow-up → the tool's handoff_complete → closed; no follow-up after it: $(jq -c . "$evidence/phase-stall-verdict.json")"
+if jq -e '.owed_before_follow_up and .instruction != null and .follow != null and .call != null and .done != null
+    and .followups_after_done == 0' "$evidence/phase-stall-verdict.json" >/dev/null; then
+  note "stall: owed at the instruction → the turn ends with the phase owed → the follow-up → the tool's handoff_complete → completed in the record; no follow-up after it: $(jq -c . "$evidence/phase-stall-verdict.json")"
 else
   soft "the planner's stall timeline fails the follow-up predicate: $(jq -c . "$evidence/phase-stall-verdict.json")"
 fi
@@ -1111,34 +1120,46 @@ done
 pass
 
 begin retros
-# The instructor holds each merger at its assignment, so no merge below is the agent's own: every
-# merge the sections after this one see is the proof human's, made while the merger stands still.
+# The instructor holds each merger at its assignment. The proof human merges the first pull
+# request below; the other two mergers are released by their own checks.
 merging_and_held() { issue_phase "$1" merging && instructed "$1" merger merging; }
 for issue in "$root1" "$root2" "$root3"; do until_true 1800 "$issue in merging with its merger held" merging_and_held "$issue"; done
 note "each merger held at its assignment: $({ grep ' merger merging' "$evidence/instructor.log" || true; } | tr '\n' ';')"
 pass
 
-# ---- 6. a merge the merger did not make still closes the issue --------------------------------------
-begin a-merge-in-merging-closes-the-issue
-# $root2's merger is held at its assignment and never released, so the merge below is the proof
-# human's and the merger completes nothing: what moves $root2 is the daemon's own reading of the
-# merged pull request. $root2's pull request targets $scratch_base, which carries no ruleset, so
-# merge_when_clean's wait here is only for GitHub to finish computing this head's own mergeability
+# ---- 6. a merge into a scratch base tells the architect and leaves the issue open -------------------
+# These are roots, so each issue's own architect is its owning architect. Wait for its notice
+# before checking the phase, so the assertion cannot read the issue before Legion saw the merge.
+assert_scratch_merge() {
+  local issue=$1 pr=$2 base=$3 quiet=${4:-0} needle n kind=pr-merged-into-base
+  needle=$(notice_needle "$kind" "$issue")
+  until_true 600 "the owning architect of $issue to get $kind for $repo#$pr" notice_delivered "$issue" architect "$needle"
+  if [ "$quiet" -gt 0 ]; then sleep "$quiet"; fi
+  issue_phase "$issue" merging >/dev/null || soft "$issue did not stay in merging after the merge into $base"
+  dispatch_status_is "$issue" retro >/dev/null || soft "$issue did not stay at status retro in Dispatch after the merge into $base"
+  n=$(notice_deliveries "$issue" architect "$needle")
+  [ "$n" = 1 ] || soft "the owning architect of $issue got $n $kind notices, want 1"
+  notice_line "$issue" architect "$needle" >"$evidence/notice-$kind-$issue.jsonl"
+  grep -qF -- "Pull request #$pr merged into \`$base\`." "$evidence/notice-$kind-$issue.jsonl" ||
+    soft "the $kind notice for $issue did not name pull request #$pr and base $base"
+  note "$repo#$pr merged into $base: $issue stays in merging; its owning architect got $n $kind notice(s)"
+}
+
+begin a-merge-into-a-scratch-base-leaves-the-issue-open
+# $root2's merger is held at its assignment and never released, so the merge is the proof human's.
+# Its pull request targets $scratch_base, which carries no ruleset, so merge_when_clean's wait
+# here is only for GitHub to finish computing this head's own mergeability
 # (mergeStateStatus settles off its own UNKNOWN moments after a push; nothing here is gated on a
 # required check). CLEAN still means more than "no ruleset is blocking it": GitHub's UNSTABLE is
 # "mergeable despite a non-passing commit status", so waiting for CLEAN rather than settling for
 # UNSTABLE also confirms every check on this head actually passed — which matters here, since
 # $root2's retro push (this check's own last push to it) runs the project's full CI.
 merge_when_clean "$repo" "${pr_of[$root2]}" --squash --delete-branch
-# The merge closes the issue where it stands, so its architect is told no pr-merged: that notice is
-# for a merge the close did not follow, and $root2's tree has nothing else in the workflow.
-wait_for_phase "$root2" "done" 600
-sleep 30
-n=$(notice_deliveries "$root2" architect "$(notice_needle pr-merged "$root2")")
+assert_scratch_merge "$root2" "${pr_of[$root2]}" "$scratch_base" 30
 c=$(notice_deliveries "$root2" architect "$(notice_needle pr-closed-unmerged "$root2")")
-[ "$n" = 0 ] || soft "$root2's architect got $n pr-merged notices for a merge that closed the issue, want 0"
+note "the proof human merged $repo#${pr_of[$root2]} while its merger was held in merging, with no merger completion"
 [ "$c" = 0 ] || soft "$root2's merged PR also produced $c pr-closed-unmerged notices"
-note "merged $repo#${pr_of[$root2]} while its merger was held in merging: $root2 → done on the daemon's read of the merge, with no merger completion; pr-merged $n, pr-closed-unmerged $c (controls)"
+note "pr-closed-unmerged notices for $root2: $c (control)"
 pass
 
 # ---- 7a. the merger's pane: no grant file, and no `legion` run from bash ----------------------------
@@ -1191,13 +1212,8 @@ case "$merge_message" in
   *"Omp-Session:"* | *"Legion-Role:"* | *"skip-checks: true"* | *"Dispatch: $root1"*)
     soft "the squash commit message of $repo#${pr_of[$root1]} carries the branch's own commit messages: $merge_message" ;;
 esac
-# The merge closes the issue, and its architect is told no pr-merged: nothing of $root1's tree is
-# left in the workflow, so the close follows the merge at once.
-wait_for_phase "$root1" "done" 600
-sleep 60
-n=$(notice_deliveries "$root1" architect "$(notice_needle pr-merged "$root1")")
-[ "$n" = 0 ] || soft "the merge that closed $root1 still told its architect pr-merged ($n)"
-note "the merger merged $repo#${pr_of[$root1]} at $merge_when_clean_commit under its own message ('$merge_message'); $root1 → done on the daemon's read of that merge, pr-merged notices $n (negative control)"
+assert_scratch_merge "$root1" "${pr_of[$root1]}" "$merge_base" 60
+note "the merger merged $repo#${pr_of[$root1]} at $merge_when_clean_commit under its own message ('$merge_message')"
 pass
 
 # ---- 8. a design gate that re-closes in merging holds the merge until a person approves ------------
@@ -1269,9 +1285,9 @@ until_true 600 "the opening of version $reclosed to reach $root3's merger" gate_
 how="a task"
 ! gate_card_told "$root3" merger open "$reclosed" || how="the opened role message"
 await_merger_merge "$repo" "${pr_of[$root3]}"
-wait_for_phase "$root3" "done" 600
+assert_scratch_merge "$root3" "${pr_of[$root3]}" "$gate_base"
 daemon_state >"$evidence/state-after-gated-merge.json" || true
-note "the closed gate held the merge: $repo#${pr_of[$root3]} stayed open while version $reclosed was with the person, the opening reached the merger as $how, and the merger merged at $merge_when_clean_commit; $root3 reached done"
+note "the closed gate held the merge: $repo#${pr_of[$root3]} stayed open while version $reclosed was with the person, the opening reached the merger as $how, and the merger merged at $merge_when_clean_commit"
 pass
 
 begin production-untouched

@@ -14,7 +14,7 @@ import (
 )
 
 // Main's update-stalled notice listed each claim with its state alone (daemon/podupdate.go:
-// waitingOf at d46ec4e0: "Each is marked with whether it has already answered this round") and said
+// waitingOf: "Each is marked with whether it has already answered this round") and said
 // nothing of who suspended a claim. The change marks a suspended claim with who suspended it, and
 // roles/controller-root.md reads the marks: "A suspended claim names who suspended it
 // (`suspended_by`): ... `released` is the daemon's idle release of the claim's pod". Its own
@@ -35,6 +35,7 @@ import (
 // tester `suspended_by: released`, an idle release that suspended the implementer and never the
 // tester.
 func TestAnUpdateStalledNoticeNamesThePauseForAClaimALaterReleaseDidNotSuspend(t *testing.T) {
+	t.Parallel()
 	const idleRole = claim.RoleTester
 	rig := newPodUpdateRig(t,
 		podlessMember(idleRole, supervise.StateSuspended, supervise.SuspendedByReleased, true),

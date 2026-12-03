@@ -23,7 +23,7 @@ func relaunchNoteKeys(t *testing.T, ended EndedWork, task bool) (string, []strin
 	return text, keys
 }
 
-// Main's relaunch sentence (supervise/relaunch.go:relaunchSentence at d46ec4e0) says that the
+// Main's relaunch sentence (supervise/relaunch.go:relaunchSentence) says that the
 // work a relaunch ended is lost beyond the turn it cut off wherever no report shows that work:
 // for a process in no turn, "The daemon has no report of the background work of your last turn.
 // So every subagent and background job that you started in that process is gone.", and for a
@@ -32,7 +32,7 @@ func relaunchNoteKeys(t *testing.T, ended EndedWork, task bool) (string, []strin
 // "the restarted worker's first prompt names the cause and says its tool calls and subagents were
 // lost", and dispatch://INFRA-3276's R3: "the agent's next turn reads a sentence naming it" (the
 // work of the agent that was running). dispatch://INFRA-3686's R8: "a fact or a step that it has
-// the text give stays as a field". Round 13 made the loss of a cut turn's own work a field
+// the text give stays as a field". This change made the loss of a cut turn's own work a field
 // (turn_background_work: gone); the loss of every other subagent and background job of the
 // process is still only the role prompts' reading of absent fields ("Without `reported`, ... every
 // subagent and background job that you started in that process is gone"). So the note states it

@@ -118,7 +118,7 @@ func TestADeathEndsTheTurnItInterruptedSoLaterIdleDeathsAreNotCharged(t *testing
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	h.relaunched()
 	// The death cut a turn off, so the relaunched agent is told so in a delivery of the daemon's
-	// own (queueRelaunch); that sentence is no task, and the claim holds nothing else.
+	// own (queueRelaunch); that note is no task, and the claim holds nothing else.
 	if p := h.claim().Pending; p == nil || !relaunchTask(p.ID) {
 		t.Fatalf("the relaunched claim holds %+v, want the relaunch's sentence pending and nothing else", p)
 	}

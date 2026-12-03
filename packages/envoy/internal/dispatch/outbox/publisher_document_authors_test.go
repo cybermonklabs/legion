@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -84,6 +83,7 @@ func anchorOn(artifactID string) map[string]any {
 // A case that names a claimant publishes as the batch does for an issue a session claims, where
 // the credits of a document are left out (addAuthorRoutes).
 func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
+	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
@@ -352,6 +352,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
 			event, slug := tc.arrange(t, database)
@@ -359,7 +360,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
 			}
 			event.ID = 100
-			event.CreatedAt = time.Now()
+			event.CreatedAt = fixtureTime
 			event.Notify = events.NewBroker().Notify(event)
 			publisher := &recordingPublisher{}
 			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher}, event, slug, routing{claimant: tc.claimant}, map[string]struct{}{}); err != nil {
@@ -387,6 +388,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 // The author routes skip the event's own actor wherever they find it, so a writer is never told
 // of its own comment even should an agent's comment notify.
 func TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
@@ -409,6 +411,7 @@ func TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters(t *testing.T) 
 // own actor is skipped. The event names its document by the payload's artifact_id, as the notice
 // sweep writes it (docs.sendEditNotice).
 func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	route := "role:reviewer"
 	seedIssue(t, database, "T-1", &route)
@@ -417,7 +420,7 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 	editor := model.Actor{Kind: "session", ID: "session-editor"}
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor, writer}, []model.Actor{alice})
 	event := model.Event{
-		ID: 100, CreatedAt: time.Now(), IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
+		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
 		Payload: map[string]any{
 			"artifact_id": spec, "name": "spec.md", "from_version": 2, "to_version": 3,
 			"editors": []any{alice.ID}, "diff": "--- previous\n+++ current\n", "diff_truncated": false,
@@ -455,6 +458,7 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 // its own topic (addClaimantRoute), while an artifact.human_edited takes no claimant route at all,
 // so nothing else would tell the document's writers that a person changed what they wrote.
 func TestAPersonsSpecEditOnAClaimedIssueStillReachesEachSessionThatWroteIt(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
@@ -464,7 +468,7 @@ func TestAPersonsSpecEditOnAClaimedIssueStillReachesEachSessionThatWroteIt(t *te
 	editor := model.Actor{Kind: "session", ID: "session-editor"}
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor})
 	event := model.Event{
-		ID: 100, CreatedAt: time.Now(), IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
+		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
 		Payload: map[string]any{
 			"artifact_id": spec, "name": "spec.md", "from_version": 1, "to_version": 2,
 			"editors": []any{alice.ID}, "diff": "--- previous\n+++ current\n", "diff_truncated": false,

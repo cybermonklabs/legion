@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/trace"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -29,7 +30,9 @@ type xidPoll struct {
 // untraced, so it never waits for one of the pool's. operation runs on its caller's goroutine with
 // idle Ps beside it (runWithIdlePs) and the collector held off (runWithoutCollector). Measures run
 // one at a time (xidMeasuring), each in a test that runs alone in the process: a Measure in a
-// parallel test, or in a subtest of one, fails before it measures (requireMeasuredAlone).
+// parallel test, or in a subtest of one, fails before it measures (requireMeasuredAlone). A test
+// that judges no window, only the statements its operation ran, records them with Record, which
+// claims none of this.
 //
 // A run that sets XidRequireGapsEnv and cannot judge gaps fails here, naming why
 // (xidUnjudgedGapsProblem, as RequireXidGapJudgment fails), instead of judging the window's shape
@@ -114,19 +117,35 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 	// calls alone. Left running, the poller would query a connection Measure's defer closes, the
 	// tracer would go on recording, and the execution tracer would stay on, so the next Measure in
 	// the process could not start its own (TestAStoppedMeasureLeavesTheNextItsOwnTrace). A
-	// transaction the stop left open leaves its thread's clock open too, which the capture's end
-	// drops (xidDropThreadClock). endCapture is deferred after conn.Close, so it runs first; the
-	// execution tracer's stop is deferred after endCapture, so it runs before it on such an exit.
+	// transaction the stop left open leaves its thread's clock open too, which dropOpenClocks
+	// drops (xidDropThreadClock), so that no later thread the kernel gives the same id reads it.
+	// dropOpenClocks is deferred after conn.Close and endCapture after dropOpenClocks, so on such
+	// an exit endCapture runs first and dropOpenClocks next; the execution tracer's stop is
+	// deferred after endCapture, so it runs before both.
 	endCapture := sync.OnceFunc(func() {
 		close(stop)
 		<-polled
 		x.recording.Store(false)
+	})
+	// dropOpenClocks drops the clock of every transaction still open. A stop need not be what left
+	// one open: a goroutine of the operation may still be running it, as a broadcast's delivery
+	// may be, since the route answers without waiting for its deliveries, and reading its clock at
+	// a statement's ends. So the clocks are dropped only once the capture's statements are copied.
+	// The copy holds a statement only once both its ends were read (doneStatements), so no drop
+	// lands on a read of a statement the report judges, and none of those reads is of a file opened
+	// in place of a dropped clock. A read still in flight as the drop lands either holds the
+	// clock's lock, and the close waits for it, or finds the clock dropped and reads nothing off
+	// it (xidHeldClock). Dropped at the capture's end, before the copy, a delivery's clock was
+	// closed as its COMMIT's end read it, and the copy held that COMMIT, unread (envoy-go job
+	// 139692608395).
+	dropOpenClocks := sync.OnceFunc(func() {
 		x.mu.Lock()
+		defer x.mu.Unlock()
 		for _, held := range x.locked {
 			xidDropThreadClock(held.thread)
 		}
-		x.mu.Unlock()
 	})
+	defer dropOpenClocks()
 	defer endCapture()
 
 	var traced *xidTrace
@@ -163,6 +182,7 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 			if traced != nil {
 				trace.Log(context.Background(), "xid", "the rig copied the capture's statements")
 			}
+			dropOpenClocks()
 		})
 	})
 	if traced != nil {
@@ -179,6 +199,51 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 		}
 	}
 	return analyzeXidWindows(statements, polls, finished.Sub(started), reading)
+}
+
+// Record runs operation while it records every statement the traced pool's backends run, and
+// answers the committed transactions operation's marked context ran (MarkXid): each one that holds
+// a marked statement and committed, with every statement its backend ran from BEGIN through
+// COMMIT, in the order their COMMITs ended (xidTransactionsOf). A transaction that rolled back, or
+// was still open when operation returned, is not among them. It is for a test that reads which
+// statements a transaction ran, in what order and in which round trips, and judges no window, so
+// it builds no XidReport. It leaves the process alone: unlike Measure it does not require its test
+// to run alone, runs no poller of pg_stat_activity, locks no thread and reads no thread's clocks
+// (beginRecordOnly), holds no memory, takes no execution trace, and leaves GOMAXPROCS and the
+// collector as they are. So it runs in a parallel test, and Records on different tracers may run
+// at once.
+//
+// A tracer records one capture at a time: a Record on a tracer that already records, through
+// another Record or a Measure, fails before it records. A Measure must not start on a tracer
+// while a Record runs on it either; a Measure runs alone in the process, so no test that keeps
+// that rule meets one.
+func (x *XidTracer) Record(t testing.TB, operation func()) []XidTransaction {
+	t.Helper()
+	x.mu.Lock()
+	busy := x.recording.Load() || x.recordOnly.Load()
+	if !busy {
+		x.spans = nil
+		x.recordOnly.Store(true)
+	}
+	x.mu.Unlock()
+	if busy {
+		t.Fatal("XID RIG PROBLEM (not a finding about the code): Record started on a tracer that is already recording, through another Record or a Measure; a tracer records one capture at a time")
+	}
+	// The capture ends however operation leaves: a t.Fatalf inside it exits through the deferred
+	// call alone, and a tracer left recording would go on recording every statement of its pool.
+	endCapture := sync.OnceFunc(func() { x.recordOnly.Store(false) })
+	defer endCapture()
+	operation()
+	// A statement still in flight when the capture ends is left out, and its transaction open, as
+	// in a Measure (doneStatements).
+	endCapture()
+	var committed []XidTransaction
+	for _, transaction := range xidTransactionsOf(x.doneStatements()) {
+		if transaction.Committed && slices.ContainsFunc(transaction.Statements, func(s XidStatement) bool { return s.Marked }) {
+			committed = append(committed, transaction)
+		}
+	}
+	return committed
 }
 
 // doneStatements takes the capture's spans and answers the statements of those done by now: end
@@ -286,7 +351,7 @@ func runWithIdlePs(operation func()) {
 // their maximum, so nothing it frees is handed back to the system): the window allocates out of
 // what that collection freed, memory the heap has used before, as it does with the collector on.
 // Each marked BEGIN then holds the process's memory still (XidTracer.lockTransaction,
-// xidHoldMemory), mappings the collection or an earlier window made included.
+// xidHoldWindowMemory), mappings the collection or an earlier window made included.
 func runWithoutCollector(operation func()) {
 	limit := debug.SetMemoryLimit(math.MaxInt64)
 	defer debug.SetMemoryLimit(limit)

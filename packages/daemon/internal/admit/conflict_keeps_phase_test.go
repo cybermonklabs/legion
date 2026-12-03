@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -16,17 +17,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A confirmed conflict is merged forward in the phase the issue stands in, with no phase moved and
-// no start written (dispatch://INFRA-4374 R1), so it changes nothing of what the cap counts: an
-// issue in accepting, retro or merging, which keep no slot, takes no slot for the merge, and an
+// A confirmed conflict moves no phase and writes no start, so it changes nothing of what the cap
+// counts: an issue in accepting, retro or merging, which keep no slot, takes no slot for it, and an
 // issue in testing keeps the slot it already held (record.KeepsSlot). The conflict is read through
-// the workflow engine as the daemon reads it, two CONFLICTING reads of the head a minute apart
-// against a base that requires a check the head has not passed. In testing that asks the
-// implementer and in merging the merger (cybermonklabs/legion#4979); in accepting and retro of
-// these default steps the merge comes next, so the conflict waits for merging and nothing is
-// asked. The cap has room for every issue here, so a merge forward that owed a worker a start
-// would put the issue in the waiting line and the pass would grant it a slot; none does. The
-// active set the state shows (projection.Project's Admission.Active) agrees with the slot rows.
+// the workflow engine as the daemon reads it, two CONFLICTING reads of the head a minute apart,
+// against a base that requires a check the head has not passed and requires a current head
+// (rules.Strict) for every issue here. Only merging asks for the merge forward, of the merger.
+// Testing asks nobody and holds nobody whatever the base's rules: the tester's round goes on in
+// the slot it held. In accepting and retro of these default steps the daemon asks nobody either,
+// because the conflict waits for merging. The cap has room for every issue here, so a merge
+// forward that owed a worker a start would put the issue in the waiting line and the pass would
+// grant it a slot. None does. The active set in projection.Project's Admission.Active agrees with
+// the slot rows.
 func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -43,7 +45,7 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 		{rowRuleCase{key: "LEGION-452", stands: phase.Merging, status: "retro",
 			why: "the merger merges work already reviewed, and the merge forward starts nobody"}, 452},
 		{rowRuleCase{key: "LEGION-453", stands: phase.Testing, status: "testing", seeded: true, holds: true,
-			why: "a worker is testing the change, and the merge forward leaves it the slot it held"}, 453},
+			why: "a worker is testing the change, and the conflict asks nobody and leaves it the slot it held"}, 453},
 	}
 	for index, tc := range cases {
 		rowRuleRoot(t, pool, tc.row, string(rune('a'+index)))
@@ -60,17 +62,17 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 		for _, after := range []time.Duration{0, time.Minute} {
 			read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: tc.number, Base: "main", HeadSHA: "head",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow.Add(after),
-				Rules: &record.BaseRules{Required: []string{"ci"}}}
+				Rules: &record.BaseRules{Required: []string{"ci"}, Strict: true}}
 			if result, err := intake.ApplyFact(ctx, pool, "github", "conflict-"+tc.row.key+"-"+after.String(), read, engine, admission); err != nil || result.Refusal != nil {
 				t.Fatalf("apply the conflicting read of %s %s after the first = %+v, %v", tc.row.key, after, result.Refusal, err)
 			}
 		}
 	}
-	tick(t, pool, admission, "the pass after the merge forwards")
+	tick(t, pool, admission, "the pass after the confirmed conflicts")
 
 	var active []string
 	inTx(t, pool, func(tx pgx.Tx) {
-		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: testProject, Now: fixedNow})
+		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: testProject, Cap: admission.cap, Now: fixedNow})
 		if err != nil {
 			t.Fatalf("project the state: %v", err)
 		}
@@ -88,18 +90,25 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 				t.Fatalf("read the pull request of %s: %v", key, err)
 			}
 		})
-		waits := tc.row.stands == phase.Accepting || tc.row.stands == phase.Retro
-		if asked := pr.MergeForward; waits && asked != nil {
-			t.Fatalf("the merge forward of %s = %+v, want none asked in %s: the conflict waits for merging", key, asked, tc.row.stands)
-		} else if !waits && (asked == nil || asked.Head != "head" || asked.Phase != tc.row.stands) {
-			t.Fatalf("the merge forward of %s = %+v, want one asked of head in %s", key, asked, tc.row.stands)
+		if asks, asked := tc.row.stands == phase.Merging, pr.MergeForward; !asks && asked != nil {
+			t.Fatalf("the merge forward of %s = %+v, want none asked in %s: only merging asks for the merge forward", key, asked, tc.row.stands)
+		} else if asks && (asked == nil || asked.Head != "head" || asked.Phase != phase.Merging || asked.Asked() != claim.RoleMerger ||
+			asked.Why != record.ConflictMergeNext) {
+			t.Fatalf("the merge forward of %s = %+v, want the merger asked of head in merging, because the merge comes next", key, asked)
 		}
-		var starts int
+		var starts, messages int
 		if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = 'supervise' and issue = $1", key).Scan(&starts); err != nil {
 			t.Fatalf("count the starts of %s: %v", key, err)
 		}
 		if starts != 0 {
-			t.Fatalf("%s holds %d supervise rows after the merge forward, want none: the merge forward starts no phase", key, starts)
+			t.Fatalf("%s holds %d supervise rows after the confirmed conflict, want none: a conflict starts no phase", key, starts)
+		}
+		if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = $1 and issue = $2",
+			string(record.OutboxKindMergeForward), key).Scan(&messages); err != nil {
+			t.Fatalf("count the merge-forward messages of %s: %v", key, err)
+		}
+		if tc.row.stands != phase.Merging && messages != 0 {
+			t.Fatalf("%s holds %d merge-forward messages after the confirmed conflict in %s, want no ask and no hold", key, messages, tc.row.stands)
 		}
 		if held := holdsSlot(t, pool, key); held != tc.row.holds {
 			t.Fatalf("after the pass %s in %s holds a slot = %t, want %t: %s", key, tc.row.stands, held, tc.row.holds, tc.row.why)

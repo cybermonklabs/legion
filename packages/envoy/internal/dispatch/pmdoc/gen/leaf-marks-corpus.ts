@@ -52,8 +52,6 @@ if (!output) {
   process.exit(2);
 }
 
-// Inline nodes a mark can reach, `[^d]` carrying its definition below and the last two carrying
-// text of their own.
 const leafForms = [
   "<b>",
   "</b>",
@@ -68,7 +66,6 @@ const leafForms = [
   "<https://u.test>",
   "`c`",
 ] as const;
-// A lowercase declaration, the adjacency that decides where it ends, and the controls.
 const declarationForms = [
   "<!a>",
   "<!a b>",
@@ -85,8 +82,6 @@ const declarationForms = [
   "\\<!a>",
   "`<!a>`",
 ] as const;
-// A link label holding an autolink, then the controls: a nested link, two labels that only look
-// like an address, and the same autolink in an image label.
 const labelForms = [
   "[<https://u.test>](u)",
   "[<mailto:a@b.test>](u)",
@@ -98,7 +93,6 @@ const labelForms = [
   "[https://u.test](u)",
   "![<https://u.test>](u)",
 ] as const;
-// Raw HTML in an image's label, one form for each kind a label can hold.
 const imageLabelHTML = [
   "<b>",
   "<!a>",

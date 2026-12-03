@@ -21,6 +21,7 @@ import (
 // issue's phase, the project resumes, and each of the two sessions is launched once, where the low
 // text starts no turn of its own. Each text runs in a rig of its own, as a subtest.
 func TestAResumeLaunchesEachReaderThatAPauseHeldALowTextFor(t *testing.T) {
+	t.Parallel()
 	t.Run("a low notice held for a released architect", aLowNoticeAPauseHeldLaunchesItsReaderAtTheResume)
 	t.Run("a low role message held for a released implementer that does not work the phase",
 		aLowRoleMessageAPauseHeldForARoleItStoppedLaunchesThatRoleAtTheResume)

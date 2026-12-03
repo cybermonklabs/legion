@@ -19,7 +19,15 @@ import {
   patchIssue,
   seedAgentStreamConversations,
 } from "./api";
-import { filterPicker } from "./filters";
+import {
+  chooseDisplay,
+  controlRow,
+  displayChoice,
+  filterPicker,
+  listTrigger,
+  openDisplayMenu,
+  pickFromList,
+} from "./filters";
 import {
   discardPending,
   dismissBanner,
@@ -41,7 +49,7 @@ import {
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
-import { dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
+import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
 import {
   expectReadWhileHeld,
@@ -57,6 +65,69 @@ import {
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
+
+// INFRA-6245's R2 keeps every grouping the project List had on `main`, where **Group by** was a
+// select over the same columns; the piece moved it into the **View** display menu. The menu's
+// choices are read whole and in their order, and each one is then opened by its `?group=` and
+// read back as the heading it bands the one issue under, so a grouping dropped from the menu or
+// one that no longer bands the table fails here by name.
+test("the project List's View menu offers every grouping it had, and each one bands the table under its heading", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Grouped row" });
+  await patchIssue(issue.key, { status: "todo" });
+  const table = page.getByRole("table", { name: "Project issues table" });
+  await page.goto("/projects/CORE/issues");
+  await expect(table.locator(`[data-issue-row="${issue.key}"]`)).toBeVisible();
+  const groupings = (await openDisplayMenu(page))
+    .getByRole("group", { exact: true, name: "Group by" })
+    .locator('input[type="radio"]');
+  await expect(groupings).toHaveCount(9);
+  expect(
+    await groupings.evaluateAll((inputs) =>
+      inputs.map((input) => (input as HTMLInputElement).value)
+    ),
+    "the View menu's Group by choices"
+  ).toEqual([
+    "",
+    "priority",
+    "status",
+    "epic",
+    "assignee",
+    "author",
+    "claim",
+    "created",
+    "updated",
+  ]);
+  await page.keyboard.press("Escape");
+  // The one issue's heading under each grouping: no priority, Todo, no epic, the assignee the
+  // server gave it (the creator, alice), nobody claiming it, made and changed today, and its
+  // author's name as the server writes it.
+  // A heading's button reads Collapse or Expand by the band's state, then the heading and count.
+  const headings: readonly [string, string][] = [
+    ["priority", "No priority"],
+    ["status", "Todo"],
+    ["epic", "No epic"],
+    ["assignee", issue.assignee ?? "Unassigned"],
+    ["author", "\\S.*"],
+    ["claim", "Nobody"],
+    ["created", "Today"],
+    ["updated", "Today"],
+  ];
+  for (const [grouping, heading] of headings) {
+    await page.goto(`/projects/CORE/issues?group=${grouping}`);
+    await expect(
+      table.getByRole("button", { name: new RegExp(`^(?:Collapse|Expand) ${heading}, 1 issue$`) }),
+      `?group=${grouping} bands the issue under its heading`
+    ).toBeVisible();
+    await expect(
+      displayChoice(await openDisplayMenu(page), "Group by", grouping),
+      `?group=${grouping} is the View menu's ticked grouping`
+    ).toBeChecked();
+    await page.keyboard.press("Escape");
+  }
+});
 
 test("the table sorts, searches facets and fuzzy text, groups, pages and receives a second page's edit live", async ({
   browser,
@@ -114,17 +185,20 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await search.fill("searchble impossible");
     await expect(page.getByText("No issues match these filters.")).toBeVisible();
     await search.fill("searchble work");
-    await page.getByRole("combobox", { name: "Group by" }).selectOption("epic");
+    await chooseDisplay(page, "Group by", "epic");
+    await page.keyboard.press("Escape");
     await expect(page.getByText(new RegExp(`${epic.key} · Table epic`)).first()).toBeVisible();
     await expect(page.getByText(/next in queue #1/)).toBeVisible();
-    await page.getByRole("combobox", { name: "Rows per page" }).selectOption("25");
+    const perPage = listTrigger(page, "Rows per page");
+    await pickFromList(perPage, "25 per page");
     await page.getByRole("button", { name: "Next ›", exact: true }).click();
     await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
     await expect(page.getByText("(continued)", { exact: true })).toBeVisible();
     await page.reload();
     await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
     await expect(search).toHaveValue("searchble work");
-    await expect(page.getByRole("combobox", { name: "Group by" })).toHaveValue("epic");
+    await expect(displayChoice(await openDisplayMenu(page), "Group by", "epic")).toBeChecked();
+    await page.keyboard.press("Escape");
 
     // A different browser page makes an ordinary issue edit. The first page is never navigated
     // or reloaded after the edit; its existing live subscription must update the visible row.
@@ -168,8 +242,9 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await page.screenshot({ path: testInfo.outputPath("issues-table-live.png"), fullPage: true });
     await page.getByRole("button", { name: "Clear selection", exact: true }).click();
 
-    await page.getByRole("combobox", { name: "Group by" }).selectOption("");
-    await page.getByRole("combobox", { name: "Rows per page" }).selectOption("50");
+    await chooseDisplay(page, "Group by", "");
+    await page.keyboard.press("Escape");
+    await pickFromList(perPage, "50 per page");
     const selected = rows[25];
     if (!selected) throw new Error("The queue seed did not create 26 issues");
     await page.getByRole("checkbox", { name: `Select ${selected.key}`, exact: true }).check();
@@ -238,7 +313,8 @@ test("merging an epic moves open descendants through closed intermediates and pr
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: /Source epic/ }) });
     await group.getByRole("button", { name: "Epic actions ▾" }).click();
-    await page.getByRole("combobox", { name: "Merge into another epic" }).selectOption(target.key);
+    await page.getByRole("button", { name: "Merge into another epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
     await page
       .getByRole("dialog", { name: "Merge this epic?" })
@@ -275,9 +351,8 @@ test("selection actions move, remove and create an epic, whose name can then cha
       page.getByRole("checkbox", { name: `Select ${key}`, exact: true }).check();
     await select(first.key);
     await select(second.key);
-    await page
-      .getByRole("combobox", { name: "Move to epic", exact: true })
-      .selectOption(target.key);
+    await page.getByRole("button", { name: "Move to epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Move", exact: true }).click();
     await expect
       .poll(async () => [(await getIssue(first.key)).parent, (await getIssue(second.key)).parent])
@@ -300,7 +375,8 @@ test("selection actions move, remove and create an epic, whose name can then cha
     if (!epicKey) throw new Error("The new epic was not assigned");
     await expect.poll(() => getIssue(second.key).then((issue) => issue.parent)).toBe(epicKey);
     expect((await getIssue(epicKey)).labels).toContain("epic");
-    await page.getByRole("combobox", { name: "Group by" }).selectOption("epic");
+    await chooseDisplay(page, "Group by", "epic");
+    await page.keyboard.press("Escape");
     const group = page
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: /Coordinate onboarding release/ }) });
@@ -614,7 +690,8 @@ async function walkTheBarCombinations(
           name: "Select all matching",
           control: toolbar.getByRole("button", { name: /^Select all \d+ matching$/ }),
         },
-        { name: "Move to epic", control: toolbar.getByRole("combobox", { name: "Move to epic" }) },
+        // The shared single pick (INFRA-3135's R3), a button and not a select.
+        { name: "Move to epic", control: listTrigger(toolbar, "Move to epic") },
         ...namedButtons(toolbar, [
           "Start next",
           "Move",
@@ -712,9 +789,21 @@ test("no two of the broadcast composer, Pending changes and the update banner me
     for (const title of titles.slice(0, 3)) {
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
+    // The three selections have landed once the heading counts them. On a narrow or short screen
+    // the closed composer shows its first chosen agent and a "+N" for the rest (`AgentsPage.tsx`):
+    // the row opens it, so every chosen agent is drawn and each one's chip is read against the
+    // floats below, the "Show fewer" control with them. The composer keeps the group open at every
+    // size the row then reads, and a wide one shows all three with no control.
     await expect(
-      broadcast.getByRole("list", { name: "Selected agents" }).getByRole("listitem")
-    ).toHaveCount(3);
+      broadcast.getByRole("heading", { name: "Broadcast to 3 of 3 selected" })
+    ).toBeVisible();
+    const chosen = broadcast.getByRole("list", { name: "Selected agents" });
+    const more = chosen.getByRole("button", { name: "+2, show all 3 agents" });
+    // One read is safe: the project's fixed viewport decides the "+N", drawn with the heading.
+    if ((await more.count()) > 0) await more.click();
+    for (const title of titles.slice(0, 3)) {
+      await expect(chosen.getByRole("button", { name: new RegExp(`^${title}\\b`) })).toBeVisible();
+    }
     const endedRow = page
       .getByRole("region", { name: "Replied, no longer connected" })
       .getByRole("article")
@@ -730,7 +819,7 @@ test("no two of the broadcast composer, Pending changes and the update banner me
         },
         {
           name: "Delivery mode",
-          control: broadcast.getByRole("combobox", { name: "Delivery mode" }),
+          control: listTrigger(broadcast, "Delivery mode"),
         },
         ...namedButtons(broadcast, ["Send to 3"]),
         {
@@ -951,8 +1040,9 @@ test("with the update banner shown, every control of the selection bar takes a p
     await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
     const bar = page.getByRole("toolbar");
     // Move takes a press only once an epic is picked, and picking one sends nothing.
-    const epics = bar.getByRole("combobox", { name: "Move to epic" });
-    await epics.selectOption(epic.key);
+    // The shared single pick (INFRA-3135's R3), which names each epic by its title.
+    const epics = listTrigger(bar, "Move to epic");
+    await pickFromList(epics, epic.title);
     const controls = [...(await bar.getByRole("button").all()), epics];
     const own = page.viewportSize();
     if (!own) throw new Error("The project gave the page no viewport");
@@ -1271,9 +1361,21 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
       .getByRole("checkbox", { name: "Updated", exact: true })
       .check();
     await page.keyboard.press("Escape");
+    // Below `sm` the row wraps, so the search box takes a line of its own: at 390 px it is as
+    // wide as the row itself, which is the box a reader had before the controls moved into one
+    // row. The three controls beside it sit on the line under it.
     await expect(page.getByRole("searchbox", { name: "Search issues" })).toBeVisible();
+    // The search box was waited for on the line above, and a drawn element has a box.
     const search = await page.getByRole("searchbox", { name: "Search issues" }).boundingBox();
-    expect(search?.width).toBeGreaterThan(300);
+    // The row holds the search box waited for above, so it is drawn and has a box too.
+    const row = await controlRow(page).boundingBox();
+    // `ControlRow` draws the trigger in the one commit that draws the search box waited for.
+    const trigger = await page.getByRole("button", { name: /^Filters/ }).boundingBox();
+    if (!search || !row || !trigger) throw new Error("The control row could not be measured");
+    expect(search.width).toBeGreaterThan(300);
+    expect(search.x).toBeCloseTo(row.x, 0);
+    expect(search.width).toBeGreaterThan(row.width - 1);
+    expect(trigger.y).toBeGreaterThanOrEqual(search.y + search.height);
     const keyHeader = page
       .getByRole("columnheader")
       .filter({ has: page.getByRole("button", { name: "Key", exact: true }) });
@@ -1349,7 +1451,8 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     // An epic is an ordinary row of the table, searchable and selectable like any other, and
     // becomes a heading only in the grouping that makes it one.
     await expect(page.locator(`[data-issue-row="${epic.key}"]`)).toHaveCount(1);
-    await page.getByRole("combobox", { name: "Group by" }).selectOption("epic");
+    await chooseDisplay(page, "Group by", "epic");
+    await page.keyboard.press("Escape");
     await expect(page.locator(`[data-issue-row="${epic.key}"]`)).toHaveCount(0);
     await expect(
       page.getByRole("link", { name: `${epic.key} · Phone epic`, exact: true }).first()
@@ -1480,7 +1583,7 @@ test("compact windows give the table three full rows and let the page scroll @ph
         fullPage: true,
       });
       await page.getByTestId("issues-table-pager").scrollIntoViewIfNeeded();
-      await expect(page.getByRole("combobox", { name: "Rows per page" })).toBeVisible();
+      await expect(listTrigger(page, "Rows per page")).toBeVisible();
     }
   } finally {
     await context.close();
@@ -1526,7 +1629,7 @@ test("a roomy window is filled by the box, which grows when the window does", as
     expect((await room())?.page).toBeLessThanOrEqual(1);
     await page.mouse.wheel(0, 400);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
-    await expect(page.getByRole("combobox", { name: "Rows per page" })).toBeInViewport();
+    await expect(listTrigger(page, "Rows per page")).toBeInViewport();
     const short = (await room())?.box ?? 0;
     await page.setViewportSize({ width: 1400, height: 1200 });
     await expect.poll(async () => (await room())?.box ?? 0).toBeGreaterThan(short + 200);
@@ -1536,9 +1639,10 @@ test("a roomy window is filled by the box, which grows when the window does", as
   }
 });
 
-/** How many issues the row below seeds in flight under no priority: enough that the first table
- *  of `/priorities` holds more rows than its box shows at every size the row reads it at. */
-const IN_FLIGHT_ISSUES = 40;
+/** How many issues the row below seeds under one priority: enough that the work table of the
+ *  priority's page holds more rows than its box shows at every size the row reads it at, and that
+ *  the margin below that table, which lists each relation, runs past the window. */
+const PRIORITY_WORK_ISSUES = 40;
 
 /** The tallest the row below lets one line of that table's box be, its header or one of its rows,
  *  each of which holds a one-line title: drawn, a row stands near 55 px, and the virtualizer counts
@@ -1555,35 +1659,36 @@ const STEADY_EVERY_MS = 250;
 // looked at, below the table, in place, which held the pager's place on the screen too, so the next
 // measure grew the box again, without end: on the Priorities page at 1600x1000, `scrollHeight`
 // went from 167,444 px to over 2,100,000 px in about 1.5 s. The measure now reads the pager's
-// place in the document (`useTableLayout`, web/src/features/project/issues-table-layout.ts).
-// The Priorities page draws its list in flight under no priority above a second table, so at
-// 1280x800 the end of the document's scroll lies past the first table's pager. From there the
-// window goes to 1920x1080, to 1600x1000 and back, and then, read every 250 ms for 2 s, the first
+// place in the document (`useTableLayout`, web/src/components/table-layout.ts).
+// A priority's own page draws its work table above its margin below 1024 px, where the two stack
+// (`lg:flex-row`, PriorityPage.tsx), and the margin lists each issue the priority holds, so at
+// 900x800 the end of the document's scroll lies past the table's pager. From there the window goes
+// to 1000x1000, to 960x900 and back, each below 1024 px, and then, read every 250 ms for 2 s, the
 // table's box and the document each end at the `scrollHeight` they began at, within a pixel, and
 // the box's stays under what its header and its rows can take.
-// SLOW(>=2s): forty issues seeded and moved into work, three resizes, and readings over two seconds
+// SLOW(>=2s): forty issues seeded under one priority, three resizes, and readings over two seconds
 // of rest.
 test("a window resize made while scrolled past the issues table keeps the table's box at its size", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  // Each one in progress under no priority, so `/priorities` lists it in its first table. Nothing
-  // reads their order among themselves, so they go out side by side.
+  const priority = await createPriority({ owner: "alice", title: "Hold the table's box" });
+  // Each one advances the priority, so its page lists it in the work table and its relation in
+  // the margin. Nothing reads their order among themselves, so they go out side by side.
   await Promise.all(
-    Array.from({ length: IN_FLIGHT_ISSUES }, async (_, index) => {
-      const issue = await createIssue({ project: "CORE", title: `In flight number ${index}` });
-      await patchIssue(issue.key, { status: "in_progress" });
-    })
+    Array.from({ length: PRIORITY_WORK_ISSUES }, (_, index) =>
+      createIssue({ advances: [priority.id], project: "CORE", title: `Work number ${index}` })
+    )
   );
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto("/priorities");
-    const table = page.getByRole("region", { exact: true, name: "In flight under no priority" });
+    await page.setViewportSize({ width: 900, height: 800 });
+    await page.goto(`/priorities/${priority.id}`);
+    const table = page.getByRole("region", { exact: true, name: "Work advancing this priority" });
     const box = table.getByTestId("issues-table-scroll");
     const pager = table.getByTestId("issues-table-pager");
-    await expect(pager).toContainText(`of ${IN_FLIGHT_ISSUES}`);
+    await expect(pager).toContainText(`of ${PRIORITY_WORK_ISSUES}`);
     await expect(box.locator("[data-issue-row]").first()).toBeVisible();
     await expect
       .poll(
@@ -1595,9 +1700,9 @@ test("a window resize made while scrolled past the issues table keeps the table'
       )
       .toBeLessThanOrEqual(0);
     for (const size of [
-      { width: 1920, height: 1080 },
-      { width: 1600, height: 1000 },
-      { width: 1920, height: 1080 },
+      { width: 1000, height: 1000 },
+      { width: 960, height: 900 },
+      { width: 1000, height: 1000 },
     ]) {
       await page.setViewportSize(size);
       await nextFrames(page);
@@ -1629,8 +1734,8 @@ test("a window resize made while scrolled past the issues table keeps the table'
     ).toBeLessThanOrEqual(1);
     expect(
       Math.max(...boxHeights),
-      `the table's box's scrollHeight against its header and ${IN_FLIGHT_ISSUES} rows`
-    ).toBeLessThan((IN_FLIGHT_ISSUES + 1) * TABLE_LINE_CEILING_PX);
+      `the table's box's scrollHeight against its header and ${PRIORITY_WORK_ISSUES} rows`
+    ).toBeLessThan((PRIORITY_WORK_ISSUES + 1) * TABLE_LINE_CEILING_PX);
   } finally {
     await context.close();
   }
@@ -1802,7 +1907,8 @@ test("a refused merge move leaves the source open without a close reason", async
     // source's rather than at whichever heading comes first.
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Merge source/ }) });
     await heading.getByRole("button", { name: "Epic actions ▾" }).click();
-    await page.getByRole("combobox", { name: "Merge into another epic" }).selectOption(target.key);
+    await page.getByRole("button", { name: "Merge into another epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
     await page
       .getByRole("dialog", { name: "Merge this epic?" })
@@ -1920,7 +2026,7 @@ test("reload mid Start next finishes the recorded order without repeating its co
       .getByRole("button", { name: "Start next", exact: true })
       .click();
     await expect.poll(() => held).toBe(true);
-    expect(completed).toHaveLength(1);
+    expect(distinctKeys(completed)).toEqual([expect.any(String)]);
     mode = "refuse";
     await page.reload();
     const interrupted = page.getByRole("region", { name: "Interrupted table action" });
@@ -1935,7 +2041,7 @@ test("reload mid Start next finishes the recorded order without repeating its co
           .getByRole("row", { name: `${issue.key} ${issue.title}`, exact: true })
           .getByRole("cell", { name: `#${index + 1}`, exact: true })
       ).toBeVisible();
-    expect(completed).toHaveLength(1);
+    expect(distinctKeys(completed)).toEqual([expect.any(String)]);
     await page.reload();
     await expect(interrupted).toHaveCount(0);
   } finally {
@@ -1984,7 +2090,8 @@ test("reload mid merge moves current open descendants then records one reason an
       has: page.getByRole("link", { name: /Source workflow/ }),
     });
     await heading.getByRole("button", { name: "Epic actions ▾" }).click();
-    await page.getByRole("combobox", { name: "Merge into another epic" }).selectOption(target.key);
+    await page.getByRole("button", { name: "Merge into another epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
     await page
       .getByRole("dialog", { name: "Merge this epic?" })
@@ -2013,7 +2120,7 @@ test("reload mid merge moves current open descendants then records one reason an
     expect((await listIssueMessages(source.key)).map(({ message }) => message.body)).toEqual([
       expect.stringContaining(`Merged into ${target.key}`),
     ]);
-    expect(completed).toHaveLength(1);
+    expect(distinctKeys(completed)).toEqual([expect.any(String)]);
     await expect(interrupted).toHaveCount(0);
     await page.reload();
     await expect(interrupted).toHaveCount(0);
@@ -2047,9 +2154,10 @@ test("a status the bundle does not know leaves the whole page standing", async (
   }
 });
 
-// B2: a closed `<select>` commits on an arrow key in Chrome on Linux and Windows. The merge
-// select stages a target instead, and the confirmation is what sends anything.
-test("an arrow key on the merge select closes no epic, and the confirmed merge does", async ({
+// A closed `<select>` commits on an arrow key in Chrome on Linux and Windows. The merge
+// list stages a target instead, and the confirmation is what sends anything. An arrow key on the
+// closed trigger opens the list, and picks nothing.
+test("an arrow key on the merge list's trigger closes no epic, and the confirmed merge does", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -2064,9 +2172,10 @@ test("an arrow key on the merge select closes no epic, and the confirmed merge d
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Arrow source/ }) });
     await heading.getByRole("button", { name: "Epic actions ▾" }).click();
-    const select = page.getByRole("combobox", { name: "Merge into another epic" });
-    await select.focus();
+    const trigger = page.getByRole("button", { name: "Merge into another epic" });
+    await trigger.focus();
     await page.keyboard.press("ArrowDown");
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
     // Nothing must follow the keystroke: a merge the arrow key had started would leave the page
     // in that keypress's own task, so this window is where its write and its dialog would show.
     await page.waitForTimeout(500);
@@ -2074,8 +2183,9 @@ test("an arrow key on the merge select closes no epic, and the confirmed merge d
     expect((await getIssue(child.key)).parent).toBe(source.key);
     await expect(page.getByRole("dialog", { name: "Merge this epic?" })).toHaveCount(0);
 
-    // The confirmed path still merges, and says what it is about to do first.
-    await select.selectOption(target.key);
+    // The confirmed path still merges, and says what it is about to do first. The list the arrow
+    // opened is the one the target is picked from.
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
     const asked = page.getByRole("dialog", { name: "Merge this epic?" });
     await expect(asked).toContainText(source.key);
@@ -2184,7 +2294,16 @@ test("picker keeps a pick on screen: the priority on the table of an item of the
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("advances", item.id));
     await page.goto(`/priorities/${item.id}`);
-    const picker = page.getByRole("combobox", { name: `Priority of ${issue.key}` });
+    const table = page.getByRole("region", { name: "Work advancing this priority" });
+    // The work table opens with the issue, its title, its status and its project; the reader
+    // shows the issue's own priority from the column control, as anyone who picks one there does.
+    await table.getByRole("button", { exact: true, name: "Columns" }).click();
+    await page
+      .getByRole("dialog", { name: "Columns" })
+      .getByRole("checkbox", { name: "Priority" })
+      .check();
+    await page.keyboard.press("Escape");
+    const picker = table.getByRole("combobox", { name: `Priority of ${issue.key}` });
     await expect(picker).toHaveValue("3");
 
     await picker.selectOption("1");
@@ -2231,8 +2350,16 @@ test("picker keeps a pick on screen: the priority on a table of the Priorities v
     const shown = await watchShown(page, `Priority of ${issue.key}`);
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("advances", "none"));
-    await page.goto("/priorities");
-    const table = page.getByRole("region", { name: "In flight under no priority" });
+    await page.goto("/priorities?tab=none");
+    const table = page.getByRole("region", { name: "Active under no priority" });
+    // The fault list opens with R6's columns alone; the reader shows the issue's own priority
+    // from the column control, as anyone who picks one there does.
+    await table.getByRole("button", { exact: true, name: "Columns" }).click();
+    await page
+      .getByRole("dialog", { name: "Columns" })
+      .getByRole("checkbox", { name: "Priority" })
+      .check();
+    await page.keyboard.press("Escape");
     const picker = table.getByRole("combobox", { name: `Priority of ${issue.key}` });
     await expect(picker).toHaveValue("3");
 
@@ -2277,8 +2404,22 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
   ]);
   const context = await asUser(browser, "alice");
   try {
+    // The table draws the assignee as plain text in its Assignee column. The work table of a
+    // priority's page opens without it, so this reader is one who showed it there before, from
+    // the column control, in a tab they then closed: the table's stored layout holds it shown, and
+    // the column is drawn from the table's first paint.
+    const before = await context.newPage();
+    await before.goto(`/priorities/${item.id}`);
+    const work = before.getByRole("region", { name: "Work advancing this priority" });
+    await work.getByRole("button", { exact: true, name: "Columns" }).click();
+    await before
+      .getByRole("dialog", { name: "Columns" })
+      .getByRole("checkbox", { name: "Assignee" })
+      .check();
+    await before.keyboard.press("Escape");
+    await expect(work.getByRole("columnheader", { name: /^Assignee/ })).toBeVisible();
+    await before.close();
     const page = await context.newPage();
-    // The table draws the assignee as plain text in its Assignee column, which it opens shown.
     const shownInTable = await watchCell(page, issue.key, "Assignee");
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("advances", item.id));

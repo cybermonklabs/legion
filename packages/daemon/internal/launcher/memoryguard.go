@@ -27,13 +27,16 @@ var newMemoryGuard = memoryguard.New
 var newGuest = memoryguard.NewGuest
 
 // guestSessionDrain is the guest watch's SessionDrain: how long after a role's session process
-// leaves /proc a SIGKILL the role's processes show can still be its role-init's. Once the shim has
-// exited, role-init writes the shim's status, sends SIGTERM over the role's namespace and drains
-// for roleNamespaceDrain, asking whether the namespace is empty every namespaceReapPoll, so it sees
-// the drain's end up to one poll and one reapNamespace pass late, and then sends kill(-1, SIGKILL)
-// (runRoleShim, roleinit_linux.go). That lands milliseconds past the drain; the rest of the second
-// is a margin for role-init running late under the memory pressure that raises the counter. A
-// wider bound costs kills of that role left unnamed in a burst that starts within it after the
+// leaves /proc a SIGKILL the role's processes show can still be its role-init's. The guest watch
+// runs in a microVM pod, whose role-init is the child subreaper of the role's processes rather
+// than the init of a PID namespace of the role's own. Once the shim has exited, role-init writes
+// the shim's status, sends SIGTERM to every process of its subtree and drains for
+// roleNamespaceDrain, asking whether any is left every namespaceReapPoll, so it sees the drain's
+// end up to one poll and one pass over the container's /proc late, and then sends SIGKILL to each
+// process left in its subtree, again until none is left (runRoleShim, roleinit_linux.go;
+// killDescendants, process_linux.go). That lands milliseconds past the drain; the rest of the
+// second is a margin for role-init running late under the memory pressure that raises the counter.
+// A wider bound costs kills of that role left unnamed in a burst that starts within it after the
 // departure, and a wrong name only within the one limit of the guest watch's rule ("What the sign
 // does not show" in docs/kubernetes.md).
 const guestSessionDrain = roleNamespaceDrain + time.Second
@@ -204,17 +207,24 @@ const (
 // descendants; the shim, the oldest direct child of the role-init that is this binary run as
 // `worker-shim` (an orphan the role leaves is adopted by the role-init too); every direct child of
 // the shim but the CodeGraph warm-up (codegraphWarmUp), which is the agent before and after its
-// start wrapper execs it, the secrets renewer and the working copy's adoption; Oh My Pi's helpers
-// but its eval kernel, each reached from the agent through a chain of helpers; and a Claude Code
-// role's `claude` and its MCP server. The warm-up and all it starts may be ended: the shim starts
-// it during the agent's session load (warmCodegraph, internal/shim), its end ends no session, and
-// the next start runs it again or finds the index its last build left.
+// start wrapper execs it, the secrets renewer and the working copy's adoption, and never an orphan,
+// since a shim under role-init adopts none (only the controller pod's single-role shim reaps
+// orphans, reapingShim, and its classifier tells them from the shim's own, shimOwnChildren); Oh My
+// Pi's helpers but its eval kernel, each reached from the agent through a chain of helpers; and a
+// Claude Code role's `claude` and its MCP server. The warm-up and all it starts may be ended: the
+// shim starts it during the agent's session load (warmCodegraph, internal/shim), its end ends no
+// session, and the next start runs it again or finds the index its last build left.
 //
 // A process is the role's whose role-init is its ancestor by the parent chain, else the role's
-// whose role-init shares its PID namespace, else no role's. The ancestor comes first because a
-// process can make a PID namespace of its own inside a role (a sandboxed Chromium does), which the
-// namespace alone would read as no role's; the namespace catches a role's process reparented out
-// of the role-init's subtree.
+// whose role-init shares its PID namespace where that namespace is not the launcher's own, else no
+// role's. The ancestor comes first because a process can make a PID namespace of its own inside a
+// role (a sandboxed Chromium does), which the namespace alone would read as no role's; in a gVisor
+// pod, where each role-init is the init of a PID namespace of the role's own, the namespace
+// catches a role's process reparented out of the role-init's subtree. A microVM pod's role-init
+// runs in the launcher's PID namespace (roleNamespaceAttr), which the launcher's own processes, a
+// `kubectl exec` shell and the orphans PID 1 adopts share with every role, so there the ancestor
+// alone decides: role-init is the child subreaper of the role's processes, so none leaves its
+// subtree while it lives, and a process outside every role-init's subtree is no role's.
 //
 // It marks as a session process (memoryguard.Class.Session), whose end ends its role's session,
 // each role-init, its shim, and every direct child of the shim: the agent (a Claude Code role's
@@ -255,7 +265,8 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *pod
 	return &podClassifier{launcher: os.Getpid(), exe: exe, testPGData: paths, managers: managers, pids: pids}
 }
 
-// runningRole is one role's running generation: the role-init that is the init of its namespaces.
+// runningRole is one role's running generation: the role-init that is the first process of its
+// namespaces.
 type runningRole struct {
 	pid  int
 	role string
@@ -286,6 +297,12 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	}
 	protectTrees(t, whole, protected)
 
+	// A role-init in the launcher's own PID namespace, a microVM pod's, gives no role by its
+	// namespace: every process of the pod is in it.
+	launcherNamespace := ""
+	if launcher, ok := t.Get(c.launcher); ok {
+		launcherNamespace = launcher.PIDNamespace
+	}
 	byInit := make(map[int]string, len(inits))
 	byNamespace := make(map[string]string, len(inits))
 	for _, ri := range inits {
@@ -294,7 +311,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 			continue
 		}
 		byInit[init.PID] = ri.role
-		if init.PIDNamespace != "" {
+		if init.PIDNamespace != "" && init.PIDNamespace != launcherNamespace {
 			byNamespace[init.PIDNamespace] = ri.role
 		}
 		protected[init.PID] = true
@@ -358,18 +375,20 @@ func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 // the shim, the manager's running generation, only while that process
 // is this binary run as `worker-shim`, since the manager keeps its generation's pid until its wait
 // is done with it, and once the shim is reaped the kernel may give that pid to another process;
-// and every direct child of the shim with what is the agent's own under it (protectAgent): the
+// and each of the shim's own children with what is the agent's own under it (protectAgent): the
 // agent before and after its start wrapper execs it, Oh My Pi's helpers but its eval kernel, and
-// the secrets renewer and its keygen, which are Legion's own by construction, since a command the
-// agent runs is the agent's child and never the shim's.
+// the secrets renewer and its keygen, which are Legion's own by construction (shimOwnChildren). A
+// command the agent runs is the agent's child, never the shim's; one it leaves behind becomes the
+// shim's child, since this pod's shim reaps orphans (reapingShim), and stays the controller's work
+// as it was when the launcher adopted it.
 //
 // Every process of the container is the controller's, protected or not: no other role runs
-// there, so a kill of an orphan the launcher adopted as PID 1, or of a process a `kubectl exec`
+// there, so a kill of an orphan the launcher or the shim adopted, or of a process a `kubectl exec`
 // started under no shim, is reported to the controller as a kill of its agent's command is, and
 // every line of the guard's names the manager's role.
 //
-// It marks as a session process (memoryguard.Class.Session) the shim and every direct child of
-// the shim, as podClassifier marks a role's (the controller's pod has no role-init): the agent
+// It marks as a session process (memoryguard.Class.Session) the shim and each of the shim's own
+// children, as podClassifier marks a role's (the controller's pod has no role-init): the agent
 // and the shim's other children, which no place in the tree tells from it. Only the guest watch
 // reads the mark, which a microVM controller pod's launcher runs over this classifier
 // (serveMemoryGuard, INFRA-4567); the guard a gVisor controller pod's launcher runs ignores it.
@@ -411,7 +430,7 @@ func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguar
 	if shim, ok := t.Get(shimPID); ok && isShim(c.exe, shim) {
 		protected[shim.PID] = true
 		session[shim.PID] = true
-		for _, agent := range t.Children(shim.PID) {
+		for _, agent := range shimOwnChildren(t, shim) {
 			session[agent.PID] = true
 			protectAgent(t, agent, protected)
 		}
@@ -423,6 +442,57 @@ func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguar
 		classes[p.PID] = memoryguard.Class{Role: c.manager.role, Protected: protected[p.PID], Session: session[p.PID]}
 	}
 	return classes
+}
+
+// shimOwnChildren are the direct children of shim that the shim started itself. The controller
+// pod's single-role shim, the one shim this classifier reads, reaps orphans (reapOrphansFlag,
+// which reapingShim gives it), so it also has for direct children the orphans its tree leaves,
+// which nothing in the tree tells from its own but their age and their executable: its own are
+// the agent, the oldest direct child that is not the secrets binary, since an orphan descends from
+// the agent's commands and so is younger than the agent, and the secrets keygen and renewer, the
+// executable the shim's shimwire.AgentSecretsBinFlag names run as shimwire.AgentSecretsKeygen or
+// shimwire.AgentSecretsRenew. Any other direct child is an orphan the shim adopted. An orphan that
+// runs that executable as either task is taken for the shim's own: that is the rule's cost.
+func shimOwnChildren(t *memoryguard.Table, shim *memoryguard.Process) []*memoryguard.Process {
+	children := t.Children(shim.PID)
+	options := shim.Args
+	if end := slices.Index(options, "--"); end >= 0 {
+		options = options[:end]
+	}
+	secrets := flagValue(options, "--"+shimwire.AgentSecretsBinFlag)
+	resolved := secrets
+	if secrets != "" {
+		if path, err := filepath.EvalSymlinks(secrets); err == nil {
+			resolved = path
+		}
+	}
+	var own []*memoryguard.Process
+	agent := false
+	for _, p := range children {
+		task := argument(p, 1)
+		switch {
+		case secrets != "" && p.Exe != "" && (p.Exe == secrets || p.Exe == resolved) && (task == shimwire.AgentSecretsKeygen || task == shimwire.AgentSecretsRenew):
+			own = append(own, p)
+		case !agent:
+			agent = true
+			own = append(own, p)
+		}
+	}
+	return own
+}
+
+// flagValue is the value of the flag name among a command's options, written as `name value` or
+// `name=value`, and "" where they hold none.
+func flagValue(options []string, name string) string {
+	for i, option := range options {
+		if option == name && i+1 < len(options) {
+			return options[i+1]
+		}
+		if value, ok := strings.CutPrefix(option, name+"="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 // protectAgent spares agent, a direct child of the shim (a role's in an issue pod, the one
@@ -468,10 +538,15 @@ func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected ma
 // script under its shell until the exec (argument 1 is the script, or argument 0 where it runs as
 // itself) and as node on codegraph.js after it. Each is matched by a whole base name, `codegraph`
 // or `codegraph.js`, never by a part of one, so an agent whose arguments name the CodeGraph plugin
-// (`pi-codegraph`) is not taken for the warm-up.
+// (`pi-codegraph`) is not taken for the warm-up. `codegraph.js` counts only in a process whose
+// argument 0 is node: the script's exec puts it after node's own flags (argument 4 at
+// /opt/codegraph/bin/codegraph's exec), so no place in the arguments tells it, and an agent's
+// command line holds words a deployment writes, its role's model after `--model` among them,
+// which may end in `/codegraph.js`.
 func codegraphWarmUp(p *memoryguard.Process) bool {
+	node := filepath.Base(argument(p, 0)) == "node"
 	for i, arg := range p.Args {
-		if base := filepath.Base(arg); (base == "codegraph" && i <= 1) || base == "codegraph.js" {
+		if base := filepath.Base(arg); (base == "codegraph" && i <= 1) || (base == "codegraph.js" && node) {
 			return true
 		}
 	}
@@ -488,10 +563,11 @@ func (c *podClassifier) isTestPG(t *memoryguard.Table, pid int) bool {
 // roleShim is the shim of the role whose role-init is init: the oldest direct child of init that
 // is exe run as `worker-shim` (isShim), where exe is the launcher's own executable, since a role's
 // shim is the launcher's binary. Any younger one is an orphan of the role's that the role-init
-// adopted, as the init of the role's PID namespace, and whatever it calls itself it is the role's
-// work. It is the one rule for the shim: the pod's classifier (podClassifier.classify) and a
-// generation's session peer check (sessionPeer) both call it. With no exe, which a launcher that
-// cannot read its own executable has, no process is the shim.
+// adopted, as the init of a gVisor role's PID namespace or the child subreaper of a microVM role's
+// processes, and whatever it calls itself it is the role's work. It is the one rule for the shim:
+// the pod's classifier (podClassifier.classify) and a generation's session peer check
+// (sessionPeer) both call it. With no exe, which a launcher that cannot read its own executable
+// has, no process is the shim.
 func roleShim(t *memoryguard.Table, init *memoryguard.Process, exe string) *memoryguard.Process {
 	for _, p := range t.Children(init.PID) {
 		if isShim(exe, p) {

@@ -30,8 +30,9 @@ import {
 } from "@legion/cipher-client/environment";
 import { chooseSignIn, type SignInRecord } from "@legion/cipher-client/signins";
 import type { BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token-client";
-import { isFinalRefusal } from "@legion/cipher-client/token-errors";
-import type { RequestCredential } from "./bearer";
+import { BrokerRefusedError, isFinalRefusal } from "@legion/cipher-client/token-errors";
+import { PROXY_APPROVE_NAME, SCOPE_APPROVE } from "@legion/cipher-client/wire";
+import type { ApproveRoute, RequestCredential } from "./bearer";
 import { LoggableError } from "./errors";
 
 /**
@@ -317,6 +318,22 @@ interface TradeOptions {
   readonly read?: ReadTrade | undefined;
 }
 
+/** Read the client's token and remember a sign-in the broker or issuer refuses for good. */
+async function tokenFor(
+  client: BrokerTokenClient,
+  entry: Held,
+  signIn: string,
+  signal: AbortSignal | undefined,
+  waitForReady = false
+): Promise<BrokerToken> {
+  try {
+    return await client.token(signal, { waitForReady });
+  } catch (error) {
+    if (signIn !== "" && isFinalRefusal(error)) entry.refused.set(signIn, error);
+    throw error;
+  }
+}
+
 /**
  * The token this process holds, or trades now, for a caller of `env` acting as the session
  * `own`, and the key the broker bound it to, out of the one client {@link clientFor} keeps for
@@ -341,17 +358,12 @@ async function tradedToken(
     );
   }
   const { session, variables } = keyOf(env, own, read);
-  try {
-    return {
-      token: await client.token(signal, { waitForReady }),
-      key: client.key,
-      session: own,
-      identity: JSON.stringify([session, variables, made.signIn]),
-    };
-  } catch (error) {
-    if (made.signIn !== "" && isFinalRefusal(error)) entry.refused.set(made.signIn, error);
-    throw error;
-  }
+  return {
+    token: await tokenFor(client, entry, made.signIn, signal, waitForReady),
+    key: client.key,
+    session: own,
+    identity: JSON.stringify([session, variables, made.signIn]),
+  };
 }
 
 /**
@@ -473,6 +485,37 @@ export function brokerCredential(
       // Otherwise the session `acting` resolves to now.
       const told = headers === undefined ? undefined : presentedAs.get(headers);
       dropHeld(told?.key ?? keyOf(env, own(acting), read), told?.token);
+    },
+    async approveRoute(signal?: AbortSignal): Promise<ApproveRoute | undefined> {
+      // The client the session's own calls trade with, so the placeholder is traded by the
+      // person and the box key whose sign-in that client holds, under the same session name. A
+      // session narrowed to reading trades as its read trade asks, and the broker refuses it the
+      // placeholder: such a session approves nothing.
+      const { entry, made } = await untilAborted(clientFor(env, own(undefined), read), signal);
+      const { client, signIn } = made;
+      if (client === undefined || signIn === "") return undefined;
+      const { scope } = await tokenFor(client, entry, signIn, signal);
+      if (scope.split(" ").includes(SCOPE_APPROVE)) return undefined;
+
+      const held = await client.proxyPlaceholder(signal).catch((error: unknown) => {
+        if (!(error instanceof BrokerRefusedError)) throw error;
+        throw new LoggableError(
+          `${error.message.replace(/\.$/, "")}. No review was sent. A sign-in made with \`agent-secrets login --approve\` and confirmed in Dispatch sends reviews straight to Dispatch.`
+        );
+      });
+
+      const approve = held.names[PROXY_APPROVE_NAME];
+      if (approve === undefined) {
+        throw new LoggableError(
+          `the secrets broker answered a placeholder of Cipher's proxy that holds no ${PROXY_APPROVE_NAME}, so no review was sent`
+        );
+      }
+      return {
+        placeholder: held.placeholder,
+        proxyUrl: held.proxyUrl,
+        caCertificate: held.caCertificate,
+        hosts: approve.hosts,
+      };
     },
     secret: () => presented,
   };

@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -246,11 +245,12 @@ func newSenderLimitRig(t *testing.T) *senderLimitRig {
 }
 
 // newSenderLimitRigOnServer is a senderLimitRig on a server of its own, which the test can stop
-// answering under live connections (testnats.Server.Freeze).
-func newSenderLimitRigOnServer(t *testing.T) (*senderLimitRig, *testnats.Server) {
+// answering under live connections (testnats.Server.Freeze). options are added to the listener
+// connection's own (bus.WithReplicas(1)).
+func newSenderLimitRigOnServer(t *testing.T, options ...bus.ConnectOption) (*senderLimitRig, *testnats.Server) {
 	t.Helper()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -346,25 +346,6 @@ func (rig *senderLimitRig) requireCount(t *testing.T, sender string, has bool) {
 		next.requireStatus(t, sender+"'s next message, its count holding none", http.StatusTooManyRequests)
 	}
 	next.requireNamed(t, sender+"'s next message", sender)
-}
-
-// requireNoWake reads the rig's wake reports until none has arrived for half a second, and fails
-// on one of kind naming name. A report is published off the route's path, so the quiet is what
-// tells a report that will never come from one still on its way.
-func (rig *senderLimitRig) requireNoWake(t *testing.T, kind, name string) {
-	t.Helper()
-	for {
-		msg, err := rig.wakes.NextMsg(500 * time.Millisecond)
-		if errors.Is(err, natsgo.ErrTimeout) {
-			return
-		}
-		if err != nil {
-			t.Fatalf("read the wake reports: %v", err)
-		}
-		if wakeNamed(wakeReportIn(t, msg), kind, name) {
-			t.Fatalf("a %s wake report named %s, want none", kind, name)
-		}
-	}
 }
 
 // interceptForwards has every role forward the rig's routes make go through intercept, handed the
@@ -594,7 +575,7 @@ func TestSenderLimitRoutes(t *testing.T) {
 		unkept := rig.publishFrom(t, other, contracts.RoleTopicPrefix+role, map[string]any{"keep": false})
 		unkept.requireStatus(t, "another sender's message with keep false", http.StatusNotFound)
 		awaitWake(t, rig.wakes, wakeKindRole, role)
-		rig.requireNoWake(t, wakeKindRole, role)
+		requireNoWake(t, rig.wakes, wakeKindRole, role)
 		assertNothingKept(t, rig.harness.client, role)
 
 		rig.register(t, claimant, nil)
@@ -634,7 +615,7 @@ func TestSenderLimitRoutes(t *testing.T) {
 		// rig is shown to read the session's wake reports, and that one is the only one.
 		rig.sendFrom(t, other, gone, nil).requireStatus(t, "another sender's send", http.StatusNotFound)
 		awaitWake(t, rig.wakes, wakeKindAgent, gone)
-		rig.requireNoWake(t, wakeKindAgent, gone)
+		requireNoWake(t, rig.wakes, wakeKindAgent, gone)
 		rig.requireCount(t, sender, false)
 	})
 
@@ -723,7 +704,7 @@ func TestSenderLimitCost(t *testing.T) {
 		down.requireStatus(t, "the send while the bus is down", http.StatusServiceUnavailable)
 		down.requireOutcome(t, "the send while the bus is down", outcomeBusUnavailable)
 		down.requireUnnamed(t, "the send while the bus is down")
-		frozen.requireNoWake(t, wakeKindAgent, target)
+		requireNoWake(t, frozen.wakes, wakeKindAgent, target)
 		frozen.requireCount(t, sender, true)
 	})
 
@@ -736,7 +717,7 @@ func TestSenderLimitCost(t *testing.T) {
 		const sender = "ses_cost_reconnecting"
 		client := down.harness.client
 		server.Stop(t)
-		waitFor(t, 10*time.Second, "the listener's connection to reconnect after its server stopped", func() bool {
+		waitFor(t, "the listener's connection to reconnect after its server stopped", func() bool {
 			return !client.Connected() && client.Connection().IsReconnecting()
 		})
 		unsent := down.publishFrom(t, sender, "notifications.team.sender-limit-reconnecting-"+id.New(), nil)
@@ -744,7 +725,7 @@ func TestSenderLimitCost(t *testing.T) {
 		unsent.requireOutcome(t, "the publish while NATS reconnects", outcomeBusUnavailable)
 		unsent.requireUnnamed(t, "the publish while NATS reconnects")
 		server.Start(t)
-		waitFor(t, 30*time.Second, "the listener's bus to answer again after its server started", func() bool {
+		waitFor(t, "the listener's bus to answer again after its server started", func() bool {
 			if !client.Connected() {
 				return false
 			}
@@ -863,7 +844,7 @@ func TestSenderLimitCost(t *testing.T) {
 		stopped.requireStatus(t, "the connected_only send to a stopped entry", http.StatusConflict)
 		stopped.requireOutcome(t, "the connected_only send to a stopped entry", outcomeSessionStopped)
 		stopped.requireUnnamed(t, "the connected_only send to a stopped entry")
-		rig.requireNoWake(t, wakeKindAgent, target)
+		requireNoWake(t, rig.wakes, wakeKindAgent, target)
 		rig.requireCount(t, sender, true)
 	})
 
@@ -1024,7 +1005,7 @@ func TestSenderLimitCost(t *testing.T) {
 		full.limit(4, 1)
 		const sender, target = "ses_cost_full", "ses_cost_full_target"
 		full.recorded(t, target, nil)
-		bustest.FillStream(t, client, 64)
+		bustest.FillStream(t, client)
 		refused := full.sendFrom(t, sender, target, nil)
 		refused.requireStatus(t, "the send to a full stream", http.StatusServiceUnavailable)
 		refused.requireOutcome(t, "the send to a full stream", outcomeStreamFull)
@@ -1050,7 +1031,7 @@ func TestSenderLimitCost(t *testing.T) {
 		unacknowledged.requireStatus(t, "the publish whose acknowledgement was lost", http.StatusServiceUnavailable)
 		unacknowledged.requireOutcome(t, "the publish whose acknowledgement was lost", outcomeBusUnavailable)
 		unacknowledged.requireNamed(t, "the publish whose acknowledgement was lost", sender)
-		waitFor(t, 10*time.Second, "the stream to store the publish the frozen server held", func() bool {
+		waitFor(t, "the stream to store the publish the frozen server held", func() bool {
 			return lost.storedOn(t, topic) == 1
 		})
 		lost.requireCount(t, sender, false)
@@ -1095,7 +1076,7 @@ func TestSenderLimitCost(t *testing.T) {
 		unacknowledged.requireStatus(t, "the send whose acknowledgement was lost", http.StatusServiceUnavailable)
 		unacknowledged.requireOutcome(t, "the send whose acknowledgement was lost", outcomeBusUnavailable)
 		unacknowledged.requireNamed(t, "the send whose acknowledgement was lost", sender)
-		waitFor(t, 10*time.Second, "the stream to store the send the frozen server held", func() bool {
+		waitFor(t, "the stream to store the send the frozen server held", func() bool {
 			return lost.storedOn(t, contracts.LegacyAgentSubject(target)) == 1
 		})
 		lost.requireCount(t, sender, false)
@@ -1166,7 +1147,7 @@ func TestSenderLimitCost(t *testing.T) {
 		released.limit(4, 1)
 		const sender, holder, role = "ses_cost_released", "ses_cost_released_holder", "cost-released"
 		idempotencyKey := uuid.NewString()
-		earlier := listenerTestEnvelope(contracts.RoleTopicPrefix+role, publishDedupePrefix+idempotencyKey)
+		earlier := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
 		earlier.SourceSession = sender
 		if _, err := keepRoleMessage(*released.deps.delivery, role, earlier); err != nil {
 			t.Fatalf("keep the earlier attempt; the listener log says why:\n%s", released.harness.logs.String())

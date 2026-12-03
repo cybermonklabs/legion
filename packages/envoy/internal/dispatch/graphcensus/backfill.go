@@ -2,6 +2,7 @@ package graphcensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -46,7 +47,6 @@ type KindBackfill struct {
 	Remaining int64
 }
 
-// BackfillReport is what one run of the backfill did.
 type BackfillReport struct {
 	Kinds []KindBackfill
 }
@@ -133,6 +133,31 @@ func Backfill(ctx context.Context, database *store.Store, out io.Writer) (Backfi
 // backfillAt is Backfill as a build of the marking rule rule runs it: its marks and its horizon
 // are that rule's. A test runs a backfill of another rule through it.
 func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule int) (BackfillReport, error) {
+	report, moved := backfillBeforeAskNodesAt(ctx, database, out, rule)
+	if moved != nil && !onlyProjectMoved(moved) {
+		return report, moved
+	}
+	// The asks and their followers run after the object pass has written the ask nodes.
+	// A row that pass left in another project does not hold back these passes.
+	for _, write := range askPasses {
+		done, err := write(ctx, database)
+		report.Kinds = append(report.Kinds, done)
+		writeKindBackfill(out, done)
+		if err != nil {
+			return report, errors.Join(moved, err)
+		}
+	}
+	return report, moved
+}
+
+// BackfillBeforeAskNodes runs the passes of backfill-graph-store that precede the ask node
+// migration. The migration census uses it to reproduce a store already filled by the earlier
+// release, before it judges the migrations still pending on that store.
+func BackfillBeforeAskNodes(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
+	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule)
+}
+
+func backfillBeforeAskNodesAt(ctx context.Context, database *store.Store, out io.Writer, rule int) (BackfillReport, error) {
 	report := BackfillReport{}
 	if err := requireBackfillIndexes(ctx, database); err != nil {
 		return report, err
@@ -170,7 +195,49 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 		report.Kinds = append(report.Kinds, done)
 		writeKindBackfill(out, done)
 	}
-	return report, nil
+	// The project of every node, which a read limited to a project depends on: the node of each
+	// issue, document, ask and message written before its kind's writer wrote one, and the
+	// project of each comment and block node written before a node named its project. Both run
+	// after the passes above, so a comment or a block those passes wrote a node for takes its
+	// project from them, and the fill finds nothing of it to do. A row the object pass leaves
+	// because the store holds its node in another project (graphstore.ErrProjectMoved), which no
+	// second run cures, holds back neither the rest of that pass nor the fill: the run answers it
+	// after both.
+	var moved error
+	for _, write := range []func(context.Context, *store.Store) ([]KindBackfill, error){
+		backfillObjectNodes, backfillScopes,
+	} {
+		done, err := write(ctx, database)
+		report.Kinds = append(report.Kinds, done...)
+		for _, kind := range done {
+			writeKindBackfill(out, kind)
+		}
+		switch {
+		case onlyProjectMoved(err):
+			moved = err
+		case err != nil:
+			return report, errors.Join(moved, err)
+		}
+	}
+	return report, moved
+}
+
+// onlyProjectMoved is whether err holds failures and every one is graphstore.ErrProjectMoved:
+// the rows backfillObjectNodes leaves while writing every other one.
+func onlyProjectMoved(err error) bool {
+	if err == nil {
+		return false
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return errors.Is(err, graphstore.ErrProjectMoved)
+	}
+	for _, one := range joined.Unwrap() {
+		if !errors.Is(one, graphstore.ErrProjectMoved) {
+			return false
+		}
+	}
+	return true
 }
 
 func writeKindBackfill(out io.Writer, done KindBackfill) {
@@ -258,8 +325,6 @@ func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// BackfillIndex is one index the backfill's reads stand on, and the version of the migration that
-// builds it.
 type BackfillIndex struct {
 	Name    string
 	Version int
@@ -279,10 +344,6 @@ var BackfillIndexes = []BackfillIndex{
 	{Name: "block_refs_naming_no_node", Version: 20261119021000},
 }
 
-// backfillIndexesNotUsable is the read requireBackfillIndexes makes: the place in $1, counted from
-// 1, of each of the indexes $1 names that the schema the runner made the tables in does not hold as
-// a valid index, one the planner may read, in their order; whether an index of that name stands
-// there invalid, as a concurrent build that failed leaves it; and that schema.
 const backfillIndexesNotUsable = `
 	select wanted.place::int, i.indexrelid is not null, current_schema()
 	from unnest($1::text[]) with ordinality as wanted (name, place)

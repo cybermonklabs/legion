@@ -333,7 +333,7 @@ func TestTheWordsObjectNamesEachWordsFieldByItsPath(t *testing.T) {
 		{"no words", PhaseFinishedRecord{Verdict: "pass"}, nil},
 		{"an escalation", &HeldRecord{Hold: HoldEscalation, Escalation: "It needs a person."}, []string{"escalation"}},
 		{"a changes request", DesignChangesRequestedRecord{Reason: "Use a table."}, []string{"reason"}},
-		{"a parked answer", ParkedDecisionRecord{Answer: "Yes, ship it.", Options: []string{"ship"}}, []string{"answer"}},
+		{"a kept answer", KeptDecisionRecord{Answer: "Yes, ship it.", Options: []string{"ship"}}, []string{"answer"}},
 		{"the second of two kept decisions", CatchUpRecord{CatchUp: &CatchUpFacts{Kept: &KeptFacts{Decisions: []DecisionMark{
 			{Ref: "dispatch://INFRA-1/ask/a", At: at},
 			{Ref: "dispatch://INFRA-2/ask/b", At: at, Answer: "No."},
@@ -769,11 +769,12 @@ func atPath(payload any, path string) any {
 	return value
 }
 
-// mainNotice is main's record.Notice at b4a566cb (packages/daemon/internal/record/outbox.go), with
+// mainNotice is main's record.Notice (packages/daemon/internal/record/outbox.go), with
 // its nested types, field for field and tag for tag: the JSON shape that each of its keys keeps.
-// Pause is the key main added at c7e1cbd5, the account of a project-paused or project-resumed
-// notice, and Count and GiveUps the two main added at 40b01992, the count and the names of an
-// intake-gave-up notice, each in main's shape.
+// Pause is the account of a project-paused or project-resumed notice, Count and GiveUps are the
+// count and the names of an intake-gave-up notice, OwnerStep is the run an owner-step notice
+// tells, and CatchUp's Relaunch is the sentence of what the architect's last process ended, each
+// in main's shape.
 type mainNotice struct {
 	Kind             string             `json:"kind"`
 	Role             claim.Role         `json:"role,omitempty"`
@@ -802,6 +803,14 @@ type mainNotice struct {
 	Pause            *mainProjectPause  `json:"pause,omitempty"`
 	Count            int                `json:"count,omitempty"`
 	GiveUps          []mainGiveUp       `json:"giveUps,omitempty"`
+	OwnerStep        *mainNoticeStep    `json:"ownerStep,omitempty"`
+}
+
+type mainNoticeStep struct {
+	Task   string `json:"task"`
+	Kind   string `json:"kind"`
+	Place  int    `json:"place"`
+	Starts int64  `json:"starts"`
 }
 
 type mainGiveUp struct {
@@ -874,6 +883,7 @@ type mainSilentIssue struct {
 type mainCatchUp struct {
 	Generation uint64             `json:"generation"`
 	Launch     uint64             `json:"launch"`
+	Relaunch   string             `json:"relaunch,omitempty"`
 	HandedOver bool               `json:"handed_over,omitempty"`
 	Carried    bool               `json:"carried,omitempty"`
 	Gates      []mainCatchUpGate  `json:"gates"`

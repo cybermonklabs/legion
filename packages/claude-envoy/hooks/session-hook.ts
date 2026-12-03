@@ -20,8 +20,9 @@
 //    in the same file, so every jj commit a Bash command of the session makes carries an
 //    `Omp-Session: <id>` line, then a `Legion-Role: <role>` line for a pane whose `LEGION_ROLE`
 //    names a role, and a `Dispatch: <KEY>` line too for a pane whose environment names an issue
-//    key, scoped to that pane's own workspace — which of the pane's variables say so, and how, is
-//    `paneAttributionOptions` (`exportJjSessionAttribution`, `@legion/pi-shared/jj-attribution`).
+//    key, scoped to the jj repository of that pane's workspace — which of the pane's variables
+//    say so, and how, is `paneAttributionOptions` (`exportJjSessionAttribution`,
+//    `@legion/pi-shared/jj-attribution`).
 //    The hook writes it, not the claim boot: that boot is the MCP server Claude Code spawns as a
 //    child, and a child cannot change its parent's environment. This line replaces an earlier one
 //    rather than joining it: exactly one `export JJ_CONFIG=` stands however many times the hook
@@ -96,7 +97,7 @@ import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first"
-import { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -117,6 +118,7 @@ import {
   userConfigChain,
 } from "@legion/pi-shared/jj-attribution"
 import { z } from "zod"
+import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue } from "../src/claude-session"
 import { procStarted } from "../src/codex/codex-session-record"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -128,6 +130,10 @@ import { JJ_BASE_CHAIN_TIMEOUT_MS, OPEN_ASKS_TIMEOUT_MS } from "./open-asks-boun
 // Every line this hook writes, the context Claude Code hands the model on stdout included, passes
 // the scrub of the secrets it holds (`@legion/contracts/held-secrets`).
 scrubProcessStreams()
+
+/** What a Dispatch request of these hooks names them as: the program and the package's
+ *  release. The MCP server and the `dispatch` command name themselves apart. */
+const HOOKS_USER_AGENT = `claude-envoy-hooks/${packageVersion}`
 
 const OpenAsksInput = z.object({
   session_id: z.string().min(1),
@@ -327,8 +333,8 @@ async function openAsks(raw: unknown): Promise<void> {
     const stateDir = process.env["LEGION_STATE_DIR"]
     if (stateDir) {
       try {
-        // The pane's own key, workspace and role, by the rule both harnesses read those three
-        // variables by (`paneAttributionOptions`).
+        // The pane's own key, the repository of its workspace and its role, by the rule both
+        // harnesses read those three variables by (`paneAttributionOptions`).
         const chain = await exportJjSessionAttribution(input.session_id, stateDir, {
           ...paneAttributionOptions(process.env),
           resolveBase: () => userConfigChain(JJ_BASE_CHAIN_TIMEOUT_MS),
@@ -377,11 +383,18 @@ async function openAsks(raw: unknown): Promise<void> {
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (dispatch.enabled) {
     try {
+      // Under a token that carries a cut (a replayed agent's), Dispatch answers at that cut and
+      // leaves out the person an ask waits on where it rests on a default the records cannot
+      // give: the summary names a person that the answer left out as left out at the cut, as
+      // `dispatch open-asks` does, not as `asked of nobody`, and prints no `Left out at <cut>:`
+      // line.
+      const cut = new AnswerCut()
       const snapshot = await new DispatchClient(dispatch.url, dispatch.credential, fetch, {
         deadlineMs: OPEN_ASKS_TIMEOUT_MS,
-      }).openAsks(input.session_id)
+        userAgent: HOOKS_USER_AGENT,
+      }).openAsks(input.session_id, undefined, cut)
       process.stdout.write(
-        `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url))}\n`,
+        `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: cut.cut })}\n`,
       )
     } catch (error) {
       // The failure can quote what Dispatch, or something in its place, answered: one line.
@@ -575,6 +588,7 @@ async function answersMessage(
     dispatch,
     dispatchUrl,
     env: process.env,
+    userAgent: HOOKS_USER_AGENT,
     // The read itself always gets the least wait, so a start-up and a resolution that spent the
     // budget on a loaded host never cost a list Dispatch answers at once.
     deadlineMs: armedWait("read", by, { leastMs: ANSWERS_LEAST_WAIT_MS }),
@@ -649,6 +663,7 @@ async function answersRefresh(session: string, cwd: string): Promise<never> {
         session,
         dispatch,
         env: process.env,
+        userAgent: HOOKS_USER_AGENT,
         deadlineMs: REFRESH_READ_MS,
       })
       const outcome: z.infer<typeof RefreshOutcome> = {

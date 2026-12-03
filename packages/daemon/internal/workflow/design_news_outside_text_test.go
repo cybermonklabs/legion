@@ -18,6 +18,7 @@ import (
 // outside every section (texts.NewsUnitOutsideSections). The control is a named `##` section in
 // the same list, which the news names by its heading.
 func TestNewsNamesTheTextOutsideEverySectionWithoutPlacingItBeforeTheFirstSection(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"moved", "changed"} {
 		t.Run(change, func(t *testing.T) {
 			news := News{

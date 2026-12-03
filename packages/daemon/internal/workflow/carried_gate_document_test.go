@@ -37,7 +37,7 @@ func seedRootCarriedOnOldDocuments(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// Main's catch-up (workflow/catch_up.go:treeCatchUp at d46ec4e0) stated each step of a root's
+// Main's catch-up (workflow/catch_up.go:treeCatchUp) stated each step of a root's
 // design gate by the row it holds, "stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID,
 // recorded.LatestVersion, classify.DesignGateOpen(recorded)", and named no document by any other
 // key. The branch adds `document`, a dispatch:// link it writes as stepRef(issue.Key, step) for
@@ -50,6 +50,7 @@ func seedRootCarriedOnOldDocuments(t *testing.T, pool *pgxpool.Pool) {
 // (a `dispatch://` link for each Dispatch item), the versions and the state that the reader acts
 // on"; a field that states a fact wrongly is the change's own defect.
 func TestACarriedRootsCatchUpNamesTheOldRootsDocumentOfEachCarriedStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedRootCarriedOnOldDocuments(t, pool)
 	claimReady(t, pool, stepsEngine(twoSteps(), nil), "LEGION-209", claim.RoleArchitect, 1)
@@ -67,7 +68,7 @@ func TestACarriedRootsCatchUpNamesTheOldRootsDocumentOfEachCarriedStep(t *testin
 	}
 }
 
-// Main's gate-moved message (workflow/gate.go:tellGateMoved at d46ec4e0) named the document that
+// Main's gate-moved message (workflow/gate.go:tellGateMoved) named the document that
 // moved by the artifact the row holds: "The design gate of %s opened: a person approved version %d
 // of its %s document (%s)". Its carried-gate-opened notice of the same approval
 // (workflow/gate.go:applyArtifact) named the old root's document: "a human approved %s's spec
@@ -79,6 +80,7 @@ func TestACarriedRootsCatchUpNamesTheOldRootsDocumentOfEachCarriedStep(t *testin
 // the references (a `dispatch://` link for each Dispatch item), the versions and the state that
 // the reader acts on"; a field that states a fact wrongly is the change's own defect.
 func TestTheGateMovedMessageOfACarriedStepsOpeningNamesTheDocumentAPersonApproved(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedRootCarriedOnOldDocuments(t, pool)
 	apply := applyFacts(t, pool, stepsEngine(twoSteps(), nil))

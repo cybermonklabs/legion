@@ -2,6 +2,7 @@ package redeliver_test
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -26,6 +27,8 @@ import (
 // duty.Leases, so the same file runs against a build whose waits overran the interval and shows
 // the overrun there.
 func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
+	// Not parallel: its rows write the package variable jittered (redeliver.FixJitter), which
+	// every sweep loop draws its waits from.
 	for _, tc := range []struct {
 		name string
 		// draw fixes the jitter's draw for its bound; nil keeps the loop's own.
@@ -42,7 +45,7 @@ func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var mu sync.Mutex
 				var dues []time.Time
-				gate := func(_ context.Context, _ duty.Leases, _ string, due time.Time, _ time.Duration, _ func(context.Context)) bool {
+				gate := func(_ context.Context, _ *slog.Logger, _ duty.Leases, _ string, due time.Time, _ time.Duration, _ func(context.Context)) bool {
 					mu.Lock()
 					defer mu.Unlock()
 					dues = append(dues, due)
@@ -54,9 +57,15 @@ func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 					defer close(done)
 					(&redeliver.Sweeper{}).RunUnderLease(ctx, redeliver.Interval, gate)
 				}()
+				// Advance the bubble's clock to exercise the loop for twenty intervals.
 				time.Sleep(20 * redeliver.Interval)
 				cancel()
-				<-done
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Fatal("RunUnderLease did not return after cancellation")
+				}
 
 				mu.Lock()
 				defer mu.Unlock()

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// Main's wokenBy (workflow/check.go at d46ec4e0) told the look that a pending report's wake
+// Main's wokenBy (workflow/check.go) told the look that a pending report's wake
 // started what woke it with that report's summary, whatever its words: `case wakeNamed: return
 // "the wake named at the last look — " + detail`. The branch tells the two wakes a check_wake row
 // can carry apart by the first words of its reason (CheckLook: strings.CutPrefix(detail,
@@ -25,6 +25,7 @@ import (
 // every fact asked for: the report's verdict is pending, it names its own wake, its summary is the
 // checking role's, and the daemon records when it took it (record.ProductionCheck.ReportedAt).
 func TestAPendingSummaryThatOpensWithTheRetryWordsStaysTheCheckingRolesSummary(t *testing.T) {
+	t.Parallel()
 	rig := childCheckRig(t)
 	const issue = "LEGION-209"
 	summary := "the retry of a look nobody reported: look bound came before the deploy finished; production now carries the merge and the flag is still off"

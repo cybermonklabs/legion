@@ -88,7 +88,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	rig.operatorAPI = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(trees), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: freshSessionOperatorToken, Controller: trees, Trees: trees, Releaser: rt, Pool: pool, Record: records,
-		Handlers: []intake.Handler{engine}, RoleFor: workflow.RoleFor, Log: quietLogger(),
+		Handlers: []intake.Handler{engine}, Log: quietLogger(),
 	}).Handler
 	rig.implementer = mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
@@ -157,7 +157,7 @@ const refusal400 = "400 invalid_request_error: messages: unexpected role"
 // refuseTurns works the claim's pending task through turns its provider refuses, each reported
 // refused by the claim's producer, and then answers the task's prompt with a provider error that
 // cannot clear: an HTTP 400, a client error that is none of 401, 403, 408 and 429, which fails the
-// claim (supervise's holdsTheIssue). The reports fail nothing, however many there are
+// claim (supervise's classifyProviderError). The reports fail nothing, however many there are
 // (dispatch://INFRA-4508): they are the claim's run of refused turns, which the daemon answers each
 // report with and which decides nothing.
 func (r *freshSessionRig) refuseTurns(turns int) {
@@ -243,9 +243,9 @@ func (r *freshSessionRig) recordedPhase() (phase.Phase, phase.Phase) {
 }
 
 // wantsHeldForTheArchitect holds what a failure that holds the issue leaves: the issue held from
-// implementing, and the architect's and the controller's held notices and the worker-died notice,
-// each carrying the failure's sentence in its failure record's `detail`, where every reader of the
-// notice finds it beside the cause word, so each names the status the provider answered.
+// implementing, and the architect's held notice and the worker-died notice, each carrying the
+// failure's sentence in its failure record's `detail`, where every reader of the notice finds it
+// beside the cause word, so each names the status the provider answered.
 func (r *freshSessionRig) wantsHeldForTheArchitect() {
 	r.t.Helper()
 	current, from := r.recordedPhase()
@@ -259,7 +259,7 @@ func (r *freshSessionRig) wantsHeldForTheArchitect() {
 			r.t.Errorf("the %s notice's failure detail says %q, want the status the provider answered in it", notice.kind, notice.detail)
 		}
 	}
-	if want := []string{"held", "held (controller)", "worker-died"}; !slices.Equal(kinds, want) {
+	if want := []string{"held", "worker-died"}; !slices.Equal(kinds, want) {
 		r.t.Fatalf("the failure queued %v, want %v", kinds, want)
 	}
 }
@@ -382,7 +382,7 @@ func TestAnArchitectsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 	}
 	rig.register(oldSession, oldSessionFile)
 	// The task the claim owes, which the provider error took back: the retried phase's own task
-	// waits behind it, as it does behind any task the claim still owes. No sentence of an
+	// waits behind it, as it does behind any task the claim still owes. No note of an
 	// abandoned session goes with it: the session is the one the agent was working in.
 	prompts := rig.conn.Prompts()
 	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) || strings.Contains(prompts[1].Message, "abandoned") {

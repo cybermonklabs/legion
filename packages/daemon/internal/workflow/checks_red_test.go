@@ -27,14 +27,15 @@ import (
 // message per role to the roles that decide: the worker holding the issue's phase, the
 // implementer, whose code the checks ran on, and the architect that owns the issue, here the
 // root's, since the issue is the tree's root. In merging the implementer is not told: the merge
-// and what breaks it are the merger's, which asks the implementer when it needs it
-// (cybermonklabs/legion#4979). Each message names each check that did not pass with its
+// and what breaks it are the merger's, which asks the implementer when it needs it. Each message
+// names each check that did not pass with its
 // conclusion, counts the passed ones, and goes at the urgency the settlement's rule gives its
 // reader in that phase. A role named twice - the implementer holding the phase, the architect
 // holding admitted or accepting - is told once, and a phase no worker holds names none. Nothing
 // else happens: no phase moves, no architect hears checks-red, no worker is started, and no return
 // is counted.
 func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		from   phase.Phase
 		status string
@@ -77,6 +78,65 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 	}
 }
 
+// A settlement on an issue of one task whose owner stopped it in testing tells the tester, the role
+// of the step the stop ended, beside the architect and the implementer: a stopped task's step is no
+// running step, so the roles told are read with the step its stop ended (record.WorkingRoles).
+//
+// The fault it catches is a settlement that reads the running steps alone (its control: the roles
+// of issue.RunningAt(record.StandsAt(*issue)), which names no role of the stopped task).
+func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION", Title: "root",
+		Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "testing", Rank: "U"})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/" + key, HeadSHA: "head"})
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim"})
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskStopped,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, StoppedReason: "stopped by its owner"}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing"},
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+	})
+	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
+	roles := []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}
+	assertRoleMessages(t, pool, key, settledTold(t, roles, phase.Held, "head", 1, failed("unit")))
+}
+
+// A settlement on an issue at step whose running step is a role the deployment defines tells that
+// role beside the implementer and the architect: phase.RoleFor names no worker at step, and the
+// checker works the step the issue stands at, so its message is med (the row names the role,
+// texts.Variant.Role), the implementer's, whose code the checks ran on, is low, and so is the
+// architect's, since a worker holds the step: the architect's row names that worker.
+//
+// The fault it catches is a rule that reads the phase's worker as phase.RoleFor alone (its control:
+// tellChecks naming no role in the variant), which gives the checker a low message, one that starts
+// no turn of a role whose pod was released, and the architect a med one.
+func TestASettlementAtAStepOfADeploymentRoleIsMedToThatRole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Step)
+	seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "checker-claim"})
+	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
+	roles := []claim.Role{claim.RoleArchitect, "checker", claim.RoleImplementer}
+	told := settledTold(t, roles, phase.Step, "head", 1, failed("unit"))
+	for i, urgency := range []texts.Urgency{texts.Low, texts.Med, texts.Low} {
+		told[i].Urgency = urgency
+	}
+	assertRoleMessages(t, pool, root.Key, told)
+}
+
 // The message is the whole of what the daemon knows of the head's CI, so a settlement that leaves
 // it the same says nothing new and tells nobody again: the listener redelivers a settlement, and a
 // re-run that ends as the run before it did settles the same head with the same conclusions. A
@@ -84,6 +144,7 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 // each change - and moves nothing any of the three times, where the rule this replaced sent the
 // work back on the first red and could not take it back.
 func TestASettlementThatSaysNothingNewTellsNobodyAgain(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
 		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
@@ -115,10 +176,12 @@ func TestASettlementThatSaysNothingNewTellsNobodyAgain(t *testing.T) {
 
 // A check run's name is CI's own text, so it can hold a NUL, which the store keeps as U+FFFD in
 // the head run's step. The listener redelivers a settlement under a new event id, and a head run
-// takes a redelivery as no step (classify's redundantSettlement), so that the redeliveries do not
-// use up the run's bound of steps: the redelivery of a settlement whose check name holds a NUL is
-// the same settlement as the step the store kept of it, and adds none.
+// takes a redelivery of one of its steps that changes nothing as no step (classify's
+// redundantSettlement), so that the redeliveries do not use up the run's bound of steps: the
+// redelivery of a settlement whose check name holds a NUL is the same settlement as the step the
+// store kept of it, and adds none.
 func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *testing.T) {
+	t.Parallel()
 	const dev = "legion-implementer[bot]"
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
@@ -168,6 +231,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 // failed; the message names it beside the checks that ran, and the worker holding the phase
 // decides what it means.
 func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
 		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
@@ -194,6 +258,7 @@ func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
 // tree is suspended there, so a settlement that reaches a lingering tree's issue is recorded and
 // nobody is told - a message to a role nobody holds reaches nobody, and the tree is done.
 func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
@@ -216,6 +281,7 @@ func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
 // stands for no head, so there is nothing to tell: the daemon knows nothing of the head's CI, and
 // a message naming another commit's checks would be read as the head's.
 func TestASettlementThatStandsForNoHeadTellsNobody(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
 		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
@@ -236,6 +302,7 @@ func TestASettlementThatStandsForNoHeadTellsNobody(t *testing.T) {
 // on standing for the code head it names. The rule this replaced sent the work back from whatever
 // phase the move completed in.
 func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// head is the pull request's recorded head before the fact, and fact the one that
@@ -283,6 +350,7 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 // nothing of the reopened head's CI until one arrives. The first settlement after the reopen is
 // therefore told, even when it says what the settlement before the close said.
 func TestAReopenStartsTheCheckSettlementAfreshAndTellsItAgain(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
 		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
@@ -308,6 +376,7 @@ func TestAReopenStartsTheCheckSettlementAfreshAndTellsItAgain(t *testing.T) {
 // what it said when it arrived. The rule this replaced read the settlement here and sent the work
 // straight back to implementing rather than through a tester round.
 func TestACompletionHandsOnASettledHeadWithoutReadingIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		failing []string
@@ -353,6 +422,7 @@ func TestACompletionHandsOnASettledHeadWithoutReadingIt(t *testing.T) {
 // a CONFLICTING answer is a confirmed conflict, and every case's base requires a check that is not
 // green on the head, so that conflict needs the merge in every phase that acts on one.
 func TestNoMergeabilityReadMovesTheIssue(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		at         phase.Phase
@@ -400,6 +470,7 @@ func TestNoMergeabilityReadMovesTheIssue(t *testing.T) {
 // merge forward it asked for that head (record.PullRequest.MergeForward), so the same read again
 // asks nothing and tells nobody a second time.
 func TestEveryConflictingReadDecidesAndTheAskItselfStopsTheRepeat(t *testing.T) {
+	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", record.PullRequest{ConflictingHead: conflictHead})
 	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(&record.BaseRules{}))
 	if due := conflictConfirms(t, pool); len(due) != 0 {
@@ -412,11 +483,13 @@ func TestEveryConflictingReadDecidesAndTheAskItselfStopsTheRepeat(t *testing.T) 
 }
 
 // A pull request recorded before the daemon kept its base (record.PullRequest.Base) conflicts as
-// any other does: a conflict is its head's, so a confirmed conflict that needs the merge asks for
-// it, and the issue stays in its phase. The implementer's ask, the tester's hold and the
-// architect's checks-red notice name the head and the pull request, and no base: the record holds
-// none, and no read named one, so each leaves conflicts_with out rather than naming an empty base.
-func TestAConflictOnAPullRequestWithNoRecordedBaseAsksTheMergeForward(t *testing.T) {
+// any other does: a conflict is its head's, so a confirmed conflict in testing, where no merge is
+// asked, tells the tester once in the conflict notice, and the issue stays in its phase. The
+// notice names the head and the pull request, and no base: the record holds none, and no read
+// named one, so it leaves conflicts_with out rather than naming an empty base. No merge forward
+// is asked and the architect gets no checks-red notice.
+func TestAConflictOnAPullRequestWithNoRecordedBaseIsToldWithoutABase(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	standsIn(t, pool, phase.Testing, "testing")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
@@ -427,31 +500,74 @@ func TestAConflictOnAPullRequestWithNoRecordedBaseAsksTheMergeForward(t *testing
 	read.Base = ""
 	applyRefusingNothing(t, pool, readsAfter(0), read)
 	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), read)
-	if base := recordedPR(t, pool, "LEGION-208").Base; base != "" {
-		t.Fatalf("the pull request records the base %q; this test is of one that records none", base)
+	pr := recordedPR(t, pool, "LEGION-208")
+	if pr.Base != "" {
+		t.Fatalf("the pull request records the base %q; this test is of one that records none", pr.Base)
 	}
 	if got := issuePhase(t, pool); got != phase.Testing {
 		t.Fatalf("after the confirmed conflict the issue is in %s, want testing", got)
 	}
 
-	messages := mergeForwardMessages(t, pool)
-	if len(messages) != 2 {
-		t.Fatalf("merge-forward messages %+v, want the implementer's ask and the tester's hold", messages)
+	if messages := mergeForwardMessages(t, pool); len(messages) != 0 {
+		t.Fatalf("merge-forward messages %+v, want none: a conflict in testing asks no merge", messages)
 	}
-	for _, message := range messages {
-		published, err := json.Marshal(message.Record("LEGION-208", record.PullRequest{Repo: "sjawhar/legion"}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if message.Base != "" || strings.Contains(string(published), `"conflicts_with":`) || !strings.Contains(string(published), `"head":"`+conflictHead+`"`) {
-			t.Fatalf("the merge-forward %s to the %s is %s, want the head and no base", message.Step, message.Role, published)
-		}
+	if red := capNotices(t, pool, "checks-red"); red != 0 {
+		t.Fatalf("%d checks-red notices, want none: no merge was asked", red)
+	}
+	notice := conflictNoticeTold(t, "LEGION-208", claim.RoleTester, &pr)
+	assertRoleMessages(t, pool, "LEGION-208", []roleTold{notice})
+	told := notice.Record.(texts.ConflictNoticeRecord)
+	published, err := json.Marshal(told)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if told.ConflictsWith != "" || strings.Contains(string(published), "conflicts_with") || told.Head != conflictHead || told.PullRequest != "sjawhar/legion#42" {
+		t.Fatalf("the conflict notice is %s, want head %s of sjawhar/legion#42 and no base", published, conflictHead)
+	}
+}
+
+// A pull request recorded before the daemon kept its base conflicts as any other does in a phase
+// that needs the merge: in merging, a confirmed conflict asks the merger for it, and the issue
+// stays in its phase. The merger's ask and the architect's checks-red notice name the head and the
+// pull request, and no base: the record holds none, and no read named one, so each leaves
+// conflicts_with out rather than naming an empty base. The merge being asked, the conflict notice
+// of the test above is not sent.
+func TestAConflictOnAPullRequestWithNoRecordedBaseAsksTheMergeForwardInMerging(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	standsIn(t, pool, phase.Merging, "retro")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/LEGION-208", HeadSHA: conflictHead, Failing: []string{}})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Entry: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merger-claim", Entry: 1})
+	read := conflictingRead(nil)
+	read.Base = ""
+	applyRefusingNothing(t, pool, readsAfter(0), read)
+	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), read)
+	if base := recordedPR(t, pool, "LEGION-208").Base; base != "" {
+		t.Fatalf("the pull request records the base %q; this test is of one that records none", base)
+	}
+	if got := issuePhase(t, pool); got != phase.Merging {
+		t.Fatalf("after the confirmed conflict the issue is in %s, want merging", got)
+	}
+
+	messages := mergeForwardMessages(t, pool)
+	if len(messages) != 1 || messages[0].Role != claim.RoleMerger || messages[0].Step != record.MergeForwardAsk {
+		t.Fatalf("merge-forward messages %+v, want the merger's ask alone", messages)
+	}
+	ask, err := json.Marshal(messages[0].Record("LEGION-208", "sjawhar/legion"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messages[0].Base != "" || strings.Contains(string(ask), `"conflicts_with":`) || !strings.Contains(string(ask), `"head":"`+conflictHead+`"`) ||
+		!strings.Contains(string(ask), `"pull_request":"sjawhar/legion#42"`) {
+		t.Fatalf("the merger's ask is %s, want head %s of sjawhar/legion#42 and no base", ask, conflictHead)
 	}
 
 	red := checksRedNotice(t, pool)
-	if red.Phase != phase.Testing || red.ConflictsWith != "" || red.Head != conflictHead || red.PullRequest != "sjawhar/legion#42" ||
-		red.Why != string(record.ConflictRulesUnread) {
-		t.Fatalf("the checks-red notice is %+v, want head %s of sjawhar/legion#42 in testing for %s and no base", red, conflictHead, record.ConflictRulesUnread)
+	if red.Phase != phase.Merging || red.ConflictsWith != "" || red.Head != conflictHead || red.PullRequest != "sjawhar/legion#42" ||
+		red.Why != string(record.ConflictMergeNext) || red.Asked != claim.RoleMerger {
+		t.Fatalf("the checks-red notice is %+v, want head %s of sjawhar/legion#42 in merging for %s, the merger asked, and no base", red, conflictHead, record.ConflictMergeNext)
 	}
 	notice, err := json.Marshal(red)
 	if err != nil {
@@ -459,6 +575,11 @@ func TestAConflictOnAPullRequestWithNoRecordedBaseAsksTheMergeForward(t *testing
 	}
 	if strings.Contains(string(notice), "conflicts_with") {
 		t.Fatalf("the checks-red notice is %s, want no base", notice)
+	}
+	for _, message := range roleMessageRows(t, pool, "LEGION-208") {
+		if message.Kind == texts.ConflictNotice {
+			t.Fatalf("role message %+v is a conflict notice, want none: the merge was asked", message)
+		}
 	}
 }
 
@@ -680,6 +801,7 @@ func recordedPR(t *testing.T, pool *pgxpool.Pool, issue string) record.PullReque
 // ci-settled message names the held phase, where no worker works, and goes at the urgency the
 // settlement's rule gives its reader there.
 func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		from  phase.Phase
 		roles []claim.Role

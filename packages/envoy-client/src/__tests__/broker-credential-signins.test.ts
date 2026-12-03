@@ -24,11 +24,19 @@ import {
   writeSignIn,
 } from "@legion/cipher-client/test/sign-ins";
 import {
+  FORM_REQUESTED_TOKEN_TYPE,
+  PLACEHOLDER_PREFIX,
+  PROXY_APPROVE_NAME,
+  SCOPE_APPROVE,
   SUBJECT_TOKEN_TYPE_KUBERNETES,
   SUBJECT_TOKEN_TYPE_PERSON,
+  TOKEN_TYPE_PROXY_PLACEHOLDER,
 } from "@legion/cipher-client/wire";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { span } from "@legion/test-fixtures/wait";
+import { keyedLayer } from "../../test/keyed-layer";
+import { leastAnswerFor } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
 import { DispatchClient, DispatchWriteUnsettledError } from "../dispatch-http";
@@ -422,7 +430,7 @@ test("a write whose person signs out between two attempts ends unsettled, presen
     [SUBJECT_TOKEN_TYPE_KUBERNETES, broker.trades[2]?.thumbprint],
   ]);
   expect(asked[0]?.authorization).toBe(`DPoP ${broker.trades[1]?.token}`);
-}, 30_000);
+});
 
 test("a new sign-in closes the client it replaces, so a client whose trades were failing trades no more", async () => {
   // A client's retry loop trades again for as long as the process runs. The credential replaces
@@ -450,10 +458,15 @@ test("a new sign-in closes the client it replaces, so a client whose trades were
     broker.trades.filter((trade) => trade.thumbprint === thumbprint);
   expect(tradesOf(working.thumbprint)).toHaveLength(1);
   expect(tradesOf(failing.thumbprint)).toHaveLength(1);
-  // Past the failing client's next slot, 15 s at its longest: it trades no more.
-  await Bun.sleep(16_000);
+  // Past the failing client's next slot, 15 s at its longest: it trades no more. The client the
+  // credential closed leaves no state to read, its slot is a timer of its own over a real socket,
+  // and no later action's effect is ordered after a trade it would make: a span it is.
+  await span(
+    16_000,
+    "a closed client leaves no state to read, and its next trade is its own timer's: one slot of 15 s at its longest runs in it"
+  );
   expect(tradesOf(failing.thumbprint)).toHaveLength(1);
-}, 40_000);
+});
 
 test("a sign-in the issuer has ended is remembered too: no trade at the broker, and no second refresh", async () => {
   const broker = signInBroker();
@@ -512,4 +525,196 @@ test("a process that turns the person trade off writes Dispatch as the machine w
     `DPoP ${broker.trades[0]?.token}`,
     `DPoP ${broker.trades[1]?.token}`,
   ]);
+});
+
+/** A broker that answers or refuses proxy placeholder trades, and answers every other trade
+ *  with an access token and the given scope. It keeps each trade and its proof's thumbprint. */
+function placeholderBroker({
+  scope,
+  refusePlaceholder = false,
+}: {
+  scope?: string;
+  refusePlaceholder?: boolean;
+} = {}): { url: string; trades: ProvedTrade[] } {
+  const trades: ProvedTrade[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      const header = (request.headers.get("DPoP") ?? "").split(".")[0] ?? "";
+      const { jwk } = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+      const form = new URLSearchParams(await request.text());
+      const placeholder = `${PLACEHOLDER_PREFIX}approve-${"C".repeat(32)}`;
+      if (form.get(FORM_REQUESTED_TOKEN_TYPE) === TOKEN_TYPE_PROXY_PLACEHOLDER) {
+        if (refusePlaceholder) {
+          trades.push({ form, thumbprint: await thumbprintOf(jwk), token: undefined });
+          return Response.json({ error: "invalid_request" }, { status: 400 });
+        }
+        trades.push({ form, thumbprint: await thumbprintOf(jwk), token: placeholder });
+        return Response.json({
+          access_token: placeholder,
+          issued_token_type: TOKEN_TYPE_PROXY_PLACEHOLDER,
+          token_type: "N_A",
+          expires_in: 900,
+          grant_id: "approve:5f070414-1a7c-43a3-8818-cf76eded9806",
+          proxy: {
+            proxy_url: "http://proxy.example:3128",
+            ca_certificate: "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n",
+            proxy_password: placeholder,
+            names: {
+              [PROXY_APPROVE_NAME]: {
+                value: placeholder,
+                slots: { value: placeholder },
+                hosts: ["dispatch.example"],
+              },
+            },
+          },
+        });
+      }
+      const token = fixtureSecret("broker");
+      trades.push({ form, thumbprint: await thumbprintOf(jwk), token });
+      return Response.json({
+        access_token: token,
+        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        token_type: "DPoP",
+        expires_in: 600,
+        scope,
+      });
+    },
+  });
+  servers.push(server);
+  return { url: `http://127.0.0.1:${server.port}`, trades };
+}
+
+test("a sign-in whose token holds approve has no approve route and trades no placeholder", async () => {
+  const broker = placeholderBroker({ scope: `person ${SCOPE_APPROVE}` });
+  const dispatch = stubDispatch();
+  const issuer = await issuerFor();
+  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
+  const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
+  const resolution = await dispatchSettings(env, await noFile(env), {});
+  if (!resolution.enabled) throw new Error(`Dispatch is off: ${resolution.error}`);
+
+  expect(await resolution.credential.approveRoute?.()).toBeUndefined();
+  expect(broker.trades.map(({ form }) => form.get(FORM_REQUESTED_TOKEN_TYPE))).toEqual([null]);
+});
+
+test("a review and an ask's answer by a sign-in holding approve reach Dispatch with the session's own DPoP headers", async () => {
+  const reviewPath = "/api/v1/artifacts/artifact-1/versions/3/reviews";
+  const answerPath = "/api/v1/asks/ask-1/answer";
+  const asked: { method: string; pathname: string; authorization: string | null; proof: string }[] =
+    [];
+  const dispatch = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: keyedLayer((request: Request) => {
+      const { pathname } = new URL(request.url);
+      const { method, headers } = request;
+      asked.push({
+        method,
+        pathname,
+        authorization: headers.get("Authorization"),
+        proof: headers.get("DPoP") ?? "",
+      });
+      const answer = leastAnswerFor(method, pathname);
+      return answer === undefined
+        ? new Response(null, { status: 404 })
+        : Response.json(answer.body, { status: answer.status });
+    }),
+  });
+  servers.push(dispatch);
+  const broker = placeholderBroker({ scope: `${SCOPE_APPROVE} person` });
+  const issuer = await issuerFor();
+  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
+  const { env } = await signedInPod(broker.url, dispatch.url.origin, issuer.url, [record]);
+  const client = await dispatchOf(env, "ses_01a9");
+
+  await client.reviewArtifact("artifact-1", 3, { state: "approved" });
+  await client.sendRoute(
+    "POST",
+    answerPath,
+    JSON.stringify({ selected: ["Yes"], expected_edited_at: null })
+  );
+
+  expect(broker.trades.map(({ form }) => form.get(FORM_REQUESTED_TOKEN_TYPE))).toEqual([null]);
+  expect(broker.trades[0]?.form.get("session")).toBe("ses_01a9");
+  expect(asked.map(({ method, pathname }) => [method, pathname])).toEqual([
+    ["POST", reviewPath],
+    ["POST", answerPath],
+  ]);
+  for (const { authorization, pathname, proof } of asked) {
+    expect(authorization).toBe(`DPoP ${broker.trades[0]?.token}`);
+    const [header, payload] = proof.split(".");
+    const { jwk } = JSON.parse(Buffer.from(header ?? "", "base64url").toString("utf8"));
+    expect(await thumbprintOf(jwk)).toBe(record.thumbprint);
+    const claims = JSON.parse(Buffer.from(payload ?? "", "base64url").toString("utf8"));
+    expect(claims).toMatchObject({ htm: "POST", htu: dispatch.url.origin + pathname });
+  }
+});
+
+test("a sign-in whose token lacks approve trades the placeholder", async () => {
+  // A scope word containing "approve" is not the approve scope.
+  const broker = placeholderBroker({ scope: `person ${SCOPE_APPROVE}-other` });
+  const dispatch = stubDispatch();
+  const issuer = await issuerFor();
+  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
+  const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
+  const resolution = await dispatchSettings(env, await noFile(env), {});
+  if (!resolution.enabled) throw new Error(`Dispatch is off: ${resolution.error}`);
+
+  const route = await resolution.credential.approveRoute?.();
+  expect(route?.placeholder.startsWith(PLACEHOLDER_PREFIX)).toBe(true);
+  expect(route?.proxyUrl).toBe("http://proxy.example:3128");
+  expect(route?.hosts).toEqual(["dispatch.example"]);
+  expect(
+    broker.trades.map((trade) => [
+      trade.form.get(FORM_REQUESTED_TOKEN_TYPE),
+      trade.form.get("subject_token_type"),
+      trade.form.get("session"),
+      trade.thumbprint,
+    ])
+  ).toEqual([
+    [null, SUBJECT_TOKEN_TYPE_PERSON, signInSessionName(record), record.thumbprint],
+    [
+      TOKEN_TYPE_PROXY_PLACEHOLDER,
+      SUBJECT_TOKEN_TYPE_PERSON,
+      signInSessionName(record),
+      record.thumbprint,
+    ],
+  ]);
+  expect(dispatch.asked).toHaveLength(0);
+});
+
+test("against a broker that refuses the placeholder, a review fails, names agent-secrets login --approve, and sends Dispatch nothing", async () => {
+  const broker = placeholderBroker({ refusePlaceholder: true });
+  const dispatch = stubDispatch();
+  const issuer = await issuerFor();
+  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
+  const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
+  const client = await dispatchOf(env);
+
+  const refusal = await refusalOf(client.reviewArtifact("artifact-1", 3, { state: "approved" }));
+  expect(refusal).toContain("agent-secrets login --approve");
+  expect(refusal).toContain("No review was sent");
+  expect(refusal).toContain("confirmed in Dispatch sends reviews straight to Dispatch");
+  expect(broker.trades.map(({ form }) => form.get(FORM_REQUESTED_TOKEN_TYPE))).toEqual([
+    null,
+    TOKEN_TYPE_PROXY_PLACEHOLDER,
+  ]);
+  expect(dispatch.asked).toHaveLength(0);
+});
+
+test("with nobody signed in there is no approve route, and nothing is traded for one", async () => {
+  const broker = placeholderBroker();
+  const dispatch = stubDispatch();
+  const env = {
+    ...podEnvironment(broker.url, dispatch.url),
+    AGENT_SECRETS_SESSION: MACHINE_SESSION,
+  };
+  const resolution = await dispatchSettings(env, await noFile(env), {});
+  if (!resolution.enabled) throw new Error(`Dispatch is off: ${resolution.error}`);
+  expect(await resolution.credential.approveRoute?.()).toBeUndefined();
+  expect(
+    broker.trades.filter((trade) => trade.form.get(FORM_REQUESTED_TOKEN_TYPE) !== null)
+  ).toHaveLength(0);
 });

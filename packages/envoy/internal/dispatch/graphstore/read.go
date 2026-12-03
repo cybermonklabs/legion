@@ -22,23 +22,32 @@ const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, so
 // than answered as ended. It is SQL text rather than a read, because most of its readers splice
 // it into a statement of their own - the census's links of every node, a person's page, the
 // claims the publisher's record restates, the parents a block index compares and the backlink
-// counts' test of one tuple - and the rule written out in each of them was several readings to
-// keep in step, as prioritystore.AdvancesTupleRead's own store found.
+// counts' read of the relations into a node - and the rule written out in each of them was
+// several readings to keep in step, as prioritystore.AdvancesTupleRead's own store found.
 //
-// It reads graph_tuples as t. relation is the columns of t that tell one relation from another
-// among the rows narrow keeps - the relation's key, (from_kind, from_id, kind, to_kind, to_id),
-// less the columns narrow binds to one value - written in the order of the index the read walks:
-// graph_tuples_current's for a read out of a node, whose last column is the seq the order by
-// ends at, so the planner takes the newest row of each relation off the index and sorts
-// nothing, where narrow proves the index's predicate; a read that cannot, and a read into a
-// node, which graph_tuples_as_of_in serves, sort the node's tuples the index condition reaches.
-// columns is what each row answers, t.asserted among it for the cut. narrow is the predicate that
-// bounds the read, written inside the `where` so it cuts the rows the `distinct on` sorts rather
-// than its answer. The caller writes all three from its own text and never from a value a request
-// carried.
+// It reads graph_tuples as t (CurrentTupleReadIn). relation is the columns of t that tell one
+// relation from another among the rows narrow keeps - the relation's key, (from_kind, from_id,
+// kind, to_kind, to_id), less the columns narrow binds to one value - written in the order of the
+// index the read walks: graph_tuples_current's for a read out of a node, whose last column is the
+// seq the order by ends at, so the planner takes the newest row of each relation off the index
+// and sorts nothing, where narrow proves the index's predicate; a read that cannot, and a read
+// into a node, which graph_tuples_as_of_in serves, sort the node's tuples the index condition
+// reaches. columns is what each row answers, t.asserted among it for the cut. narrow is the
+// predicate that bounds the read, written inside the `where` so it cuts the rows the `distinct on`
+// sorts rather than its answer. The caller writes all three from its own text and never from a
+// value a request carried.
 func CurrentTupleRead(relation, columns, narrow string) string {
+	return CurrentTupleReadIn(`graph_tuples`, relation, columns, narrow)
+}
+
+// CurrentTupleReadIn is CurrentTupleRead over table, read as t: graph_tuples under the name the
+// calling statement gives it, which a statement that names the schema of every table it reads
+// qualifies by that schema (loadtest's servedAnswersQuery reads public.graph_tuples, through
+// asks.NodeAnswerTuplesIn). table is a constant of the caller's own text, never a request's value,
+// as relation, columns and narrow are.
+func CurrentTupleReadIn(table, relation, columns, narrow string) string {
 	return `select distinct on (` + relation + `) ` + columns + `
-			from graph_tuples t
+			from ` + table + ` t
 			where ` + narrow + `
 			order by ` + relation + `, t.seq desc`
 }
@@ -239,8 +248,9 @@ func ReadNode(ctx context.Context, q Queryer, kind, id string) (Node, bool, erro
 	return node, true, nil
 }
 
-// nodeColumns is what every node read answers, in the order a node scan takes them.
-const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event`
+// nodeColumns is what every node read answers, in the order a node scan takes them, and what
+// every node write writes (nodeArrays binds one array per column).
+const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties`
 
 // NodesOfKind answers every node of one kind, in id order. It reads through the primary key
 // (kind, id), whose leading column it binds, so a kind the store holds few of costs that few
@@ -273,13 +283,18 @@ func NodesOfKind(ctx context.Context, q Queryer, kind string) ([]Node, error) {
 	return nodes, nil
 }
 
-// scanNode reads one node row, as ReadNode and NodesOfKind both take it.
+// scanNode reads one node row, as ReadNode and NodesOfKind both take it. A null project_key is the
+// empty Project, and a null parties nil Parties.
 func scanNode(row pgx.Row) (Node, error) {
 	var node Node
 	var attributes, madeBy []byte
+	var project *string
 	if err := row.Scan(&node.Kind, &node.ID, &node.Supertag, &node.Visibility, &node.State,
-		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent); err != nil {
+		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent, &project, &node.Parties); err != nil {
 		return Node{}, err
+	}
+	if project != nil {
+		node.Project = *project
 	}
 	if err := json.Unmarshal(attributes, &node.Attributes); err != nil {
 		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Kind, node.ID, err)

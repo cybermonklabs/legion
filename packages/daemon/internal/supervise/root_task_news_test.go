@@ -95,7 +95,7 @@ func narrowingRootTask(t *testing.T) func(context.Context, Claim, Delivery) (str
 }
 
 // wantNamesExactly fails the test unless the delivery carries news and message ends with the text
-// that news renders, after only the sentences the machine puts in front of a task
+// that news renders, after only the notes the machine puts in front of a task
 // (Delivery.message, a provider error's note among them): every item the news carries is named by
 // it, and nothing else is. Every caller here expects news, so a delivery that carries none fails:
 // a narrowing that dropped the news would leave a text that names none, and pass otherwise.

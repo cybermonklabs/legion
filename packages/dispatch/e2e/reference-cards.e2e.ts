@@ -248,11 +248,14 @@ test("a reply made only of a bare key and a dispatch:// address shows a card for
   }
 });
 
-test("a reference to a message reads as the message's text, inline and on its card", async ({
+// A message's address in a sentence reads as the message's citation, its issue's key, "message"
+// and its author, and the card under a body that is the address alone heads with the message's
+// own text.
+test("a reference to a message reads as its citation inline, and as its text on its card", async ({
   browser,
 }) => {
   const world = await seedReferenceWorld();
-  const { address, title } = world.targets.Message;
+  const { address, name, title } = world.targets.Message;
   const comment = await createComment(
     world.host.key,
     { body: `Status: ${address} as planned.` },
@@ -267,7 +270,7 @@ test("a reference to a message reads as the message's text, inline and on its ca
     const inline = conversationTurn(page, "comment", comment.id).locator(
       `a[data-dispatch-ref="${address}"]`
     );
-    await expect(inline).toHaveText(title);
+    await expect(inline).toHaveText(name);
 
     const card = conversationTurn(page, "message", only.id)
       .getByRole("region", { name: "References" })

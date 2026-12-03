@@ -1,6 +1,79 @@
 package bus
 
-import "time"
+import (
+	"reflect"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+)
+
+// ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
+// (ensureConnWithContext) goes without reading the connection's status again, for a test outside
+// the package that holds a span past the moment such a send is woken at the latest.
+const ReconnectRecheck = reconnectRecheck
+
+// PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
+// RecoveryFirstBackoff and RecoveryMaxBackoff are recoveryFirstBackoff and recoveryMaxBackoff, the
+// initial back-off and cap of a recovery's retries (recoverUntilHealthy), for a test outside the
+// package that moves a client's clock (WithClock) past each of them; ConnectRetryWait is
+// connectRetryWait, the wait after each failed dial of a connect, for one that moves a dial clock
+// (WithDialClock) past it.
+const (
+	PublishBound         = publishBound
+	ConnectRetryWait     = connectRetryWait
+	RecoveryFirstBackoff = recoveryFirstBackoff
+	RecoveryMaxBackoff   = recoveryMaxBackoff
+)
+
+// RunEventWorkName is the runtime symbol name of (*Client).runEventWork, derived from the method
+// expression so a rename updates every test outside the package that matches it in a goroutine
+// dump's "created by" line.
+var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork).Pointer()).Name()
+
+// StandJustBefore, RequireArmed, RequireNothingYet and EndsOnlyAt are standJustBefore,
+// requireArmed, requireNothingYet and endsOnlyAt, the steps of a row that moves a client's clock
+// (WithClock) or a dial clock (WithDialClock) past a wait only once the code has armed it, for a
+// test outside the package.
+func StandJustBefore(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
+	t.Helper()
+	standJustBefore(t, fake, end, what)
+}
+
+func RequireArmed(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
+	t.Helper()
+	requireArmed(t, fake, end, what)
+}
+
+func RequireNothingYet[T any](t *testing.T, ch <-chan T, what string) {
+	t.Helper()
+	requireNothingYet(t, ch, what)
+}
+
+func EndsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what string, ended <-chan T) T {
+	t.Helper()
+	return endsOnlyAt(t, fake, end, what, ended)
+}
+
+// CallOnDialClock is callOnDialClock, for a test outside the package: it makes call, whose connect
+// waits between its tries on dialClock (WithDialClock), on a goroutine of its own, moves dialClock
+// to each wait call arms on it, once armed, until call returns, and returns what call returned. A
+// row whose client takes a fake as its own clock (WithClock) gives the dial clock a second fake,
+// since a move of WithClock's fake would fire a start's read limits and hang guard early.
+func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string, call func() (T, error)) (T, error) {
+	t.Helper()
+	return callOnDialClock(t, dialClock, what, call)
+}
+
+// Answered is answered, for a test outside the package: the row's options with a request wait
+// (WithRequestWait) of the time left to the test's give-up put first, for a client whose JetStream
+// requests the row needs answered, since the bus's ten seconds are a margin a loaded runner can
+// pass, and none under -timeout 0. An option the row names after it, a WithRequestWait of its own
+// among them, wins.
+func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answered(t, options...)
+}
 
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
 // (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
@@ -42,10 +115,28 @@ func WithAfterCoreSendFlush(after func()) ConnectOption {
 // returns beside it, when not nil, runs once the Request has settled a flush that returned before
 // its timeout fired, on the Request's own goroutine: a test that fires the timeout from it has the
 // Request settle the flush first, every time. A Request whose timeout fires while its flush has
-// not returned waits for the flush, which its deadline still bounds, so a test that fires the
-// timeout at once and gives the Request a long deadline has the flush's verdict in the answer
-// however late the scheduler runs the flush. It is compiled into the package's tests only; no
-// production connect can set it.
+// not returned waits for the flush. Its deadline bounds what follows the flush's take of nats.go's
+// connection lock, from the moment nats.go lets the flush take it (confirmFlushed): a flush that
+// waited X for the lock waits for the server's answer until X after the deadline. So a test that
+// fires the timeout at once and gives the Request a long deadline has the flush's verdict in the
+// answer however late the scheduler runs the flush. It is compiled into the package's tests only;
+// no production connect can set it.
 func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
+}
+
+// WithClosedHook runs hook at the start of the client's handling of each close of a connection it
+// dialled (onClosed), before the recovery the close starts, so a test can hold that work and catch
+// a caller that returned before it ran. It is compiled into the package's tests only; no
+// production connect can set it.
+func WithClosedHook(hook func()) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.closedHook = hook })
+}
+
+// WithCloseSettleBound has the close of a failed start wait for its callbacks and its recovery for
+// up to bound (closeSettled), in place of failedStartCloseBound, so a test that holds that close
+// (WithClosedHook) decides when it ends, not the production bound. It is compiled into the
+// package's tests only; no production connect can set it.
+func WithCloseSettleBound(bound time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
 }

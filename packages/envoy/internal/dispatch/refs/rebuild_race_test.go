@@ -15,13 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A rebuild and an edit of the same source race unless they are ordered: the rebuild reads a
 // source's text, an editor writes new text and the edges of that new text, and the rebuild then
 // replaces those edges with the ones it built from the text it read, so the edit's own index is
-// lost until something re-indexes that source (stored-document finding 9 of
-// dispatch://INFRA-63/artifact/ha-audit-md, dispatch://INFRA-3285).
+// lost until something re-indexes that source.
 //
 // Every writer of a source's text takes the source's owner lock before its first read
 // (store.LockOwner): an edit of an ask, a comment or a message, and an edit of a document, which
@@ -44,6 +44,7 @@ import (
 // edges with the ones it built from the text it read: the stored edge is the old text's, and each
 // assertion below names it.
 func TestARebuildBesideAnEditKeepsTheEditsReferences(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	source := resolverSource(2)
@@ -76,6 +77,7 @@ func TestARebuildBesideAnEditKeepsTheEditsReferences(t *testing.T) {
 // reads, and holds its owner's lock while it inserts the next one, the issue's here, the
 // artifact's for a project document.
 func TestARebuildBesideADocumentEditKeepsTheEditsReferences(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	var document string
@@ -115,6 +117,7 @@ func TestARebuildBesideADocumentEditKeepsTheEditsReferences(t *testing.T) {
 // project document stands under no issue, so a writer of it takes the artifact's owner lock
 // (lockArtifactOwner's `issue_key is null` arm), and that is the lock this probe asks about.
 func TestARebuildBesideAProjectDocumentEditKeepsTheEditsReferences(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	var document string
@@ -201,14 +204,19 @@ func (g *readGate) rebuild(t *testing.T, ctx context.Context, database *store.St
 	}}
 	rebuilt := make(chan error, 1)
 	go func() {
-		_, err := RebuildAll(ctx, gated, resolverServer)
+		_, err := RebuildAll(ctx, gated, testOrigins)
 		rebuilt <- err
 	}()
-	select {
-	case <-g.read:
-	case err := <-rebuilt:
-		t.Fatalf("the rebuild ended before it read the text this row edits: %v", err)
-	}
+	testwait.Until(t, "the rebuild to read the text this row edits", func() (string, bool) {
+		select {
+		case <-g.read:
+			return "read", true
+		case err := <-rebuilt:
+			t.Fatalf("the rebuild ended before it read the text this row edits: %v", err)
+		default:
+		}
+		return "running, and not yet at its read of the text", false
+	})
 	return rebuilt
 }
 
@@ -220,7 +228,7 @@ func (g *readGate) order(t *testing.T, ctx context.Context, pool Pool, probe pgx
 		// letting the rebuild finish, which is what the lock makes it do in a server.
 		_ = probe.Rollback(ctx)
 		g.releaseRebuild()
-		if err := <-rebuilt; err != nil {
+		if err := testwait.Receive(t, "the rebuild to finish", rebuilt); err != nil {
 			t.Fatalf("rebuild the references: %v", err)
 		}
 		writeInTx(t, ctx, pool, edit)
@@ -233,7 +241,7 @@ func (g *readGate) order(t *testing.T, ctx context.Context, pool Pool, probe pgx
 		t.Fatalf("commit the edit: %v", err)
 	}
 	g.releaseRebuild()
-	if err := <-rebuilt; err != nil {
+	if err := testwait.Receive(t, "the rebuild to finish", rebuilt); err != nil {
 		t.Fatalf("rebuild the references: %v", err)
 	}
 }
@@ -276,8 +284,8 @@ func editText(t *testing.T, ctx context.Context, tx pgx.Tx, sql, kind, id, body 
 // resolved for writer, the author the source records.
 func writeEdges(t *testing.T, ctx context.Context, tx pgx.Tx, kind, id, body string, writer model.Actor) {
 	t.Helper()
-	located := NewReader(ctx, tx, writer, kind, id, resolverServer).Mentions(body)
-	if _, err := replaceRefs(ctx, tx, kind, id, text.Refs(located), nil); err != nil {
+	located := NewReader(ctx, tx, writer, kind, id, testOrigins).Mentions(body)
+	if _, err := replaceRefs(ctx, tx, kind, id, text.Refs(located), nil, true); err != nil {
 		t.Fatalf("write the edges of the edited text: %v", err)
 	}
 }

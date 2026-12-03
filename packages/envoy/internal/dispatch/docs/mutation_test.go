@@ -72,8 +72,9 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		}},
 		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "s1", "red", alice) }},
 		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "s1", alice) }},
-		{"SetBlockAttributes", func() error {
-			return service.SetBlockAttributes(unjoined, artifactID, "ask-1", map[string]any{"state": "answered", "answer": "Yes."}, alice)
+		{"KeepAskBlockInStep", func() error {
+			block, answer := "ask-1", model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
+			return service.KeepAskBlockInStep(unjoined, model.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
 		}},
 		{"SetAskBlockText", func() error {
 			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice)
@@ -547,6 +548,47 @@ func TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedCon
 		t.Fatalf("snapshot = version %d wrote=%t, want version %d without a write", again.Version.Number, again.Wrote, latest.Version.Number)
 	}
 }
+
+// A version another renderer version wrote holds its renderer's spelling of the document, and an
+// edit typed and undone since it changed the content and changed it back. An anchor's snapshot
+// renders the same tree in this build's spelling, which the version holds in another: it writes no
+// version, so an approval of that version still reads approved. An edit that stays is still
+// versioned.
+func TestSnapshotVersionWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTree(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	snapshot := func() VersionResult {
+		t.Helper()
+		var result VersionResult
+		if err := joinedWrite(service, func(ctx context.Context) (err error) {
+			result, err = service.SnapshotVersion(ctx, artifactID, alice)
+			return err
+		}); err != nil {
+			t.Fatalf("snapshot the document: %v", err)
+		}
+		return result
+	}
+	seedServiceText(t, service, artifactID, looseList)
+	settleCurrentGeneration(t, service, artifactID)
+	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList)
+	approveStoredVersion(t, service.store, artifactID, approved, "alice")
+	typeAndUndo(t, service, artifactID)
+
+	if again := snapshot(); again.Wrote || again.Version.Number != approved {
+		t.Fatalf("snapshot = version %d wrote=%t, want version %d without a write: it holds the same tree in another renderer version's spelling", again.Version.Number, again.Wrote, approved)
+	}
+	if stored := latestVersionMarkdown(t, service, artifactID); stored != respelledLooseList {
+		t.Fatalf("the latest version holds %q, want %q as it was stored", stored, respelledLooseList)
+	}
+	requireApprovedAt(t, service, artifactID, approved)
+
+	editLiveTree(t, service, artifactID, replaceRun("third", "third, edited"))
+	if edited := snapshot(); !edited.Wrote || edited.Version.Number != approved+1 {
+		t.Fatalf("snapshot of an edit that stays = version %d wrote=%t, want version %d written", edited.Version.Number, edited.Wrote, approved+1)
+	}
+}
 func TestCommittedSnapshotAndNamedVersionsClearPendingAuthors(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -882,10 +924,12 @@ func TestReplaceTextAcceptsUnchangedEmptyDocument(t *testing.T) {
 // transaction's fork for the transaction's next write. That holds for an ask-state write naming
 // the state the block already holds and for any rewrite whose edit changes nothing. The write
 // that first resolved the block changed the document, and appended its update and marked the
-// settlement owed.
+// settlement owed. The ask-state writes are made while another build serves (serveTwoBuilds):
+// on a fleet of one build an issue's close writes no ask's state into a document at all.
 func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSettlementMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)

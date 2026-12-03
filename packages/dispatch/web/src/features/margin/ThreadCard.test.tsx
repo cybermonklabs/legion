@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -23,6 +23,12 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "./useMarginItems";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 function comment(
   id: string,
@@ -632,6 +638,26 @@ test("an orphaned suggestion shows its diff and Text changed but offers neither 
       if (expanded) {
         expect(within(card).getByRole("button", { name: "Resolve" })).not.toBeNull();
       }
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// Dispatch refuses Accept on a suggestion tied to no text ("accept requires an anchored
+// suggestion"), and takes its Reject: the card offers Reject alone on one, collapsed or expanded.
+test("a suggestion tied to no text offers Reject and no Accept", () => {
+  const floating = suggestionThread({ anchor: null });
+
+  for (const expanded of [false, true]) {
+    const view = renderCard(floating, { expanded });
+    try {
+      const card = screen.getByTestId("margin-comment-root-1");
+      expect(
+        within(card).queryByRole("button", { name: "Accept suggestion" }),
+        "a suggestion tied to no text offers Accept"
+      ).toBeNull();
+      expect(within(card).getByRole("button", { name: "Reject suggestion" })).not.toBeNull();
     } finally {
       view.unmount();
     }

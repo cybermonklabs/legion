@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `phase-ended` message, the `awaiting-children` notice and the `children-first` notice name a
+  parent's open children in the order `dispatch issues --parent` lists them: by status, in
+  Dispatch's lifecycle order (triage, icebox, backlog, todo, in_progress, testing, needs_review,
+  retro, done; a status outside it last), then by rank, then by key, not in key order alone.
+  The daemon reads that order from its mirror of Dispatch's issues (`DispatchChildren`), so the
+  architect's catch-up list of the children it filed and has not released follows it too.
+custom:
+    Issue: pr4438

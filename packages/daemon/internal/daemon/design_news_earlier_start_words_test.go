@@ -10,14 +10,15 @@ import (
 // A start row an earlier release queued carries that release's task as prose, and the outbox of
 // this release runs it: where the claim is owed news of the approved design at that start,
 // newsForStart renders the news after the task (renderNews, followedBy). Main's phase task ends with
-// the backward move's reason as its author wrote it ("Reason: " + reason + ".", workflow's task at
-// 74cb6855), and a tester's reason can hold a log in two `<details>` sections. That reason is no
+// the backward move's reason as its author wrote it ("Reason: " + reason + ".", workflow's task),
+// and a tester's reason can hold a log in two `<details>` sections. That reason is no
 // record Render drew: texts' drawnBlocks says "such a text is never read here, since its caller
 // joins it as its author wrote it", and this change's handoff says an undrawn text goes as written,
 // the ruling on an operator's task. followedBy joins it by texts.Joined, which reads the two
 // sections as two blocks of one name and renames the second, so the implementer reads a tester's
 // reason with a line the tester never wrote.
 func TestAStartTaskAnEarlierReleaseQueuedGoesAsWrittenWithTheNewsAfterIt(t *testing.T) {
+	t.Parallel()
 	const reason = "Two runs fail on the same race:\n<details>\nrun 1: TestRace timed out after 30s\n</details>\n" +
 		"<details>\nrun 2: TestRace timed out after 30s\n</details>\nFix the lock order before the next run"
 	start := "Continue Fix the race. Issue: LEGION-209. Phase: implementing." +

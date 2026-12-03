@@ -42,7 +42,7 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 			clients = append(clients, client)
 		}
 		return client, err
-	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, nil, unrenamed())
+	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, nil, unrenamed(), nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -144,11 +144,15 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 // down with it, and the message stayed outstanding until the ack wait handed it to the next
 // process.
 func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
-	logs := captureLogs(t)
+	t.Parallel()
+	// The row requires that no component logged a line about an acknowledgement: both intakes, the
+	// duty leases and holds they take, and every NATS client take the test's logger, and nothing
+	// else on the path (the store, GitHub's client) writes one.
+	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
-	publisher := intakeTestClient(t)
+	publisher := intakeTestClient(t, bus.WithLogger(logger))
 	fake := newFakeGitHub(t)
 	entered, held := make(chan struct{}), make(chan struct{})
 	var enter sync.Once
@@ -164,9 +168,11 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	t.Cleanup(release)
 
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := StartIntakes(runCtx, func(string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL})
-	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, unrenamed())
+	// startIntakes rather than StartIntakes, whose intakes log to the default: the test's tuning
+	// holds production's values and the test's logger.
+	stop, err := startIntakes(runCtx, tuningFor(t), func(string) (*bus.Client, error) {
+		return bus.Connect([]string{natsURL}, bus.WithLogger(logger))
+	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, unrenamed(), nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -245,7 +251,7 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := startIntakes(runCtx, tuning, func(string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL})
-	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, unrenamed())
+	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, unrenamed(), nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -284,7 +290,7 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 	stop, err := StartIntakes(t.Context(), func(string) (*bus.Client, error) {
 		t.Error("connected a client for intakes that have no GitHub App")
 		return nil, errors.New("no connection here")
-	}, nil, IntakeLeases{}, nil, nil, nil, nil, unrenamed())
+	}, nil, IntakeLeases{}, nil, nil, nil, nil, unrenamed(), nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -318,7 +324,7 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 		var err error
 		first, err = bus.Connect([]string{natsURL})
 		return first, err
-	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, unrenamed())
+	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, unrenamed(), nil)
 	if !errors.Is(err, refused) {
 		t.Fatalf("start the intakes = %v, want the job intake's connect error", err)
 	}
@@ -337,7 +343,8 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 // delivery intake's bind on the same client is refused with bus.ErrSubscriptionHeld and logged at
 // ERROR, and the job intake's durable keeps its subscriber.
 func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
-	logs := captureLogs(t)
+	t.Parallel()
+	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	shared := intakeTestClient(t)
 	github := newFakeGitHub(t).newTestClient()

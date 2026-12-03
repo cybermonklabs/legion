@@ -22,14 +22,15 @@ import (
 // migration's backfill leaves null where the store holds no registration of the document (the old
 // root's re-admission cleared its rows before the upgrade), and which a carry main made during a
 // rollback leaves null whether or not it does. The architect-start task and the catch-up name such
-// a row's document by the round-14 rule (workflow's stepDocuments): the old root's where the store
-// holds its registration, else Dispatch at the send, else the bare artifact reference, and never a
-// wrong issue. The design-news record of an approved version of that tree, sent to the carried
-// root's implementer through the daemon's own send (workflowRuntime.designNews), names each item's
+// a row's document by the rule of workflow's stepDocuments: the old root's where the store holds
+// its registration, else Dispatch at the send, else the bare artifact reference, and never a wrong
+// issue. The design-news record of an approved version of that tree, sent to the carried root's
+// implementer through the daemon's own send (workflowRuntime.designNews), names each item's
 // document and the gate's document by record.DesignGate.DocumentOf, the carried root's own
 // document for such a row, a document no person approves. INFRA-3686's R2 ("a dispatch:// link for
-// each Dispatch item") and R8 (the carried-gate facts), and the architect's round-14 standard.
+// each Dispatch item") and R8 (the carried-gate facts).
 func TestTheNewsOfACarriedRootNamesTheOldRootsDocument(t *testing.T) {
+	t.Parallel()
 	const (
 		oldRoot = "LEGION-8"
 		carried = "LEGION-1"
@@ -63,10 +64,10 @@ func TestTheNewsOfACarriedRootNamesTheOldRootsDocument(t *testing.T) {
 				}
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.RaiseTold(ctx, tx, carried, record.AudienceHolder, []record.NewsItem{{Step: record.DesignStepSpec, To: 3}}, time.Now()); err != nil {
+				if err := records.RaiseTold(ctx, tx, carried, record.AudienceHolder, "", []record.NewsItem{{Step: record.DesignStepSpec, To: 3}}, time.Now()); err != nil {
 					return err
 				}
-				if err := records.SettleOpening(ctx, tx, carried, record.AudienceHolder, true); err != nil {
+				if err := records.SettleOpening(ctx, tx, carried, record.AudienceHolder, "", true); err != nil {
 					return err
 				}
 				return records.PutDesignChanges(ctx, tx, record.DesignChanges{

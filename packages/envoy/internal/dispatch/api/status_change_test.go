@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -44,17 +45,28 @@ const browserSignInRefusal = "Only a person who is signed in at a browser can cl
 	"with it (include_children with done). This request presents a token."
 
 // statusChangeRig is ruleRig with the server Register mounted, whose step hook a test sets
-// (statusChangeAfterStep).
+// (statusChangeAfterStep), and the fake clock its document service runs on (documentClock), which
+// the rig's waits for a settlement move (quiet).
 type statusChangeRig struct {
 	ruleRig
-	served *server
+	served        *server
+	documentClock *clocktest.Fake
 }
 
 func newStatusChangeRig(t *testing.T, on bool) statusChangeRig {
 	t.Helper()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{parentStatusRule: on})
+	return newStatusChangeRigWith(t, testServerOptions{parentStatusRule: on})
+}
+
+// newStatusChangeRigWith is newStatusChangeRig on a server built with options, which set the rule,
+// and with its document service on a fake clock of the rig's own.
+func newStatusChangeRigWith(t *testing.T, options testServerOptions) statusChangeRig {
+	t.Helper()
+	documentClock := clocktest.New(time.Now())
+	options.documentClock = documentClock
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	createTestProject(t, handler, ruleProject)
-	return statusChangeRig{ruleRig: ruleRig{handler: handler, database: database, deps: deps}, served: served}
+	return statusChangeRig{ruleRig: ruleRig{handler: handler, database: database, deps: deps}, served: served, documentClock: documentClock}
 }
 
 // afterStep sets the server's step hook to hook for the rest of the test.
@@ -63,13 +75,30 @@ func (rig statusChangeRig) afterStep(t *testing.T, hook func(ctx context.Context
 	t.Cleanup(func() { rig.served.statusChangeAfterStep = nil })
 }
 
-// quiet waits until no write the server left running and no document settlement is owed, so the
-// next fingerprint of the database reads only what the next request writes.
+// quiet waits until no document settlement is owed, moving the rig's document clock to each
+// settlement it armed (awaitNoSettlementOwedOn), and no write the server left running is still
+// running, so the next fingerprint of the database reads only what the next request writes.
 func (rig statusChangeRig) quiet(t *testing.T) map[string]string {
 	t.Helper()
-	awaitNoSettlementOwed(t, rig.database)
+	awaitNoSettlementOwedOn(t, rig.database, rig.documentClock)
 	awaitBackgroundWrites(t, rig.served)
 	return databaseFingerprint(t, rig.database)
+}
+
+// awaitNoSettlementOwedOn waits until no document of database owes a settlement
+// (doc_settlements_pending holds no row, as awaitNoSettlementOwed reads it), moving documentClock,
+// the fake clock database's document service runs on, to each settlement it armed
+// (awaitSettledOn). A settlement that never comes fails the test at the shared wait's give-up,
+// which names the settlements still owed and the deadlines armed on the clock.
+func awaitNoSettlementOwedOn(t *testing.T, database *store.Store, documentClock *clocktest.Fake) {
+	t.Helper()
+	awaitSettledOn(t, "every document to settle (the settlements owed)", func() (int, bool) {
+		var owed int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_settlements_pending`).Scan(&owed); err != nil {
+			t.Fatalf("read the settlements owed: %v", err)
+		}
+		return owed, owed == 0
+	}, documentClock)
 }
 
 // statusChangeOf is the status change of key with body.
@@ -251,6 +280,7 @@ func (rig ruleRig) requireIssue(t *testing.T, key, status, parent string) {
 // option moved no issue, and none after a call with no option. With the rule on, the same close
 // with no option is refused before anything is written.
 func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
+	t.Parallel()
 	rig := newStatusChangeRig(t, true)
 
 	t.Run("done closes every open issue under the issue, deepest first", func(t *testing.T) {
@@ -351,6 +381,7 @@ func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 // two base attributes are stated. It states no authored_by: the system actor is nobody the store
 // names (graphstore.AuthorOf), so the store census reads no author off its row either.
 func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
+	t.Parallel()
 	rig := newStatusChangeRig(t, true)
 	ctx := context.Background()
 	root := rig.file(t, "Root closed with its child", "in_progress", "")
@@ -410,14 +441,15 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	}
 }
 
-// TestAScopedStatusChangeIsRefusedAnAncestorOfAnotherProject: a parent may be an issue of another
-// project, so include_parent can move an ancestor the caller's credential may not write. A
-// credential scoped to BETA is refused the status change of its own BETA issue whose
-// include_parent would move the ALPHA ancestor: 403 PROJECT_SCOPE naming the ancestor and both
-// projects, with changed [] and nothing written, no status moved and no event appended on either
-// issue, and its dry run is refused the same way. The same call by a person, whose credential
-// names no project, moves the ancestor, which is the control.
-func TestAScopedStatusChangeIsRefusedAnAncestorOfAnotherProject(t *testing.T) {
+// TestAScopedStatusChangeMovesAnAncestorOfAnotherProject: a parent may be an issue of another
+// project, so include_parent can move an ancestor of a project other than the one the caller's
+// credential names. A credential scoped to BETA writes each object of another project that a
+// credential naming no project may write, so its status change of its own BETA issue moves the
+// ALPHA ancestor too. Its dry run answers the ancestor's move and the issue's and writes nothing:
+// no status moved and no event appended on either issue. The call itself answers both moves, and
+// a read of each issue answers it in progress.
+func TestAScopedStatusChangeMovesAnAncestorOfAnotherProject(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
 	caller := newBrokerCaller(t)
 	ctx := context.Background()
@@ -449,42 +481,48 @@ func TestAScopedStatusChangeIsRefusedAnAncestorOfAnotherProject(t *testing.T) {
 		}
 		return held
 	}
+	seq := issueLastSeqs(t, rig.database, ancestor, named)
+	path := "/api/v1/issues/" + named + "/status-change"
 	before := stored()
-	for _, dryRun := range []bool{false, true} {
-		label := fmt.Sprintf("a scoped status change moving an ancestor of another project (dry_run %t)", dryRun)
-		refused := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+named+"/status-change", token, map[string]any{
-			"status": "in_progress", "include_parent": true, "dry_run": dryRun,
-		}))
-		requireStatusChange(t, label, refused, http.StatusForbidden, wantRefusal(codeProjectScope, fmt.Sprintf(
-			"this request's credential may write project BETA; an issue this status change's include_parent writes, %s, belongs to project ALPHA",
-			ancestor)))
-	}
-	if after := stored(); after != before {
-		t.Fatalf("the refused status changes moved %s to %s, want nothing written", before, after)
-	}
-	moved := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+named+"/status-change", map[string]any{
-		"status": "in_progress", "include_parent": true,
+	planned := rig.serve(caller.presenting(t, http.MethodPost, path, token, map[string]any{
+		"status": "in_progress", "include_parent": true, "dry_run": true,
+	}))
+	requireStatusChange(t, "a scoped dry run moving an ancestor of another project", planned, http.StatusOK, map[string]any{
+		"issue": wantChange{named, model.IssueStatusTriage, ancestor, 0, seq[named]}.issue(),
+		"changed": entries([]wantChange{
+			{ancestor, "in_progress", "", seq[ancestor], -1}, {named, "in_progress", ancestor, seq[named], -1},
+		}),
 	})
-	if moved.Code != http.StatusOK {
-		t.Fatalf("a person's status change moving an ancestor of another project: status=%d body=%s, want 200", moved.Code, moved.Body.String())
+	if after := stored(); after != before {
+		t.Fatalf("the dry run moved %s to %s, want nothing written", before, after)
 	}
+	moved := rig.serve(caller.presenting(t, http.MethodPost, path, token, map[string]any{
+		"status": "in_progress", "include_parent": true,
+	}))
+	requireStatusChange(t, "a scoped status change moving an ancestor of another project", moved, http.StatusOK, wantAnswer(
+		wantChange{named, "in_progress", ancestor, seq[named], seq[named] + 1},
+		wantChange{ancestor, "in_progress", "", seq[ancestor], seq[ancestor] + 2},
+		wantChange{named, "in_progress", ancestor, seq[named], seq[named] + 1},
+	))
 	for _, key := range []string{ancestor, named} {
 		if status := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+key, nil)).Status; status != "in_progress" {
-			t.Errorf("the person's status change left %s %s, want in_progress", key, status)
+			t.Errorf("the scoped status change left %s %s, want in_progress", key, status)
 		}
 	}
 }
 
-// TestAScopedStatusChangeIsRefusedADescendantOfAnotherProject: a child may be an issue of another
+// TestAScopedStatusChangeWritesADescendantOfAnotherProject: a child may be an issue of another
 // project, so include_children can move, and unlink_children can unlink, an issue below the
-// caller's own that its credential may not write. A credential scoped to ALPHA is refused the
-// status change of its own ALPHA parent whose include_children would move the BETA child, and
-// the one whose unlink_children would unlink it: 403 PROJECT_SCOPE naming the child, the option
-// and both projects, with changed [] and nothing written - no status or parent moved, no event
-// appended and no comment left on either issue - and each dry run is refused the same way. The
-// same unlink by a person, whose credential names no project, unlinks the child, which is the
-// control.
-func TestAScopedStatusChangeIsRefusedADescendantOfAnotherProject(t *testing.T) {
+// caller's own of a project other than the one its credential names. A credential scoped to ALPHA
+// writes each object of another project that a credential naming no project may write, so its
+// status change of its own ALPHA parent writes the BETA child under it: include_children out of
+// work moves the child before the parent, include_children into work moves it after the parent,
+// and unlink_children leaves it with no parent. Each case files a parent and a child of its own,
+// so no case starts from another's write. Each dry run answers the call's changes and writes
+// nothing - no status or parent moved, no event appended and no comment left on either issue -
+// and each call answers the same changes, and a read of the child answers what the call wrote.
+func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
 	caller := newBrokerCaller(t)
 	ctx := context.Background()
@@ -493,23 +531,32 @@ func TestAScopedStatusChangeIsRefusedADescendantOfAnotherProject(t *testing.T) {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
-	named := createdIssue(t, "create ALPHA's parent", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "ALPHA", "title": "Its own project's parent", "force": true,
-	})).Key
-	child := createdIssue(t, "create BETA's child under it", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "BETA", "title": "Another project's child", "parent": named, "force": true,
-	})).Key
-	if moved := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+child+"/status-change", map[string]any{
-		"status": "in_progress", "include_parent": true,
-	}); moved.Code != http.StatusOK {
-		t.Fatalf("move %s and %s into work: status=%d body=%s", child, named, moved.Code, moved.Body.String())
-	}
 	const token = "a-token-scoped-to-alpha"
 	answer := liveNamedToken(caller.jkt)
 	answer.Projects = []string{"ALPHA"}
 	rig.broker.Says(token, answer)
+	// family files an ALPHA parent and a BETA child under it, both in triage. With started, a
+	// person's include_parent on the child then moves both into work.
+	family := func(t *testing.T, title string, started bool) (string, string) {
+		t.Helper()
+		parent := createdIssue(t, "create ALPHA's parent", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "ALPHA", "title": title + ", the parent", "force": true,
+		})).Key
+		child := createdIssue(t, "create BETA's child under it", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "BETA", "title": title + ", the child of another project", "parent": parent, "force": true,
+		})).Key
+		if !started {
+			return parent, child
+		}
+		if moved := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+child+"/status-change", map[string]any{
+			"status": "in_progress", "include_parent": true,
+		}); moved.Code != http.StatusOK {
+			t.Fatalf("move %s and %s into work: status=%d body=%s", child, parent, moved.Code, moved.Body.String())
+		}
+		return parent, child
+	}
 	// stored is each issue's status, parent and last_seq, and the events and comments on the two.
-	stored := func() string {
+	stored := func(t *testing.T, named, child string) string {
 		t.Helper()
 		var held string
 		if err := rig.database.Pool.QueryRow(ctx, `
@@ -522,35 +569,72 @@ func TestAScopedStatusChangeIsRefusedADescendantOfAnotherProject(t *testing.T) {
 		}
 		return held
 	}
-	before := stored()
-	for _, call := range []struct {
-		option, status string
-	}{
-		{optionIncludeChildren, "backlog"},
-		{optionUnlinkChildren, "done"},
-	} {
-		for _, dryRun := range []bool{false, true} {
-			label := fmt.Sprintf("a scoped status change whose %s writes a child of another project (dry_run %t)", call.option, dryRun)
-			refused := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+named+"/status-change", token, map[string]any{
-				"status": call.status, call.option: true, "dry_run": dryRun,
-			}))
-			requireStatusChange(t, label, refused, http.StatusForbidden, wantRefusal(codeProjectScope, fmt.Sprintf(
-				"this request's credential may write project ALPHA; an issue this status change's %s writes, %s, belongs to project BETA",
-				call.option, child)))
+	// scoped is the token's status change of named with body.
+	scoped := func(t *testing.T, named string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+named+"/status-change", token, body))
+	}
+	// dryRun fails t unless the token's dry run of body on named answers want and writes nothing
+	// on named or child.
+	dryRun := func(t *testing.T, label, named, child string, body, want map[string]any) {
+		t.Helper()
+		before := stored(t, named, child)
+		requireStatusChange(t, label+" (dry run)", scoped(t, named, withMembers(body, map[string]any{"dry_run": true})), http.StatusOK, want)
+		if after := stored(t, named, child); after != before {
+			t.Fatalf("%s (dry run) moved %s to %s, want nothing written", label, before, after)
 		}
 	}
-	if after := stored(); after != before {
-		t.Fatalf("the refused status changes moved %s to %s, want nothing written", before, after)
-	}
-	unlinked := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+named+"/status-change", map[string]any{
-		"status": "done", "unlink_children": true,
+
+	t.Run("include_children out of work moves the child before the parent", func(t *testing.T) {
+		named, child := family(t, "Put back on the backlog", true)
+		seq := issueLastSeqs(t, rig.database, named, child)
+		label := "a scoped include_children moving a child of another project to backlog"
+		body := map[string]any{"status": "backlog", optionIncludeChildren: true}
+		dryRun(t, label, named, child, body, map[string]any{
+			"issue":   wantChange{named, "in_progress", "", 0, seq[named]}.issue(),
+			"changed": entries([]wantChange{{child, "backlog", named, seq[child], -1}, {named, "backlog", "", seq[named], -1}}),
+		})
+		requireStatusChange(t, label, scoped(t, named, body), http.StatusOK, wantAnswer(
+			wantChange{named, "backlog", "", seq[named] + 1, seq[named] + 2},
+			wantChange{child, "backlog", named, seq[child], seq[child] + 2},
+			wantChange{named, "backlog", "", seq[named] + 1, seq[named] + 2},
+		))
+		ruleRig{database: rig.database}.requireIssue(t, child, "backlog", named)
 	})
-	if unlinked.Code != http.StatusOK {
-		t.Fatalf("a person's status change unlinking a child of another project: status=%d body=%s, want 200", unlinked.Code, unlinked.Body.String())
-	}
-	if parent := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)).Parent; parent != nil {
-		t.Errorf("the person's status change left %s under %s, want no parent", child, *parent)
-	}
+
+	t.Run("include_children into work moves the child after the parent", func(t *testing.T) {
+		named, child := family(t, "Picked up", false)
+		seq := issueLastSeqs(t, rig.database, named, child)
+		label := "a scoped include_children moving a child of another project to todo"
+		body := map[string]any{"status": "todo", optionIncludeChildren: true}
+		dryRun(t, label, named, child, body, map[string]any{
+			"issue":   wantChange{named, model.IssueStatusTriage, "", 0, seq[named]}.issue(),
+			"changed": entries([]wantChange{{named, "todo", "", seq[named], -1}, {child, "todo", named, seq[child], -1}}),
+		})
+		requireStatusChange(t, label, scoped(t, named, body), http.StatusOK, wantAnswer(
+			wantChange{named, "todo", "", seq[named], seq[named] + 1},
+			wantChange{named, "todo", "", seq[named], seq[named] + 1},
+			wantChange{child, "todo", named, seq[child], seq[child] + 2},
+		))
+		ruleRig{database: rig.database}.requireIssue(t, child, "todo", named)
+	})
+
+	t.Run("unlink_children leaves the child with no parent", func(t *testing.T) {
+		named, child := family(t, "Closed without its child", true)
+		seq := issueLastSeqs(t, rig.database, named, child)
+		label := "a scoped unlink_children unlinking a child of another project"
+		body := map[string]any{"status": "done", optionUnlinkChildren: true}
+		dryRun(t, label, named, child, body, map[string]any{
+			"issue":   wantChange{named, "in_progress", "", 0, seq[named]}.issue(),
+			"changed": entries([]wantChange{{child, "in_progress", "", seq[child], -1}, {named, "done", "", seq[named], -1}}),
+		})
+		requireStatusChange(t, label, scoped(t, named, body), http.StatusOK, wantAnswer(
+			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
+			wantChange{child, "in_progress", "", seq[child], seq[child] + 2},
+			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
+		))
+		ruleRig{database: rig.database}.requireIssue(t, child, "in_progress", "")
+	})
 }
 
 // statusChangeCaller is one way a request reaches the status-change route: what it presents, and
@@ -693,17 +777,20 @@ func cookieServer(t *testing.T, on bool) statusChangeServer {
 }
 
 // iapServer is a server behind an identity-aware proxy, whose person no Dispatch cookie names:
-// the proxy's signed assertion alone.
+// the proxy's signed assertion alone. Its verifier judges an assertion's times on a fake nobody
+// moves (judged), so no wall clock decides when one expires: each request carries an assertion
+// minted for it on that fake that lives nine minutes, and no row here asks when one expires.
 func iapServer(t *testing.T, on bool) statusChangeServer {
 	t.Helper()
 	database := storetest.Open(t)
-	iap := newIAPSocketKeys(t, database)
+	judged := clocktest.New(time.Now())
+	iap := newIAPSocketKeys(t, database, judged)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, parentStatusRule: on, identity: iap.identity})
 	server := statusChangeServer{
 		name: "the IAP server", project: ruleProject, database: database,
 		beside: func(t *testing.T, method, path string, body map[string]any, authorization string) *httptest.ResponseRecorder {
 			request := brokerRequest(t, method, path, body, authorization, "")
-			for name, values := range iap.assertion(t, time.Now().Add(9*time.Minute)) {
+			for name, values := range iap.assertion(t, judged.Now().Add(9*time.Minute)) {
 				request.Header[name] = values
 			}
 			response := httptest.NewRecorder()
@@ -724,6 +811,7 @@ func iapServer(t *testing.T, on bool) statusChangeServer {
 // token, a broker token acting as its session, and one scoped to its person. Both hold with the
 // setting off too.
 func TestOnlyABrowserSignInClosesChildrenWithTheirParent(t *testing.T) {
+	t.Parallel()
 	for _, on := range []bool{true, false} {
 		t.Run(fmt.Sprintf("with the rule on %t", on), func(t *testing.T) {
 			for _, server := range []statusChangeServer{tokenCallersServer(t, on), cookieServer(t, on), iapServer(t, on)} {
@@ -759,6 +847,7 @@ func TestOnlyABrowserSignInClosesChildrenWithTheirParent(t *testing.T) {
 // sign-in cookie, is the token's. Its include_children with done is refused as a token's, and the
 // write of a call it is allowed records the session the token acts as, not the person.
 func TestATokenBesideABrowserIdentityIsTheTokens(t *testing.T) {
+	t.Parallel()
 	tokens := tokenCallersServer(t, true)
 	cookies := cookieServer(t, true)
 	for _, beside := range []struct {
@@ -807,6 +896,7 @@ func TestATokenBesideABrowserIdentityIsTheTokens(t *testing.T) {
 // gets into it. An id the cleaning empties is "a session". A personal token names the person it
 // belongs to, whatever session its body names.
 func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T) {
+	t.Parallel()
 	rig := newStatusChangeRig(t, true)
 	// started starts a new issue on the backlog, under a new parent on the backlog, with
 	// include_parent and actor as the body's actor, sent by send, and answers the parent, which
@@ -900,6 +990,7 @@ func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T
 // done child stays. Each unlinked child has one comment that names the call, and the issue the
 // call names has one after them, which names the call and lists each unlink.
 func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
+	t.Parallel()
 	rig := newStatusChangeRig(t, true)
 	named := rig.file(t, "Parent closed without its children", "in_progress", "")
 	triaged := rig.file(t, "Child in triage", model.IssueStatusTriage, named)
@@ -942,6 +1033,7 @@ func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 // call, and the issue the call names has one after them, which names the call and lists each
 // move; it has none when every ancestor is in work already.
 func TestIncludeParentMovesTheAncestorsIntoWork(t *testing.T) {
+	t.Parallel()
 	rig := newStatusChangeRig(t, true)
 
 	t.Run("two ancestors that have not started, highest first", func(t *testing.T) {
@@ -1069,6 +1161,7 @@ func (rig ruleRig) keyedStatusChange(t *testing.T, write ruleWrite, key string) 
 // answer, with no changed added or moved. With the rule off, a dry run of a call the rule would
 // refuse answers 409 PARENT_STATUS_CONFLICT as with it on, and the real call is taken.
 func TestADryRunWritesNothing(t *testing.T) {
+	t.Parallel()
 	rig := newStatusChangeRig(t, true)
 	for index, test := range statusChangeCases {
 		t.Run(test.option, func(t *testing.T) {
@@ -1167,6 +1260,7 @@ func TestADryRunWritesNothing(t *testing.T) {
 // a member it does not declare, so the close moves no child: with the rule off it closes the
 // parent alone, and with the rule on it is refused for the open child.
 func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
+	t.Parallel()
 	for _, on := range []bool{false, true} {
 		t.Run(fmt.Sprintf("with the rule on %t", on), func(t *testing.T) {
 			rig := newRuleRig(t, on)
@@ -1196,6 +1290,7 @@ func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 // status, code and body, with changed holding the first child's entry as its write answered it,
 // and no step after it runs. A call refused before its first step answers changed [].
 func TestAStatusChangeRefusedMidwayNamesWhatItChanged(t *testing.T) {
+	t.Parallel()
 	rig := newStatusChangeRig(t, true)
 	named := rig.file(t, "Parent closed with its children", "in_progress", "")
 	first := rig.file(t, "First child", "todo", named)
@@ -1251,6 +1346,7 @@ func TestAStatusChangeRefusedMidwayNamesWhatItChanged(t *testing.T) {
 // work. The key sent again with another body (422 KEY_REUSED) and a malformed key (400
 // KEY_INVALID), under which nothing ran, answer changed [].
 func TestAStatusChangeRefusedByItsRequestKeyAnswersChanged(t *testing.T) {
+	t.Parallel()
 	rig := newRepeatRig(t)
 	named := rig.file(t, "Issue whose key is refused", "backlog", "")
 	rig.file(t, "Child of the keyed call", "backlog", named)
@@ -1268,8 +1364,10 @@ func TestAStatusChangeRefusedByItsRequestKeyAnswersChanged(t *testing.T) {
 		}
 	}
 
+	beforeTake := rig.clockBeforeTake(t)
 	resume := rig.stopAfterStep(t, write, key, 0)
 	held := write.String() + " again while the first holder runs"
+	rig.renewHeldLease(t, key, beforeTake)
 	inFlight := rig.keyedStatusChange(t, write, key)
 	var body map[string]any
 	if err := json.Unmarshal(inFlight.Body.Bytes(), &body); err != nil {
@@ -1305,6 +1403,7 @@ func TestAStatusChangeRefusedByItsRequestKeyAnswersChanged(t *testing.T) {
 // /api/v1/issues/{key} with for the same credential, and with changed [] beside them, which the
 // PATCH's answer does not carry, under a Content-Length that counts it. Nothing is written.
 func TestARefusalBeforeTheKeyedLayerAnswersChanged(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: true})
 	agent := newBrokerCaller(t)
 	const readOnly, serviceOnly = "a-read-only-token-that-changes-a-status", "a-token-naming-no-person-that-changes-a-status"
@@ -1377,6 +1476,7 @@ func TestARefusalBeforeTheKeyedLayerAnswersChanged(t *testing.T) {
 // issue's own step moves it into work (one event), and each child's step moves it with a comment
 // (two events), and no label the other writer added is in any issue of the answer.
 func TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead(t *testing.T) {
+	t.Parallel()
 	rig := newRepeatRig(t)
 	label := func(t *testing.T, issue, label string) {
 		t.Helper()
@@ -1421,8 +1521,10 @@ func TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead(t *testing.T) {
 		namedStep := wantChange{named, "todo", "", seq[named], seq[named] + 1}
 		want := wantAnswer(namedStep, namedStep, wantChange{child, "todo", named, seq[child], seq[child] + 2})
 
+		beforeTake := rig.clockBeforeTake(t)
 		resume := rig.stopAfterStep(t, write, key, 0)
 		label(t, named, "touched-while-the-call-is-held")
+		rig.renewHeldLease(t, key, beforeTake)
 		inFlight := rig.keyedStatusChange(t, write, key)
 		expect(t, write.String()+" again while the first run holds the key", inFlight, http.StatusConflict,
 			wantRefusal(contracts.IdempotencyKeyInFlight, fmt.Sprintf(
@@ -1616,6 +1718,7 @@ const reopenNotes = "Notes context\n\n:::ask{#reopen-decision urgency=\"med\" mu
 // Through the step hook, another writer's event on the named issue stops the call at the next
 // step, and an issue that another writer moved first is left as that writer left it.
 func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
+	t.Parallel()
 	const changedSince = "issue changed since the hand-over read"
 
 	t.Run("a stale expected_sequence refuses each option and its dry run", func(t *testing.T) {
@@ -1628,11 +1731,16 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 					if retitled := rig.send(t, patchOf(named, map[string]any{"title": "Retitled by another writer"})); retitled.Code != http.StatusOK {
 						t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 					}
+					// A refused call writes nothing and leaves nothing running that writes later, so one
+					// quiet before the first call serves both: each refusal's fingerprint is held to the
+					// one before it.
+					before := rig.quiet(t)
 					for _, dry := range []bool{false, true} {
 						write := statusChangeOf(named, withMembers(body, map[string]any{"expected_sequence": stale, "dry_run": dry}))
-						before := rig.quiet(t)
 						requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantRefusal("ISSUE_CHANGED", changedSince))
-						assertUnchanged(t, write.String(), before, databaseFingerprint(t, rig.database))
+						after := databaseFingerprint(t, rig.database)
+						assertUnchanged(t, write.String(), before, after)
+						before = after
 					}
 					current := statusChangeOf(named, withMembers(body, map[string]any{"expected_sequence": issueLastSeq(t, rig.database, named)}))
 					if taken := rig.send(t, current); taken.Code != http.StatusOK {
@@ -1710,7 +1818,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 
 	t.Run("a reopen's own events through the ledger's sink refuse none of the later steps", func(t *testing.T) {
 		ctx := context.Background()
-		handler, database, documents := closedSettlementHandlerSettlingAfter(t, time.Hour)
+		handler, database, documents := closedSettlementHandlerSettlingAfter(t, pastTheRun)
 		issue := createInteractionIssue(t, handler, "TEST", "Issue reopened with the issues under it", "Context\n")
 		named, spec := issue.Key, issue.PrimaryArtifactID
 		settle := func(what string) {
@@ -1740,9 +1848,11 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		}
 		settle("the issue's documents")
 		awaitSettled(t, database, spec, notes.ID)
-		// The settle delay is an hour, so no settlement runs between two steps of the call: the test
-		// runs each one itself. The browser's edit inside the close margin is settled into a version
-		// while the issue is closed, which the reopen's follow then moves the approval request to.
+		// The settle delay is pastTheRun, longer than any run of the test binary, so no settlement
+		// runs between two steps of the call: the test runs each one itself. closeIssueThroughPatch
+		// closes the issue and stands its close ahead of the browser's edit, so the edit is taken and
+		// settled into a version while the issue is done, which the reopen's follow then moves the
+		// approval request to. This row does not check the close margin.
 		peer := connectBrowserPeer(t, documents, spec)
 		closeIssueThroughPatch(t, handler, database, named)
 		stored := storedUpdateCount(t, database, spec)
@@ -1867,11 +1977,12 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 // issue makes a dry run wait for it, which pg_locks shows, and the open child that writer files
 // under that issue before it commits is in the dry run's answer.
 func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rig := newStatusChangeRig(t, true)
 	named := rig.file(t, "Parent whose plan is read under its locks", "in_progress", "")
 	child := rig.file(t, "Child whose lock a writer holds", "todo", named)
-	awaitNoSettlementOwed(t, rig.database)
+	awaitNoSettlementOwedOn(t, rig.database, rig.documentClock)
 	var number int
 	if err := rig.database.Pool.QueryRow(ctx, `
 		update projects set next_number = next_number + 1 where key = $1 returning next_number - 1
@@ -1933,20 +2044,37 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 }
 
 // repeatRig is a status change rig, the rule on, whose keyed calls a test stops as a process that
-// died leaves them: the lease of a stopped holder is never renewed, and the test lapses it itself
-// (lapse). sweeps records each ask sweep of a closed issue.
+// died leaves them: a stopped holder never renews its lease, and the test lapses it itself (lapse).
+// The lease is the product's (contracts.IdempotencyLease, on the database's clock): just before a
+// repeat that must meet a held run, the test checks the leased_at the run's take wrote against the
+// database's clock before that take (clockBeforeTake) and renews it at now() (renewHeldLease), as
+// TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed does (requestKeyLeasedAt, then
+// setRequestKeyLeaseAge at age 0), so the product's written lease is checked and its lease length
+// decides whether the repeat finds the run in flight. The renewal is pastTheRun
+// (requestKeyRenewal), so no renewal moves a lease the test renewed or lapsed; a drained repeat's
+// body is read under a deadline past the run, its drain's clock (Deps.BodyDrainClock) a fake that
+// stands pastTheRun ahead of the wall clock, so a body sent late is read and judged rather than
+// cut off (body_drain_test.go's rows hold the drain to production's bound). The server runs on
+// clock, a fake that only the row which moves a run to its bound (keyedHandlerLimit) moves: no
+// other row waits on a timer of the server's clock. sweeps records each ask sweep of a closed
+// issue.
 type repeatRig struct {
 	statusChangeRig
 	sweeps *sweptAsks
+	// clock is the server's clock (Deps.Clock), on which each keyed run arms its bound.
+	clock *clocktest.Fake
 }
 
 func newRepeatRig(t *testing.T) repeatRig {
 	t.Helper()
-	rig := newStatusChangeRig(t, true)
-	rig.served.requestKeyRenewal = time.Hour
+	fake := clocktest.New(time.Now())
+	rig := newStatusChangeRigWith(t, testServerOptions{
+		parentStatusRule: true, clock: fake, bodyDrainClock: clocktest.New(time.Now().Add(pastTheRun)),
+	})
+	rig.served.requestKeyRenewal = pastTheRun
 	sweeps := &sweptAsks{API: rig.served.deps.Docs, swept: map[string][][]string{}}
 	rig.served.deps.Docs = sweeps
-	return repeatRig{statusChangeRig: rig, sweeps: sweeps}
+	return repeatRig{statusChangeRig: rig, sweeps: sweeps, clock: fake}
 }
 
 // sweptAsks is the document service with each ask sweep of a closed issue recorded: every write of
@@ -1986,20 +2114,26 @@ func (rig repeatRig) requireSweptOnce(t *testing.T, issue, ask string) {
 	}
 }
 
-// seqs reads the last_seq of each of keys.
-func (rig repeatRig) seqs(t *testing.T, keys ...string) map[string]int {
+// issueLastSeqs reads the last_seq of each of keys (issueLastSeq).
+func issueLastSeqs(t *testing.T, database *store.Store, keys ...string) map[string]int {
 	t.Helper()
 	seq := make(map[string]int, len(keys))
 	for _, key := range keys {
-		seq[key] = issueLastSeq(t, rig.database, key)
+		seq[key] = issueLastSeq(t, database, key)
 	}
 	return seq
 }
 
+// seqs reads the last_seq of each of keys.
+func (rig repeatRig) seqs(t *testing.T, keys ...string) map[string]int {
+	t.Helper()
+	return issueLastSeqs(t, rig.database, keys...)
+}
+
 // stopAfterStep sends write under key in the background and stops its run once the step at index
 // step of its plan has committed, as a process that died there leaves its key: no answer, and a
-// lease nobody renews, which lapse ages. Only the first run to reach that step stops. resume lets
-// the stopped run go on and answers what it answered.
+// lease its holder never renews, which lapse ages. Only the first run to reach that step stops.
+// resume lets the stopped run go on and answers what it answered.
 func (rig repeatRig) stopAfterStep(t *testing.T, write ruleWrite, key string, step int) (resume func() *httptest.ResponseRecorder) {
 	t.Helper()
 	stopped := make(chan struct{})
@@ -2022,19 +2156,49 @@ func (rig repeatRig) stopAfterStep(t *testing.T, write ruleWrite, key string, st
 	case <-stopped:
 	case response := <-answered:
 		t.Fatalf("%s answered %d before its step %d committed: %s", write, response.Code, step, response.Body.String())
-	case <-time.After(30 * time.Second):
-		t.Fatalf("%s never reached its step %d", write, step)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("%s had not reached its step %d by the test's deadline", write, step)
 	}
 	return func() *httptest.ResponseRecorder {
 		t.Helper()
 		releaseOnce()
-		select {
-		case response := <-answered:
-			return response
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the stopped run of %s never answered once it went on", write)
-			return nil
-		}
+		return testwait.Receive(t, fmt.Sprintf("the stopped run of %s to answer once it went on", write), answered)
+	}
+}
+
+// clockBeforeTake reads the database's clock (clock_timestamp()) as a mark before a held run's
+// take: renewHeldLease holds the leased_at that take wrote to it.
+func (rig repeatRig) clockBeforeTake(t *testing.T) time.Time {
+	t.Helper()
+	var mark time.Time
+	if err := rig.database.Pool.QueryRow(testwait.Context(t), `select clock_timestamp()`).Scan(&mark); err != nil {
+		t.Fatalf("read the database clock before a held run's take: %v", err)
+	}
+	return mark
+}
+
+// renewHeldLease first reads the leased_at that key's take wrote and fails unless it is set and at
+// or after takenAfter, so the lease the product wrote is checked. It then sets the lease of key,
+// which a held run holds and never renews, to the database's now(), as the product's renewal
+// (renewRequestKey) leaves a live holder's, so the repeat sent next finds the run in flight for the
+// product's lease however long the run took to get there.
+func (rig repeatRig) renewHeldLease(t *testing.T, key string, takenAfter time.Time) {
+	t.Helper()
+	var leasedAt *time.Time
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select leased_at from request_keys where idempotency_key = $1 and status is null
+	`, key).Scan(&leasedAt); err != nil {
+		t.Fatalf("read the leased_at the take of %s wrote: %v", key, err)
+	}
+	if leasedAt == nil || leasedAt.Before(takenAfter) {
+		t.Fatalf("the take's leased_at for %s = %v, want a timestamp at or after %v, the database's clock before the take",
+			key, leasedAt, takenAfter)
+	}
+	tag, err := rig.database.Pool.Exec(context.Background(), `
+		update request_keys set leased_at = now() where idempotency_key = $1 and status is null and leased_at is not null
+	`, key)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("renew the lease of %s: %v (%d rows)", key, err, tag.RowsAffected())
 	}
 }
 
@@ -2129,6 +2293,7 @@ func movedComment(key, from, to, named string) string {
 // so every json.Unmarshal of the point (resumedStatusChange, refuseStatusChangeKey,
 // replayRecovered) names each member as those statements do.
 func TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember(t *testing.T) {
+	t.Parallel()
 	members := map[string]string{
 		"Changed": pointChanged, "Events": pointEvents, "Withdrawn": pointWithdrawn, "Moved": pointMoved, "Finished": pointFinished,
 		"Issue": pointIssue,
@@ -2157,6 +2322,7 @@ func TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember(t *testing.
 // the bound, not far before it. The paragraph names the option of each move, of a move the list
 // leaves out too. A call whose moves fit lists each of them and counts none.
 func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *testing.T) {
+	t.Parallel()
 	const named = "ACME-1"
 	// moved is count moves by include_children of the issues after first, then, past the cut, one
 	// move by include_parent: no call writes in that order, so that only a move the list leaves out
@@ -2225,6 +2391,7 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 // stored, and a holder inside its lease is KEY_IN_FLIGHT. A repeat judged once its body arrived
 // (answerDrainedRepeat) is judged the same way.
 func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
+	t.Parallel()
 	const changedSince = "issue changed since the hand-over read"
 	rig := newRepeatRig(t)
 
@@ -2320,14 +2487,35 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		seq := rig.seqs(t, named, first, second)
 		const key = "repeat-cut-off"
 		write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true})
-		rig.served.requestKeyRunLimit = 5 * time.Second
-		t.Cleanup(func() { rig.served.requestKeyRunLimit = 0 })
+		reached := make(chan struct{})
+		// release lets a run the row left held go on once the row has ended (heldUntilReleased): a
+		// row that failed before it moved the clock leaves no handler waiting on a bound nothing
+		// moves.
+		release, _ := heldUntilReleased(t)
 		var once sync.Once
-		rig.afterStep(t, func(ctx context.Context, _ int) { once.Do(func() { <-ctx.Done() }) })
-		if cut := rig.keyedStatusChange(t, write, key); cut.Code < http.StatusInternalServerError {
+		rig.afterStep(t, func(ctx context.Context, _ int) {
+			once.Do(func() {
+				close(reached)
+				select {
+				case <-ctx.Done():
+				case <-release:
+				}
+			})
+		})
+		// The run arms its bound, keyedHandlerLimit, on the server's clock as it starts, and the row
+		// moves the clock there once the run has committed its first step and holds at it: the bound
+		// is the one thing within the row that ends the run, and it ends it with its key's row
+		// written.
+		start := rig.clock.Now()
+		cutOff := make(chan *httptest.ResponseRecorder, 1)
+		go func() { cutOff <- rig.keyedStatusChange(t, write, key) }()
+		testwait.Receive(t, "the run to commit its first step", reached)
+		bound := start.Add(keyedHandlerLimit)
+		rig.clock.AwaitArmedAt(t, "the run's bound", bound)
+		rig.clock.Set(bound)
+		if cut := testwait.Receive(t, "the cut-off run's answer", cutOff); cut.Code < http.StatusInternalServerError {
 			t.Fatalf("%s cut off at its bound answered %d %s, want a 5xx", write, cut.Code, cut.Body.String())
 		}
-		rig.served.requestKeyRunLimit = 0
 		if held := rig.keyRow(t, key); held.status != nil || !held.released || !slices.Equal(held.pointKeys(), []string{first}) {
 			t.Fatalf("the cut-off run left status %v, a released lease %t and the point %+v, want no answer, the lease released and the first child's entry",
 				held.status, held.released, held.point)
@@ -2708,7 +2896,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		rig.file(t, "Child of the running call", "backlog", named)
 		const key = "repeat-in-flight"
 		write := statusChangeOf(named, map[string]any{"status": "todo", "include_children": true})
+		beforeTake := rig.clockBeforeTake(t)
 		resume := rig.stopAfterStep(t, write, key, 0)
+		rig.renewHeldLease(t, key, beforeTake)
 		repeat := rig.keyedStatusChange(t, write, key)
 		if repeat.Code != http.StatusConflict || refusalCode(repeat.Body.Bytes()) != contracts.IdempotencyKeyInFlight {
 			t.Errorf("a repeat inside the lease answered %d %s, want 409 %s", repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyInFlight)
@@ -2726,11 +2916,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		t.Cleanup(func() { rig.served.repeatFoundInFlight = nil })
 		awaitFound := func(t *testing.T) {
 			t.Helper()
-			select {
-			case <-found:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the repeat never found its key in flight")
-			}
+			testwait.Receive(t, "the repeat to find its key in flight", found)
 		}
 		sendRepeat := func(t *testing.T, write ruleWrite, key string) (*heldBackBody, []byte) {
 			t.Helper()
@@ -2768,6 +2954,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				t.Fatal(err)
 			}
 			firstAnswer := make(chan keyedAnswered, 1)
+			beforeTake := rig.clockBeforeTake(t)
 			// The first request carries the shared wait's bound itself, as body_drain_test.go's
 			// first requests do (testwait.Context).
 			ctx := testwait.Context(t)
@@ -2775,20 +2962,12 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				status, body, _, err := keyedPostContext(ctx, server, write.path, string(encoded), key)
 				firstAnswer <- keyedAnswered{status: status, body: body, err: err}
 			}()
-			select {
-			case <-reached:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the first run never reached its first step")
-			}
+			testwait.Receive(t, "the first run to reach its first step", reached)
+			rig.renewHeldLease(t, key, beforeTake)
 			repeat, body := sendRepeat(t, write, key)
 			awaitFound(t)
 			releaseOnce()
-			var first keyedAnswered
-			select {
-			case first = <-firstAnswer:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the first run never answered once it went on")
-			}
+			first := testwait.Receive(t, "the first run's answer once it went on", firstAnswer)
 			if first.err != nil || first.status != http.StatusConflict {
 				t.Fatalf("the first run answered %d %s (%v), want its 409 refusal", first.status, first.body, first.err)
 			}
@@ -2805,7 +2984,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			seq := rig.seqs(t, named, child)
 			const key = "repeat-drained-freed"
 			write := statusChangeOf(named, map[string]any{"status": "todo", "include_children": true})
+			beforeTake := rig.clockBeforeTake(t)
 			resume := rig.stopAfterStep(t, write, key, 0)
+			rig.renewHeldLease(t, key, beforeTake)
 			repeat, body := sendRepeat(t, write, key)
 			awaitFound(t)
 			rig.lapse(t, key)
@@ -2841,6 +3022,7 @@ var statusChangeFixtures = filepath.Join("testdata", "status-change")
 // `go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update`
 // rewrites them.
 func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
+	t.Parallel()
 	const rewrite = "go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update"
 	rig := newStatusChangeRig(t, true)
 	type answer struct {

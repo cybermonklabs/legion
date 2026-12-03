@@ -20,8 +20,15 @@ import (
 // last — the handoff record the implementer last named for a file-backed phase
 // (record.PhaseRow.LastHandoff), the phase entry the completing role's current phase is on
 // (record.PhaseRow.Entry, 0 on a row no start has stamped) and whether the start that raised it
-// moved the issue back (record.PhaseRow.EntryMovedBack), its pull request record, nil while none
-// is recorded, and its production check, nil while none was ever opened.
+// moved the issue back (record.PhaseRow.EntryMovedBack), whether that role's row records its
+// completion of its current phase (record.PhaseRow.Completed, which the owed route reads and the
+// completion route does not), its pull request record, nil while none is recorded — the
+// completion route judges the head a completion names against it, and the owed route reads it in
+// merging, where a merged pull request is what finishes the phase (record.MergedInMerging), and for
+// the merge forward that holds the asking role (record.MergeForwardHolds) — its production check,
+// nil while none was ever opened, and the record of its newest run that holds a retro Legion
+// opened after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close
+// opened one.
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -30,15 +37,18 @@ type completionPosition struct {
 	pass           int
 	entry          int64
 	entryMovedBack bool
+	completed      bool
 	lastHandoff    string
 	pullRequest    *record.PullRequest
 	check          *record.ProductionCheck
+	retro          *record.RunRetro
 }
 
-// handoffPosition reads key's position (completionPosition) for the completing role, whose phases
-// row names the entry it was last raised to; an issue the workflow does not record is a position
-// with no issue and no error. The pull request is its row alone (record.Store.PullRequestRow): the
-// route reads its head and its state and writes nothing of it.
+// handoffPosition reads key's position (completionPosition) for role, the completing role or the
+// role asking what it owes, whose phases row names the entry it was last raised to and whether it
+// has completed; an issue the workflow does not record is a position with no issue and no error.
+// The pull request is its row alone (record.Store.PullRequestRow): each route reads its head and
+// its state and writes nothing of it.
 func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
@@ -81,9 +91,13 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
+		retro, err := s.records.NewestRetroAfterClose(ctx, tx, key)
+		if err != nil {
+			return err
+		}
 		position = completionPosition{issue: issue, treeGeneration: root.Generation, lingers: root.Lingers(), task: task, pass: counts.Pass,
 			lastHandoff: record.PhaseRowOf(rows, claim.RoleImplementer).LastHandoff, entry: completing.Entry, entryMovedBack: completing.EntryMovedBack,
-			pullRequest: pr, check: check}
+			completed: completing.Completed(), pullRequest: pr, check: check, retro: retro}
 		return nil
 	})
 	return position, err

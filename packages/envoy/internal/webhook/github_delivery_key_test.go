@@ -56,7 +56,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 			"repository": githubRepository(),
 			"sender":     map[string]any{"login": "octocat", "type": "User"},
 		}},
-		{name: "merge_group asking for checks", event: "merge_group", body: mergeGroupBody(), silent: !slices.Contains(contracts.GithubTopicKinds, "merge_group")},
+		{name: "merge_group asking for checks", event: "merge_group", body: mergeGroupBody()},
 		{name: "pull_request opened", event: "pull_request", body: githubFixture(t, "pull-request-opened")},
 		{name: "pull_request_review submitted", event: "pull_request_review", body: githubFixture(t, "pull-request-review-submitted")},
 		{name: "pull_request_review_comment created", event: "pull_request_review_comment", body: githubFixture(t, "pull-request-review-comment-created")},
@@ -68,12 +68,13 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 		}},
 		{name: "sub_issues added", event: "sub_issues", body: githubFixture(t, "sub-issues-added")},
 		{name: "workflow_run completed", event: "workflow_run", body: githubFixture(t, "workflow-run-completed")},
+		{name: "workflow_run completed on the default branch, published again under its event", event: "workflow_run", body: githubFixture(t, "workflow-run-default-branch-schedule")},
 	}
 	var published []string
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			client := githubStream(t)
-			handler := GitHubHandler("s", "@legion", "", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 			first := withInstallation(t, row.body, 1001)
 			second := withInstallation(t, row.body, 2002)
 			if bytes.Equal(first, second) {
@@ -103,7 +104,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 
 	t.Run("one body under two GUIDs", func(t *testing.T) {
 		client := githubStream(t)
-		handler := GitHubHandler("s", "@legion", "", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 		body := withInstallation(t, githubFixture(t, "push"), 1001)
 		postDelivery(t, handler, "push", sharedDelivery, body, appDelivery("5341240"))
 		postDelivery(t, handler, "push", "9a0c5d8e-cc78-11e3-8c2f-1c5a2b7d3e41", body, appDelivery("5341240"))

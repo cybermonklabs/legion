@@ -46,6 +46,7 @@ func outboxRowsOf(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // size, the pod's anonymous memory reading and its limit. Nothing else is queued for the issue: no
 // architect notice, no Dispatch message.
 func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
@@ -67,6 +68,7 @@ func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
 // with the kernel's cause, not the guard's: the process as the launcher named it, its size, the
 // pod's memory counter (not the guard's anonymous reading) and its limit, in the guard's units.
 func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
@@ -90,6 +92,7 @@ func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 // told to the role whose connection reported it with a cause of its own, beside the process, its
 // size, the pod's memory counter and its limit as the kernel's message of a command gives them.
 func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
@@ -112,6 +115,7 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 // A kill that names an issue the daemon does not record has no role of the workflow's to tell:
 // it queues nothing and says so in one line.
 func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
@@ -172,6 +176,7 @@ func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token
 // queued. A second kill is a second notice, though the first is still unsent: each is a program
 // the controller lost.
 func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	token := claim.ControllerToken("legion")
@@ -204,6 +209,7 @@ func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *te
 // another project's controller token and an issue role's token each queue nothing, and each says
 // so in one line.
 func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDropped(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
@@ -236,6 +242,7 @@ func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDro
 // of a gVisor controller pod, is still told with the guard's cause, and the line logged for each
 // kill names what stopped the process and its cause.
 func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
@@ -276,6 +283,7 @@ func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *t
 // Sizes are written in the largest binary unit they reach, with two decimals, and in whole bytes
 // below a KiB; a size two decimals would round up to 1024.00 of a unit is the next unit's 1.00.
 func TestMemoryGuardTheNoteWritesSizesInBinaryUnits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		bytes uint64
 		want  string
@@ -292,5 +300,32 @@ func TestMemoryGuardTheNoteWritesSizesInBinaryUnits(t *testing.T) {
 		if got := binarySize(tc.bytes); got != tc.want {
 			t.Errorf("binarySize(%d) = %q, want %q", tc.bytes, got, tc.want)
 		}
+	}
+}
+
+// The process a kill names is read into an agent's task, so every character of its executable that
+// does not print is written as its Go escape (`\n`, `\x1b`, `\u202e`), whoever sent the name: a
+// right-to-left override would otherwise reorder the text that follows it, and a line break would
+// end the line the name is on. The message to a role and the notice to the controller write it the
+// same way.
+func TestMemoryGuardTheNoteWritesEveryNonPrintingCharacterOfTheExecutableAsAnEscape(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, executable, want string }{
+		{"a plain name", "python3", "python3"},
+		{"a name with a backtick", "x`y", "x`y"},
+		{"a right-to-left override", "reorder\u202etext", `reorder\u202etext`},
+		{"a line feed", "two\nlines", `two\nlines`},
+		{"an escape character", "\x1b[31mred", `\x1b[31mred`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := memoryGuardKillReport()
+			report.Executable = tc.executable
+			if got := MemoryKillMessage("LEGION-209", report).Process; got != tc.want {
+				t.Errorf("the role's memory-kill message names the process %q, want %q", got, tc.want)
+			}
+			if got := ControllerMemoryGuardKillNotice("LEGION", report).Process; got != tc.want {
+				t.Errorf("the controller's memory-guard-kill notice names the process %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

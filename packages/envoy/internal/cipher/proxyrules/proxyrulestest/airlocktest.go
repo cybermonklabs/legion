@@ -63,9 +63,6 @@ type Request struct {
 // endpoint of a host that also serves an API - leaves the rest alone.
 type Answer func(w http.ResponseWriter, r *http.Request, seen Request) bool
 
-// Authority is a certificate authority of a run's own: the key and certificate every stand-in
-// service's certificate is signed by, and the two PEM files a script points
-// BROKER_AIRLOCK_CA_KEY_FILE and BROKER_AIRLOCK_CA_CERT_FILE at.
 type Authority struct {
 	cert    *x509.Certificate
 	key     *ecdsa.PrivateKey
@@ -114,14 +111,10 @@ func NewAuthority(name string) (*Authority, error) {
 	}, nil
 }
 
-// Certificate is the authority's own certificate, the one a caller trusts it by.
 func (a *Authority) Certificate() *x509.Certificate { return a.cert }
 
-// CertificatePEM is that certificate as the PEM bytes a file holds.
 func (a *Authority) CertificatePEM() []byte { return a.certPEM }
 
-// Pool is a trust store holding this authority and nothing else, which is what a client of a
-// stand-in service verifies with.
 func (a *Authority) Pool() *x509.CertPool {
 	pool := x509.NewCertPool()
 	pool.AddCert(a.cert)
@@ -182,16 +175,14 @@ func (a *Authority) Leaf(hosts []string) (*tls.Certificate, []byte, error) {
 	return certificate, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
 
-// ServiceOptions is what a Service is built from. Everything left zero has the default its field
-// names.
 type ServiceOptions struct {
 	// Addr is the address the service binds, and "" is 127.0.0.1:0, a port the operating
 	// system picks. A stand-in is never bound wider than loopback: it holds a test key and
 	// answers whoever reaches it.
 	Addr string
 	// Hosts are the names and addresses its certificate carries, and none is 127.0.0.1 and
-	// localhost. A service a rules file binds a secret to carries that entry's host here, since
-	// the command's own TLS verification reads the name it asked for out of the certificate.
+	// localhost. A service a kind of the rules binds carries that kind's host here, since the
+	// command's own TLS verification reads the name it asked for out of the certificate.
 	Hosts []string
 	// Authority signs that certificate, and nil is one of the service's own, read back from
 	// Authority. One authority over every service of a run is what lets a client trust them all
@@ -227,7 +218,6 @@ type Service struct {
 	answer Answer
 }
 
-// NewService starts one. The caller closes it.
 func NewService(o ServiceOptions) (*Service, error) {
 	s := &Service{authority: o.Authority, body: o.Body}
 	if s.body == "" {
@@ -272,7 +262,6 @@ func NewService(o ServiceOptions) (*Service, error) {
 	return s, nil
 }
 
-// serve records one request and answers it.
 func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -293,10 +282,8 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintln(w, s.body)
 }
 
-// Addr is the address the service is listening on, with the port the operating system gave it.
 func (s *Service) Addr() string { return s.listener.Addr().String() }
 
-// URL is that address as the URL a caller reaches it at.
 func (s *Service) URL() string {
 	if s.leafPEM == nil {
 		return "http://" + s.Addr()
@@ -304,11 +291,8 @@ func (s *Service) URL() string {
 	return "https://" + s.Addr()
 }
 
-// Authority is the authority that signed the service's certificate, nil for a plain one.
 func (s *Service) Authority() *Authority { return s.authority }
 
-// CertificatePEM is the service's own certificate, the file cmd/dev-proxy-stands writes beside
-// the authority's. It is nil for a plain service, which has none.
 func (s *Service) CertificatePEM() []byte { return s.leafPEM }
 
 // Requests is every request the service has been sent, in order, as a copy of its own: a caller
@@ -319,17 +303,12 @@ func (s *Service) Requests() []Request {
 	return append([]Request(nil), s.seen...)
 }
 
-// AnswerWith is what the service answers from here on, in place of its own body. A stand-in
-// installs its own Answer here, and a row whose point is what the service received - the
-// signature it verifies, the token it is given, the upgrade it answers - writes that answer
-// here.
 func (s *Service) AnswerWith(answer Answer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.answer = answer
 }
 
-// Close stops the service.
 func (s *Service) Close() {
 	_ = s.server.Close()
 }

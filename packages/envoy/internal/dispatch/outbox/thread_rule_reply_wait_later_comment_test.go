@@ -11,21 +11,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The architect's round-9 ruling on dispatch://INFRA-3686 names the edit's copy and the credit's
-// row: nothing else of the issue waits on them, a person's later comment above all. The same wait
-// stands on the reply's own copy of a credit: the person's reply in B's thread (B live) names
-// @role:R, whose listener lookup went unanswered, and the outbox cannot read R's claim, so the
-// attempt names no session and no holder, live and within unnamedForwardBound. A's and C's copies
-// of the reply - A and C only the issue's primary document credits - wait in the reply's list for
-// that attempt (creditWaits, destinations.waitForCredits), holding A's and C's keys against the
-// owner's later events (planChains) and owed (owedKeys). The person then writes a comment on the
-// issue, which reaches A and C as the primary document's credits. It reaches neither until the
-// attempt is pinned or passes the bound - through the real API and the real outbox the comment's
-// copy to s3 came 1m29.9s after the write (zz_cw9_api_e2e_test.go) - and its fallback copy, or
-// the copy of a mention of A in it, waits behind the reply (model.MentionCopyHolderSQL).
+// Nothing else of the issue waits on the edit's copy and the credit's row, a person's later
+// comment above all. The same wait stands on the reply's own copy of a credit: the person's reply
+// in B's thread (B live) names @role:R, whose listener lookup went unanswered, and the outbox
+// cannot read R's claim, so the attempt names no session and no holder, live and within
+// unnamedForwardBound. A's and C's copies of the reply - A and C only the issue's primary document
+// credits - wait in the reply's list for that attempt (creditWaits, destinations.waitForCredits),
+// holding A's and C's keys against the owner's later events (planChains) and owed (owedKeys). The
+// person then writes a comment on the issue, which reaches A and C as the primary document's
+// credits. It would reach neither until the attempt is pinned or passes the bound, and its
+// fallback copy, or the copy of a mention of A in it, would wait behind the reply
+// (model.MentionCopyHolderSQL).
 //
-// This test holds the ruling's words for the reply's own wait; whether the ruling covers it is the
-// architect's to say.
+// This test holds the ruling's words for the reply's own wait: the later comment reaches A and C
+// with no wait for that attempt, and a mention of A in it waits behind nothing. Whether the ruling
+// covers it is the architect's to say.
 func TestAPersonsLaterCommentReachesACreditWithoutWaitingOnTheReplysCopy(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

@@ -253,6 +253,20 @@ func Ended(err error) Ending {
 	return Ending{Signal: ended.String()}
 }
 
+// ExitStatus is the status a command ran to, as a shell reads it: its exit code, 128+<signal> for
+// one a signal ended, and -1 for one that never started, whose ProcessState is nil. `legion gh`
+// exits with it for its gh (cmd/legion's runGhChild), and the leak guard hands it to the reader
+// of a gh read's output (leakguard's Guard.run).
+func ExitStatus(state *os.ProcessState) int {
+	if state == nil {
+		return -1
+	}
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return 128 + int(status.Signal())
+	}
+	return state.ExitCode()
+}
+
 // Said is err with output beneath it, on a line of its own, when err is a signal's death (Ended)
 // and output, trimmed, says anything: a command a signal ended answered no status, but what it
 // printed before the signal may say why it was failing, and a caller that propagates err alone
@@ -271,11 +285,13 @@ func Said(err error, output string) error {
 // exited child it does not hold, so it passes one that holds the child out of that reaper until
 // its own wait has read the exit (internal/launcher's pidGuard): a child that reaper took first
 // fails its own wait with `waitid: no child processes`, or under gVisor at times `wait: no child
-// processes` or `waitid: no such process`. Every other process passes NoReaper. There is no
-// default: every caller names the one it runs under, so code the launcher reaches cannot start a
-// child through one it did not choose (internal/launcher's
-// TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt reads every start that process
-// reaches).
+// processes` or `waitid: no such process`. `legion worker-shim` passes its subreaper.Guard's
+// (internal/subreaper) for the same reason: under --reap-orphans it reaps every exited child it
+// does not hold. Every other process passes NoReaper. There is no default: every caller names the
+// one it runs under, so code the launcher or the shim reaches cannot start a child through one it
+// did not choose (internal/launcher's
+// TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt and internal/shim's
+// TestEveryChildTheShimWaitsForStartsThroughItsGuard read every start each process reaches).
 type Starter func(cmd *exec.Cmd) (done func(), err error)
 
 // NoReaper is the Starter of a process that reaps no child it did not start itself: cmd.Start,

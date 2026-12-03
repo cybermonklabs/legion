@@ -2,12 +2,10 @@ package workflow
 
 import (
 	"bytes"
-	"context"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,35 +19,19 @@ import (
 const heldParentChild = "LEGION-209"
 
 // heldParentNotice is the retro-held notice LEGION-208 gets while heldParentChild is in the
-// workflow beneath it: the retro and its implementer, the issue the retro waits for, and the
-// daemon's sentence on a status not taken yet and its rules for ending a child, each a field of its
-// own, as the pr-merged notice carries them. The rest of main's reason ("A parent is accepted only
-// once no issue beneath it is still in the workflow. ...") is the architect's prompt's.
+// workflow beneath it: the retro and its implementer, the hold that holds it (the issues beneath it
+// still in the workflow, signOffChildInWorkflow), the issue the retro waits for, and the daemon's
+// sentence on a status not taken yet and its rules for ending a child, each a field of its own, as
+// the pr-merged notice carries them. The rest of main's reason ("A parent is accepted only once no
+// issue beneath it is still in the workflow. ...", and what starts the retro) is the architect's
+// prompt's.
 var heldParentNotice = record.Notice{Kind: texts.RetroHeld, Issue: "LEGION-208", Role: claim.RoleImplementer, Phase: phase.Retro,
-	WaitingFor: []string{heldParentChild}, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
+	Hold: signOffChildInWorkflow, WaitingFor: []string{heldParentChild}, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
 
-// approveReview settles LEGION-208's review round as approved, as settleRound moves it: the
-// reviewer's phases row as the round left it, with the handoff the retro's task names written to
-// the store so a later read of the row finds it, and no reason (review.go's roundApproved).
+// approveReview settles LEGION-208's review round as approved (approvesReviewOf).
 func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
-	row := roleRowOf(t, pool, engine, "LEGION-208", claim.RoleReviewer)
-	row.HandoffRecord, row.HandoffVersion, row.HandoffCommit, row.Summary = "review-record", 1, "c0ffee", "approved"
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		if err := engine.store.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
-		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-		if err != nil {
-			return err
-		}
-		pr, err := engine.store.PullRequest(ctx, tx, "LEGION-208")
-		if err != nil {
-			return err
-		}
-		return engine.transition(ctx, tx, *issue, TriggerReviewApproved, "", row, pr, "")
-	})
-
+	approvesReviewOf(t, pool, engine, "LEGION-208")
 }
 
 // retroStarts is the count of starts step_starts holds for the retro of key, and how many rows
@@ -108,6 +90,7 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 // into its retro at the approval with no hold. The twin is an issue with no plan rows, which walks
 // today's line: its approval takes it to accepting, and the child's leave changes nothing of it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
+	t.Parallel()
 	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with
 	// heldParentChild in implementing beneath it where child is true.
 	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine, *bytes.Buffer) {
@@ -177,7 +160,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
 		}
-		if line := logged.String(); strings.Count(line, "workflow: a parent is held before its retro for the issues beneath it") != 1 || !strings.Contains(line, heldParentChild) {
+		if line := logged.String(); strings.Count(line, "workflow: a parent is held before its retro") != 1 || !strings.Contains(line, "hold="+signOffChildInWorkflow) || !strings.Contains(line, heldParentChild) {
 			t.Fatalf("the log of the approval = %q, want one line of the hold naming %s", line, heldParentChild)
 		}
 		statuses = statusWrites(t, pool, "LEGION-208")
@@ -265,15 +248,66 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	})
 }
 
+// A parent whose plan has no acceptance step moves back out of merging into its retro, at its
+// merger's request, while an issue beneath it is in the workflow: Legion holds it before its retro
+// as the pass of its last step would (transition, holdBeforeRetro), and its owner's notice names
+// the move that entered the hold, a move back out of merging (moved_back), and not a pass of its
+// last step. A later read of the same run marks its notice by the same move: the child's leave
+// leaves a Dispatch child it never released holding the parent, and the settle tells that hold as a
+// move back too. Each notice is a record whose facts are fields (dispatch://INFRA-3686), as
+// heldParentNotice is.
+func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	approveReview(t, pool, engine)
+	move(t, pool, engine, root.Key, TriggerRetroCompleted, "", record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+
+	if result := applyFacts(t, pool, engine)("merger-moves-back", intake.BackwardMove{Issue: root.Key, Requester: claim.RoleMerger, To: phase.Retro,
+		Reason: "the retro missed a finding"}); result.Refusal != nil {
+		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
+	}
+
+	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+		t.Fatalf("LEGION-208 after the merger's move back stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
+	}
+	beneath := heldParentNotice
+	beneath.MovedBack = true
+	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath}) {
+		t.Fatalf("the retro-held notices after the move back = %+v, want %+v", got, []record.Notice{beneath})
+	}
+
+	seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", root.Key)
+	childLeavesDone(t, pool, engine)
+
+	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+		t.Fatalf("LEGION-208 after its child's leave stands in %s with hold %+v, want held for %s", held.Phase, held.Hold, heldParentNeverReleased)
+	}
+	open := record.Notice{Kind: texts.RetroHeld, Issue: root.Key, Role: claim.RoleImplementer, Phase: phase.Retro, Hold: signOffChildOpen,
+		WaitingFor: []string{heldParentNeverReleased + " (backlog)"}, MovedBack: true, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
+	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath, open}) {
+		t.Fatalf("the retro-held notices after the child's leave = %+v, want %+v", got, []record.Notice{beneath, open})
+	}
+}
+
 // A parent whose plan holds the owner's sign-off before another step passes the sign-off with no
 // issue beneath it in the workflow, and a child enters the workflow beneath it after that. No
-// sign-off is left to refuse the parent while the child runs, and its head proves its children's
-// merged work, so the pass of its last step, the reviewer's approval, holds it before its retro:
+// sign-off is left to refuse the parent while the child runs, and a parent is accepted after the
+// work beneath it, so the pass of its last step, the reviewer's approval, holds it before its retro:
 // issues.phase held, from retro for its children, its task at the retro's place, no retro
 // started, and its owner told once in a retro-held notice naming the child. The child's leave
-// starts the retro, told the review the reviewer passed. The known pass is a plan whose sign-off
-// is its last step, which the sign-off moves into its retro with no hold.
+// starts the retro, told the review the reviewer passed. The control changes one thing, the child:
+// the same plan with no issue beneath the parent, whose approval moves it into its retro with no
+// hold. The known pass is a plan whose sign-off is its last step, which the sign-off moves into its
+// retro with no hold.
 func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
+	t.Parallel()
 	t.Run("the approval after the sign-off holds the parent before its retro, and the child's leave starts it", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
@@ -304,7 +338,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
 		}
-		if line := logged.String(); strings.Count(line, "workflow: a parent is held before its retro for the issues beneath it") != 1 || !strings.Contains(line, heldParentChild) {
+		if line := logged.String(); strings.Count(line, "workflow: a parent is held before its retro") != 1 || !strings.Contains(line, "hold="+signOffChildInWorkflow) || !strings.Contains(line, heldParentChild) {
 			t.Fatalf("the log of the approval = %q, want one line of the hold naming %s", line, heldParentChild)
 		}
 
@@ -321,6 +355,33 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		}
 		if line := logged.String(); !strings.Contains(line, "act=children_done") {
 			t.Fatalf("the log of the release = %q, want the act children_done", line)
+		}
+	})
+
+	t.Run("control: the same plan with no child beneath moves into its retro at the approval with no hold", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine, logged := loggedEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
+		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
+		}
+		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
+
+		approveReview(t, pool, engine)
+
+		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		if got := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(got) != 1 {
+			t.Fatalf("the approval wrote %d starts of the retro, want one", len(got))
+		}
+		if notices := noticesOf(t, pool, root.Key, "retro-held"); len(notices) != 0 {
+			t.Fatalf("the approval told %+v, want no retro-held notice", notices)
+		}
+		if line := logged.String(); strings.Contains(line, "held before its retro") {
+			t.Fatalf("the log = %q, want no hold", line)
 		}
 	})
 
@@ -360,6 +421,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 // its children stood where no role works, and the first report was refused too, so its handoff
 // never reached the step's record.
 func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := loggedEngine()
 	root := stepRoot(t, pool, phase.Admitted)

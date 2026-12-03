@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -71,15 +72,30 @@ func (r *factRecorder) recorded() []intake.Fact {
 	return append([]intake.Fact(nil), r.facts...)
 }
 
+// statusWrite is one status write Dispatch took: the issue, the status, and the issue's sequence
+// the write was made at. A write (SetStatusAt) lands only at the sequence of the reading it names,
+// which Dispatch holds to the issue's last_seq, so a person's move since the caller's read refuses
+// it.
 type statusWrite struct {
 	issue  string
 	status string
+	seq    int64
 }
 
 type statusRecorder struct {
-	noArtifacts
+	// err, when set, is every status write's answer instead, Dispatch's trouble.
 	err    error
 	writes []statusWrite
+	// before maps an issue key to a person's act in Dispatch that lands between the route's read
+	// of the issue and its status write of it: it runs once, at the start of the next status write
+	// of that issue, before Dispatch's fence compares the write's sequence, as interleaving does for
+	// the outbox's status row (internal/daemon).
+	before map[string]func()
+	// taken is every other Dispatch write the fake took, in order, as `<method> <issue or
+	// project>`: a message, a document upload, a role-holder publication, and a write of the
+	// gated steps, the design gates, a step, a step's rating, a step's experiment or a plan. It
+	// keeps none of them.
+	taken []string
 	// documents maps each Dispatch document id this fake knows to the issue carrying it.
 	documents map[string]string
 	// approved maps a document id to the version Dispatch shows approved, its latest; absent means
@@ -89,6 +105,17 @@ type statusRecorder struct {
 	// approved.
 	approvals map[string]dispatch.Approval
 	issues    map[string]dispatch.Issue
+	// artifacts maps an issue key to the documents and files Dispatch lists for it; reviews maps a
+	// document id to its reviews, newest first, as Dispatch lists them, so a case can give a
+	// document a session's approval or Dispatch's own; and versions maps a document id to the
+	// markdown of each of its versions, by number. An issue or a document a case leaves out has
+	// none, and a version it gives no text is Dispatch's 404. None of these reads is logged in reads.
+	artifacts map[string][]dispatch.Artifact
+	reviews   map[string][]dispatch.Review
+	versions  map[string]map[int]string
+	// artifactFails names the issues whose artifacts read fails with the error given, as Dispatch's
+	// trouble.
+	artifactFails map[string]error
 	// handoffs is each Dispatch handoff record this fake knows, by id; handoffErr, when set, is
 	// every handoff read's answer instead, Dispatch's trouble.
 	handoffs   map[string]dispatch.Handoff
@@ -147,7 +174,12 @@ func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispat
 	return summaries, nil
 }
 
-func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+// ParkedLabelled answers no issue: no route of the API prepares a person's approval.
+func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+
+func (r *statusRecorder) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	r.reads = append(r.reads, "issue:"+key)
 	if err, fails := r.readFails[key]; fails {
 		return dispatch.Issue{}, err
@@ -159,31 +191,62 @@ func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue
 	return issue, nil
 }
 
-// SetStatus answers as Dispatch's PATCH does: the issue as the write left it, its sequence moved on
-// by the one event every status write makes, the issue's own status included. The fake keeps the
-// written issue, so a later read sees the write.
-func (r *statusRecorder) SetStatus(_ context.Context, issue, status string) (dispatch.Issue, error) {
+// SetStatusAt answers as Dispatch's PATCH with expected_sequence does: a write whose reading is
+// not at the issue's last_seq is refused 409 ISSUE_CHANGED and changes nothing, since Dispatch
+// compares the two for equality (packages/envoy/internal/dispatch/api/issue_patch.go); any other
+// is written at the issue's sequence. It first takes the issue's before act, a person's move
+// between the caller's read and its write.
+func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	r.actBefore(reading.Key)
 	if r.err != nil {
 		return dispatch.Issue{}, r.err
 	}
-	r.writes = append(r.writes, statusWrite{issue: issue, status: status})
-	written, ok := r.issues[issue]
-	if !ok {
-		written = dispatch.Issue{Key: issue}
+	if reading.LastSeq != r.issues[reading.Key].LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
 	}
+	return r.write(reading.Key, status), nil
+}
+
+// actBefore runs the act a case gave key's next status write (before), once.
+func (r *statusRecorder) actBefore(key string) {
+	if act, ok := r.before[key]; ok {
+		delete(r.before, key)
+		act()
+	}
+}
+
+// write is a status write Dispatch took, at the sequence the issue stands at: it answers the issue
+// as the write left it, its sequence moved on by the one event every status write makes, the
+// issue's own status included. The fake keeps the written issue, so a later read sees the write.
+func (r *statusRecorder) write(key, status string) dispatch.Issue {
+	written, ok := r.issues[key]
+	if !ok {
+		written = dispatch.Issue{Key: key}
+	}
+	r.writes = append(r.writes, statusWrite{issue: key, status: status, seq: written.LastSeq})
 	written.Status = status
 	written.LastSeq++
 	if r.issues == nil {
 		r.issues = map[string]dispatch.Issue{}
 	}
-	r.issues[issue] = written
-	return written, nil
+	r.issues[key] = written
+	return written
 }
 
-// SetStatusAt is the fenced write, which no architect route makes: the daemon's own queued writes
-// take it, and they run in the outbox.
-func (r *statusRecorder) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
-	return dispatch.Issue{}, errors.New("the architect routes write no status at a sequence")
+// moved is a person's move of key to status in Dispatch: the one event it makes moves the issue's
+// sequence on by one.
+func (r *statusRecorder) moved(key, status string) {
+	issue := r.issues[key]
+	issue.Status, issue.LastSeq = status, issue.LastSeq+1
+	r.issues[key] = issue
+}
+
+// eventWithoutStatus is an event of key in Dispatch that leaves its status as it is, a comment or
+// a role-holder change: it moves the issue's sequence on by one, and no status event follows it.
+func (r *statusRecorder) eventWithoutStatus(key string) {
+	issue := r.issues[key]
+	issue.LastSeq++
+	r.issues[key] = issue
 }
 
 func (r *statusRecorder) HandOver(context.Context, dispatch.Issue, string) error {
@@ -194,7 +257,10 @@ func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
 
-func (r *statusRecorder) PostMessage(context.Context, string, string) error { return nil }
+func (r *statusRecorder) PostMessage(_ context.Context, key, _ string) error {
+	r.taken = append(r.taken, "PostMessage "+key)
+	return nil
+}
 func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
@@ -226,6 +292,42 @@ func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatc
 	return primary(dispatch.Approval{State: "none", LatestVersion: 1}), nil
 }
 
+// Ask answers Dispatch's 404 for every ask: no route of the API reads an ask by its id.
+func (r *statusRecorder) Ask(context.Context, string) (dispatch.Ask, error) {
+	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
+}
+
+// Artifacts answers Dispatch's list of an issue's documents and files: those the case under test
+// gave the issue.
+func (r *statusRecorder) Artifacts(_ context.Context, key string) ([]dispatch.Artifact, error) {
+	if err, fails := r.artifactFails[key]; fails {
+		return nil, err
+	}
+	return r.artifacts[key], nil
+}
+
+// Reviews answers a document's review list, newest first: those the case under test gave the
+// document. A document this fake does not know is Dispatch's 404, as its approval read is.
+func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispatch.Review, error) {
+	if _, ok := r.documents[artifactID]; !ok {
+		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+	}
+	return r.reviews[artifactID], nil
+}
+
+// DocumentVersion answers the markdown the case under test gave the document's version, and
+// Dispatch's 404 for a document this fake does not know or a version it holds no text for.
+func (r *statusRecorder) DocumentVersion(_ context.Context, artifactID string, version int) (string, error) {
+	if _, ok := r.documents[artifactID]; !ok {
+		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+	}
+	markdown, ok := r.versions[artifactID][version]
+	if !ok {
+		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
+	}
+	return markdown, nil
+}
+
 func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {
 	if r.handoffErr != nil {
 		return dispatch.Handoff{}, r.handoffErr
@@ -247,34 +349,59 @@ func (r *statusRecorder) ApprovedVersionBefore(context.Context, string, int) (in
 	return 0, nil
 }
 
-func (r *statusRecorder) PutGatedSteps(context.Context, string, []string) error {
+func (r *statusRecorder) PutGatedSteps(_ context.Context, project string, _ []string) error {
+	r.taken = append(r.taken, "PutGatedSteps "+project)
 	return nil
 }
 
-func (r *statusRecorder) PutStep(context.Context, string, string, dispatch.StepWrite) error {
+func (r *statusRecorder) PutStep(_ context.Context, key, _ string, _ dispatch.StepWrite) error {
+	r.taken = append(r.taken, "PutStep "+key)
 	return nil
 }
-func (r *statusRecorder) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+func (r *statusRecorder) PutStepRating(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.PlanRating) error {
+	r.taken = append(r.taken, "PutStepRating "+key)
 	return nil
 }
-func (r *statusRecorder) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
+func (r *statusRecorder) PutStepExperiment(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepExperiment) error {
+	r.taken = append(r.taken, "PutStepExperiment "+key)
 	return nil
 }
-func (r *statusRecorder) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.PlanWrite) error {
+	r.taken = append(r.taken, "PutPlan "+key)
+	return nil
+}
+func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument) error {
+	r.taken = append(r.taken, "PutDesignGates "+key)
 	return nil
 }
 
-// noArtifacts is the issue's documents as a fake Dispatch that keeps none: the read of an issue's
-// artifacts answers none, and an upload answers the slug Dispatch files the name under. It also
-// takes every role-holder publication and keeps none. No route of this package reads or writes a
-// document of an issue's, and none publishes a role holder.
-type noArtifacts struct{}
+// IssueResults and IssueResultsAt answer the issue's results with no check.
+func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
 
-func (noArtifacts) ArtifactSlugs(context.Context, string) ([]string, error) { return nil, nil }
-func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
+// IssueChildren answers that the issue has no child. No route of this package reads an issue's
+// children.
+func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
+	return nil, nil
+}
+
+// UploadArtifact answers an upload with the slug Dispatch files the name under, and keeps no
+// document. No route of this package writes a document of an issue's.
+func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {
+	r.taken = append(r.taken, "UploadArtifact "+key)
 	return name, nil
 }
-func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
+
+// PutRoleHolders takes a role-holder publication and keeps none. No route of this package
+// publishes a role holder.
+func (r *statusRecorder) PutRoleHolders(_ context.Context, key string, _ []dispatch.RoleHolder) error {
+	r.taken = append(r.taken, "PutRoleHolders "+key)
+	return nil
+}
 
 var _ dispatch.Client = (*statusRecorder)(nil)
 
@@ -285,7 +412,8 @@ func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intak
 
 // newArchitectHarnessGating is newArchitectHarness for a deployment gating steps, which is what
 // register_gate resolves a registration's step against; nil steps take the shipped default, the
-// one step spec.
+// one step spec. The server is the daemon of testDispatchProject, and its log is the harness's
+// (serverLog).
 func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -296,17 +424,19 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 	// the approval; a test that reads other issues replaces the map.
 	facts, statuses := &factRecorder{refusal: refusal}, &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", LastSeq: 7}}}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor:    h.supervisor,
-		BootTokens:    h.tokens,
-		Project:       testProject,
-		OperatorToken: testOperatorToken,
-		Controller:    h.store,
-		Steps:         steps,
-		Grants:        grants,
-		Pool:          h.store.Pool(),
-		Record:        record.NewStore(),
-		Handlers:      []intake.Handler{facts},
-		Dispatch:      statuses,
+		Supervisor:      h.supervisor,
+		BootTokens:      h.tokens,
+		Project:         testProject,
+		DispatchProject: testDispatchProject,
+		OperatorToken:   testOperatorToken,
+		Controller:      h.store,
+		Steps:           steps,
+		Grants:          grants,
+		Pool:            h.store.Pool(),
+		Record:          record.NewStore(),
+		Handlers:        []intake.Handler{facts},
+		Dispatch:        statuses,
+		Log:             slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	return h, facts, statuses
 }
@@ -731,11 +861,11 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 	seedTree(t, h, "LEGION-208")
 	root, child := "LEGION-208", "LEGION-209"
 	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root},
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "triage", Parent: &child},
-		"LEGION-211": {Key: "LEGION-211", ResolvedRepo: "acme/widgets", Status: "in_progress", Parent: &root},
-		"LEGION-212": {Key: "LEGION-212", ResolvedRepo: "acme/widgets", Status: "backlog"},
+		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
+		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "triage", Parent: &child, LastSeq: 6},
+		"LEGION-211": {Key: "LEGION-211", ResolvedRepo: "acme/widgets", Status: "in_progress", Parent: &root, LastSeq: 8},
+		"LEGION-212": {Key: "LEGION-212", ResolvedRepo: "acme/widgets", Status: "backlog", LastSeq: 9},
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
@@ -749,7 +879,7 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 	if len(response.Released) != 2 || response.Released[0] != "LEGION-209" || response.Released[1] != "LEGION-210" {
 		t.Fatalf("released = %#v", response.Released)
 	}
-	if len(statuses.writes) != 2 || statuses.writes[0] != (statusWrite{issue: "LEGION-209", status: "todo"}) || statuses.writes[1] != (statusWrite{issue: "LEGION-210", status: "todo"}) {
+	if len(statuses.writes) != 2 || statuses.writes[0] != (statusWrite{issue: "LEGION-209", status: "todo", seq: 5}) || statuses.writes[1] != (statusWrite{issue: "LEGION-210", status: "todo", seq: 6}) {
 		t.Fatalf("Dispatch writes = %#v", statuses.writes)
 	}
 
@@ -785,9 +915,9 @@ func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing
 	seedTree(t, h, "LEGION-208", "LEGION-209") // the first attempt's todo event recorded LEGION-209
 	root := "LEGION-208"
 	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "todo", Parent: &root},    // the first attempt released it
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root}, // its write is the one that failed
+		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "todo", Parent: &root, LastSeq: 6},    // the first attempt released it
+		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5}, // its write is the one that failed
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 
@@ -803,7 +933,7 @@ func TestWaveReleaseRetryFinishesAWaveAPartialFailureLeftHalfReleased(t *testing
 	if len(response.Released) != 2 {
 		t.Fatalf("released = %#v, want the whole wave", response.Released)
 	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-210", status: "todo"}) {
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-210", status: "todo", seq: 5}) {
 		t.Fatalf("Dispatch writes = %#v, want only the child the failed attempt had not released", statuses.writes)
 	}
 }
@@ -816,9 +946,9 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 	seedTree(t, h, "LEGION-208")
 	root := "LEGION-208"
 	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root},
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root},
+		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
+		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
+		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 6},
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 
@@ -834,7 +964,7 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 	if want := []string{"LEGION-209", "LEGION-210"}; !reflect.DeepEqual(response.Released, want) {
 		t.Errorf("released = %#v, want %#v", response.Released, want)
 	}
-	if want := []statusWrite{{issue: "LEGION-209", status: "todo"}, {issue: "LEGION-210", status: "todo"}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{issue: "LEGION-209", status: "todo", seq: 5}, {issue: "LEGION-210", status: "todo", seq: 6}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Errorf("Dispatch writes = %#v, want each child written once: %#v", statuses.writes, want)
 	}
 }
@@ -849,7 +979,11 @@ func TestWaveReleaseOfAChildNamedTwiceWritesItOnce(t *testing.T) {
 func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
-	setIssue(t, h, "LEGION-210", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
+	setIssue(t, h, "LEGION-210", func(issue *record.Issue) {
+		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
+	})
+	// Dispatch shows the done child at its own sequence, which the rerun reads and writes it at.
+	statuses.issues["LEGION-210"] = dispatch.Issue{Key: "LEGION-210", Status: "done", LastSeq: 4}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	rerun := func(issue string) *httptest.ResponseRecorder {
 		return h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": issue}, nil)
@@ -858,7 +992,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	if recorder := rerun("LEGION-210"); recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
 		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
 	}
-	want := statusWrite{issue: "LEGION-210", status: "todo"}
+	want := statusWrite{issue: "LEGION-210", status: "todo", seq: 4}
 	if len(statuses.writes) != 1 || statuses.writes[0] != want {
 		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, want)
 	}
@@ -895,6 +1029,10 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	refused(t, rerun("LEGION-210"), http.StatusConflict, "TREE_LINGERING")
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.LingerUntil = phase.Implementing, nil })
 
+	// The harness's handler only records the fact, so the record still holds the child done after
+	// the rerun's todo. A person moves it back to done in Dispatch, so each rerun below reads the
+	// status the record holds and reaches the write that Dispatch fails.
+	statuses.moved("LEGION-210", "done")
 	statuses.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
 	refused(t, rerun("LEGION-210"), http.StatusBadGateway, "UNAVAILABLE")
 	statuses.err = errors.New("connection refused")
@@ -903,7 +1041,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	if len(statuses.writes) != 1 {
 		t.Fatalf("Dispatch writes after refusals = %#v, want only the rerun", statuses.writes)
 	}
-	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Seq: 1, Type: "issue.updated", Status: want.status, DaemonActor: true, StatusMove: true, ClaimKnown: true}}
+	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Seq: 5, Type: "issue.updated", Status: want.status, DaemonActor: true, StatusMove: true, ClaimKnown: true}}
 	if got := facts.recorded(); !reflect.DeepEqual(got, wantFacts) {
 		t.Fatalf("facts = %#v, want the route's own write, as its event, and nothing for a refused write: %#v", got, wantFacts)
 	}
@@ -926,7 +1064,7 @@ func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) 
 	}
 }
 
-// The design gate is the only human checkpoint before planning, so it opens only on the tree
+// The design gate is the only human checkpoint before the tree's first step, so it opens only on the tree
 // root's own document. A document another issue carries is refused naming both, as the shipped
 // daemon refuses it (routes/issues.ts seedGateFromDispatch), and so is a gate on a child, whose
 // gate would advance the whole tree; neither reaches the workflow.

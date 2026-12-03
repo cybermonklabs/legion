@@ -36,7 +36,8 @@ type property struct {
 	Plain  bool   `json:"plain"`
 	Ref    string `json:"$ref"`
 	Items  struct {
-		Ref string `json:"$ref"`
+		Type string `json:"type"`
+		Ref  string `json:"$ref"`
 	} `json:"items"`
 }
 
@@ -84,6 +85,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
+		"envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:gcp:DispatchCluster",
 	}, slices.Collect(maps.Keys(s.Types)))
 	// One callout type for every NATS component, the AWS one's authorization and the hubs', so a
@@ -161,6 +163,9 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.Contains(t, user.Properties, "dispatchMachineId")
 	require.Contains(t, user.Properties, "listenerMachineId")
 	require.Equal(t, "boolean", user.Properties["daemon"].Type)
+	// githubWebhook goes with listenerMachineId alone, so the schema takes it as an optional flag.
+	require.Equal(t, "boolean", user.Properties["githubWebhook"].Type)
+	require.NotContains(t, user.Required, "githubWebhook")
 	for _, direction := range []string{"publish", "subscribe"} {
 		require.Equal(t, "#/types/envoy-infra:nats:Rules",
 			s.Types["envoy-infra:gcp:Permissions"].Properties[direction].Ref)
@@ -178,7 +183,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey",
+		"authCallout", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -206,13 +211,27 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	// resolver requires one of the two with tailnet.
 	require.ElementsMatch(t, []string{"serviceName", "tailnetDnsName", "tags", "tailscaleImage"}, tailnet.Required)
 	require.Equal(t, "integer", tailnet.Properties["replicas"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:TailnetIdentity", hub.InputProperties["tailnetIdentity"].Ref)
+	identity := s.Types["envoy-infra:gcp:TailnetIdentity"]
+	identityFields := []string{"clientId", "audience", "googleServiceAccount"}
+	require.ElementsMatch(t, identityFields, slices.Collect(maps.Keys(identity.Properties)))
+	require.ElementsMatch(t, identityFields, identity.Required)
+	for name, in := range identity.Properties {
+		require.Equal(t, "string", in.Type, "tailnetIdentity.%s", name)
+		require.False(t, in.Secret, "tailnetIdentity.%s is no secret", name)
+	}
 	listener := s.Types["envoy-infra:gcp:ClusteredHubListener"]
 	require.ElementsMatch(t, []string{
-		"image", "machineId", "nkey", "seedSecretName", "seedSecretKey", "clientNamespaces", "allowedHosts",
+		"image", "machineId", "nkey", "seedSecretName", "seedSecretKey", "natsAudience", "clientNamespaces", "allowedHosts",
 		"oidcIssuer", "oidcAudience", "oidcAccounts", "senderMessagesPerMinute", "senderMessageBurst", "cpu", "memory",
 		"consumerNames", "replaceUnderHold",
 	}, slices.Collect(maps.Keys(listener.Properties)))
-	require.ElementsMatch(t, []string{"image", "nkey", "seedSecretName", "seedSecretKey"}, listener.Required)
+	// The listener connects as its seed's user (nkey, seedSecretName, seedSecretKey) or, with
+	// natsAudience, by its projected ServiceAccount token, so the schema requires neither
+	// identity's inputs: the hub requires the seed's three where natsAudience is unset.
+	require.ElementsMatch(t, []string{"image"}, listener.Required)
+	require.Equal(t, "string", listener.Properties["natsAudience"].Type)
+	require.False(t, listener.Properties["natsAudience"].Secret, "natsAudience is an audience, no secret")
 	// The consumer-name mode and the writer hold's update rule: a plain string and a plain boolean,
 	// optional, which a consumer's stack values give.
 	require.Equal(t, "string", listener.Properties["consumerNames"].Type)
@@ -249,22 +268,27 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	// cannot reach the schema without this test deciding whether it holds a secret: one that does
 	// and lacks `provider:"secret"` is stored in plain text in state and preview output.
 	require.ElementsMatch(t, []string{
-		"agentSecretsAudience", "agentSecretsUrl", "allowedNamespaces", "appClientId", "appCpu",
+		"agentSecretsAudience", "agentSecretsUrl", "allowedNamespaces", "apiV1End", "appClientId", "appCpu",
 		"appEphemeralStorage", "appId", "appMemory", "appPdbMinAvailable", "appPrivateKeySecretKey",
 		"appPrivateKeySecretName", "azureChatApiVersion", "azureChatDeployment", "azureChatEndpoint",
 		"azureChatScope", "azureChatTokensPerMinute", "azureClientId", "azureEmbedDeployment",
 		"azureEmbedEndpoint", "azureEmbedKeySecret", "azureEmbedTokensPerMinute", "azureFederationAudience",
-		"azureTenantId", "chatEndpoint", "chatModel", "chatTokenSecret", "cloudSqlProxyImage", "clusterOnly",
-		"consumerNames", "databaseAvailabilityType", "databaseTier", "databaseVersion", "databaseWaitsFor",
-		"deletionProtection", "envoyImage", "existingCluster", "existingDatabaseInstance", "existingNamespace",
+		"azureTenantId", "callerOwnsNetworkAdmissionAndSeedIam", "chatEndpoint", "chatModel",
+		"chatTokenSecret", "cloudSqlProxyImage", "clusterOnly", "consumerNames", "databaseAvailabilityType",
+		"databaseTier", "databaseVersion", "databaseWaitsFor", "deletionProtection", "envoyImage",
+		"existingCluster", "existingDatabaseInstance", "existingNamespace", "formerOrigins",
 		"frontDoorPdbMinAvailable", "frontDoorReplicas", "frontDoorToolsImage", "hostname", "iapAudience",
-		"listenerPdbMinAvailable", "listenerReplicas", "loadBalancerSourceRanges", "namespace", "natsInCluster",
-		"natsReplicas", "natsSeedSecret", "natsUrl", "networkEndpointGroupName", "oidcAudience", "oidcIssuer",
-		"outsideOrigin", "parentStatusRule", "pprofPort", "priorityClassName", "projectOwnerFallback", "proxyCpu",
-		"proxyEphemeralStorage", "proxyMemory", "publicOrigin", "region", "regionalNetwork", "replaceUnderHold",
-		"replicas", "senderMessageBurst", "senderMessagesPerMinute", "signInClientId", "signInClientSecret",
-		"signInDomain", "signInOutside", "signInPasskey", "signInWorkspaceDomains", "signingKeyGenerations",
-		"streamMaxBytes", "tags", "tailnetAuthKey", "tailnetDnsName", "tailscaleImage", "verdictAppId",
+		"legionStatusScope", "listenerPdbMinAvailable", "listenerReplicas", "loadBalancerSourceRanges",
+		"mergeWindowImage", "namespace", "natsAudience", "natsInCluster", "natsReplicas",
+		"natsSeedGrantsByUid", "natsSeedSecret", "natsUrl", "networkEndpointGroupName", "oidcAudience",
+		"oidcIssuer", "outsideOrigin", "parentStatusRule", "pprofPort", "preStopSeconds",
+		"priorityClassName", "projectOwnerFallback", "proxyCpu", "proxyEphemeralStorage", "proxyMemory",
+		"publicOrigin", "rbacSecurityGroup", "region", "regionalNetwork", "replaceUnderHold", "replicas",
+		"senderMessageBurst", "senderMessagesPerMinute", "servedOrigins", "signInClientId",
+		"signInClientSecret", "signInDomain", "signInOutside", "signInPasskey", "signInWorkspaceDomains",
+		"signingKeyGenerations", "streamMaxBytes", "tags", "tailnetAuthKey", "tailnetDnsName",
+		"tailnetIdentity", "tailscaleImage", "terminationGracePeriodSeconds", "trustedProxyRanges",
+		"verdictAppId",
 	}, slices.Collect(maps.Keys(dispatch.InputProperties)))
 	// chatTokenSecret names a Secret Manager secret whose value is a bearer token, so it carries
 	// provider:"secret"; the app's key and the Azure embedder's key are reached by a secret's name
@@ -273,10 +297,23 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	for name, in := range dispatch.InputProperties {
 		require.Equal(t, slices.Contains(secrets, name), in.Secret, "whether %s is a secret input", name)
 	}
+	require.NotContains(t, dispatch.RequiredInputs, "tailnetAuthKey")
+	require.Contains(t, dispatch.InputProperties, "tailnetIdentity")
+	identity := dispatch.InputProperties["tailnetIdentity"]
+	require.Equal(t, "#/types/envoy-infra:gcp:TailnetIdentity", identity.Ref)
+	require.False(t, identity.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "tailnetIdentity")
 	// The verdict App's id, DISPATCH_VERDICT_APP_ID, is an optional plain string, named as the
 	// listener's own input (aws:WebhookListener's verdictAppId).
 	require.Equal(t, "string", dispatch.InputProperties["verdictAppId"].Type)
 	require.NotContains(t, dispatch.RequiredInputs, "verdictAppId")
+	// natsAudience, the audience of the projected token each of Dispatch's pods presents to the
+	// NATS auth service in natsSeedSecret's place, is an optional plain string and no secret: the
+	// broker and the kubelet both read it, and it admits nothing by itself.
+	require.Equal(t, "string", dispatch.InputProperties["natsAudience"].Type)
+	require.True(t, dispatch.InputProperties["natsAudience"].Plain)
+	require.False(t, dispatch.InputProperties["natsAudience"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "natsAudience")
 	// The Azure embedder's inputs are references and identifiers, never the key: the key form
 	// takes a Secret Manager path, the keyless form a tenant and a client id. The answerer's are
 	// references and identifiers too, and the Azure chat form takes no key at all.
@@ -298,6 +335,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	// The profiler's port is an optional plain integer.
 	require.Equal(t, "integer", dispatch.InputProperties["pprofPort"].Type)
 	require.NotContains(t, dispatch.RequiredInputs, "pprofPort")
+	// The end of /api/v1 is an optional plain string, an RFC 3339 time a program knows when it
+	// runs, and no secret: a consumer's SDK sends it as a value, and leaves it out to set no end.
+	require.Equal(t, "string", dispatch.InputProperties["apiV1End"].Type)
+	require.True(t, dispatch.InputProperties["apiV1End"].Plain)
+	require.False(t, dispatch.InputProperties["apiV1End"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "apiV1End")
 	// The app pod's container sizes, envoy-dispatch's and cloud-sql-proxy's, are six optional
 	// plain strings, Kubernetes quantities.
 	for _, input := range []string{"appCpu", "appMemory", "proxyCpu", "proxyMemory", "appEphemeralStorage", "proxyEphemeralStorage"} {
@@ -305,20 +348,29 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
 	// The pods' disruption protection, the front door's and the listener's replica counts, the
-	// listener's sender limit, the database's availability and the image cert-publish runs on are
-	// optional plain strings and integers. Every input that configures Dispatch is optional in the
-	// schema: a generated Go SDK's constructor refuses a nil required input, so a cluster-only
-	// consumer could not call the component at all while one stayed required, and the resolver is
-	// what requires it with clusterOnly off.
+	// listener's sender limit, the database's availability, the image cert-publish runs on and the
+	// app pod's drain are optional plain strings and integers. Every input that configures
+	// Dispatch is optional in the schema: a generated Go SDK's constructor refuses a nil required
+	// input, so a cluster-only consumer could not call the component at all while one stayed
+	// required, and the resolver is what requires it with clusterOnly off.
 	for input, typ := range map[string]string{
 		"priorityClassName": "string", "appPdbMinAvailable": "integer",
 		"frontDoorPdbMinAvailable": "integer", "listenerPdbMinAvailable": "integer",
 		"frontDoorReplicas": "integer", "listenerReplicas": "integer",
 		"senderMessagesPerMinute": "integer", "senderMessageBurst": "integer",
 		"databaseAvailabilityType": "string", "frontDoorToolsImage": "string",
+		"preStopSeconds": "integer", "terminationGracePeriodSeconds": "integer",
 	} {
 		require.Equal(t, typ, dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
+	// The served and former addresses and the trusted proxy ranges are optional lists of strings,
+	// none a secret: origins and CIDRs, rendered as plain settings.
+	for _, input := range []string{"servedOrigins", "formerOrigins", "trustedProxyRanges"} {
+		require.Equal(t, "array", dispatch.InputProperties[input].Type, input)
+		require.Equal(t, "string", dispatch.InputProperties[input].Items.Type, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
 	// clusterOnly, which builds the cluster alone, is an optional plain boolean: it decides which
@@ -359,11 +411,22 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "boolean", dispatch.InputProperties["regionalNetwork"].Type)
 	require.True(t, dispatch.InputProperties["regionalNetwork"].Plain)
 	require.NotContains(t, dispatch.RequiredInputs, "regionalNetwork")
+	// callerOwnsNetworkAdmissionAndSeedIam, which leaves out the Router, the RouterNat, the
+	// Connection and the NATS seed's four grants, and natsSeedGrantsByUid, false to leave out its two
+	// grants by uid, are optional plain booleans, not secret: each decides which resources register,
+	// so neither is another resource's output, and a stack that sets neither sends no property,
+	// keeping what it registered before they existed.
+	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid"} {
+		require.Equal(t, "boolean", dispatch.InputProperties[input].Type, input)
+		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)
 	require.True(t, dispatch.Properties["agentToken"].Secret)
-	for _, output := range []string{"serviceAccountIssuer", "serviceAccountSubject"} {
+	for _, output := range []string{"serviceAccountIssuer", "serviceAccountSubject", "serviceAccountUid", "listenerServiceAccountUid"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 		require.False(t, dispatch.Properties[output].Secret, output)
 	}

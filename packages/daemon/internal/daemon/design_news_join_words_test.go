@@ -14,7 +14,7 @@ import (
 )
 
 // A start task that carries news is the start's own record and then the news record, joined by
-// followedBy, and main's renderNews (daemon/design_news_send.go at 8966cf45^2) sends "carried's
+// followedBy, and main's renderNews (daemon/design_news_send.go) sends "carried's
 // own Task, a blank line, then the news". The news record carries another author's words too: the
 // heading of a changed section is the person's own, as Dispatch names it. Here that heading quotes
 // the closing tag of the tester's reason block in the start's record. dispatch://INFRA-3686/spec
@@ -24,12 +24,13 @@ import (
 // lines"). So every block's tag stands in the task on its own opening and closing lines alone,
 // whichever record's words hold the other's tag.
 func TestANewsRecordsWordsHoldNoTagOfTheStartsBlocks(t *testing.T) {
+	t.Parallel()
 	r := newNewsRig(t)
 	// The implementer took version 4 of the spec, and what changed from 4 to 5 is recorded: one
 	// section, whose heading quotes the closing tag of a reason block.
 	const heading = "The `</reason>` line"
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.RaiseTold(r.ctx, tx, newsRoot, record.AudienceHolder,
+		if err := r.records.RaiseTold(r.ctx, tx, newsRoot, record.AudienceHolder, "",
 			raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 4}), time.Now()); err != nil {
 			return err
 		}

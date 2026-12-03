@@ -14,7 +14,7 @@ import (
 // migrate through everything before it whatever lands beside it.
 const designGateDocumentIssueVersion = 20261122040952
 
-// 20261122040952 adds design_gates.document_issue, the issue whose document a gate row is bound to
+// 20261122040952_design_gate_document_issue adds design_gates.document_issue, the issue whose document a gate row is bound to
 // (record.DesignGate.DocumentIssue). Before it, a write of the column is refused: the column is not
 // there. The backfill names, on every row of a document, the issue of that document's own
 // registration where the store holds it: the row of an issue that is no root a hand-over created
@@ -30,6 +30,7 @@ const designGateDocumentIssueVersion = 20261122040952
 // document issue keeps the one the row holds on the same document, and a write on another
 // document takes the one it names.
 func TestADesignGateRowNamesTheIssueOfItsDocumentAfter20261122040952(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, designGateDocumentIssueVersion-1)

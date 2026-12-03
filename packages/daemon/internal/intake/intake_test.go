@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -44,6 +45,7 @@ func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, e
 }
 
 func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	ctx := context.Background()
@@ -68,6 +70,7 @@ func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {
 }
 
 func TestApplyFactDeduplicatesBeforeHandlers(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	ctx := context.Background()
@@ -92,6 +95,7 @@ func TestApplyFactDeduplicatesBeforeHandlers(t *testing.T) {
 // Applied names, of the ids asked about, those ApplyFact applied from that source: an id applied
 // under another source, or not applied at all, is not named, and no ids reads nothing.
 func TestAppliedNamesOnlyTheFactsApplyFactAppliedFromTheSource(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	for _, event := range []struct{ source, id string }{{"supervise", "ready-1"}, {"supervise", "failed-2"}, {"dispatch", "ready-3"}} {
@@ -117,6 +121,7 @@ func TestAppliedNamesOnlyTheFactsApplyFactAppliedFromTheSource(t *testing.T) {
 // that looks its own id up finds the fact applied: a completion the workflow already took reads
 // as taken, not as new.
 func TestAppliedAnswersAnIDHoldingNULThatApplyFactRecordedAsApplied(t *testing.T) {
+	t.Parallel()
 	pool := store.NewPool(migratedPool(t))
 	ctx := context.Background()
 	const id = "handoff:LEGION-208:1:1:1:implementer:implementing:1:commit\x00sha:"
@@ -136,6 +141,7 @@ func TestAppliedAnswersAnIDHoldingNULThatApplyFactRecordedAsApplied(t *testing.T
 }
 
 func TestApplyFactRollsBackHandlerAndDeduplicationOnError(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	ctx := context.Background()
@@ -165,6 +171,7 @@ func TestApplyFactRollsBackHandlerAndDeduplicationOnError(t *testing.T) {
 // prepared in place of, carrying the view's Ancestry and Reread, which the preparation read
 // for the view alone, or nothing for release_children's view, prepared in place of none.
 func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	var seen []DispatchIssue
@@ -206,6 +213,7 @@ func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 // registered them, and sees what the fact wrote; a fact whose later handler fails rolls back and
 // runs none. A duplicate runs no handler, so it registers none.
 func TestOnCommitRunsOnlyAfterTheFactCommits(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	ctx := context.Background()
@@ -246,6 +254,7 @@ func TestOnCommitRunsOnlyAfterTheFactCommits(t *testing.T) {
 // fact as failed and skip the hooks that say what it did, such as admission's "slot taken" line
 // for a slot the store holds.
 func TestACancelAtCommitStillCommitsTheFactAndRunsItsHooks(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -274,6 +283,7 @@ func TestACancelAtCommitStillCommitsTheFactAndRunsItsHooks(t *testing.T) {
 // runs no hook, though every handler returned nil: that is how consumeMessage cuts a handling past
 // its limit whose step ignored the context, and how a stop ends a fact still being applied.
 func TestAFactWhoseContextEndedBeforeItsCommitDoesNotCommit(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -303,6 +313,7 @@ func TestAFactWhoseContextEndedBeforeItsCommitDoesNotCommit(t *testing.T) {
 // commit (store.Transact): no commit reaches its transaction, nothing is written and no hook runs.
 // Its retry on a live context applies, and its hook runs once.
 func TestAFactCancelledAfterItsIDReadDoesNotCommit(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -361,6 +372,7 @@ func (tx cancelingTx) Commit(ctx context.Context) error {
 }
 
 func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
+	t.Parallel()
 	updatedAt := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 	// mark is a captured Dispatch event's place in its issue's log: its seq and created_at.
 	mark := func(seq int64, at string) record.EventMark {
@@ -485,6 +497,20 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			file:    "dispatch/issue-released.json",
 			want:    DispatchClaim{Key: "CAPTURE-4", Seq: 12},
 		},
+		// The update Dispatch appends on an issue whose resolved priority a write to an issue
+		// above it changed, which wakes no session (J3 of dispatch://INFRA-5793). Its payload is
+		// the event a Dispatch stack of that change appended on CAPTURE-12 when OTHER-5's priority
+		// was set to 0, captured from the issue's event log; the envelope around it is written in
+		// the shape of the other files here (testdata/dispatch-resolved/README). The consumer
+		// reads it as an update of the resolved priority alone.
+		{
+			name:    "Dispatch issue updated in its resolved priority alone (captured payload)",
+			subject: "notifications.dispatch.issue.CAPTURE-12.issue.updated",
+			file:    "dispatch/issue-updated-resolved-only.json",
+			want: DispatchIssue{Key: "CAPTURE-12", Seq: 3, Type: "issue.updated", Status: "todo", Title: "Captured child issue", Parent: "CAPTURE-7", Rank: "f",
+				Resolved: record.Resolved{Priority: record.P0, From: "OTHER-5", Known: true}, ResolvedOnly: true, Labels: []string{}, ResolvedRepo: "sjawhar/legion",
+				Blockers: []string{}, ClaimKnown: true},
+		},
 		{
 			name:    "pull request opened",
 			subject: "notifications.github.sjawhar.legion.pr.42",
@@ -509,7 +535,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "pull request merged",
 			subject: "notifications.github.sjawhar.legion.pr.42",
 			file:    "github/pr-merged.json",
-			want:    PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured"},
+			want:    PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured", Base: "main"},
 		},
 		{
 			name:    "pull request review",
@@ -560,6 +586,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 }
 
 func TestCapturedIssueUpdatedEnvelopeDecodes(t *testing.T) {
+	t.Parallel()
 	data := capturedIssueUpdatedEnvelope(t)
 	if _, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, data); err != nil {
 		t.Fatalf("decode captured issue.updated envelope: %v", err)
@@ -572,6 +599,7 @@ func TestCapturedIssueUpdatedEnvelopeDecodes(t *testing.T) {
 // decoder rejecting unknown fields would refuse; it does read the priority, which the filled
 // fixture carries as P1 and the fact carries beside everything the original says.
 func TestIssueEventIgnoresFieldsTheDaemonDoesNotConsume(t *testing.T) {
+	t.Parallel()
 	original := string(capturedIssueCreatedEnvelope(t))
 	filled := strings.Replace(original, `\"priority\":null`, `\"priority\":1`, 1)
 	if filled == original {
@@ -606,6 +634,7 @@ func TestIssueEventIgnoresFieldsTheDaemonDoesNotConsume(t *testing.T) {
 // release before this one did, the push with no sender, and every other field as before. A listener
 // that sends before but not the sender gives an arrival naming its before alone (design (c′)).
 func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("testdata/github/pr-synchronized.json")
 	if err != nil {
 		t.Fatalf("read captured envelope: %v", err)
@@ -656,6 +685,7 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 // One on a branch that is no issue's is no fact either, as every pull request event there is
 // (decodePullRequest), so it is acknowledged without a transaction.
 func TestDecodeADequeuedPullRequest(t *testing.T) {
+	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
 	envelope := func(branch, head string) []byte {
 		t.Helper()
@@ -701,10 +731,44 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 	}
 }
 
+// The daemon records one pull request for each branch of an issue (record.Store.PutPullRequest
+// keys it by the issue and the branch), and the branch of a task of the issue's plan,
+// legion/<KEY>.<slug>, is the issue's (claim.BranchIssue): a pull request opened from it, or
+// pushed to, is a fact of the issue (decodePullRequest), recorded for the task whose branch it is
+// on (workflow's TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn), beside the pull
+// request on the issue's own branch. The same events on the issue's own branch are the issue's
+// facts too.
+func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.sjawhar.legion.pr.42"
+	issueBranch := []byte(`\"head_ref\":\"legion/LEGION-208\"`)
+	for _, file := range []string{"pr-opened.json", "pr-synchronized.json"} {
+		captured := capturedGitHubEnvelope(t, file)
+		if !bytes.Contains(captured, issueBranch) {
+			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", file)
+		}
+		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, captured)
+		if err != nil || onIssue.Fact == nil {
+			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", file, onIssue.Fact, err)
+		}
+		for _, branch := range []string{"legion/LEGION-208.b", "legion/LEGION-208.b.2"} {
+			onTask := bytes.ReplaceAll(captured, issueBranch, []byte(`\"head_ref\":\"`+branch+`\"`))
+			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, onTask)
+			if err != nil {
+				t.Fatalf("decode %s from %s: %v", file, branch, err)
+			}
+			if got.Fact == nil {
+				t.Fatalf("%s from the task's branch %s decoded no fact, want the fact of LEGION-208 on that branch: its task's pull request would go unrecorded", file, branch)
+			}
+		}
+	}
+}
+
 // Dispatch sends an issue's blocked_by keys on every issue event, already ordered: the decoder
 // carries that order onto the fact, and an event retained from a Dispatch that sent no such field
 // decodes as an issue waiting on nothing does.
 func TestADispatchIssueEventCarriesTheKeysItIsBlockedBy(t *testing.T) {
+	t.Parallel()
 	subject := "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	original := string(capturedIssueUpdatedEnvelope(t))
 	blocked := strings.Replace(original, `\"labels\":[]`, `\"blocked_by\":[\"CAPTURE-9\",\"CAPTURE-2\"],\"labels\":[]`, 1)
@@ -733,6 +797,7 @@ func TestADispatchIssueEventCarriesTheKeysItIsBlockedBy(t *testing.T) {
 // that bool. The raw list rides on the fact too (Labels), for the copy of Dispatch's issues, which
 // is its one reader.
 func TestADispatchIssueEventResolvesHandedOverFromItsLabels(t *testing.T) {
+	t.Parallel()
 	data := strings.Replace(string(capturedIssueUpdatedEnvelope(t)), `\"labels\":[]`, `\"labels\":[\"frontend\",\"Legion\"]`, 1)
 	got, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, []byte(data))
 	if err != nil {
@@ -750,6 +815,7 @@ func TestADispatchIssueEventResolvesHandedOverFromItsLabels(t *testing.T) {
 // field as the event says. The consumer's PrepareRepository fills the repository before the fact
 // is applied. A null resolved_repo is a Dispatch that resolves the issue to none.
 func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t *testing.T) {
+	t.Parallel()
 	original := string(capturedIssueUpdatedEnvelope(t))
 	older := strings.Replace(original, `\"repo\":null,\"resolved_repo\":\"sjawhar/legion\",`, "", 1)
 	if older == original {
@@ -774,6 +840,7 @@ func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t
 // intake hears in another spelling is the daemon's: the decoder matches its repository against the
 // heard set case-insensitively, and the fact names the heard repository.
 func TestAGitHubEventOfAHeardRepositoryInAnotherCaseIsDecoded(t *testing.T) {
+	t.Parallel()
 	heard := []ghrepo.Repository{ghrepo.MustParse("SJawhar/Legion")}
 	decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", heard, capturedGitHubEnvelope(t, "pr-opened.json"))
 	if err != nil {
@@ -785,10 +852,9 @@ func TestAGitHubEventOfAHeardRepositoryInAnotherCaseIsDecoded(t *testing.T) {
 	}
 }
 
-// settingsSubject is the subject Dispatch publishes its project settings event
-// settings.repo_project.updated on, for project: Dispatch's own event of its repo-projects table,
-// which no consumer of the daemon filters on. It is named only to prove that, and
-// dispatch://INFRA-3532's own change deletes it and its test, with the rename pass.
+// settingsSubject is the subject Dispatch publishes its stored settings.repo_project.updated
+// events on for the project. The test uses this subject only to show that no consumer of the
+// daemon filters on it.
 func settingsSubject(project string) string {
 	return "notifications.dispatch.project." + project + ".settings.repo_project.updated"
 }
@@ -801,12 +867,11 @@ func settingsSubject(project string) string {
 // or awaiting its acknowledgement, and processed_events holds a row for the issue events alone.
 //
 // The read-back of the filters is the control: with the settings subject put back among them, and
-// no decode of its event left (A8: no branch stays for it), the event is delivered and terminated
+// no decode of its event left (no branch stays for it), the event is delivered and terminated
 // as poison, so the counts and the rows below read the same, and only the filters tell the two
-// apart (INFRA-4401 P4; dispatch://INFRA-4401 check a-go, item 2). dispatch://INFRA-3532's own
-// change deletes this test, which names Dispatch's settings event only to prove the daemon hears
-// none of it, with the rename pass.
+// apart. The test names Dispatch's settings event only to show that the daemon hears none of it.
 func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -861,6 +926,7 @@ func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
 // GitHub consumer's filters and the decoder's set change together, so a newly listed repository's
 // event is applied and an unlisted one's is acknowledged untouched.
 func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -906,6 +972,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 // repositories the GitHub consumer still filters on, so the caller can retry it and nothing decodes
 // an event of a repository the consumer was never told to hear.
 func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
+	t.Parallel()
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	consumers, err := OpenConsumers(context.Background(), js, migratedPool(t), spec)
@@ -932,6 +999,7 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 // the preparation returns is the one applied: a retained event's missing repository is filled
 // there.
 func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
+	// Not parallel: its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -984,6 +1052,7 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 // with the golden's own payload, so a listener change that stops sending a key the daemon reads
 // fails here.
 func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
+	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
 	if err != nil || len(goldens) == 0 {
 		t.Fatalf("Envoy golden envelopes: %v, %d found", err, len(goldens))
@@ -1086,8 +1155,12 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 // A completed workflow run, as Envoy's own normalizer writes it from a real sjawhar/legion
 // release.yaml push run on main (the workflow-run-completed golden), is no fact: no run of any
 // workflow wakes a production check, so the GitHub durable that carries the envelope
-// acknowledges it without a transaction, and it is never poison.
+// acknowledges it without a transaction, and it is never poison. Envoy publishes a run of the
+// default branch a second time first, on its default-branch topic, with the same payload and
+// dedupe key: that copy is no fact either, and both decode under the one fact id the dedupe key
+// gives, so the daemon applies the delivery once whichever it hears.
 func TestAWorkflowRunEnvelopeIsNoFact(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "workflow-run-completed.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -1104,26 +1177,32 @@ func TestAWorkflowRunEnvelopeIsNoFact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := json.Marshal(map[string]any{
-		"event_id": "golden", "source": "github", "source_event_id": "golden", "topic": golden.Topic,
-		"dedupe_key": "golden", "issued_at": 1, "payload_summary": golden.PayloadSummary,
-		"payload": string(text), "trace_id": "golden",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := decodeMessage(golden.Topic, "GOLDEN", capturedRepositories, envelope)
-	if err != nil {
-		t.Fatalf("decode %s: %v, want no poison", golden.Topic, err)
-	}
-	if decoded.Fact != nil {
-		t.Fatalf("the golden's fact = %#v, want none", decoded.Fact)
+	for _, subject := range []string{
+		golden.Topic,
+		"notifications.github.sjawhar.legion.default_branch.workflow.release_yaml.completed.push",
+	} {
+		envelope, err := json.Marshal(map[string]any{
+			"event_id": "golden", "source": "github", "source_event_id": "golden-delivery", "topic": subject,
+			"dedupe_key": "github.golden-delivery", "issued_at": 1, "payload_summary": golden.PayloadSummary,
+			"payload": string(text), "trace_id": "golden",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeMessage(subject, "GOLDEN", capturedRepositories, envelope)
+		if err != nil {
+			t.Fatalf("decode %s: %v, want no poison", subject, err)
+		}
+		if decoded.Fact != nil || decoded.EventID != "github.golden-delivery" {
+			t.Fatalf("%s decodes fact %#v under id %q, want no fact under the dedupe key github.golden-delivery", subject, decoded.Fact, decoded.EventID)
+		}
 	}
 }
 
 // A checks settlement names its pull request in its subject, where a dotted repository name is one
 // segment, a dot as `_`: the settlement decodes for the repository its payload names.
 func TestDecodeChecksForADottedRepository(t *testing.T) {
+	t.Parallel()
 	data := capturedGitHubEnvelope(t, "checks.json")
 	data = bytes.ReplaceAll(data, []byte("sjawhar/legion"), []byte("sjawhar/legion.x"))
 	data = bytes.ReplaceAll(data, []byte("sjawhar.legion."), []byte("sjawhar.legion_x."))
@@ -1139,6 +1218,7 @@ func TestDecodeChecksForADottedRepository(t *testing.T) {
 // The daemon reads nothing from a settlement's settled_at, so a settled_at that is not a millisecond
 // count still decodes the settlement the captured one does, rather than losing its CI verdict.
 func TestDecodeChecksIgnoresAMalformedSettledAt(t *testing.T) {
+	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42.checks"
 	captured := capturedGitHubEnvelope(t, "checks.json")
 	want, err := decodeMessage(subject, "CAPTURE", capturedRepositories, captured)
@@ -1165,6 +1245,7 @@ func TestDecodeChecksIgnoresAMalformedSettledAt(t *testing.T) {
 // inside the repository's filter. It changes no workflow record, so it decodes to no fact even for
 // a configured repository, which consumeMessage acknowledges.
 func TestAJobEnvelopeIsNoFact(t *testing.T) {
+	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.job.38230245571.completed"
 	payload := `{"kind":"job","repo":"sjawhar/legion","run_id":"38230245571","job_id":"114758907253",` +
 		`"name":"release","status":"completed","conclusion":"success","started_at":"2026-10-12T10:01:21Z",` +
@@ -1187,6 +1268,7 @@ func TestAJobEnvelopeIsNoFact(t *testing.T) {
 // and no durable that carries it (TestABootedDaemonOpensNoDispatchServerDurable). A message on it
 // is refused as a subject no durable of this daemon reads.
 func TestADispatchServerStartedMessageIsNoFact(t *testing.T) {
+	t.Parallel()
 	const build = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"
 	decoded, err := decodeMessage("notifications.dispatch.server.started", "CAPTURE", capturedRepositories,
 		envelopeJSON(t, "dispatch-server-started-1", "dispatch", `{"commit":"`+build+`","started_at":"2026-10-19T06:00:00Z"}`))
@@ -1209,6 +1291,7 @@ func deployedEvent(issue, payload string) string {
 // The event still arrives on the Dispatch durable, so it is decoded to no fact rather than
 // refused, as every other event type the daemon does not know is.
 func TestADispatchIssueDeployedEventIsNoFact(t *testing.T) {
+	t.Parallel()
 	const payload = `{"repo":"sjawhar/legion","number":1300,"run_id":38230245571,"completed_at":"2026-10-19T06:12:00Z"}`
 	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.issue.deployed", "CAPTURE", capturedRepositories,
 		envelopeJSON(t, "dispatch-31", "dispatch", deployedEvent("CAPTURE-4", payload)))
@@ -1223,8 +1306,10 @@ func TestADispatchIssueDeployedEventIsNoFact(t *testing.T) {
 // The daemon opens no durable on Dispatch's announcement that every server process serves a build
 // (notifications.dispatch.server.started): no build wakes a production check any more, so the
 // subject is nobody's. A boot opens the Dispatch, GitHub and listener-wake durables and no
-// fourth; a durable an older daemon left on the stream is neither read nor deleted.
+// fourth; the durable an older daemon opened on it is deleted at each start
+// (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
 func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -1255,6 +1340,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 // with the reason undecodable and one given-up record each, and it is terminated, so neither is
 // delivered again.
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1288,6 +1374,7 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 // ERROR, and terminated, and the GitHub durable goes on: the push stored after it is applied, and
 // nothing waits for an acknowledgement.
 func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1315,6 +1402,7 @@ func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T)
 // project's: another project's event is acknowledged and never reaches a handler, as the shipped
 // daemon drops it (events.ts: a subject key outside the configured projects returns).
 func TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1337,6 +1425,7 @@ func TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt(t *tes
 // issue's is not registered), so another repository's pull request on a `legion/<KEY>` branch is
 // acknowledged and never reaches a handler.
 func TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1358,6 +1447,7 @@ func TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt(t *te
 // is no fact of either kind, and is acknowledged untouched, with no transaction (no
 // processed_events mark, no handler).
 func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1389,14 +1479,15 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 	}
 }
 
-// A push to a branch that is legion/ followed by an issue key (claim.BranchIssue) decodes to the
-// Push the workflow applies to the pull request it records there; a push to a branch of any other
-// shape decodes to the BasePush that says a pull request's base may have moved, since that is the
-// shape of a branch pull requests sit on. A push to a ref that is no branch at all decodes to
-// neither. GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no
-// head and decodes to no fact; the deletion of a base is still the BasePush that says the base
-// moved.
+// A push to an issue's own branch, legion/ followed by its key, or to a task's branch,
+// legion/<KEY>.<slug>, each of them the issue's (claim.BranchIssue), decodes to the Push the
+// workflow applies to the pull request it records there; a push to a branch of any other shape
+// decodes to the BasePush that says a pull request's base may have moved, since that is the shape
+// of a branch pull requests sit on. A push to a ref that is no branch at all decodes to neither.
+// GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no head and
+// decodes to no fact; the deletion of a base is still the BasePush that says the base moved.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
+	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
 	for _, tc := range []struct {
 		ref string
@@ -1409,6 +1500,8 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 	}{
 		{ref: "refs/heads/legion/LEGION-208", branch: "legion/LEGION-208"},
 		{ref: "refs/heads/legion/ACME-19", branch: "legion/ACME-19"},
+		{ref: "refs/heads/legion/LEGION-208.b", branch: "legion/LEGION-208.b"},
+		{ref: "refs/heads/legion/LEGION-208.Wip", base: "legion/LEGION-208.Wip"},
 		{ref: "refs/heads/main", base: "main"},
 		{ref: "refs/heads/legion/main", base: "legion/main"},
 		{ref: "refs/heads/legion/legion-208", base: "legion/legion-208"},
@@ -1449,6 +1542,7 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 }
 
 func TestConsumeDeduplicatesOneEventAcrossDeliveries(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1464,6 +1558,7 @@ func TestConsumeDeduplicatesOneEventAcrossDeliveries(t *testing.T) {
 }
 
 func TestConsumeNaksRollbackAndAppliesRedeliveryOnce(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1487,6 +1582,7 @@ func TestConsumeNaksRollbackAndAppliesRedeliveryOnce(t *testing.T) {
 }
 
 func TestConsumeRestartResumesAfterAcknowledgedMessage(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
@@ -1508,6 +1604,7 @@ func TestConsumeRestartResumesAfterAcknowledgedMessage(t *testing.T) {
 // start at the next message. Boot reads its Dispatch listing after creating them, and the listing
 // covers the state before them.
 func TestAFreshConsumerStartsAtTheNextMessage(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1538,6 +1635,7 @@ func TestAFreshConsumerStartsAtTheNextMessage(t *testing.T) {
 // consumer (created delivering all) still owes its unacknowledged backlog, and a boot that updates
 // it still applies the configuration that may change, the repositories it filters on.
 func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1610,6 +1708,7 @@ func capturedGitHubEnvelope(t *testing.T, name string) []byte {
 }
 
 func TestConsumeCommitsRefusalAndAcknowledges(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1627,6 +1726,7 @@ func TestConsumeCommitsRefusalAndAcknowledges(t *testing.T) {
 // repository would subscribe to `notifications.github...>`, a subject no repository publishes on,
 // and intake would wait on it silently. The spec is refused by name before any consumer opens.
 func TestOpenConsumersRefusesAZeroRepository(t *testing.T) {
+	t.Parallel()
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Repositories = append(spec.Repositories, ghrepo.Repository{})
 	if _, err := normalizedSpec(spec); err == nil || err.Error() != "intake consumer repository is required" {
@@ -1828,6 +1928,7 @@ type lockedBuffer = testlog.Buffer
 // slots that span trees), so a second fact running beside the first would act on what the first is
 // about to change and overwrite it. The second fact waits for the first to commit.
 func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `create table intake_test_counter (n integer not null); insert into intake_test_counter values (0)`); err != nil {
@@ -1865,7 +1966,7 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	}()
 	testwait.Eventually(t, "the second fact to wait for the first", func() bool {
 		var waiting int
-		if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting); err != nil {
+		if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting); err != nil {
 			return false
 		}
 		return waiting == 1
@@ -2006,6 +2107,7 @@ func TestAFactsCommitHookHoldsUpNoOtherFact(t *testing.T) {
 // is dropped at the next re-admission, so one reopened in between must not stay closed. The fact
 // says it is a reopen, since GitHub sends opened only once and a second one is a redelivery.
 func TestDecodeReopenedPullRequestAsOpened(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("testdata/github/pr-opened.json")
 	if err != nil {
 		t.Fatalf("read captured opened envelope: %v", err)
@@ -2034,9 +2136,12 @@ func TestDecodeReopenedPullRequestAsOpened(t *testing.T) {
 
 // A Dispatch event names who wrote it. A session actor's id is decoded, so the workflow can tell a
 // write by an agent holding a claim, or by an outside session, from a person's move. A user actor
-// decodes none, and neither does the daemon's own session, legion-daemon:<PROJECT>: both are the
-// writes the workflow acts on.
+// decodes none, and neither does the daemon's own session, legion-daemon:<PROJECT> of its own
+// project: both are the writes the workflow acts on. The daemon of another project writes an issue
+// of this project as its own session when it runs a claim on one, and that session decodes as any
+// other session does. An event of another project's issue is no fact, whoever wrote it.
 func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("testdata/dispatch/issue-updated.json")
 	if err != nil {
 		t.Fatalf("read captured issue.updated envelope: %v", err)
@@ -2080,6 +2185,33 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	if issue, ok := daemon.Fact.(DispatchIssue); !ok || issue.ActorSession != "" || !issue.DaemonActor {
 		t.Fatalf("fact = %#v, want the daemon's own actor", daemon.Fact)
 	}
+	envelope["payload"] = strings.Replace(payload, `"actor":{"kind":"user","id":"smoke"}`, `"actor":{"kind":"session","id":"legion-daemon:OTHER"}`, 1)
+	byOtherDaemon, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDaemon, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, byOtherDaemon)
+	if err != nil {
+		t.Fatalf("decode the write of another project's daemon: %v", err)
+	}
+	if issue, ok := otherDaemon.Fact.(DispatchIssue); !ok || issue.ActorSession != "legion-daemon:OTHER" || issue.DaemonActor {
+		t.Fatalf("fact = %#v, want the session actor legion-daemon:OTHER", otherDaemon.Fact)
+	}
+	// The same event on OTHER-3, an issue of another project, written by this daemon's own session.
+	onOther := strings.ReplaceAll(payload, "CAPTURE", "OTHER")
+	envelope["payload"] = strings.Replace(onOther, `"actor":{"kind":"user","id":"smoke"}`, `"actor":{"kind":"session","id":"legion-daemon:CAPTURE"}`, 1)
+	envelope["topic"] = "notifications.dispatch.issue.OTHER-3.issue.updated"
+	ofOther, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere, err := decodeMessage("notifications.dispatch.issue.OTHER-3.issue.updated", "CAPTURE", capturedRepositories, ofOther)
+	if err != nil {
+		t.Fatalf("decode the daemon's write on another project's issue: %v", err)
+	}
+	if elsewhere.Fact != nil {
+		t.Fatalf("fact = %#v, want no fact for an event of another project's issue", elsewhere.Fact)
+	}
 }
 
 // GitHub's review id and the review's submission time reach the facts: the workflow orders reviews
@@ -2087,6 +2219,7 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 // positive integer is refused rather than read as none. A time that cannot be read is taken as none
 // and reported, since a review without one is still ordered, by its id.
 func TestDecodingCarriesTheReviewOrder(t *testing.T) {
+	t.Parallel()
 	withPayload := func(t *testing.T, name, subject string, set map[string]any) (decodedMessage, error) {
 		t.Helper()
 		var envelope map[string]any
@@ -2161,6 +2294,7 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 // so the delivery is retried rather than applied with a permission nobody read, and a daemon with
 // no reader leaves every review's write access false.
 func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing.T) {
+	t.Parallel()
 	review := PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer", CommitID: "head"}
 	var asked []string
 	answering := func(canWrite bool, err error) ConsumerSpec {
@@ -2224,6 +2358,7 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 // BodyTruncated true, and a failed read naks the delivery the same way a failed permission read
 // does.
 func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
+	t.Parallel()
 	truncated := PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, State: "approved", Author: "legion-reviewer[bot]",
 		Body: "a capped body", BodyTruncated: true}
 	var asked []PullRequestReview
@@ -2301,6 +2436,7 @@ func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
 // delivery is naked and retried rather than applied without the view; a daemon with no preparer,
 // and every fact that is not a review, pass through untouched.
 func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
+	t.Parallel()
 	approval := DispatchArtifact{Key: "LEGION-755", ArtifactID: "art-1", Kind: DispatchArtifactApproved, Version: 3, Actor: dispatch.Actor{Kind: "user", ID: "sami"}}
 	view := dispatch.Issue{Key: "LEGION-755", Status: "backlog", HandedOver: true, PrimaryArtifactID: "art-1"}
 	var asked []DispatchArtifact
@@ -2356,6 +2492,7 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 // said no until its reset. A failure that names no wait is retried after NakDelay. Either way the
 // review of the pull request the daemon records is applied once its read passes.
 func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
+	t.Parallel()
 	// rateLimitWait is far longer than the 25 ms nak delay the other row is retried after, so the
 	// delay each row's nak asks for tells the two apart.
 	const rateLimitWait = 2 * time.Second
@@ -2444,4 +2581,13 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 func withState(review PullRequestReview, state string) PullRequestReview {
 	review.State = state
 	return review
+}
+
+func TestAMergeGroupEnvelopeIsNoFact(t *testing.T) {
+	t.Parallel()
+	message := []byte(`{"event_id":"merge-group-1","source":"github","source_event_id":"merge-group-1","dedupe_key":"github.merge-group-1","trace_id":"merge-group-1","issued_at":1795000000,"payload_summary":"merge_group checks_requested","topic":"notifications.github.sjawhar.legion.merge_group","payload":"{\"kind\":\"merge_group\",\"action\":\"checks_requested\",\"repo\":\"sjawhar/legion\",\"head_sha\":\"group\",\"head_ref\":\"queue\",\"base_sha\":\"base\",\"base_ref\":\"refs/heads/main\"}"}`)
+	fact, err := decodeMessage("notifications.github.sjawhar.legion.merge_group", "CAPTURE", capturedRepositories, message)
+	if err != nil || fact.Fact != nil || len(fact.Unread) != 0 {
+		t.Fatalf("merge group became a daemon fact or unread state: %v, %v", fact, err)
+	}
 }

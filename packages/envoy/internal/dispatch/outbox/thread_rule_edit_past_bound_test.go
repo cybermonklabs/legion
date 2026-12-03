@@ -12,16 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The architect ruled in round 8 of dispatch://INFRA-3686 that the edit follows the reply: a
-// session the reply names gets the person's edit of it, past unnamedForwardBound as before it,
-// R6 keeping no copy from a session the reply names. So a credit whose own mention of the reply
-// is still owed past the bound keeps the edit, and holds it beside that mention should the
-// mention land; that is no failure, and the test that read it as one is gone. The test below is
-// the other side of that ruling: a session that got the reply by the failed-mention rule gets
-// the edit too.
+// The edit follows the reply: a session the reply names gets the person's edit of it, past
+// unnamedForwardBound as before it, R6 keeping no copy from a session the reply names. So a credit
+// whose own mention of the reply is still owed past the bound keeps the edit, and holds it beside
+// that mention should the mention land; that is no failure. The test below is the other side of
+// that rule: a session that got the reply by the failed-mention rule gets the edit too.
 //
 // R6: "A session that the reply names, whose mention failed, still gets the copy that the author
-// route sends under the key of that mention", read for the person's edit as the round-5 test
+// route sends under the key of that mention", read for the person's edit as
 // TestAnEditMadeWhileTheReplysMentionOfACreditIsBeingSentReachesItOnceThatMentionFails reads it:
 // the edit follows the reply to a named credit whose mention failed. The person's reply in B's
 // thread (B live) names @role:R, whose listener lookup went unanswered and whose claim the outbox
