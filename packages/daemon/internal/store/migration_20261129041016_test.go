@@ -26,16 +26,16 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // outbox_kind_check again without merge_holds_changed. The negative control is the store before
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
-// admits exactly the kinds the outbox's lanes run (record.OutboxLanes) but queue_timeline_read,
-// which admission by signals adds, and project_controller_publish, which the later publication
-// migration 20261201022639 admits: no other kind this release queues is refused, and no kind it
-// cannot run is admitted. After 20261201022639 the check admits the lanes' kinds but
-// queue_timeline_read, and after 20261202091500, which writes the list of 20261201223438 with
-// queue_timeline_read added, the lanes' kinds plus the three of verifyingOutboxKinds. Its way
-// back, the last paragraph of the migration's header (migrations.WayBack), writes the check again
-// with merge_holds_changed, which the release before queues at each change of the document, and
-// deletes the migration's version row, so the roll-forward applies the file again and deletes what
-// that release queued.
+// admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except queue_timeline_read
+// (which admission by signals inserts into outbox_kinds in 20261203151000),
+// project_controller_publish (admitted by the later 20261201022639) and task_branch (admitted by
+// the task copies' later 20261202072600): no other kind this release queues is refused, and no
+// kind it cannot run is admitted; migrating through 20261201022639 then admits
+// project_controller_publish too (all lane kinds but queue_timeline_read and task_branch). Its way
+// back, the last paragraph of the migration's header
+// (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
+// queues at each change of the document, and deletes the migration's version row, so the
+// roll-forward applies the file again and deletes what that release queued.
 func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -89,7 +89,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		var lanes []string
 		for _, lane := range record.OutboxLanes() {
 			for _, kind := range record.LaneKinds(lane) {
-				if !slices.Contains(left, kind) {
+				if kind != record.OutboxKindTaskBranch && !slices.Contains(left, kind) {
 					lanes = append(lanes, string(kind))
 				}
 			}
@@ -126,13 +126,6 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	const projectControllerPublishVersion = 20261201022639
 	migrateThrough(t, store, projectControllerPublishVersion)
 	requireAdmittedKinds("after the project controller publication migration", lanesBut(record.OutboxKindQueueTimelineRead))
-	migrateThrough(t, store, queueTimelineReadAgainVersion)
-	head := lanesBut()
-	for _, kind := range verifyingOutboxKinds {
-		head = append(head, string(kind))
-	}
-	slices.Sort(head)
-	requireAdmittedKinds("after 20261202091500", head)
 }
 
 // admittedOutboxKinds is each kind the outbox's kind check names, in the order

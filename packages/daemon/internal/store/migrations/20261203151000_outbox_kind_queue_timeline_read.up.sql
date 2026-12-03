@@ -1,0 +1,30 @@
+-- 20261203151000_outbox_kind_queue_timeline_read.up.sql — the outbox kind that reads a pull
+-- request's merge-queue timeline for the queue signal of admission by signals
+-- (record.OutboxKindQueueTimelineRead).
+--
+-- The queue signal reads each pull request's merge-queue events from GitHub's timeline outside the
+-- fact lock: each enqueued, dequeued or merged pull request notification on a project's issue
+-- branch queues a queue_timeline_read row in the fact's own transaction. Since
+-- 20261203030347_outbox_kinds moved the outbox's kinds from outbox_kind_check into the table
+-- outbox_kinds with a foreign key from outbox.kind, this migration inserts the kind's one row into
+-- outbox_kinds and rewrites no constraint.
+--
+-- An earlier release runs over the migrated database as it stands: it puts no queue_timeline_read
+-- row on any lane and never decodes one, and the row in outbox_kinds refuses nothing it writes.
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
+-- database stopped and before the earlier image is pinned, through psql '<postgres_dsn>' -X -v
+-- ON_ERROR_STOP=1. It runs first of the ways back of the release that admits by signals, and
+-- before the way back of 20261203030347_outbox_kinds on a rollback that goes on past that release:
+-- it deletes the queued queue_timeline_read rows of the outbox first, since the foreign key
+-- outbox_kind_fkey refuses the delete of a kind a row still carries, then deletes the
+-- queue_timeline_read row of outbox_kinds, and then deletes this migration's schema_version row,
+-- so that the roll forward inserts the kind again. Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'queue_timeline_read';
+-- delete from outbox_kinds where kind = 'queue_timeline_read';
+-- delete from schema_version where version = 20261203151000;
+-- commit;
+insert into outbox_kinds (kind) values ('queue_timeline_read') on conflict do nothing;

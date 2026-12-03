@@ -375,9 +375,18 @@ func Register(mux *http.ServeMux, deps Deps) {
 // handle is route as a handler of s's listener: the caller authenticated as the row's class
 // requires, the answer's record told who it is, the row's hold step run (routeHandler.hold), and
 // the row's handler run. Register mounts every row through it, and RegisterEdge the edge's three
-// behind its gates, so a row runs one way on either listener.
+// behind its gates, so a row runs one way on either listener. A row with a bound
+// (routeHandler.bound, bounded) runs all three on a request whose context ends that long after
+// handle starts, so every read they make and the answer's record see the one bound: a store that
+// outlasts it ends the request as context.DeadlineExceeded, the broker's own failure, and a
+// caller that leaves first still ends it as context.Canceled.
 func (s *server) handle(route apiRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if route.Handler.bound > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), route.Handler.bound)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 		recorder := answer.FromContext(r.Context())
 		who, ok := s.authenticate(w, r, route)
 		if !ok {

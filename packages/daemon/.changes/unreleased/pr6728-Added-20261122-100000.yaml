@@ -11,7 +11,7 @@ body: |-
     the first issue that waits for one in the line's own order, which puts priority first. The
     second reading, `in all`, also counts each started parent in `awaiting_children` that holds no
     slot. With
-    daemon API entry `20261125162112` (`slots-reading`), `legion state --json` carries the same
+    daemon API entry `20261202220541` (`slots-reading`), `legion state --json` carries the same
     reading as `admission.slots`, with the P0 count as `p0`, each slot carries its holder's `state`
     and `since`, and each issue carries its `rank` and `rootRank`. A caller of an older contract
     gets the state without them. The controller's tick notice carries the reading as `slots`.

@@ -648,10 +648,11 @@ type Config struct {
 	// service account (system:serviceaccount:<namespace>:<name>) is one the service's pods run as. A
 	// service may be named for several accounts, one entry each, but each account is given once and
 	// proves exactly one service. A session is the service's when a launcher logged in as the
-	// service enrolled it and it is a pod whose projected token proved it runs as one of that
-	// service's accounts. A machine login's service name is the machine's own claim, approved by
-	// whoever its login names, so the pod's verified service account is what proves the service,
-	// and an account bound to two names would prove neither. A namespace's default account
+	// service, or as a service whose BROKER_SERVICE_ENROLLERS entry lists it, enrolled it and it is
+	// a pod whose projected token proved it runs as one of that service's accounts. A machine
+	// login's service name is the machine's own claim, approved by whoever its login names, so the
+	// pod's verified service account is what proves the service, and an account bound to two names
+	// would prove neither. A namespace's default account
 	// (system:serviceaccount:<namespace>:default) is refused: every pod in the namespace whose spec
 	// names no account runs as it and can mount a token of an audience BROKER_K8S_OIDC_AUDIENCE
 	// lists, so it proves nothing about which pods are the service's. Keyed by account, each
@@ -689,6 +690,35 @@ type Config struct {
 	// authenticates none of the routes a service calls as itself: serviceAuth refuses it
 	// 403 PERSON_ACCOUNT.
 	ServiceLogins map[string]string
+	// BROKER_SERVICE_ENROLLERS: the services whose logins may enrol the pods of another service,
+	// whitespace-separated <enroller service>=<pod service> entries, such as
+	// legion-daemon=legion-worker. A token login of service E (BROKER_SERVICE_LOGINS) enrols a pod
+	// whose account BROKER_SERVICES binds to service S where S is E, as with the setting unset, or
+	// where an entry lists E=S (enroll.Service.launches). The login that made the enrollment of
+	// such a pod that does not run as the login's own account ends it while its credential
+	// authenticates, whatever BROKER_SERVICES and this setting say. A credential authenticates
+	// only while BROKER_SERVICE_LOGINS names its account (enroll.Service.tokenLoginListed). On
+	// this release one ServiceAccount holds one live login credential (migration 0015's
+	// launcher_credentials_live_subject, which migration 0029 keeps for one release), so each
+	// later login of the launcher's account, from a restarted or a replaced pod, is that login,
+	// and its end reads neither BROKER_SERVICES nor this setting. From the release that drops that
+	// index, each pod's login has a credential of its own, and another token login of the same
+	// ServiceAccount and service ends the enrollment only while BROKER_SERVICES binds the pod's
+	// account to that service or to one this setting lists for it (enroll.Service.sameLauncher),
+	// so this setting decides that end as it decides an enrollment. A login of another account or
+	// service is refused NOT_ENROLLING_CREDENTIAL, and a person's login OPERATOR_MISMATCH. Such a
+	// pod asks for secrets as S, never as E (enroll.PodService, read by
+	// requests.Machine.requester). Keyed by the enroller service, each answering the pod services
+	// its entries list, in the order given. Refused at start, naming the entry: one not of that
+	// form, an E that no BROKER_SERVICE_LOGINS entry logs in as, and an S that no BROKER_SERVICES
+	// entry binds an account to. E is read from the logins and not from BROKER_SERVICES, since a
+	// launcher's service need own no pod account: a deployment may bind its workers' accounts to
+	// legion-worker and no account to legion-daemon, the service its daemon logs in as. An entry
+	// given twice is one pair. A person's pod login (BROKER_POD_OPERATORS) enrols its own pod
+	// alone, whatever this lists. Unset or empty, each login enrols, beside its own pod, only the
+	// pods of its own service; the login that made an enrollment under the setting still ends it
+	// after the setting is removed, while its credential authenticates.
+	ServiceEnrollers map[string][]string
 	// BROKER_POD_REGISTRARS: who may register which pods at POST /v1/oauth/exchange/pod-sessions,
 	// whitespace-separated <registrar account>=<pod account> entries, such as
 	// system:serviceaccount:legion-system:legion-daemon-legion=system:serviceaccount:legion:legion-worker,
@@ -1194,6 +1224,47 @@ func servicesByAccount(entries []serviceAccountEntry) map[string]string {
 		byAccount[entry.subject] = entry.service
 	}
 	return byAccount
+}
+
+// parseServiceEnrollers reads setting's whitespace-separated <enroller service>=<pod service>
+// entries, the form BROKER_SERVICE_ENROLLERS takes, keyed by the enroller service, each answering
+// the pod services its entries list in the order given (Config.ServiceEnrollers). logins and
+// services are BROKER_SERVICE_LOGINS' and BROKER_SERVICES' accounts, each answering its service
+// (servicesByAccount). It refuses, naming the entry: one not of that form, such as one with no
+// "=" or with a second one; an enroller that no login logs in as; and a pod service that no
+// BROKER_SERVICES entry binds an account to. The enroller is read from the logins and not from
+// BROKER_SERVICES, since a launcher's service need own no pod account. A pair given twice is kept
+// once. No entry, no map: a setting left unset, empty or white space alone reads nil.
+func parseServiceEnrollers(setting, value string, logins, services map[string]string) (map[string][]string, error) {
+	entries := strings.Fields(value)
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	loginServices := make(map[string]bool, len(logins))
+	for _, service := range logins {
+		loginServices[service] = true
+	}
+	podServices := make(map[string]bool, len(services))
+	for _, service := range services {
+		podServices[service] = true
+	}
+	enrollers := make(map[string][]string)
+	for _, text := range entries {
+		enroller, pod, ok := strings.Cut(text, "=")
+		if !ok || !record.ValidService(enroller) || !record.ValidService(pod) {
+			return nil, fmt.Errorf("%s must be <enroller service>=<pod service> entries, each service lowercase letters, digits and hyphens, at most 64, got %q", setting, text)
+		}
+		if !loginServices[enroller] {
+			return nil, fmt.Errorf("%s names the enroller service %q, got %q, but no BROKER_SERVICE_LOGINS entry logs in as it; an enroller is a service a launcher logs in as with its own token", setting, enroller, text)
+		}
+		if !podServices[pod] {
+			return nil, fmt.Errorf("%s names the pod service %q, got %q, but no BROKER_SERVICES entry binds an account to it; an enroller enrols the pods of an account BROKER_SERVICES binds", setting, pod, text)
+		}
+		if !slices.Contains(enrollers[enroller], pod) {
+			enrollers[enroller] = append(enrollers[enroller], pod)
+		}
+	}
+	return enrollers, nil
 }
 
 // bindOnce records in seen that account proves service, refusing an account seen already, since
@@ -2658,6 +2729,9 @@ func Load(getenv func(string) string) (Config, error) {
 	// doc says. An account BROKER_POD_OPERATORS maps is the exception: mappedAccountRefusal,
 	// below, refuses it.
 	cfg.ServiceLogins = servicesByAccount(logins)
+	if cfg.ServiceEnrollers, err = parseServiceEnrollers("BROKER_SERVICE_ENROLLERS", getenv("BROKER_SERVICE_ENROLLERS"), cfg.ServiceLogins, cfg.ServicesByAccount); err != nil {
+		return Config{}, err
+	}
 	if cfg.SessionAccountPairs, err = parseSessionAccountPairs("BROKER_SESSION_ACCOUNT_PAIRS", getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
 		return Config{}, err
 	}

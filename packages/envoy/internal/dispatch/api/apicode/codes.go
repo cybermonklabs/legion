@@ -204,6 +204,7 @@ var (
 	DocumentLoads                      = both("DOCUMENT_LOADS", http.StatusConflict)
 	DocumentUnloadable                 = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
 	DocumentWriterNotArchitect         = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
+	DueDateInput                       = both("DUE_DATE_INPUT", http.StatusBadRequest)
 	DurationInput                      = both("DURATION_INPUT", http.StatusBadRequest)
 	EditLostToConcurrentChange         = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull                      = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)

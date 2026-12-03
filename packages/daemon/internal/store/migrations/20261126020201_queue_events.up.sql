@@ -30,12 +30,9 @@
 --     reason rather than as an empty queue.
 --
 -- The outbox kind that reads a pull request's timeline after a queue move, queue_timeline_read,
--- is admitted by 20261126190955_outbox_kinds_with_the_queue_timeline_read and then, after
--- 20261129041016_drop_merge_holds, 20261201022639_project_controller_publish,
--- 20261201223437_done_by_checks and 20261201223438_merged_new_work, by
--- 20261202091500_outbox_kinds_with_the_queue_timeline_read_again, whose list is the last on every
--- database. This migration writes no list, so its way back and its roll forward leave the kind
--- check as it stands.
+-- is inserted into outbox_kinds by 20261203151000_outbox_kind_queue_timeline_read. This migration
+-- writes neither outbox_kinds nor outbox_kind_check, so its way back and its roll forward leave
+-- both as they stand.
 --
 -- Every time is written from GitHub's timeline or the daemon's clock, never by a column default.
 --
@@ -47,9 +44,10 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon that shares the database stopped and before
 -- the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Deleting
--- queue_timeline_read rows removes the rows an earlier release has no lane for; dropping
--- queue_events, queue_progress and read_error, deleting the queue row of signal_inputs and
--- deleting this version row lets the roll-forward apply this migration anew and record a fresh
+-- queue_timeline_read rows removes any row an earlier release has no lane for (harmless and
+-- idempotent after 20261203151000_outbox_kind_queue_timeline_read's way back, which runs first);
+-- dropping queue_events, queue_progress and read_error, deleting the queue row of signal_inputs
+-- and deleting this version row lets the roll-forward apply this migration anew and record a fresh
 -- kept_since at its first boot.
 --
 -- begin;

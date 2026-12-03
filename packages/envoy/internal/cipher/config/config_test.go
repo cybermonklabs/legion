@@ -1586,6 +1586,103 @@ func TestLoadTakesOneAccountInBothServiceLists(t *testing.T) {
 	}
 }
 
+// TestTheEnrollersSettingIsRead pins BROKER_SERVICE_ENROLLERS: <enroller service>=<pod service>
+// entries separated by white space of any kind, read keyed by the enroller service, each answering
+// the pod services its entries list in the order given. Unset, empty and white space alone read
+// nil. Two enrollers read one pod service each, and one enroller with two entries reads both. The
+// value Legion's worker split sets, legion-daemon=legion-worker, loads where no account of
+// BROKER_SERVICES is bound to legion-daemon, since the enroller is read from BROKER_SERVICE_LOGINS,
+// and that row checks that its settings still model the split. Each bad entry follows a good one,
+// so a loader that reads the first entry alone does not pass, and is refused naming the setting
+// and the entry: one with no "=", a pod service that no BROKER_SERVICES entry binds an account to,
+// whose refusal names BROKER_SERVICES too, and an enroller that no BROKER_SERVICE_LOGINS entry logs
+// in as, whose refusal names BROKER_SERVICE_LOGINS too. The three negative controls it catches: a
+// loader that skips the pod service's check (the legion-daemon=nobody row loads), one that checks
+// the enroller against BROKER_SERVICES rather than the logins (the split's row is refused), and one
+// that splits entries on commas (the two-entry rows are refused).
+func TestTheEnrollersSettingIsRead(t *testing.T) {
+	const good = "legion-daemon=legion-worker"
+	// withEnrollers is the cluster issuer with two logins, legion-daemon's and other-launcher's,
+	// and two services whose pods run as accounts of their own, legion-worker and legion-cache, so
+	// no account BROKER_SERVICES binds is legion-daemon's: the shape of Legion's worker split.
+	withEnrollers := func(value string, set bool) map[string]string {
+		e := withK8sIssuer()
+		e["BROKER_SERVICE_LOGINS"] = "legion-daemon=system:serviceaccount:legion-system:legion-daemon-legion other-launcher=system:serviceaccount:other:other-daemon"
+		e["BROKER_SERVICES"] = "legion-worker=system:serviceaccount:legion:legion-worker legion-cache=system:serviceaccount:legion:legion-cache"
+		if set {
+			e["BROKER_SERVICE_ENROLLERS"] = value
+		}
+		return e
+	}
+	for _, row := range []struct {
+		name string
+		// value is BROKER_SERVICE_ENROLLERS, set only where set is true.
+		value string
+		set   bool
+		// refused is every text the refusal must name; none for a value that loads.
+		refused []string
+		// want is what a value that loads reads.
+		want map[string][]string
+		// split marks the row of the value Legion's worker split sets, which also checks that the
+		// row's settings still model that split.
+		split bool
+	}{
+		{name: "unset"},
+		{name: "empty", set: true},
+		{name: "white space alone", value: " \n\t ", set: true},
+		{
+			name: "two entries of two enrollers", value: " legion-daemon=legion-worker\n\tother-launcher=legion-cache ", set: true,
+			want: map[string][]string{"legion-daemon": {"legion-worker"}, "other-launcher": {"legion-cache"}},
+		},
+		{
+			name: "two entries of one enroller", value: "legion-daemon=legion-worker legion-daemon=legion-cache", set: true,
+			want: map[string][]string{"legion-daemon": {"legion-worker", "legion-cache"}},
+		},
+		{
+			name: "the worker split's value", value: good, set: true,
+			want:  map[string][]string{"legion-daemon": {"legion-worker"}},
+			split: true,
+		},
+		{
+			name: "an entry with no =", value: good + " legion-daemon", set: true,
+			refused: []string{"BROKER_SERVICE_ENROLLERS", strconv.Quote("legion-daemon")},
+		},
+		{
+			name: "a pod service BROKER_SERVICES binds no account to", value: good + " legion-daemon=nobody", set: true,
+			refused: []string{"BROKER_SERVICE_ENROLLERS", strconv.Quote("legion-daemon=nobody"), "BROKER_SERVICES"},
+		},
+		{
+			name: "an enroller no BROKER_SERVICE_LOGINS entry logs in as", value: good + " nobody=legion-worker", set: true,
+			refused: []string{"BROKER_SERVICE_ENROLLERS", strconv.Quote("nobody=legion-worker"), "BROKER_SERVICE_LOGINS"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg, err := Load(env(withEnrollers(row.value, row.set)))
+			for _, name := range row.refused {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("Load = %v, want a refusal naming %s", err, strings.Join(row.refused, " and "))
+				}
+			}
+			if len(row.refused) > 0 {
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load = %v, want no refusal", err)
+			}
+			if row.split {
+				logsIn := slices.Contains(slices.Collect(maps.Values(cfg.ServiceLogins)), "legion-daemon")
+				bound := slices.Contains(slices.Collect(maps.Values(cfg.ServicesByAccount)), "legion-daemon")
+				if !logsIn || bound {
+					t.Fatalf("ServiceLogins = %v and ServicesByAccount = %v, want a login of legion-daemon and no account bound to it: the row no longer models Legion's worker split", cfg.ServiceLogins, cfg.ServicesByAccount)
+				}
+			}
+			if !reflect.DeepEqual(cfg.ServiceEnrollers, row.want) {
+				t.Fatalf("ServiceEnrollers = %#v, want exactly %#v", cfg.ServiceEnrollers, row.want)
+			}
+		})
+	}
+}
+
 // TestRegistrarSettings pins BROKER_POD_REGISTRARS and BROKER_POD_REGISTRATION_AUDIENCE. Unset,
 // the broker loads with no entry and no audience, a registration route that admits nothing. Each
 // malformed entry of the list — one without exactly one "=", an account that is no ServiceAccount

@@ -216,15 +216,27 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
 // state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240), the removal
 // of the merge holds (20261129041016), the controller publication (20261201022639, beside
-// 20261201022640, which adds controllers.publication_revision) and the done-by-checks and
-// merged-new-work migrations, whose lists, written after the controller publication's, are the
-// last word of the check. Main has recorded none of the ten, and the upgrade applies all of them
-// whatever main's newest version is: Store.apply asks each migration whether its own version is
-// recorded.
+// 20261201022640, which adds controllers.publication_revision), the done-by-checks and
+// merged-new-work migrations and then the task copies (20261202072600), whose list, written after
+// every other, is the last word of the check. Main has recorded none of the eleven, and the
+// upgrade applies all of them whatever main's newest version is: Store.apply asks each migration
+// whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
+	// The baseline predates the stacked merge record, which writes no kind list.
+	mergedIntoIssueBaseVersion: true,
+
+	// The outbox kinds write no kind list of the old kind; their table holds the last list.
+	migrations.OutboxKinds: true,
+
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
-	dropMergeHoldsVersion: true, doneByChecksVersion: true, mergedNewWorkVersion: true,
-	20261201022639: true, 20261201022640: true,
+	dropMergeHoldsVersion: true,
+	// The branch refusals (20261202160500) write no kind list; the upgrade applies them too.
+	branchRefusalsVersion: true,
+	20261201022639:        true,
+	20261201022640:        true,
+	doneByChecksVersion:   true,
+	mergedNewWorkVersion:  true,
+	migrations.TaskCopies: true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
@@ -240,15 +252,16 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
 // holds change (20261126110259), the state events (20261126163320), the run retros
 // (20261126164240), the removal of the merge holds (20261129041016), the controller publication
-// (20261201022639) and the done-by-checks and merged-new-work migrations over those rows, and
-// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the
-// eight kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. After
-// the upgrade the outbox refuses a merge_holds_changed row, the kind 20261126110259 adds: the
-// removal's list, the controller publication's and the done-by-checks and merged-new-work lists
-// above them leave it out, and the merged-new-work migration's list is the last word of the
-// check. The negative controls are each of the eight kinds taken out of any of the seven lists,
-// where the Migrate below then fails on that pending row, and merge_holds_changed put back in the
-// last one, where the row queued after the upgrade is taken.
+// (20261201022639), the done-by-checks and merged-new-work migrations and then the task copies
+// (20261202072600) over those rows, and `ADD CONSTRAINT … CHECK` validates the rows the table
+// holds, so a list that left any of the eight kinds out would fail Migrate (SQLSTATE 23514) and
+// leave the daemon unable to boot. After the upgrade the outbox refuses a merge_holds_changed row,
+// the kind 20261126110259 adds: the removal's list, the controller publication's, the
+// done-by-checks and merged-new-work lists and the task copies' above them leave it out, and the
+// task copies' list is the last word of the check. The negative controls are each of the eight
+// kinds taken out of any of the eight lists, where the Migrate below then fails on that pending
+// row, and merge_holds_changed put back in the last one, where the row queued after the upgrade
+// is taken.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -258,7 +271,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if thisBranchsMigrationsMainLacks[migration.Version] {
+		if thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > migrations.OutboxKinds {
 			continue
 		}
 		if _, err := store.apply(ctx, migration); err != nil {
@@ -440,26 +453,24 @@ const mainsAppliedSequence = 20261121170714
 // kinds its check admits, the three state kinds among them, which its daemon queues on each
 // project's state lane, and the upgrade rewrites the check over them with the run retros' list,
 // the list of the removal of the merge holds, the controller publication's (20261201022639), the
-// done-by-checks and merged-new-work lists, and then admission by signals' 20261202091500: each
-// state row stands through all six, and after them the outbox takes a row of each state kind and
-// of retro_bound. Main's database at e0d5db543e06 holds a row of each of the thirty-seven kinds
-// its check admits and two architect's notices, one of the merge holds and one of another kind,
-// and the upgrade applies the removal of the merge holds (20261129041016) and the migrations above
-// it: it deletes the merger's merge_holds_changed row and the notice of the merge holds, keeps
-// every other row, and refuses the kind after it. Main's database at d8bc146d6044 holds a row of
-// each of the thirty-seven kinds its check admits, project_controller_publish of 20261201022639
-// among them, which its daemon queues to publish a project's controller and which waits while
-// Dispatch lacks the route, and the upgrade applies admission by signals' kind list 20261126190955
-// below main's newest and then the lists above it through 20261202091500: the publication's row
-// stands through them all, and after them the outbox takes a queue_timeline_read row. Main's
-// database at 399b1872, the main legion/INFRA-7203 merged, holds a row of each of the forty kinds
-// its check admits, project_controller_publish of 20261201022639, close_read and
-// close_wait_publish of 20261201223437 and merge_read of 20261201223438 among them, and the
-// upgrade applies admission by signals' kind list 20261126190955 below main's newest and then
-// 20261202091500 over them: every one of those rows stands through both, and after them the outbox
-// takes a queue_timeline_read row. Its control is 20261126190955's list without close_read,
-// close_wait_publish and merge_read, where the upgrade fails on those rows (SQLSTATE 23514). This
-// branch's
+// done-by-checks and merged-new-work lists, and then the task copies' (20261202072600), before
+// 20261203030347_outbox_kinds moves the kinds to outbox_kinds and 20261203151000 inserts
+// queue_timeline_read: each state row stands through them all, and after them the outbox takes a
+// row of each state kind and of retro_bound. Main's database at e0d5db543e06 holds a row of each of
+// the thirty-seven kinds its check admits and two architect's notices, one of the merge holds and
+// one of another kind, and the upgrade applies the removal of the merge holds (20261129041016) and
+// the migrations above it: it deletes the merger's merge_holds_changed row and the notice of the
+// merge holds, keeps every other row, and refuses the kind after it. Main's database at
+// d8bc146d6044 holds a row of each of the thirty-seven kinds its check admits,
+// project_controller_publish of 20261201022639 among them, which its daemon queues to publish a
+// project's controller and which waits while Dispatch lacks the route, and after the upgrade the
+// publication's row stands and the outbox takes a queue_timeline_read row. Main's database at
+// 399b1872, the main legion/INFRA-7203 merged, holds a row of each of the forty kinds its check
+// admits, project_controller_publish of 20261201022639, close_read and close_wait_publish of
+// 20261201223437 and merge_read of 20261201223438 among them, and main's database at 0f5434c8 holds
+// a row of each of the forty-one kinds its outbox_kinds table admits, task_branch among them: on
+// both, every pending row stands through the upgrade and after it the outbox takes a
+// queue_timeline_read row. This branch's
 // database at 10e98a85ef53 holds a row of the copy of Dispatch's issues as the release before
 // 20261121170714 writes one, and the upgrade gives it applied_seq at 0. Its database at
 // 03ac783258da holds a phases row as the release before 20261117034837 writes one, and the upgrade
@@ -509,9 +520,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	// after d8bc146d6044 numbered below controllerPublicationRevisionVersion.
 	const stackedCheckWaitsVersion = 20261130100000
 	// admitsBySignals is each migration of admission by signals (cybermonklabs/legion#5603) below
-	// the newest of main's databases at dc18a1fed31c, at e0d5db543e06, at d8bc146d6044 and at
-	// 399b1872, none of which main recorded; the databases at e0d5db543e06, at d8bc146d6044 and at
-	// 399b1872 also lack queueTimelineReadVersion, above the first's.
+	// the newest of main's databases at dc18a1fed31c, at e0d5db543e06, at d8bc146d6044, at
+	// 399b1872 and at 0f5434c8, none of which main recorded; 20261203151000 stands above them all.
 	admitsBySignals := []int{memoryKillsVersion, queueEventsVersion, approvalAsksVersion, modelRequestsVersion,
 		signalDeadlinesVersion, signalSettingsVersion}
 	for _, release := range []releaseDatabase{
@@ -578,7 +588,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			name:   "main at e0d5db543e06",
 			newest: claimLeftVersion,
 			// Main numbered the look id's migration below its newest after that commit.
-			lacks: append([]int{lookIDVersion, queueTimelineReadVersion}, admitsBySignals...),
+			lacks: append([]int{lookIDVersion}, admitsBySignals...),
 			seed: func(t *testing.T, store *Store) {
 				queueMainsKinds(t, store)
 				for _, kind := range []string{"merge-holds-changed", "child-closed"} {
@@ -604,7 +614,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			newest: controllerPublicationRevisionVersion,
 			// legion/INFRA-7203 numbered the slots reading's times below main's newest, and main
 			// landed stacked_check_waits after d8bc146d6044 numbered below it too.
-			lacks: append([]int{slotsReadingVersion, queueTimelineReadVersion, stackedCheckWaitsVersion}, admitsBySignals...),
+			lacks: append([]int{slotsReadingVersion, stackedCheckWaitsVersion}, admitsBySignals...),
 			seed:  queueMainsKinds,
 			check: func(t *testing.T, store *Store) {
 				const pending = `select kind from outbox where kind = 'project_controller_publish'`
@@ -620,11 +630,37 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			name:   "main at 399b1872",
 			newest: mergedNewWorkVersion,
 			// legion/INFRA-7203 numbered the slots reading's times below main's newest.
-			lacks: append([]int{slotsReadingVersion, queueTimelineReadVersion}, admitsBySignals...),
+			lacks: append([]int{slotsReadingVersion}, admitsBySignals...),
 			seed:  queueMainsKinds,
 			check: func(t *testing.T, store *Store) {
 				const pending = `select kind from outbox where kind in ('project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read') order by kind`
 				if got, want := rowsAsText(t, store, pending), []string{"close_read", "close_wait_publish", "merge_read", "project_controller_publish"}; !slices.Equal(got, want) {
+					t.Errorf("main's newest rows after the upgrade = %v, want %v: the one of each kind main's daemon left pending", got, want)
+				}
+				if err := queueRowOfKind(store, "queue_timeline_read"); err != nil {
+					t.Errorf("queue a queue_timeline_read row after the upgrade: %v", err)
+				}
+			},
+		},
+		{
+			name:   "main at 0f5434c8",
+			newest: migrations.OutboxKinds,
+			lacks:  admitsBySignals,
+			seed: func(t *testing.T, store *Store) {
+				kinds := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
+				if len(kinds) == 0 {
+					t.Fatal("main's outbox_kinds table holds no kind")
+				}
+				for _, kind := range kinds {
+					if err := queueRowOfKind(store, kind); err != nil {
+						t.Fatalf("queue the %s row main's outbox_kinds admits: %v", kind, err)
+					}
+				}
+				t.Logf("main's database holds a row of each of the %d kinds its outbox_kinds table admits", len(kinds))
+			},
+			check: func(t *testing.T, store *Store) {
+				const pending = `select kind from outbox where kind in ('project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read', 'task_branch') order by kind`
+				if got, want := rowsAsText(t, store, pending), []string{"close_read", "close_wait_publish", "merge_read", "project_controller_publish", "task_branch"}; !slices.Equal(got, want) {
 					t.Errorf("main's newest rows after the upgrade = %v, want %v: the one of each kind main's daemon left pending", got, want)
 				}
 				if err := queueRowOfKind(store, "queue_timeline_read"); err != nil {

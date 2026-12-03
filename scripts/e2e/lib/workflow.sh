@@ -777,6 +777,9 @@ merge_when_clean() {
       note "$repo_name#$pr is armed ($armed; mergeStateStatus $pull_request_merge_state): no hand merge, waiting for it to land"
     fi
     [ -n "$pull_request_armed" ] || [ "$pull_request_merge_state" != CLEAN ] || break
+    # The bound is checked after the read, never before the first one: SECONDS counts whole seconds,
+    # so a check before it can find a short bound already spent, and the timeout would have no read
+    # to name.
     ((SECONDS - started < bound)) || break
     if ((SECONDS - beat >= 60)); then
       beat=$SECONDS

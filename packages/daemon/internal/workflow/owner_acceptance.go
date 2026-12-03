@@ -79,7 +79,7 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, issue, w)
+	at, err := e.standingPart(ctx, tx, issue, w, nil)
 	if err != nil {
 		return err
 	}
@@ -88,9 +88,13 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, issue reco
 
 // tellOwner queues the one notice owner-step of step, the owner's acceptance of issue, to the
 // owner (record.OwnerStepNotice): the step's role, the phase the issue stands in, task, the text
-// the owner is told to work, and the run it tells, the step's place and starts, the count of
-// starts that began its run (record.Notice.OwnerStep), which the daemon's executor holds the notice
-// to, so a notice of a run that ended is never delivered. It is the one writer of the notice.
+// the owner is told to work, as its Reason, and the run it tells, the step's place and starts, the
+// count of starts that began its run (record.Notice.OwnerStep), which the daemon's executor holds
+// the notice to, so a notice of a run that ended is never delivered. A later version of the plan
+// can change the text of the task's block while the notice waits, so the executor publishes the
+// Reason with the text the plan in force gives at the publish in its owners part (WithTaskText,
+// the daemon's deliverNotice), as the daemon's send of a held task does. It is the one writer of
+// the notice.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
 	run := stepRun(step.place, starts)
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: issue.Phase,
@@ -157,7 +161,7 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.resumeTaskOn(ctx, tx, issue, w)
+	task, err := e.resumeTaskOn(ctx, tx, issue, w, nil)
 	if err != nil {
 		return owedStep{}, false, err
 	}
@@ -592,7 +596,7 @@ func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
-	task, err := e.resumeTaskOn(ctx, tx, issue, w)
+	task, err := e.resumeTaskOn(ctx, tx, issue, w, nil)
 	if err != nil {
 		return err
 	}

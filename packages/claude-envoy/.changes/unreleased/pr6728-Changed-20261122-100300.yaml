@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    The packed plugin declares the daemon API contract that includes entry `20261125162112`
+    The packed plugin declares the daemon API contract that includes entry `20261202220541`
     (`slots-reading`), which adds the slots reading to the state:
     `admission.slots`, with its `p0`, how many of the holders are P0, each slot's holder `state` and
     `since`, and each issue's `rank` and

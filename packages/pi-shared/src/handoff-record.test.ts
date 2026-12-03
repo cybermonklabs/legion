@@ -261,6 +261,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     testing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     reviewing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    step: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -278,6 +279,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row({ thrown: PUSH_IT }, "@- and origin", "no request"),
     testing: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     reviewing: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    step: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row("@-", "@-", "200"),
     merging: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -297,6 +299,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     testing: row({ record: "test" }, "nothing", "200"),
     reviewing: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    step: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -314,6 +317,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     testing: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     reviewing: row({ record: "review" }, "nothing", "200"),
+    step: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -331,6 +335,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     testing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     reviewing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    step: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row("@-", "@-", "200"),
@@ -348,6 +353,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     testing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     reviewing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
+    step: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     accepting: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     retro: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     merging: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
@@ -472,6 +478,34 @@ test("every role in every phase: a phase the issue has left runs no workspace ch
     }
   }
   expect(rows).toBe(LEGION_ROLES.length * LEGION_PHASES.length);
+  expect(wrong).toEqual([]);
+});
+
+// A role of the deployment works step alone (`phase.LeftBy`), so its completion is of step
+// wherever the issue stands (`completedPhase`), and step ends with no handoff (`phase.Handoff`):
+// it sends the commit the workspace stands on, and reads no record of Dispatch, though Dispatch
+// holds one of every word.
+test("a role of the deployment sends @- wherever the issue stands, and reads no record", async () => {
+  const wrong: string[] = [];
+  const wanted = sentLine({ commit: SIBLING });
+  for (const phase of LEGION_PHASES) {
+    const { jj, asked } = siblingWorkspace();
+    const dispatch = everyRecord();
+    const report = await findHandoffReport({
+      phase,
+      role: "checker",
+      env,
+      jj,
+      latestHandoff: dispatch.latestHandoff,
+    }).catch((error: Error) => error);
+    const sent = report instanceof Error ? `nothing: ${report.message}` : sentLine(report);
+    const reads = asked.length === 0 ? "nothing" : asked.join(" and ");
+    if (sent !== wanted || reads !== "@-" || dispatch.reads.length > 0) {
+      wrong.push(
+        `the checker at ${phase} sent ${sent}, reading ${reads} of the workspace and [${dispatch.reads.join(", ")}] of Dispatch; want ${wanted}, reading @-`
+      );
+    }
+  }
   expect(wrong).toEqual([]);
 });
 

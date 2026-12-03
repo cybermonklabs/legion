@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The daemon reads what ended each watched issue pod where its informer delivers the end, and writes one line for the reading that decides the end: `sandbox runtime: read what ended a watched pod`, with the pod, the reading, the words it was made from, the reason the cluster gave and, as `ended`, every role of the pod whose process the end ended, at warning level for `pod_end_not_ours` and at info level for `pod_end_ours`.
+  An end is `pod_end_not_ours` where the pod, not yet terminal, carries a deletion timestamp that no act of the daemon's own accounts for, or where it ended with a `DisruptionTarget` condition or the reason `Terminated`, `NodeShutdown` or `Preempted`; `Evicted` counts only with the condition, and not when the kubelet's message names a container of the pod over its memory or ephemeral-storage request.
+  An end the daemon itself started is `pod_end_ours`: before each act that ends a pod (a close, a release, a tree's cleanup, the orphan sweep, an update round's or a launch's replacement, a relabel, a repository cache's suspension) the daemon records the pod, and where its informer has not yet seen the pod it reads it from the API server.
+  A read that fails records nothing and logs `sandbox runtime: could not read the pod an act of the daemon's is about to end; its end is not recorded as the daemon's own` at warning level.
+  Those reads make a launch try's bound (`sandbox.Runtime.LaunchBound`) 2 minutes longer: about 6 h 7 min 11 s at the defaults (was 6 h 5 min 11 s), and 6 h 12 min 11 s with `keep_volume`.
+  The runtime also marks a death of the pod's own memory or disk use with its cause and numbers: the `roles` container's memory limit when it ended `OOMKilled`, the disk limit of an `Evicted` end with no `DisruptionTarget` condition, and the container, use and request of a node-pressure eviction over its request.
+  The supervisor does not act on the reading or the cause yet: every end is relaunched and charged as before, and the reading reaches a role only as words at the end of the death's account (`lastDeathCause`).
+time: 2026-11-29T18:34:34.057695022Z
+custom:
+    Issue: pr6329

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -22,7 +24,8 @@ const maxPages = 100
 // Reconciler is its caller's to choose; *cistore.Writer satisfies it. Its three record calls
 // answer whether what they wrote changed the head's record, which is how a pass knows a record to
 // count, and RecordRuns writes every check run of one head in one compare-and-swap (recordRuns).
-// CarriesHead is what the pass asks before it reads a head and after (Pass). VerifyRequests,
+// CarriesHead is what the pass asks before it reads a head and after, and ReadMarks what it asks
+// as it begins, to tell the listener it runs beside (Pass). VerifyRequests,
 // MarkVerified and DoneVerifying are the verify loop's answer to a listener holding a settlement
 // until a GitHub read, and ReadRequests and DoneReading its answer to a listener holding a head on
 // a run whose end may be lost or a workflow run waiting for approval (Reconciler.Verify).
@@ -30,7 +33,8 @@ type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
-	CarriesHead(owner, repo, number, sha string) (bool, error)
+	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
+	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error
@@ -170,10 +174,9 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 
 // recordStatuses writes each commit status GitHub answered whose state the record keeps. A pending
 // status maps to no observation (contracts.GithubStatusObservation) and is not recorded, so a
-// context that stays pending holds no head back. A status goes through no review App rule: a
-// status named for a verdict check is an entry of its own and never stands for that check. cistore
-// answers a status its bounds refuse as no change and no error, so every failed write here is one
-// a later read might make land.
+// context that stays pending holds no head back. A status named legion-verdict is an
+// ordinary status, not a verdict check run. The store reports refused statuses as no
+// change and no error, so a write error here is one a later read can retry.
 func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
 	ok = true
 	for _, raw := range items {
@@ -268,22 +271,25 @@ func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullH
 	return changedRecord, ok
 }
 
-// recordVerdict reports whether a check run is one to record under the review App's rule, which
-// every run but a verdict check is: a verdict check (`tester`, `architect`) is recorded only when
-// the review App created it, and none at all while DISPATCH_REVIEWER_APP_ID is unset
-// (contracts.ReviewerVerdictDecision). A run the rule drops is named at WARN, since a verdict a
-// person can see on the pull request reaching no record is a thing to be able to read.
+// recordVerdict applies the App rule to check runs, not commit statuses.
+// Warn when a verdict run is untrusted or the App is unset.
+// The daemon's own legion-verdict run is expected output, so log its exclusion at DEBUG.
 func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pullHead) bool {
-	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.ReviewerAppID) {
-	case contracts.VerdictNoReviewerApp:
-		r.Logger.Warn("ci reconcile dropped a verdict check: DISPATCH_REVIEWER_APP_ID is not set",
+	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.VerdictAppID) {
+	case contracts.VerdictNoVerdictApp:
+		r.Logger.Warn("ci reconcile dropped a verdict check: DISPATCH_VERDICT_APP_ID is not set",
 			"check", observation.CheckName, "app_id", observation.AppID,
 			"repository", head.repository(), "pr", head.number)
 		return false
 	case contracts.VerdictUntrusted:
 		r.Logger.Warn("ci reconcile ignored a verdict check another App created",
 			"check", observation.CheckName, "app_id", observation.AppID,
-			"expected_app_id", r.ReviewerAppID, "repository", head.repository(), "pr", head.number)
+			"expected_app_id", r.VerdictAppID, "repository", head.repository(), "pr", head.number)
+		return false
+	case contracts.VerdictAppsOwnRun:
+		r.Logger.Debug("ci: left out the verdict App's own legion-verdict run",
+			"check_run", observation.CheckRunID, "app_id", observation.AppID,
+			"repository", head.repository(), "pr", head.number, "sha", head.sha)
 		return false
 	}
 	return true

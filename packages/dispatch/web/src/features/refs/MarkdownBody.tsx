@@ -317,8 +317,12 @@ interface MarkdownBodyProps {
  * `tree` is drawn in the commit that mounts it, however long it is. Either way, the `block`
  * variant fills the element a piece at a time (`paintBlockInSlices`) wherever the document holds
  * more nodes than one task puts into the page (`paintsAcrossTasks`), so the 16,000 elements of
- * an 8,000-item list never reach it in one task. A preview that must clamp its rendered line is
- * `MarkdownPreview`, which draws the same trees with the same engine.
+ * an 8,000-item list never reach it in one task. A body is not a document, so raw HTML in one
+ * is read as the text it shows (`rawHtml: "text"`): an HTML comment - the `<!-- legion: … -->`
+ * footer an agent appends, say - draws as nothing, as GitHub draws it, and any other raw HTML
+ * draws as its own literal characters, never as HTML, with the Markdown around it formatted as
+ * ever. A preview that must clamp its rendered line is `MarkdownPreview`, which draws the same
+ * trees with the same engine and the same policy.
  *
  * A bare issue key, and a `#` and the id of a question block of `source`'s document, read as
  * references too, and link where they name something (`useTextReferences`). A caller names the
@@ -377,6 +381,7 @@ function PaintedBody({
       pictures: variant,
       onRendered,
       paintInSlices: inline ? undefined : paintBlockInSlices,
+      rawHtml: "text",
       references,
       softBreaks,
     }

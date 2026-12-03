@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-    The daemon API mirror reads the `slots-reading` entry (`20261125162112`). `api.Admission` carries `slots`, the slots reading:
+    The daemon API mirror reads the `slots-reading` entry (`20261202220541`). `api.Admission` carries `slots`, the slots reading:
     the slots in use and the cap, `p0`, how many of those holders are P0 (the number
     `admission.p0Holders` gives, so the slots in use can be more than the cap), the holders counted
     by what each does (`working`, `stopped`,

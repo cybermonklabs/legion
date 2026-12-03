@@ -21,8 +21,8 @@ const queueEventsRelease = "the release that keeps each merge-queue timeline eve
 // daemon has kept, which the 6-hour delete of queue_events leaves, and adds read_error on
 // signal_inputs so a failed boot read marks the queue input absent with its reason until a read
 // succeeds. Its way back drops both tables, deletes queue_timeline_read rows (the kind
-// 20261126190955 admits), drops the added column, deletes the queue row of signal_inputs and
-// deletes this version row so a roll-forward runs the file again. The file writes no list of the
+// 20261203151000 inserts into outbox_kinds), drops the added column, deletes the queue row of
+// signal_inputs and deletes this version row so a roll-forward runs the file again. The file writes no list of the
 // outbox's kind check, so the roll forward succeeds over a retro_bound row the earlier release
 // queued while it ran, a kind 20261126164240, above this version, adds: a list written again here,
 // which could not name that kind, would refuse the row and stop Migrate (SQLSTATE 23514).

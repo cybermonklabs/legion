@@ -1,6 +1,6 @@
 package daemon
 
-// design_news_holders.go is how the daemon reads the one rule for who holds a member's news of the
+// design_news_holders.go is how the daemon reads the one rule for who holds an agent's news of the
 // approved design (record.NewsClaims.HolderOf, record.NewsClaimTakes): how that holder is told
 // (holderTold), and why a news-only start reaches no claim as its machine holds it
 // (newsOnlyRefusal).

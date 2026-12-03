@@ -34,15 +34,18 @@
 #                                                  already names (<work>/maps/runs) counted among
 #                                                  them; a cell short of its count prints UNKNOWN.
 #                                                  With RT_STORE, each run is stored as it ends,
-#                                                  its pack and then its row, which names the
-#                                                  pack's sha256 (store_scored_run)
+#                                                  its pack, which holds its label's built-from
+#                                                  from the map, and then its row, which names
+#                                                  the pack's sha256 (store_scored_run)
 #   rig.sh restore-stored <scenario>               each run of the scenario whose row an earlier
 #                                                  pod of the Job stored (RT_STORE): the pack its
 #                                                  row names, checked and unpacked into a run
-#                                                  directory the map names (cmd_restore_stored)
+#                                                  directory the map names, its built-from into
+#                                                  the map (cmd_restore_stored)
 #   rig.sh check-stored <dir> <job log>...        a download of a Job's store, checked against
 #                                                  the sha256 its logs and its rows name: each run
-#                                                  unpacked into <dir>/checked, or a rig error row
+#                                                  unpacked into <dir>/checked, its built-from
+#                                                  into <dir>/built-from, or a rig error row
 #                                                  naming each fault; each entry no run's object
 #                                                  named; then the cells, each case at the count
 #                                                  the Job's own logs name for it
@@ -85,7 +88,9 @@
 #                                    <scenario>-<label>-<n> (<scenario>-<case>-<label>-<n> for
 #                                    askgate and owner-walk); score.ts reads runs here
 #   <work>/maps/profiles/<label>     a link to the label's profile
-#   <work>/maps/built-from/<run>     the run's label's built-from, as the run started
+#   <work>/maps/built-from/<run>     the run's label's built-from, as the run started: score.ts
+#                                    holds a scored scenario's run to its model line, and it
+#                                    names the label's checkout, so it is in no run's directory
 # A run's Dispatch database (run_<id>), its Legion project (p<12 hex digits of id>), its tmux
 # session (<tag>-<id>) and its Oh My Pi profile (`skills`, the same for every label) name nothing
 # either. visible-world.ts lists each place in a run's world that still names one.
@@ -3106,28 +3111,39 @@ batch_scored_cell() {
 # pod stopped between the two leaves a pack no restart fetches, and its run's name is run, and its
 # pack stored, again.
 #
-# A pack holds the run's regular files and directories alone, a hard link as its file. It leaves
-# out every other entry (a symlink, a FIFO, a socket), and names them. It leaves out, by name, the
-# places the run's credentials can be, without reading what is in them: every directory named
-# secrets (the daemon stand-in's boot token, the owner's Envoy token and gh configuration), every
-# directory named home (the label's HOME, copied, and the owner's state/home), pane.env and the
-# launch's texts/launch-request.json and texts/launch-answer.json, which can carry the batch's NATS
-# URL with its credential. The scorer reads none of them.
+# A pack holds the run's regular files and directories alone, a hard link as its file, and one
+# member that is not in the run's directory: <run>/built-from, the run's label's built-from as the
+# run started, from the map (<work>/maps/built-from/<run>). score.ts holds a run it scores again to
+# that file's model line (scored-runs.ts modelProblem), so a stored run carries it. It names the
+# label's checkout, so it is in the map and in the pack and never in a run's own directory, which
+# the run's agent sees: restore-stored and check-stored take it out of what they unpacked before
+# the rest becomes a run's directory. An entry named built-from at the top of a run's own
+# directory, where the rig writes none, is left out and named, so the member is the map's file. A
+# pack leaves out every other entry (a symlink, a FIFO, a socket), and names them. It leaves out,
+# by name, the places the run's credentials can be, without reading what is in them: every
+# directory named secrets (the daemon stand-in's boot token, the owner's Envoy token and gh
+# configuration), every directory named home (the label's HOME, copied, and the owner's
+# state/home), pane.env and the launch's texts/launch-request.json and texts/launch-answer.json,
+# which can carry the batch's NATS URL with its credential. The scorer reads none of them.
 
 # store_scored_run NAME stores the run NAME, when RT_STORE is set: the directory the map names NAME
-# ($maps/runs/NAME, a link to the run's directory under $work/runs, map_run), packed under NAME.
-# The map's link is resolved once, and find and tar then read the run's own directory, following no
-# link (find's default, tar with no --dereference), and tar names each member under NAME
-# (--transform). So a listed file that a process still running swaps for a link between the list
-# and the pack is packed as that link, which restore-stored refuses (pack_problem), never as what
-# it points at. A failed pack or put is noted and stops neither the batch nor the run's count in
-# this pod. After a failed pack or a failed put of it, its row is not stored, so no restart counts
-# the run; at download (cmd_check_stored) a run whose object the log names and the download lacks
-# is a rig error.
+# ($maps/runs/NAME, a link to the run's directory under $work/runs, map_run), packed under NAME,
+# with the map's built-from of NAME ($maps/built-from/NAME) as the member NAME/built-from. A run
+# the map holds no built-from of, as one the rig failed before it started, is packed with none,
+# which is noted. The map's link is resolved once, and find and tar then read the run's own
+# directory, following no link (find's default, tar with no --dereference), and tar names each
+# member under NAME (--transform): the built-from by its path under the map, built-from/NAME,
+# which is no entry of the run's directory: find lists each of those under the directory's own name.
+# So a listed file that a process still running swaps for a link between the list and the pack is
+# packed as that link, which restore-stored refuses (pack_problem), never as what it points at. A
+# failed pack or put is noted and stops neither the batch nor the run's count in this pod. After a
+# failed pack or a failed put of it, its row is not stored, so no restart counts the run; at
+# download (cmd_check_stored) a run whose object the log names and the download lacks is a rig
+# error.
 store_scored_run() {
   [ -n "${RT_STORE:-}" ] || return 0
   local name=$1 pack=$work/stored/$1.tar.gz row=$work/stored/$1.row.json list=$work/stored/$1.list
-  local hex left dir parent base
+  local hex left dir parent base built=()
   mkdir -p "$work/stored"
   rm -f -- "$pack" "$row" "$list"
   dir=$(readlink -f -- "$maps/runs/$name") || dir=
@@ -3137,14 +3153,25 @@ store_scored_run() {
   fi
   parent=${dir%/*} base=${dir##*/}
   (cd "$parent" && find "$base" \( -type d \( -name home -o -name secrets \) -o -path "$base/pane.env" \
-    -o -path "$base/texts/launch-request.json" -o -path "$base/texts/launch-answer.json" \) -prune \
+    -o -path "$base/texts/launch-request.json" -o -path "$base/texts/launch-answer.json" \
+    -o -path "$base/built-from" \) -prune \
     -o \( -type d -o -type f \) -print0) >"$list"
   left=$(cd "$parent" && find "$base" \( -type d \( -name home -o -name secrets \) -o -path "$base/pane.env" \
-    -o -path "$base/texts/launch-request.json" -o -path "$base/texts/launch-answer.json" \) -prune \
+    -o -path "$base/texts/launch-request.json" -o -path "$base/texts/launch-answer.json" \
+    -o -path "$base/built-from" \) -prune \
     -o ! -type d ! -type f -printf '%P\n' | LC_ALL=C sort)
   [ -z "$left" ] ||
     note "the pack of $name leaves out $(grep -c . <<<"$left") entries that are no regular file or directory: $(paste -sd' ' <<<"$left")"
-  if ! tar -czf "$pack" -C "$parent" --transform "s|^$base|$name|" --no-recursion --hard-dereference --null -T "$list"; then
+  if [ -e "$dir/built-from" ] || [ -L "$dir/built-from" ]; then
+    note "the pack of $name leaves out the entry built-from of the run's own directory, where the rig writes none: a pack's built-from is the map's"
+  fi
+  if [ -f "$maps/built-from/$name" ] && [ ! -L "$maps/built-from/$name" ]; then
+    built=(-C "$maps" "built-from/$name")
+  else
+    note "the map holds no regular file built-from/$name, so the pack of $name holds no built-from"
+  fi
+  if ! tar -czf "$pack" -C "$parent" --transform "s|^built-from/$name\$|$name/built-from|" --transform "s|^$base|$name|" \
+    --no-recursion --hard-dereference --null -T "$list" "${built[@]}"; then
     note "the pack of $name failed, so the run is not stored"
     rm -f -- "$pack" "$list"
     return 0
@@ -3220,13 +3247,29 @@ same_row() {
   [ "$(jq -S -c 'del(.pack)' "$1" 2>/dev/null)" = "$(jq -S -c . "$2" 2>/dev/null)" ]
 }
 
+# lay_built_from UNPACKED DEST moves the built-from a pack carried, UNPACKED/built-from, to DEST,
+# the place beside the runs where score.ts reads the built-from of the run UNPACKED becomes (the
+# header's map), so the run's own directory never holds it. It returns 1, with no file at DEST,
+# when UNPACKED holds no regular file built-from: the pack carried none, and the run is then held
+# to no built-from rather than to one a run of its name left there.
+lay_built_from() {
+  mkdir -p -- "${2%/*}"
+  rm -f -- "$2"
+  [ -f "$1/built-from" ] && [ ! -L "$1/built-from" ] || return 1
+  mv -- "$1/built-from" "$2" || fail "the built-from of $1 could not be moved to $2"
+}
+
 # cmd_restore_stored SCENARIO (the header): each run of SCENARIO whose row an earlier pod of the
-# same Job stored, put back as a run directory the map names (map_run). Its row is fetched first,
-# then the pack it names; the pack must be of the row's sha256, pass pack_problem, unpack into a
-# fresh directory, and hold the row's own row.json. Each get prints its object's sha256, so the
-# Job's log names every object a cell counts. A run the map already names is left. A failed list
-# or get, or a pack refused, ends the restore and the Job: a pod that cannot read its store would
-# run again, and store over, the names it already holds.
+# same Job stored, put back as a run directory the map names (map_run), with its label's built-from
+# in the map ($maps/built-from/<run>), as a run of this pod has it. Its row is fetched first, then
+# the pack it names; the pack must be of the row's sha256, pass pack_problem, unpack into a fresh
+# directory, and hold the row's own row.json. The pack's built-from goes to the map before the rest
+# becomes the run's directory (lay_built_from). A pack that holds none is restored and named: the
+# map then holds no built-from of its run, the row restored is the stored one, and a score of the
+# run again is the rig error of a run with no built-from (scored-runs.ts modelProblem). Each get
+# prints its object's sha256, so the Job's log names every object a cell counts. A run the map
+# already names is left. A failed list or get, or a pack refused, ends the restore and the Job: a
+# pod that cannot read its store would run again, and store over, the names it already holds.
 cmd_restore_stored() {
   [ $# = 1 ] || fail "usage: rig.sh restore-stored <scenario>"
   [ -n "${RT_STORE:-}" ] || fail "restore-stored reads the Job's store, and RT_STORE is unset: legion-remote-test.sh --store-key sets it"
@@ -3253,6 +3296,8 @@ cmd_restore_stored() {
     [ -z "$problem" ] || fail "runs/$run.tar.gz $problem"
     fresh=$(unpack_fresh "$here_dir/pack.tar.gz" "$run" "$here_dir")
     same_row "$here_dir/row.json" "$fresh/$run/row.json" || fail "runs/$run.tar.gz's row.json is not the row stored beside it"
+    lay_built_from "$fresh/$run" "$maps/built-from/$run" ||
+      note "runs/$run.tar.gz holds no built-from, so the map holds none of $run: a score of it again is a rig error, because its label's model line cannot be read"
     dest=$(map_run "$run")
     rmdir -- "$dest"
     mv -- "$fresh/$run" "$dest"
@@ -3296,8 +3341,13 @@ run_case_label() {
 # or an object of a LOG names is checked: its row must be in the download, stored by a LOG, and of
 # that sha256; its pack must be in the download, of the sha256 its row names (the row, checked
 # against the LOGs, vouches for it), pass pack_problem, and hold the row's own row.json. A run that
-# passes is unpacked into DIR/checked, through a fresh directory. One that fails gets a rig error
-# row there, naming each fault, and its pack is not unpacked; with no world.json, it is in no cell.
+# passes is unpacked into DIR/checked, through a fresh directory, and its pack's built-from goes to
+# DIR/built-from/<run> (lay_built_from), never into DIR/checked/<run>: DIR/built-from is beside the
+# runs of DIR/checked as the map's built-from is beside the map's runs, so `score.ts runs
+# DIR/checked --run <run>` scores the run again on the built-from it started with. A pack that
+# holds none is as stored, and its line says so: a score of that run again is the rig error of a
+# run with no built-from. One that fails gets a rig error row there, naming each fault, and its
+# pack is not unpacked; with no world.json, it is in no cell.
 # Then a line for each run, and the cells at COUNT (score.ts cells; a control form's cell keeps its
 # own count). Each case's count comes from the Job's own cell line for that case, never from the
 # caller: a Job runs each case to its form's runs unless it is told one count. It exits 0 only when
@@ -3315,7 +3365,7 @@ run_case_label() {
 # reads UNKNOWN. Give it every attempt's log.
 cmd_check_stored() {
   [ $# -ge 2 ] || fail "usage: rig.sh check-stored <dir> <job log>..."
-  local dir=$1 log line file name run object hex faults joined kase label form want problem fresh
+  local dir=$1 log line file name run object hex faults joined kase label form want problem fresh built
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
@@ -3385,7 +3435,7 @@ cmd_check_stored() {
     echo "UNKNOWN: neither the Job's logs nor $dir/runs name an owner-walk run: nothing was checked"
     return 1
   fi
-  rm -rf -- "$dir/checked"
+  rm -rf -- "$dir/checked" "$dir/built-from"
   mkdir -p "$dir/checked"
   while IFS= read -r run; do
     faults=()
@@ -3426,9 +3476,11 @@ cmd_check_stored() {
     if [ ${#faults[@]} = 0 ]; then
       fresh=$(unpack_fresh "$file" "$run" "$dir/checked")
       if same_row "$dir/runs/$run.row.json" "$fresh/$run/row.json"; then
+        built=''
+        lay_built_from "$fresh/$run" "$dir/built-from/$run" || built=", with no built-from: its pack holds none"
         mv -- "$fresh/$run" "$dir/checked/$run"
         rm -rf -- "$fresh"
-        printf 'checked %s: as stored\n' "$run"
+        printf 'checked %s: as stored%s\n' "$run" "$built"
         continue
       fi
       rm -rf -- "$fresh"

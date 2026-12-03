@@ -110,6 +110,7 @@ const issue: IssueDetails = {
   created_by: { id: "alice", kind: "user" },
   decisions_artifact_id: "",
   design_gates: [],
+  due_date: null,
   external_links: [],
   holder_state: null,
   key: KEY,
