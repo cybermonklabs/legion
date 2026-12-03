@@ -1229,6 +1229,15 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"commit_sha", "procedure_digest", "verdict"},
 		PKCols:        []string{"id"},
 	},
+	"spec_check_run_reads": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		TextCols:      []string{"repository", "workflow_path", "reason"},
+		MetaTextCols:  []string{"event", "head_sha", "outcome", "reason_code"},
+		PKCols:        []string{"repository", "run_id", "attempt"},
+		Why:           "Dispatch's record of each CI-results run attempt it read (specresults/reads.go), keyed by the run, so the copy keeps it once: a replica runs no CI of its own; a private project's repository, workflow path and refusal text scrubbed",
+	},
 	"refs": {
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"from_id", "to_id", "excerpt_block_id"},
