@@ -5,9 +5,6 @@ on:
   # Those calls build and probe the image without publishing it.
   # .github/workflows/browser-image-publish.yaml calls it with `export: true` when a push to main
   # changes the recipe. The build exports an OCI archive. The publisher pushes and attests it.
-  # Only `.github/scripts/mirror-ci-images.sh pin-built` verifies that attestation. CI does not
-  # verify that the pinned image was built on main. Pull request runs can still write to the
-  # package through ci.yaml's ci-images job (.github/ci-notes/browser-image-publish.md).
   workflow_call:
     inputs:
       ci-ok-changes:
