@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -41,11 +42,17 @@ func newQueryProcesses(t *testing.T) processPair {
 	return newQueryProcessesTo(t, nil)
 }
 
-// newQueryProcessesTo is newQueryProcesses with both processes writing their lines to logger
-// (newSeededProcessPairTo).
+// newQueryProcessesTo is newQueryProcessesOnClock on the real clock.
 func newQueryProcessesTo(t *testing.T, logger *slog.Logger) processPair {
 	t.Helper()
-	pair := newSeededProcessPairTo(t, lostEditDocument, logger)
+	return newQueryProcessesOnClock(t, logger, nil)
+}
+
+// newQueryProcessesOnClock is newQueryProcesses with both processes writing their lines to logger
+// and running on serviceClock (newSeededProcessPairOnClock): a nil clock is the real clock.
+func newQueryProcessesOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) processPair {
+	t.Helper()
+	pair := newSeededProcessPairOnClock(t, lostEditDocument, logger, serviceClock)
 	pair.runRoomSync(t)
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
@@ -284,11 +291,7 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
 	fake := clocktest.New(time.Now())
-	pair := newSeededProcessPairOnClock(t, lostEditDocument, logger, fake)
-	pair.runRoomSync(t)
-	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
-		t.Fatalf("load task B's room: %v", err)
-	}
+	pair := newQueryProcessesOnClock(t, logger, fake)
 	// Production's wait, which this test holds: the pair's own is roomWait (newSeededProcessPair).
 	pair.taskA.roomQueries.wait = roomQueryWait
 	silent := uuid.NewString()

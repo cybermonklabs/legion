@@ -275,8 +275,8 @@ func (p *dispatchProcess) armLiveWritePause(t *testing.T, artifactID string, poi
 
 // awaitLiveWriteParked waits for a write of the document to park at the pause armed at point, and
 // fails the test when none does. The hook waits on the server for what is left before the shared
-// wait gives up (giveUpIn), not for a span of its own, so a
-// write a loaded machine parks late is still waited for.
+// wait gives up (giveUpIn), not for a span of its own, so a write a loaded machine parks late is
+// still waited for.
 func (p *dispatchProcess) awaitLiveWriteParked(t *testing.T, artifactID string, point docs.LiveWritePausePoint) {
 	t.Helper()
 	wait := giveUpIn(t)
@@ -592,9 +592,9 @@ func newTestSession(t *testing.T, rig *sessionRig, id string, subjects ...string
 }
 
 // giveUpIn is the span given to a call that takes a span and not a deadline or a context (a dial's
-// timeout, an HTTP client's, a server hook's wait): what is left before every wait of t gives up
-// (testwait.GiveUpAt), so the call ends where those waits do and not at a span of its own. Under
-// -timeout 0, which sets no deadline, it is a day, past any run.
+// timeout, a server hook's wait): what is left before every wait of t gives up (testwait.GiveUpAt),
+// so the call ends where those waits do and not at a span of its own. Under -timeout 0, which sets
+// no deadline, it is a day, past any run.
 func giveUpIn(t testing.TB) time.Duration {
 	t.Helper()
 	at, bounded := testwait.GiveUpAt(t)
@@ -721,6 +721,13 @@ func (s *testSession) takenComments() map[string]sessionFrame {
 // The session takes an event at most once, so each one it has is taken exactly once.
 func (s *testSession) requireTakenOnce(t *testing.T, ids []string) {
 	t.Helper()
+	if missing := s.untaken(ids); len(missing) > 0 {
+		t.Errorf("session %s has not taken %d of the %d comments addressed to it: %v", s.id, len(missing), len(ids), missing)
+	}
+}
+
+// untaken is the comments of ids whose event the session has not taken, in the order of ids.
+func (s *testSession) untaken(ids []string) []string {
 	taken := s.takenComments()
 	var missing []string
 	for _, id := range ids {
@@ -728,9 +735,7 @@ func (s *testSession) requireTakenOnce(t *testing.T, ids []string) {
 			missing = append(missing, id)
 		}
 	}
-	if len(missing) > 0 {
-		t.Errorf("session %s has not taken %d of the %d comments addressed to it: %v", s.id, len(missing), len(ids), missing)
-	}
+	return missing
 }
 
 // requireInOrder fails the test for every event the session took out of its owner's seq order:
@@ -945,6 +950,19 @@ func (p *dispatchProcess) readHealthReport(ctx context.Context) (healthReport, e
 	return report, nil
 }
 
+// natsReading reads the process's /healthz under ctx (readHealthReport) as a wait's reading of its
+// NATS connection: what the read answered, and whether it reports NATS connected.
+func (p *dispatchProcess) natsReading(ctx context.Context) (string, bool) {
+	report, err := p.readHealthReport(ctx)
+	if err != nil {
+		return fmt.Sprintf("/healthz error: %v", err), false
+	}
+	if report.NATS == nil {
+		return "no nats field in /healthz", false
+	}
+	return fmt.Sprintf("nats=%t", *report.NATS), *report.NATS
+}
+
 // publisherRound reads both processes' /healthz once, A then B, under ctx, and answers the one
 // process that reports outbox_publisher true and when the read that saw it was issued, or nil and
 // what the two reads answered.
@@ -1117,17 +1135,26 @@ func (p *dispatchProcess) waitForOutboxLine(t *testing.T, message string, since 
 	t.Helper()
 	from := since.Truncate(time.Millisecond)
 	var logged outboxLine
-	testwait.Until(t, fmt.Sprintf("the process to log %q at or after %s", outboxLogPrefix+message, since.Format(time.RFC3339Nano)), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the process to log %q at or after %s", outboxLogPrefix+message, since.Format(time.RFC3339Nano)), func() (noneAmongOutboxLines, bool) {
 		lines := p.outboxLines(t)
 		for _, line := range lines {
 			if line.message == message && !line.at.Before(from) {
 				logged = line
-				return "", true
+				return 0, true
 			}
 		}
-		return fmt.Sprintf("none among its %d outbox lines", len(lines)), false
+		return noneAmongOutboxLines(len(lines)), false
 	})
 	return logged
+}
+
+// noneAmongOutboxLines is waitForOutboxLine's reading while it waits: how many outbox lines the
+// process has logged, none of them the line waited for. It is a count, so no check formats text:
+// the wait prints it only when it gives up.
+type noneAmongOutboxLines int
+
+func (n noneAmongOutboxLines) String() string {
+	return fmt.Sprintf("none among its %d outbox lines", int(n))
 }
 
 // publishingPeriod is one span over which a process held the publisher hold: from its took line to
@@ -1438,21 +1465,31 @@ func (s *outboxScene) deliveredCount() int {
 	return count
 }
 
-// undelivered names, for each session, the written comments addressed to it that it has not
-// taken, and is "" once every session has taken every one of them.
-func (s *outboxScene) undelivered() string {
-	addressed := s.addressed()
-	var missing []string
-	for _, session := range s.sessions() {
-		ids := addressed[session]
+// delivered reports whether every session has taken every written comment addressed to it,
+// stopping at the first one a session has not.
+func (s *outboxScene) delivered() bool {
+	for session, ids := range s.addressed() {
 		taken := session.takenComments()
-		var untaken []string
 		for _, id := range ids {
 			if _, ok := taken[id]; !ok {
-				untaken = append(untaken, id)
+				return false
 			}
 		}
-		if len(untaken) > 0 {
+	}
+	return true
+}
+
+// undelivered names, for each session of the scene, the written comments addressed to it that it
+// has not taken (testSession.untaken). It is waitDelivered's reading, and builds its text only when
+// it is printed, which the wait does once, when it gives up.
+type undelivered struct{ scene *outboxScene }
+
+func (u undelivered) String() string {
+	addressed := u.scene.addressed()
+	var missing []string
+	for _, session := range u.scene.sessions() {
+		ids := addressed[session]
+		if untaken := session.untaken(ids); len(untaken) > 0 {
 			missing = append(missing, fmt.Sprintf("session %s has not taken %d of the %d comments addressed to it: %v",
 				session.id, len(untaken), len(ids), untaken))
 		}
@@ -1461,12 +1498,11 @@ func (s *outboxScene) undelivered() string {
 }
 
 // waitDelivered waits, through the shared wait, for every session to take every written comment
-// addressed to it, and gives up naming what each has not taken (undelivered).
+// addressed to it (delivered), and gives up naming what each has not taken (undelivered).
 func (s *outboxScene) waitDelivered(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "the written comments to reach every session they are addressed to", func() (string, bool) {
-		missing := s.undelivered()
-		return missing, missing == ""
+	testwait.Until(t, "the written comments to reach every session they are addressed to", func() (undelivered, bool) {
+		return undelivered{s}, s.delivered()
 	})
 }
 
@@ -2139,11 +2175,11 @@ type natsTap struct {
 
 	mu   sync.Mutex
 	sent []byte
-	// freezeOn is the subject whose first appearance on any connection since freezeGen stops the
-	// tap forwarding what the process sends on every connection.
-	freezeOn  []byte
-	freezeGen uint64
-	frozen    bool
+	// freezeOn is the subject whose first appearance on any connection since freezeAt stops the
+	// tap forwarding what the process sends on every connection, and frozen is that appearance
+	// having come.
+	freezeOn []byte
+	frozen   bool
 }
 
 // startNATSTap relays to the NATS URL target on a loopback port and address of its own
@@ -2169,13 +2205,13 @@ func startNATSTap(t *testing.T, target string) *natsTap {
 // freezeAt arms the tap to stop forwarding what the process sends on every connection once one
 // connection's bytes read since this call contain subject. The read that completes the match is
 // withheld too, and every connection stays open and silent while server-to-client traffic keeps
-// flowing.
+// flowing. A connection keeps no tail of its bytes until the tap is armed (recordAndForward), so
+// every match starts from this call. A row arms its tap once: a second call would neither thaw a
+// frozen tap nor clear the tails the first subject left.
 func (tap *natsTap) freezeAt(subject string) {
 	tap.mu.Lock()
 	defer tap.mu.Unlock()
 	tap.freezeOn = []byte(subject)
-	tap.freezeGen++
-	tap.frozen = false
 }
 
 // serve relays each connection the tap accepts until the tap's listener closes.
@@ -2206,16 +2242,12 @@ func (tap *natsTap) relay(client net.Conn) {
 	// len(freezeOn)-1 trailing bytes of the previous read so a subject split across two reads is
 	// found without other connections' reads interleaving into it.
 	buf := make([]byte, 32*1024)
-	var (
-		seenGen  uint64
-		tail     []byte
-		boundary []byte
-	)
+	var tail, boundary []byte
 	for {
 		n, readErr := client.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
-			if tap.recordAndForward(chunk, &seenGen, &tail, &boundary) {
+			if tap.recordAndForward(chunk, &tail, &boundary) {
 				if _, writeErr := server.Write(chunk); writeErr != nil {
 					return
 				}
@@ -2228,8 +2260,10 @@ func (tap *natsTap) relay(client net.Conn) {
 }
 
 // recordAndForward keeps chunk in sent and reports whether relay should forward it to the target.
-// Once frozen, it keeps recording every read and returns false on every connection.
-func (tap *natsTap) recordAndForward(chunk []byte, seenGen *uint64, tail, boundary *[]byte) bool {
+// tail is the connection's last len(freezeOn)-1 bytes read since freezeAt, so a subject split
+// across two reads is matched, and boundary the connection's room to join the two in. Once frozen,
+// it keeps recording every read and returns false on every connection.
+func (tap *natsTap) recordAndForward(chunk []byte, tail, boundary *[]byte) bool {
 	tap.mu.Lock()
 	defer tap.mu.Unlock()
 	tap.sent = append(tap.sent, chunk...)
@@ -2238,10 +2272,6 @@ func (tap *natsTap) recordAndForward(chunk []byte, seenGen *uint64, tail, bounda
 	}
 	if len(tap.freezeOn) == 0 {
 		return true
-	}
-	if *seenGen != tap.freezeGen {
-		*seenGen = tap.freezeGen
-		*tail = (*tail)[:0]
 	}
 	keep := len(tap.freezeOn) - 1
 	matched := bytes.Contains(chunk, tap.freezeOn)
@@ -2256,7 +2286,6 @@ func (tap *natsTap) recordAndForward(chunk []byte, seenGen *uint64, tail, bounda
 	}
 	if matched {
 		tap.frozen = true
-		*tail = (*tail)[:0]
 		return false
 	}
 	if keep > 0 {
@@ -2305,14 +2334,7 @@ func TestAPublisherCutFromNATSHandsOverWithin10Seconds(t *testing.T) {
 		standby := pair.other(publisher)
 		reading := testwait.Context(t)
 		testwait.Until(t, "the standby reconnecting to NATS", func() (string, bool) {
-			report, err := standby.readHealthReport(reading)
-			if err != nil {
-				return fmt.Sprintf("/healthz error: %v", err), false
-			}
-			if report.NATS == nil {
-				return "no nats field in /healthz", false
-			}
-			return fmt.Sprintf("nats=%t", *report.NATS), *report.NATS
+			return standby.natsReading(reading)
 		})
 		proxy := pair.proxy(publisher)
 		defer proxy.Restore()
@@ -2830,6 +2852,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	survivor := pair.other(dying)
 	dying.kill(t)
 	handedOver := time.Now()
+	reading := testwait.Context(t)
 	for _, durable := range deliveryDurables {
 		if holders[durable] != dying {
 			continue
@@ -2843,7 +2866,11 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 		// And the binding moved with it: the durable now delivers to a subject of the
 		// survivor's own, which one connection subscribes to, under a live hold recording it.
 		// The dead holder's subject is gone, so nothing of what it had bound is still bound.
-		if binding := readDurableBinding(t, pair, js, durable); !binding.bound() || binding.subject == bindings[durable].subject {
+		binding := readDurableBinding(t, reading, pair, js, durable)
+		if binding.err != nil {
+			t.Fatal(binding.err)
+		}
+		if !binding.bound() || binding.subject == bindings[durable].subject {
 			t.Errorf("%s logged a bind of %s after %s died, and NATS has it %s, want it delivering to a fresh subject of the survivor's under a live hold recording that subject, and not the dead holder's %s.\n%s",
 				pair.name(survivor), durable, pair.name(dying), binding, bindings[durable].subject, pair.buffers())
 		}
@@ -3109,20 +3136,29 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 			}
 		}
 	}
+	reading := testwait.Context(t)
 	for _, durable := range deliveryDurables {
 		if bound := deliveryOutcomeFor(frozen, durable).bound; len(bound) > boundBeforeFreeze[durable] {
 			t.Errorf("the resumed process logged a bind of %s it had not logged before it was frozen, when the durable is the other process's under its hold:\n%s\n%s",
 				durable, strings.Join(bound[boundBeforeFreeze[durable]:], "\n"), pair.buffers())
 		}
 		if subject, held := subjectsBeforeFreeze[durable]; held {
-			if subscribers := natsSubscribers(t, pair.natsServer, subject); len(subscribers) > 0 {
+			subscribers, err := natsSubscribers(reading, pair.natsServer, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(subscribers) > 0 {
 				t.Errorf("the deliver subject %s the frozen process had %s bound to is still subscribed by [%s] %v after it resumed; an intake that finds its hold lost drains its subscription (delivery.heldDurable.StopDelivering).\n%s",
 					subject, durable, strings.Join(subscribers, ", "), time.Since(resumedAt).Round(time.Millisecond), pair.buffers())
 			}
 		}
 	}
 	for _, durable := range deliveryDurables {
-		if binding := readDurableBinding(t, pair, js, durable); !binding.bound() || binding.String() != bindings[durable].String() {
+		binding := readDurableBinding(t, reading, pair, js, durable)
+		if binding.err != nil {
+			t.Fatal(binding.err)
+		}
+		if !binding.bound() || binding.String() != bindings[durable].String() {
 			t.Errorf("%s was %s once the take-over had settled and is %s now the frozen process has resumed, %v after it did: a process that resumed holding nothing takes no durable over.\n%s",
 				durable, bindings[durable], binding, time.Since(resumedAt).Round(time.Millisecond), pair.buffers())
 		}
@@ -3385,9 +3421,10 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 	before durableBinding, standby *dispatchProcess, bound int, within time.Duration,
 ) durableBinding {
 	t.Helper()
+	reading := testwait.Context(t)
 	deadline := time.Now().Add(within)
 	for {
-		binding := readDurableBinding(t, pair, js, durable)
+		binding := readDurableBinding(t, reading, pair, js, durable)
 		took := binding.bound() && binding.subject != before.subject && binding.hold.holder != before.hold.holder
 		if took && len(deliveryOutcomeFor(standby, durable).bound) > bound {
 			return binding
@@ -3402,10 +3439,8 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 }
 
 // waitForDurableDrained waits for the durable to have nothing left to deliver and nothing
-// unacknowledged: no pending message, none awaiting an acknowledgement, and its acknowledgement
-// floor at what it has delivered, by consumer sequence and by stream sequence. Every message
-// published by then has been handled and acknowledged once, and the take-over left none behind.
-// when names the moment for a failure.
+// unacknowledged (consumerDrained). Every message published by then has been handled and
+// acknowledged once, and the take-over left none behind. when names the moment for a failure.
 func waitForDurableDrained(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable, when string, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -3414,8 +3449,7 @@ func waitForDurableDrained(t *testing.T, pair *dispatchPair, js natsgo.JetStream
 		if err != nil {
 			t.Fatalf("read %s: %v", durable, err)
 		}
-		if info.NumPending == 0 && info.NumAckPending == 0 &&
-			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream {
+		if consumerDrained(info) {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -3425,6 +3459,14 @@ func waitForDurableDrained(t *testing.T, pair *dispatchPair, js natsgo.JetStream
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// consumerDrained reports whether a consumer has nothing left to deliver and nothing
+// unacknowledged: no pending message, none awaiting an acknowledgement, and its acknowledgement
+// floor at what it has delivered, by consumer sequence and by stream sequence.
+func consumerDrained(info *natsgo.ConsumerInfo) bool {
+	return info.NumPending == 0 && info.NumAckPending == 0 &&
+		info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream
 }
 
 // A process whose NATS connection drops while it holds delivery-events keeps it, and goes on
@@ -3517,14 +3559,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		if hasExited(holder) {
 			t.Fatalf("%s exited while waiting for its NATS connection to come back:\n%s", pair.name(holder), pair.buffers())
 		}
-		report, err := holder.readHealthReport(reading)
-		if err != nil {
-			return fmt.Sprintf("/healthz error: %v", err), false
-		}
-		if report.NATS == nil {
-			return "no nats field in /healthz", false
-		}
-		return fmt.Sprintf("nats=%t", *report.NATS), *report.NATS
+		return holder.natsReading(reading)
 	})
 	// The binding the two servers report is the one the process had before the cut: the same
 	// deliver subject, one client connection subscribed to it, and the same holder of the same
@@ -3533,15 +3568,11 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	// compared by those three and not by the whole line. The wait is for that reconnect to have
 	// re-sent the subscription, which is when the server counts the subscriber again.
 	testwait.Until(t, fmt.Sprintf("%s to return to deliver subject %s with one subscriber and holder %s",
-		durable, binding.subject, binding.hold.holder), func() (durableBinding, bool) {
-		for _, process := range []*dispatchProcess{pair.a, pair.b} {
-			if hasExited(process) {
-				t.Fatalf("%s exited while waiting for %s to return after the link came back:\n%s",
-					pair.name(process), durable, pair.buffers())
-			}
-		}
-		back := readDurableBinding(t, pair, js, durable)
-		return back, back.bound() && back.subject == binding.subject && back.hold.holder == binding.hold.holder
+		durable, binding.subject, binding.hold.holder), func() (withOutput[durableBinding], bool) {
+		pair.requireNoneExited(t, fmt.Sprintf("while waiting for %s to return after the link came back", durable))
+		back := readDurableBinding(t, reading, pair, js, durable)
+		return readWith(back, outputs{{"A", pair.a}, {"B", pair.b}}),
+			back.bound() && back.subject == binding.subject && back.hold.holder == binding.hold.holder
 	})
 	t.Logf("%s was delivering from %s again %v after the cut", pair.name(holder), durable, time.Since(cutAt).Round(time.Millisecond))
 	requireOneHoldPerDurable(t, pair)
@@ -3572,42 +3603,31 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	}
 
 	handlingLine := []string{`msg="dispatch delivery: process event"`, "subject=" + subject}
-	testwait.Until(t, fmt.Sprintf("an intake to handle the merged pull request published on %s", subject), func() (string, bool) {
-		for _, process := range []*dispatchProcess{pair.a, pair.b} {
-			if hasExited(process) {
-				t.Fatalf("%s exited before the envelope published on %s was handled:\n%s",
-					pair.name(process), subject, pair.buffers())
-			}
-		}
+	testwait.Until(t, fmt.Sprintf("an intake to handle the merged pull request published on %s", subject), func() (withOutput[string], bool) {
+		pair.requireNoneExited(t, fmt.Sprintf("before the envelope published on %s was handled", subject))
 		onA, onB := len(pair.a.logLines(handlingLine...)), len(pair.b.logLines(handlingLine...))
-		return fmt.Sprintf("handlings: A %d, B %d", onA, onB), onA+onB > 0
+		return readWith(fmt.Sprintf("handlings: A %d, B %d", onA, onB), outputs{{"A", pair.a}, {"B", pair.b}}), onA+onB > 0
 	})
 	t.Logf("the merged pull request was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
 	testwait.Until(t, fmt.Sprintf("%s to acknowledge the envelope published on %s", durable, subject), func() (string, bool) {
-		for _, process := range []*dispatchProcess{pair.a, pair.b} {
-			if hasExited(process) {
-				t.Fatalf("%s exited before %s acknowledged the envelope published on %s:\n%s",
-					pair.name(process), durable, subject, pair.buffers())
-			}
-		}
+		pair.requireNoneExited(t, fmt.Sprintf("before %s acknowledged the envelope published on %s", durable, subject))
 		info, err := js.ConsumerInfo(bus.Stream, durable)
 		if err != nil {
 			return err.Error(), false
 		}
-		drained := info.NumPending == 0 && info.NumAckPending == 0 &&
-			info.Delivered.Consumer > 0 &&
-			info.AckFloor.Consumer == info.Delivered.Consumer &&
-			info.AckFloor.Stream == info.Delivered.Stream
 		return fmt.Sprintf("pending %d, ack-pending %d, ack floor %d/%d of delivered %d/%d",
 			info.NumPending, info.NumAckPending,
 			info.AckFloor.Consumer, info.AckFloor.Stream,
-			info.Delivered.Consumer, info.Delivered.Stream), drained
+			info.Delivered.Consumer, info.Delivered.Stream), info.Delivered.Consumer > 0 && consumerDrained(info)
 	})
-	// Prove the absence of a second handling from NATS server state rather than sleeping:
+	// The absence of a second handling is proved from the NATS server's own state:
 	// readDurableBinding reads the server's /connz listing and confirms only one client
 	// connection subscribes to the durable's deliver subject under the holder's live hold, so
 	// NATS had no second subscriber to fan the envelope out to.
-	after := readDurableBinding(t, pair, js, durable)
+	after := readDurableBinding(t, reading, pair, js, durable)
+	if after.err != nil {
+		t.Fatal(after.err)
+	}
 	if !after.bound() || after.subject != binding.subject || after.hold.holder != binding.hold.holder {
 		t.Errorf("%s was %s before the envelope was published and is %s after it was handled, want the same deliver subject, one subscriber on it and the same holder:\n%s",
 			durable, binding, after, pair.buffers())
@@ -3683,7 +3703,10 @@ type durableBinding struct {
 	subject     string
 	pushBound   bool
 	subscribers []string
-	hold        durableHold
+	// err is what kept the server's subscriber listing from being read (natsSubscribers): the
+	// binding then names no subscriber, and is bound to nobody.
+	err  error
+	hold durableHold
 }
 
 // bound reports whether the durable is one process's to deliver from: NATS delivers it to one
@@ -3691,7 +3714,7 @@ type durableBinding struct {
 // live and records that subject, holding it being what makes the process subscribed there the
 // one delivering from it (delivery.intakeHoldName, delivery.intakeHoldToken).
 func (b durableBinding) bound() bool {
-	return b.exists && b.pushBound && len(b.subscribers) == 1 &&
+	return b.err == nil && b.exists && b.pushBound && len(b.subscribers) == 1 &&
 		b.hold.found && b.hold.live && b.hold.token == b.subject
 }
 
@@ -3700,6 +3723,10 @@ func (b durableBinding) bound() bool {
 func (b durableBinding) String() string {
 	if !b.exists {
 		return "no consumer of that name on the stream, held by " + b.hold.String()
+	}
+	if b.err != nil {
+		return fmt.Sprintf("deliver subject %s (push-bound %t), its subscribers unread: %v, held by %s",
+			b.subject, b.pushBound, b.err, b.hold)
 	}
 	return fmt.Sprintf("deliver subject %s (push-bound %t), subscribed by [%s], held by %s",
 		b.subject, b.pushBound, strings.Join(b.subscribers, ", "), b.hold)
@@ -3735,12 +3762,16 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 ) {
 	t.Helper()
 	requireOneHoldPerDurable(t, pair)
+	reading := testwait.Context(t)
 	started := time.Now()
 	for time.Since(started) < oneBinderWindow {
 		time.Sleep(oneBinderSampleEvery)
 		for _, durable := range deliveryDurables {
 			holder := holders[durable]
-			binding := readDurableBinding(t, pair, js, durable)
+			binding := readDurableBinding(t, reading, pair, js, durable)
+			if binding.err != nil {
+				t.Fatal(binding.err)
+			}
 			if !binding.bound() || binding.String() != first[durable].String() {
 				t.Errorf("%s was %s and is %s %v later, within the window %s holds it: nothing takes a durable over from the process holding its hold.\n%s",
 					durable, first[durable], binding, time.Since(started).Round(time.Millisecond), pair.name(holder), pair.buffers())
@@ -3785,7 +3816,10 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 }
 
 // readDurableBinding reads one durable's binding from the NATS server and its hold from Postgres.
-func readDurableBinding(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string) durableBinding {
+// The server's subscriber listing is read under ctx (natsSubscribers), and a listing that could
+// not be read is kept on the binding (durableBinding.err) rather than failing the test: a wait
+// reads it as a binding that is not there yet, and a caller outside a wait fails on it.
+func readDurableBinding(t *testing.T, ctx context.Context, pair *dispatchPair, js natsgo.JetStreamContext, durable string) durableBinding {
 	t.Helper()
 	var binding durableBinding
 	info, err := js.ConsumerInfo(bus.Stream, durable)
@@ -3795,7 +3829,7 @@ func readDurableBinding(t *testing.T, pair *dispatchPair, js natsgo.JetStreamCon
 		t.Fatalf("read %s: %v", durable, err)
 	default:
 		binding.exists, binding.subject, binding.pushBound = true, info.Config.DeliverSubject, info.PushBound
-		binding.subscribers = natsSubscribers(t, pair.natsServer, info.Config.DeliverSubject)
+		binding.subscribers, binding.err = natsSubscribers(ctx, pair.natsServer, info.Config.DeliverSubject)
 	}
 	binding.hold = readDurableHold(t, pair.database, durable)
 	return binding
@@ -3804,14 +3838,19 @@ func readDurableBinding(t *testing.T, pair *dispatchPair, js natsgo.JetStreamCon
 // natsSubscribers names every client connection the NATS server has a subscription to subject on,
 // from the server's own connection listing (/connz) rather than from what a process logged: a
 // second process delivering from a durable is a second connection here, whatever either wrote.
-func natsSubscribers(t *testing.T, server *testnats.Server, subject string) []string {
-	t.Helper()
+// It reads under ctx, the shared wait's context (testwait.Context), so a monitor a loaded machine
+// answers late is read late rather than failed, and it answers what kept it from reading rather
+// than failing the test, as readHealthReport does. A caller that reads it at every attempt of a
+// wait makes ctx once, before the wait.
+func natsSubscribers(ctx context.Context, server *testnats.Server, subject string) ([]string, error) {
 	endpoint := server.MonitorURL() + "/connz?subs=1&limit=4096"
-	// The read waits for what is left before the shared wait gives up (giveUpIn), not for a span of
-	// its own, so a monitor a loaded machine answers late is still read.
-	response, err := (&http.Client{Timeout: giveUpIn(t)}).Get(endpoint)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		t.Fatalf("GET %s: %v", endpoint, err)
+		return nil, fmt.Errorf("GET %s: %w", endpoint, err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", endpoint, err)
 	}
 	defer response.Body.Close()
 	var listing struct {
@@ -3822,7 +3861,7 @@ func natsSubscribers(t *testing.T, server *testnats.Server, subject string) []st
 		} `json:"connections"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&listing); err != nil {
-		t.Fatalf("decode %s: %v", endpoint, err)
+		return nil, fmt.Errorf("decode %s: %w", endpoint, err)
 	}
 	var subscribers []string
 	for _, connection := range listing.Connections {
@@ -3830,7 +3869,7 @@ func natsSubscribers(t *testing.T, server *testnats.Server, subject string) []st
 			subscribers = append(subscribers, fmt.Sprintf("%s (cid %d)", connection.Name, connection.Cid))
 		}
 	}
-	return subscribers
+	return subscribers, nil
 }
 
 // readDurableHold reads the row of the durable's hold, or the absence of one.
@@ -3891,12 +3930,14 @@ func boundBy(pair *dispatchPair, durable string) []*dispatchProcess {
 // The wait is on the fact through testwait, with no bound of its own: both processes poll their
 // durables every two seconds (delivery.durableBindInterval) from the moment each has read the
 // delivery settings, and the first of them to take a durable's hold binds it on that poll. A
-// process that has exited ends the wait at once, since a binding it never made will not arrive.
+// process that has exited ends the wait at once, since a binding it never made will not arrive,
+// and a give-up prints both processes' output.
 func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string) (durableBinding, *dispatchProcess) {
 	t.Helper()
 	var binding durableBinding
 	var holder *dispatchProcess
-	testwait.Until(t, durable+" to be one process's to deliver from", func() (string, bool) {
+	reading := testwait.Context(t)
+	testwait.Until(t, durable+" to be one process's to deliver from", func() (withOutput[string], bool) {
 		// Whether each has exited is read before the servers and the logs, since Exited closes
 		// only once the output is whole: what is read after that flag is that process's last
 		// word, and what is read before it may yet be added to.
@@ -3906,17 +3947,18 @@ func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamC
 				gone = append(gone, process)
 			}
 		}
-		read := readDurableBinding(t, pair, js, durable)
+		read := readDurableBinding(t, reading, pair, js, durable)
 		bound := boundBy(pair, durable)
 		if read.bound() && len(bound) == 1 {
 			binding, holder = read, bound[0]
-			return "", true
+			return withOutput[string]{}, true
 		}
 		if len(gone) > 0 {
 			t.Fatalf("%s exited before %s was one process's to deliver from: NATS has it %s, and %s logged a bind of it.\n%s",
 				processNames(pair, gone), durable, read, processNames(pair, bound), pair.buffers())
 		}
-		return fmt.Sprintf("NATS has it %s, and %s logged a bind of it", read, processNames(pair, bound)), false
+		return readWith(fmt.Sprintf("NATS has it %s, and %s logged a bind of it", read, processNames(pair, bound)),
+			outputs{{"A", pair.a}, {"B", pair.b}}), false
 	})
 	return binding, holder
 }
@@ -3928,6 +3970,17 @@ func hasExited(process *dispatchProcess) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// requireNoneExited fails the test, with both processes' output, when either process of the pair
+// has exited; while is what it exited during, as the message words it ("before ...", "while ...").
+func (p *dispatchPair) requireNoneExited(t *testing.T, while string) {
+	t.Helper()
+	for _, process := range []*dispatchProcess{p.a, p.b} {
+		if hasExited(process) {
+			t.Fatalf("%s exited %s:\n%s", p.name(process), while, p.buffers())
+		}
 	}
 }
 
@@ -5465,6 +5518,9 @@ func awaitDocument(t *testing.T, editor *docstest.Peer) error {
 	t.Helper()
 	var failed error
 	asked := false
+	// The copy takes the room's document with the room's answers (docstest.Peer.Answers), so it is
+	// rendered once before the wait and again at each answer, not at every check.
+	rendered := markdown(editor)
 	testwait.Until(t, "the room to send the reconnected tab its document", func() (string, bool) {
 		select {
 		case <-editor.Ended:
@@ -5478,9 +5534,10 @@ func awaitDocument(t *testing.T, editor *docstest.Peer) error {
 		select {
 		case <-editor.Answers:
 			asked = false
+			rendered = markdown(editor)
 		default:
 		}
-		if markdown(editor) != "" {
+		if rendered != "" {
 			return "", true
 		}
 		if !asked {
@@ -6595,22 +6652,19 @@ func (p *dispatchProcess) requestInBackground(method, path, body string, header 
 	return pending
 }
 
-// await waits, through the shared wait, for the request's answer, and fails the test when the
-// request fails; a give-up prints the process's output.
+// await waits for the request's answer for as long as the shared wait does (testwait.Context), and
+// fails the test when the request fails; a give-up prints the process's output.
 func (pending backgroundRequest) await(t *testing.T, what string, process *dispatchProcess) httpAnswer {
 	t.Helper()
-	var answer httpAnswer
-	testwait.Until(t, "an answer to "+what, func() (withOutput[string], bool) {
-		select {
-		case answer = <-pending.answered:
-			return withOutput[string]{}, true
-		case err := <-pending.failed:
-			t.Fatalf("%s: %v", what, err)
-		default:
-		}
-		return readWith("no answer yet", process.Output), false
-	})
-	return answer
+	select {
+	case answer := <-pending.answered:
+		return answer
+	case err := <-pending.failed:
+		t.Fatalf("%s: %v", what, err)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("gave up waiting for an answer to %s:\n%s", what, process.Output.String())
+	}
+	return httpAnswer{}
 }
 
 // The document item 4's cases write into: P, the middle paragraph, is the one bob deletes and the
@@ -9256,16 +9310,11 @@ func recordKeywordFillWrites(t *testing.T, database *store.Store) func() []keywo
 var keywordFillHolderPattern = regexp.MustCompile(`holder=(\S+)`)
 
 // keywordFillHolder waits, through the shared wait (awaitLog), for the process to take the fill's
-// hold, and answers the holder it took it as.
+// hold, and answers the holder it took it as (keywordFillHolderLogged).
 func keywordFillHolder(t *testing.T, p *dispatchProcess) string {
 	t.Helper()
 	p.awaitLog(t, keywordFillTookLine)
-	line := p.logLines(keywordFillTookLine)[0]
-	holder := keywordFillHolderPattern.FindStringSubmatch(line)
-	if holder == nil {
-		t.Fatalf("the line that took the keyword fill's hold names no holder: %s", line)
-	}
-	return holder[1]
+	return keywordFillHolderLogged(t, p)
 }
 
 // keywordFillHolderWithin is keywordFillHolder for a row whose promise is that the process takes
@@ -9274,7 +9323,19 @@ func keywordFillHolder(t *testing.T, p *dispatchProcess) string {
 func keywordFillHolderWithin(t *testing.T, p *dispatchProcess, within time.Duration) string {
 	t.Helper()
 	p.waitForLog(t, within, keywordFillTookLine)
-	return keywordFillHolder(t, p)
+	return keywordFillHolderLogged(t, p)
+}
+
+// keywordFillHolderLogged answers the holder named by the first line the process logged as it took
+// the fill's hold, a line it has logged already.
+func keywordFillHolderLogged(t *testing.T, p *dispatchProcess) string {
+	t.Helper()
+	line := p.logLines(keywordFillTookLine)[0]
+	holder := keywordFillHolderPattern.FindStringSubmatch(line)
+	if holder == nil {
+		t.Fatalf("the line that took the keyword fill's hold names no holder: %s", line)
+	}
+	return holder[1]
 }
 
 // requireKeywordFillWritersInTurn requires that every recorded write of the cursor row is first's

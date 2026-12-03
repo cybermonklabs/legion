@@ -85,6 +85,42 @@ func TestMarkQuoteJoinsTheCallerTransaction(t *testing.T) {
 	}
 }
 
+// armedMarkWait is one arm of VerifyMark's wait for a browser's update (markTimer), as
+// holdMarkWaits hands it to a test: the duration it was armed with and the channel the test fires
+// it on.
+type armedMarkWait struct {
+	d    time.Duration
+	fire chan time.Time
+}
+
+// verifiedMark is what one VerifyMark call answered.
+type verifiedMark struct {
+	anchored Anchored
+	err      error
+}
+
+// holdMarkWaits makes service's VerifyMark waits the test's own. Each arm (markTimer) is handed to
+// arms, which holds up to buffered of them unread, with an unbuffered channel the test fires it on,
+// so a fire goes through only to a call that is waiting on it; misses takes a signal, one at most,
+// each time a call has looked and missed its mark (afterMarkMiss). The test closes the fire
+// channels it took in a cleanup of its own.
+func holdMarkWaits(service *Service, buffered int) (arms <-chan armedMarkWait, misses <-chan struct{}) {
+	armed := make(chan armedMarkWait, buffered)
+	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+		fire := make(chan time.Time)
+		armed <- armedMarkWait{d: d, fire: fire}
+		return fire, func() bool { return true }
+	}
+	missed := make(chan struct{}, 1)
+	service.afterMarkMiss = func(string) {
+		select {
+		case missed <- struct{}{}:
+		default:
+		}
+	}
+	return armed, missed
+}
+
 func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -106,17 +142,8 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	// fires it: no verdict reads a wall clock or races a real timer. (A 1 s bound on the whole
 	// call failed under the package's parallel load in envoy-go-race-docs job 138998017546, and a
 	// browser write 100 ms after the call's start raced its real 300 ms timer.)
-	type armedWait struct {
-		d    time.Duration
-		fire chan time.Time
-	}
-	arms := make(chan armedWait, 2)
-	var armed []armedWait
-	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
-		fire := make(chan time.Time)
-		arms <- armedWait{d: d, fire: fire}
-		return fire, func() bool { return true }
-	}
+	arms, misses := holdMarkWaits(service, 2)
+	var armed []armedMarkWait
 	// A row that fails before it fires a wait leaves no call waiting on it: a closed channel
 	// fires every receive.
 	testcleanup.Add(t, func() {
@@ -124,7 +151,7 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 			close(wait.fire)
 		}
 	})
-	awaitArm := func(call string) armedWait {
+	awaitArm := func(call string) armedMarkWait {
 		t.Helper()
 		select {
 		case arm := <-arms:
@@ -135,28 +162,16 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 			return arm
 		case <-time.After(roomWait(t)):
 			t.Fatalf("VerifyMark of %s armed no wait", call)
-			return armedWait{}
-		}
-	}
-
-	misses := make(chan struct{}, 1)
-	service.afterMarkMiss = func(string) {
-		select {
-		case misses <- struct{}{}:
-		default:
+			return armedMarkWait{}
 		}
 	}
 
 	// A mark the browser writes after the call has looked and missed it is the call's answer,
 	// through the room update's wake, with the wait unfired.
-	type verified struct {
-		anchored Anchored
-		err      error
-	}
-	found := make(chan verified, 1)
+	found := make(chan verifiedMark, 1)
 	go func() {
 		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "b1")
-		found <- verified{anchored, err}
+		found <- verifiedMark{anchored, err}
 	}()
 	awaitArm("the mark the browser writes")
 	select {
@@ -252,17 +267,8 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 	// real timer. (A write 100 ms after the eviction raced the call's real 300 ms timer under the
 	// package's parallel load in envoy-go-race-docs job 139014202287, and the call refused the mark
 	// the document took a moment later.)
-	type armedWait struct {
-		d    time.Duration
-		fire chan time.Time
-	}
-	arms := make(chan armedWait, 1)
-	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
-		fire := make(chan time.Time)
-		arms <- armedWait{d: d, fire: fire}
-		return fire, func() bool { return true }
-	}
-	var arm armedWait
+	arms, misses := holdMarkWaits(service, 1)
+	var arm armedMarkWait
 	// A row that fails before it fires the wait leaves no call waiting on it: a closed channel
 	// fires every receive.
 	testcleanup.Add(t, func() {
@@ -270,13 +276,6 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 			close(arm.fire)
 		}
 	})
-	misses := make(chan struct{}, 1)
-	service.afterMarkMiss = func(string) {
-		select {
-		case misses <- struct{}{}:
-		default:
-		}
-	}
 	var replaced atomic.Int32
 	service.afterReadWarm = func(room string) {
 		if room != artifactID || !replaced.CompareAndSwap(0, 1) {
@@ -289,14 +288,10 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 		}
 	}
 
-	type verified struct {
-		anchored Anchored
-		err      error
-	}
-	found := make(chan verified, 1)
+	found := make(chan verifiedMark, 1)
 	go func() {
 		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "b1")
-		found <- verified{anchored, err}
+		found <- verifiedMark{anchored, err}
 	}()
 	waits := testwait.Context(t)
 	select {
