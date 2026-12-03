@@ -1406,7 +1406,6 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - github.com/sjawhar/envoy/internal/contracts$
             - github.com/sjawhar/envoy/internal/clock$
-            - github.com/sjawhar/envoy/internal/weborigin$
         dispatch-module-order-loadtest:
           list-mode: lax
           files:
