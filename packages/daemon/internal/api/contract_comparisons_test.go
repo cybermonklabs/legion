@@ -188,6 +188,13 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/controller.go", "server.registerController", "req.PluginContract != DaemonAPIVersion()"),
 		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
 	}},
+	// A claim of a role the deployment defines that registers from a plugin below
+	// deploymentRolesContract's entry, where no relaunch can move it onto a newer plugin, is refused
+	// before its machine records it, since the answer's role is read with an enumeration of
+	// Legion's six there (TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt).
+	{row: "A deployment role's registration", compares: []comparisonSite{
+		comparedIn("internal/api/claims.go", "server.refusedDeploymentRole", "pluginContract >= first"),
+	}},
 }
 
 // Every comparison of a contract number in the daemon's code has a row of the Design's table
