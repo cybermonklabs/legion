@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
+	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
@@ -20,12 +21,16 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
+	"github.com/sjawhar/envoy/internal/lint/gatenames"
+	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
 	"github.com/sjawhar/envoy/internal/lint/headsreads"
 	"github.com/sjawhar/envoy/internal/lint/historytypes"
+	"github.com/sjawhar/envoy/internal/lint/indexwriters"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
+	"github.com/sjawhar/envoy/internal/lint/lockorderdoc"
 	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 	"github.com/sjawhar/envoy/internal/lint/punctdoc"
@@ -33,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
+	"github.com/sjawhar/envoy/internal/lint/revisionfence"
 	"github.com/sjawhar/envoy/internal/lint/routefacts"
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
@@ -49,6 +55,7 @@ import (
 var Analyzers = []*analysis.Analyzer{
 	appendonly.Analyzer,
 	askedofexpr.Analyzer,
+	boardreadpath.Analyzer,
 	changekindarms.Analyzer,
 	changekinds.Analyzer,
 	changelocktakers.Analyzer,
@@ -59,12 +66,16 @@ var Analyzers = []*analysis.Analyzer{
 	eventinsert.Analyzer,
 	expectsreply.Analyzer,
 	formgate.Analyzer,
+	gatenames.Analyzer,
+	goingauthorrule.Analyzer,
 	headcuts.Analyzer,
 	headsreads.Analyzer,
 	historytypes.Analyzer,
+	indexwriters.Analyzer,
 	issuecolumns.Analyzer,
 	issueroute.Analyzer,
 	itemwriters.Analyzer,
+	lockorderdoc.Analyzer,
 	newestreview.Analyzer,
 	ownerlocks.Analyzer,
 	punctdoc.Analyzer,
@@ -72,6 +83,7 @@ var Analyzers = []*analysis.Analyzer{
 	regexguard.Analyzer,
 	revieworder.Analyzer,
 	reviewwrite.Analyzer,
+	revisionfence.Analyzer,
 	routefacts.Analyzer,
 	routefiles.Analyzer,
 	schemawake.Analyzer,

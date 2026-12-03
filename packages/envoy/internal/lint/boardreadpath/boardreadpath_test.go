@@ -1,0 +1,54 @@
+package boardreadpath_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
+)
+
+// The rule of the deleted TestNoCodeOnTheBoardsReadPathComputesAFact: on the board's read path, a
+// line that calls into the fact computation is reported (the plant in readLegionBoard, a call of
+// legionfacts.ComputeProject; an exported function of metrics; a bare ComputeProject in
+// legionfacts), and so are a line that adds elapsed time to a stored value outside the close and a
+// field of server whose type holds the facts or their population (a map of legionfacts.Row, a
+// *metrics.Population, a slice of Row, a struct holding a map of Row). The close's own lines, a
+// length that names no stored fact, a method call through a value, a field of a type other than
+// server, a field a comment names the facts beside, the files off the read path (the controls of
+// the deleted test: legionfacts/facts.go, legion/legiontest), and a close whose length is made in
+// legion/metrics' grow.go, which legionfacts reads through its fact, are not.
+func TestAFactComputedOnTheReadPathIsReported(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), boardreadpath.Analyzer,
+		"github.com/sjawhar/envoy/internal/dispatch/api",
+		"github.com/sjawhar/envoy/internal/dispatch/legion",
+		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest",
+		"github.com/sjawhar/envoy/internal/dispatch/legion/metrics",
+		"github.com/sjawhar/envoy/internal/dispatch/legionfacts")
+}
+
+// A close of which no line makes a length of time, in either of its two files, is reported at
+// close.go's package clause; a store.go that closes no row at the read's clock at its own; and a
+// package api with no type server at its first file's.
+func TestAGoneCloseIsReported(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "absent"), boardreadpath.Analyzer,
+		"github.com/sjawhar/envoy/internal/dispatch/api",
+		"github.com/sjawhar/envoy/internal/dispatch/legion/metrics",
+		"github.com/sjawhar/envoy/internal/dispatch/legionfacts")
+}
+
+// Each file boardreadpath.ReadPathFiles and CloseFiles name is a file of the module, so a file of
+// the read path that was moved or deleted fails here rather than leaving the rule nothing to read.
+// It reads names, never content.
+func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
+	t.Parallel()
+	for _, file := range append(boardreadpath.ReadPathFiles, boardreadpath.CloseFiles...) {
+		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(file))); err != nil {
+			t.Errorf("boardreadpath names %s, which is no file of the module: %v", file, err)
+		}
+	}
+}

@@ -544,8 +544,8 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // updates or deletes a tuple, so where the append falls in a writer's sequence moves no lock,
 // and invariant 3 is about which rows exist, not about which are held. A writer owning no
 // issue and no document - an operator's own write, a session-addressed event - takes no owner
-// lock at all, and invariant 1 says nothing about it. graphstore's
-// TestEveryStoreWriteTakesOneLockOrder reads this list and fails if these five are not in it.
+// lock at all, and invariant 1 says nothing about it. The code rule lockorderdoc
+// (internal/lint/lockorderdoc) reads this list and fails if these five are not in it.
 func (s *server) markInboxReadThreads(
 	ctx context.Context, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {

@@ -69,7 +69,7 @@ const storeStepWait = 30 * time.Second
 //     waits for.
 //
 // The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
-// graphstore's TestEveryStoreWriteTakesOneLockOrder reads, as api's
+// the code rule lockorderdoc (internal/lint/lockorderdoc) reads, as api's
 // TestEveryApiStoreWriterTakesTheStoreLockOrder holds its writers to it: the owner lock first, a
 // node's row before the projection row naming it, the event before the tuples it causes, several
 // node rows in ascending (kind, id), and a writer under the revision fence taking the document's

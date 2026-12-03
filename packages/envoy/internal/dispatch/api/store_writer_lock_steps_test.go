@@ -61,12 +61,12 @@ const storeStepWait = 20 * time.Second
 //     it, and so before the version whose insert writes the fence row, which names that row.
 //
 // The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
-// graphstore's TestEveryStoreWriteTakesOneLockOrder reads: the owner's lock comes first; a node's
-// graph_nodes row is written before any projection row whose foreign key names it; the event is
-// appended before the tuples whose cause it is; a write of several nodes takes them in ascending
-// (kind, id); and a writer under the revision fence takes the document's document_block_versions
-// row before it writes any of the document's block statement. Each path lists the steps it takes
-// in the order it takes them, and that list is checked against the order
+// the code rule lockorderdoc (internal/lint/lockorderdoc) reads: the owner's lock comes first; a
+// node's graph_nodes row is written before any projection row whose foreign key names it; the
+// event is appended before the tuples whose cause it is; a write of several nodes takes them in
+// ascending (kind, id); and a writer under the revision fence takes the document's
+// document_block_versions row before it writes any of the document's block statement. Each path
+// lists the steps it takes in the order it takes them, and that list is checked against the order
 // (requireTheWrittenOrderAdmits). A path that takes fewer steps than the order lists declares only
 // the steps it takes. Then each step is held, with one run of the path per step: another
 // transaction holds what the step takes, and once the path's own backend has queued behind it the

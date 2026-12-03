@@ -7,10 +7,10 @@
 //
 // The backfill's tests (graphcensus), and the tests of other writers of the store, follow their
 // writers through it. It imports no writer's package, so graphcensus's own tests can import it. It
-// writes no table: the source scans that hold every writer of the store and of its projections to
-// a register (the storewriters analyzer, internal/lint/storewriters, and docs'
-// requireEveryPassReadsItsSource) read every Go file but the tests, so a fixture that writes one -
-// a seed, a hold written through the store's writer - stays in the _test.go files of the package
+// writes no table: the code rules that hold every writer of the store and of its projections to a
+// register (the storewriters and indexwriters analyzers, internal/lint/storewriters and
+// internal/lint/indexwriters) read every Go file but the tests, so a fixture that writes one - a
+// seed, a hold written through the store's writer - stays in the _test.go files of the package
 // that uses it.
 //
 // It also holds the register of the store's writers, each beside the test that drives its lock

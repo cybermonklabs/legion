@@ -1,5 +1,10 @@
 package embedqueue
 
+//ci:reads docs/**/*.md `packages/envoy/internal/dispatch/embedqueue/coverage_scale_test.go#repositoryProse` reads each .md file under docs and skills as prose for the coverage corpus
+//ci:reads skills/**/*.md `packages/envoy/internal/dispatch/embedqueue/coverage_scale_test.go#repositoryProse` reads each .md file under docs and skills as prose for the coverage corpus
+//ci:reads packages/envoy/internal/dispatch/store/migrations/20261124011836_embeddings_window_embedded_since.up.sql `packages/envoy/internal/dispatch/embedqueue/coverage_scale_test.go#rebuildWindowIndexes` runs the window-index migration to time its build
+//ci:reads packages/envoy/internal/dispatch/store/migrations/20261124011835_embeddings_window_unembedded_since.up.sql `packages/envoy/internal/dispatch/embedqueue/coverage_scale_test.go#rebuildWindowIndexes` runs the window-index migration to time its build
+
 import (
 	"cmp"
 	"context"
