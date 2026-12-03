@@ -400,7 +400,7 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	if err := one.conn.Publish(marker, nil); err != nil {
 		t.Fatalf("publish the refusal marker: %v", err)
 	}
-	if err := one.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := one.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the refusal marker: %v", err)
 	}
 	got := testwait.Until(t, "the server to refuse the publish marker", func() ([]string, bool) {

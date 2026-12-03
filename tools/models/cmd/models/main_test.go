@@ -512,7 +512,7 @@ func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 	for link, target := range map[string]string{
 		"inputs/data": "../shared/data", "linked": "shared",
 		"inputs/chain": "../shared/current", "shared/current": "v1",
-		"inputs/dotted": "../shared/latest/../data.txt", "shared/latest": "v2/sub", // shared/v2/data.txt
+		"inputs/dotted": "../shared/latest/../data.txt", "shared/latest": "v2/sub",
 	} {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
 			t.Fatal(err)
