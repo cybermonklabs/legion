@@ -8862,7 +8862,8 @@ Each item below names a status and code, then its meaning.
 - `400 INVALID_CHECK_BRANCHES`
 
   A document write adds or changes a check's `branches` attribute without at least one valid entry.
-  Separate entries with whitespace. An entry is a literal Git branch name or `<owner>/<repo>:<branch>` with a valid GitHub owner and repository name.
+  Separate entries with whitespace.
+  An entry is a literal Git branch name or `<owner>/<repo>:<branch>` with a valid GitHub owner and repository name.
   The error names the block and, if present, the invalid name.
   A markdown round trip with `new_document: true` applies the same rule as a new document upload.
 
