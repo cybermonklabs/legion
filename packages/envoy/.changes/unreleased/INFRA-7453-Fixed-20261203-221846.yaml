@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Compaction's tail rule no longer folds away a document update younger than the tail. A live
+  write's update rows now take the time of their commit, not of their transaction's start, and
+  the rule's fold point stays below the document's lowest young row, so a write whose transaction
+  began earlier and committed its row above a younger one no longer moves the fold past that
+  younger row.
+time: 2026-12-03T22:18:46Z
+custom:
+    Issue: INFRA-7453

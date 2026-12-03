@@ -1537,12 +1537,55 @@ func (l *Ledger) addLiveWrite(write *liveWrite) {
 // commitWrites is the last part of the write phase, queued on its batch after every write the
 // transaction's operations and its caller made (runQueue): the settlement credit's statements,
 // then the one announcement of the documents this transaction appended to, which has to follow
-// each of their appends (announceAppends).
+// each of their appends (announceAppends), and last the stamp of the rows its live writes
+// appended (stampAppendedRows), which has to follow every other statement of the batch.
 func (l *Ledger) commitWrites(ctx context.Context) error {
 	if err := l.recordSettlementCredit(ctx); err != nil {
 		return err
 	}
-	return l.announceAppends(ctx)
+	if err := l.announceAppends(ctx); err != nil {
+		return err
+	}
+	return l.stampAppendedRows(ctx)
+}
+
+// stampAppendedRows dates the rows this transaction's live writes appended at the moment its
+// statement runs rather than at the transaction's start, which doc_updates.created_at defaults to
+// (stampAppendedUpdatesStatement). It is the last statement of the write phase's one batch, after
+// the settlement credit's and the announcement (commitWrites), so the rows carry the latest time
+// a statement of this transaction can read, and the route's xid window stays that batch and the
+// COMMIT: nothing of this is a step of its own (AfterWrites) and nothing waits for a result.
+//
+// A live write's rows are read as young for compactTail from that time: compaction's tail rule
+// folds only rows older than it (compactRule, foldPointSQL), its queue schedules a room by the
+// same column (checkCompaction), and a write whose transaction stood open longer than the tail
+// would otherwise have the rows it just appended folded away before its publish had measured the
+// prefix they belong to. The versions stamped are the ones each write appended for its room: its
+// own updates and the room updates it stored ahead of them (RoomFlush.appended), which this
+// transaction wrote too.
+func (l *Ledger) stampAppendedRows(ctx context.Context) error {
+	if len(l.order) == 0 {
+		return nil
+	}
+	rooms := make([]string, 0, len(l.order))
+	versions := make([]int64, 0, len(l.order))
+	for _, artifactID := range l.order {
+		live := l.live[artifactID]
+		for _, version := range live.flushed.appended(live.versions) {
+			rooms = append(rooms, artifactID)
+			versions = append(versions, int64(version))
+		}
+	}
+	if len(versions) == 0 {
+		return nil
+	}
+	return write(ctx, l.writer, func(b *store.WriteBatch) error {
+		// The clock sample the stamp test reads goes immediately before the stamp, on this batch
+		// (queueCommitClockSample): a server sets none and queues nothing here.
+		l.queueCommitClockSample(b)
+		b.Queue("stamp the appended document updates", stampAppendedUpdatesStatement, rooms, versions)
+		return nil
+	})
 }
 
 // recordSettlementCredit records, in the transaction that wrote the documents, who owes what once
