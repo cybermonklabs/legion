@@ -35,9 +35,10 @@
 # git at /usr/bin/git (>= 2.42, from the debian:trixie-slim runtime base — jj's
 # git backend requires it); GNU tar at /usr/bin/tar in place of trixie's, which writes outside the
 # extraction folder through a link an earlier archive left (CVE-2025-45582): the tar stage builds
-# it statically on musl from Ubuntu's fixed tar source, with gnulib's openat2, so it refuses that
-# traversal and works where openat2 answers ENOSYS, as a gVisor without openat2 does, and
-# dpkg-divert keeps a later install of Debian's tar package off that path; gh; trixie's socat,
+# it statically on musl from Ubuntu's fixed tar source, with gnulib's openat2 — patched by this
+# repository to retry the kernel's EAGAIN on a concurrent rename — so it refuses that traversal
+# and works where openat2 answers ENOSYS, as a gVisor without openat2 does, and dpkg-divert keeps
+# a later install of Debian's tar package off that path; gh; trixie's socat,
 # which carries a connection over `kubectl exec` to a
 # loopback port inside the pod, trixie's xz-utils, bzip2, pigz and zstd, which a repository's
 # binary-scan tests and farm-shipping script call, trixie's unzip, which model-gateway/apply_test.sh
@@ -946,7 +947,10 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # where openat2 answers ENOSYS, as a gVisor without openat2 does. musl has no wrapper, so this
 # build compiles gnulib's openat2, whose fallback does the walk itself when the call answers
 # ENOSYS, and ac_cv_func_openat2=no keeps it so whatever a later musl holds: the build checks
-# config.h and the binary's symbols, not the setting alone. One static binary also runs on any C
+# config.h and the binary's symbols, not the setting alone. A patch of this repository makes
+# gnulib's openat2 retry the kernel's EAGAIN (at most 16 calls in all) when a concurrent rename
+# or mount anywhere on the system races a lookup of ".." under RESOLVE_BENEATH or RESOLVE_IN_ROOT,
+# so an unrelated rename does not fail an extraction. One static binary also runs on any C
 # library, so an image of another base can copy it from this image's digest. What the static build
 # lacks against Debian's tar: SELinux contexts (`--selinux` says "SELinux support is not
 # available", and no caller in this repository passes it), message catalogues (--disable-nls;
