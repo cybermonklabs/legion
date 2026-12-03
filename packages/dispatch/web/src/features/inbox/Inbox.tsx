@@ -1860,7 +1860,7 @@ export function Inbox({
     !byId.has(handId) &&
     typeof writtenHere.current.get(handId) === "number";
   const seen =
-    handId === undefined || handId === answered.current || dismissedHere(handId) || ownRemoval
+    handId === undefined || answerRecorded(handId) || dismissedHere(handId) || ownRemoval
       ? undefined
       : presented.current.find(
           (placed) =>

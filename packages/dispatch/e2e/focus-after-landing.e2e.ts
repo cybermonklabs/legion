@@ -219,39 +219,17 @@ for (const [write, title] of inboxWrites) {
         const { control, key, method, path, whileHeld } = await openWrite(page, ask.id, write);
         await pressAndRelease(control, method, path, { key, whileHeld });
 
-        await expect(inboxRow(page, ask.id)).toHaveCount(0);
-        await expect(inboxPane(page).getByTestId(`ask-${ask.id}`)).toHaveCount(0);
+        await expectInboxLanding(page, ask.id, next?.ask.id, width);
         if (write === "snooze") {
           await expect(
             inboxList(page).getByRole("button", { includeHidden: true, name: /^Later \(1\)/ })
           ).toHaveAttribute("aria-expanded", "false");
         }
-        const inColumns = width === READING_PANE_WIDTH;
-        let target: Locator;
-        let name: string;
-        if (next !== undefined) {
-          if (inColumns) {
-            await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", next.ask.id);
-          } else {
-            await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", next.ask.id);
-          }
-          name = "the next item's reading pane scroller";
-          target = paneScroller(page);
-        } else {
-          await expect(paneScroller(page)).toHaveCount(0);
-          name = inColumns ? "Inbox items" : "Inbox";
-          target = page.getByRole("region", { exact: true, name });
-        }
-        await expectHandoff(target, name);
       });
     }
   }
 }
 
-// R2 of the spec, for the Inbox's open approval: once the change request that Request changes
-// in its dialog sends has landed, the approval leaves the Inbox, and the focus goes where the
-// Inbox's hand-off puts it, never to the page body. Measured in Chromium against the real
-// server at 54ef4652: at 1024 px as the last item the focus is on BODY, three runs of three.
 for (const width of [READING_PANE_WIDTH, 1024]) {
   for (const another of [true, false]) {
     const items = another ? "with another ask left" : "as the last item";
@@ -274,25 +252,7 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
       await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
 
-      await expect(inboxRow(page, ask.id)).toHaveCount(0);
-      await expect(dialog).toHaveCount(0);
-      const inColumns = width === READING_PANE_WIDTH;
-      let target: Locator;
-      let name: string;
-      if (next !== undefined) {
-        if (inColumns) {
-          await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", next.ask.id);
-        } else {
-          await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", next.ask.id);
-        }
-        name = "the next item's reading pane scroller";
-        target = paneScroller(page);
-      } else {
-        await expect(paneScroller(page)).toHaveCount(0);
-        name = inColumns ? "Inbox items" : "Inbox";
-        target = page.getByRole("region", { exact: true, name });
-      }
-      await expectHandoff(target, name);
+      await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
     });
   }
 }
@@ -301,10 +261,11 @@ async function expectInboxLanding(
   page: Page,
   askId: string,
   nextId: string | undefined,
-  width: number
+  width: number,
+  closed = inboxPane(page).getByTestId(`ask-${askId}`)
 ) {
   await expect(inboxRow(page, askId)).toHaveCount(0);
-  await expect(inboxPane(page).getByTestId(`ask-${askId}`)).toHaveCount(0);
+  await expect(closed).toHaveCount(0);
   const inColumns = width === READING_PANE_WIDTH;
   if (nextId !== undefined) {
     if (inColumns) {

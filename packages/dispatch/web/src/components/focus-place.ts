@@ -781,6 +781,19 @@ export function keepFocusThroughRedraw(press: WritePress, target: HTMLElement): 
   if (armed !== null && pressOf(press) === armed) armed.keepRedraw(target);
 }
 
+/** Whether the focus is still on a landing outside the dialog from a press inside it. */
+export function focusOnPressLandingFrom(dialog: HTMLElement): boolean {
+  const press = armed;
+  const landing = press?.redraw;
+  return (
+    landing != null &&
+    landing === document.activeElement &&
+    landing.isConnected &&
+    !dialog.contains(landing) &&
+    (press?.regionAtArm === dialog || pressMadeIn(dialog))
+  );
+}
+
 /** Scrolls `scroller` - the window where null - only on the axes where the target needs to move.
  *  A target that lies whole in `sight` once scrolled by `from` moves by `from` alone, so one
  *  already whole in sight is not moved where `from` is 0; any other moves the least distance from

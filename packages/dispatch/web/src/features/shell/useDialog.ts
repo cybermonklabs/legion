@@ -7,6 +7,7 @@ import {
   focusableIn,
   focusLossOwnerOf,
   focusLost,
+  focusOnPressLandingFrom,
   returnFromPlaceOf,
 } from "../../components/focus-place";
 import { DIALOG_SCOPE, useKeymap, useKeymapScope } from "./keymap";
@@ -407,10 +408,14 @@ export function useDialog<T extends HTMLElement>({
         return;
       }
       const opener = giveBackTo?.element;
-      if (giveBackTo?.readLoss != null) {
-        // The owner can hand focus on before the next commit removes the opener.
-        if (!focusLost() && container?.contains(document.activeElement) !== true) return;
-        if (!giveBackTo.element.isConnected && giveBackTo.readLoss()) return;
+      if (opener !== undefined && giveBackTo?.readLoss != null) {
+        if (!opener.isConnected) {
+          // Leave focus already placed outside the dialog.
+          if (!focusLost() && container?.contains(document.activeElement) !== true) return;
+          if (giveBackTo.readLoss()) return;
+        } else if (container !== null && focusOnPressLandingFrom(container)) {
+          return;
+        }
       }
       const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
       if (

@@ -287,6 +287,36 @@ test("below 1280 px Decline to answer of the last ask keeps the focus off the pa
   }
 });
 
+test("Decline to answer returns focus to its opener after a backdrop click in the Inbox reading view", async () => {
+  const user = userEvent.setup();
+  const only = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([only.id]));
+    await user.click(shortRow(only.id));
+    const view = await screen.findByTestId("inbox-reading-view");
+    const opener = within(view).getByRole("button", { name: "Decline to answer" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
+    const backdrop = dialog.parentElement?.previousElementSibling;
+    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+    await user.click(backdrop);
+
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 test("below 1280 px Request changes on the last approval leaves focus on the Inbox", async () => {
   const user = userEvent.setup();
   const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {

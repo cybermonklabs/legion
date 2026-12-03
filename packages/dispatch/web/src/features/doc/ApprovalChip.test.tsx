@@ -437,6 +437,32 @@ test("Request changes requires a reason before it can submit, then posts it", as
   }
 });
 
+test("Request changes returns focus to its opener after a backdrop click in main", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <main tabIndex={-1}>
+        <ApprovalChip
+          artifact={artifact({ latest_version: 3, state: "awaiting" })}
+          variant="header"
+        />
+      </main>
+    </QueryClientProvider>
+  );
+
+  const opener = screen.getByRole("button", { name: "Request changes" });
+  act(() => opener.focus());
+  await user.keyboard("{Enter}");
+  const dialog = screen.getByRole("dialog", { name: "Request changes" });
+  const backdrop = dialog.parentElement?.previousElementSibling;
+  if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+  await user.click(backdrop);
+
+  expect(dialog).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+});
+
 async function heldChangeRequest(control: "reason" | "opener") {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<ArtifactReview>();
