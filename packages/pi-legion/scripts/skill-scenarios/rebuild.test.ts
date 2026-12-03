@@ -160,13 +160,25 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
     AGENT_SECRETS_SESSION: "demo-rebuild",
   };
+  // Keep an unmodified comments read alongside the overridden one to exercise the cut.
+  const overridePath = `${commentsPath}?limit=20`;
+  const overrideBody = JSON.stringify([{ id: "replacement", created_at: kase.at }]);
+  const input = RebuildCase.parse({
+    ...kase,
+    dispatchReads: [overridePath],
+    world: { ...kase.world, dispatch: [{ path: overridePath, body: overrideBody }] },
+  });
   let comments: unknown;
-  await rebuild(kase, dir, env, {
+  let overriddenComments: string | undefined;
+  let stagedOverrides: unknown;
+  await rebuild(input, dir, env, {
     ...deps,
     dispatch: captureDispatch,
     async runJobs(object) {
       const bundle = stagedObject(objects, object);
-      expect(JSON.parse(bundle).world).toEqual(kase.world);
+      const staged = JSON.parse(bundle) as { world: unknown; dispatch: { path: string }[] };
+      expect(staged.world).toEqual(input.world);
+      stagedOverrides = staged.dispatch.filter((read) => read.path === overridePath);
       await runStagedCase(
         bundle,
         path.join(dir, "run"),
@@ -175,12 +187,19 @@ test("rebuild reads Dispatch as of the case's time", async () => {
           const response = await fetch(`${agent.DISPATCH_URL}${commentsPath}`);
           expect(response.status).toBe(200);
           comments = await response.json();
+          const overridden = await fetch(`${agent.DISPATCH_URL}${overridePath}`);
+          expect(overridden.status).toBe(200);
+          overriddenComments = await overridden.text();
         },
         checkout
       );
     },
   });
   expect(comments).not.toContainEqual(later);
+  expect(overriddenComments).toBe(overrideBody);
+  expect(stagedOverrides).toEqual([
+    { path: overridePath, status: 200, contentType: "application/json", body: overrideBody },
+  ]);
   expect(fetches).toEqual([[kase.commit, kase.world.pull.baseCommit]]);
   expect(comments).toEqual([before]);
   expect(trades.map((trade) => [trade.get("scope"), trade.get("as_of")])).toEqual([

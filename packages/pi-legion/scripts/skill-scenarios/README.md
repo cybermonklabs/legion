@@ -33,7 +33,8 @@ Keep the case JSON outside the checkout:
       "head": "example-branch"
     },
     "anchors": ["scripts/example.test.ts"],
-    "github": [{ "match": "^gh pr view 1 --json body$", "stdout": { "body": "Recorded body." } }]
+    "github": [{ "match": "^gh pr view 1 --json body$", "stdout": { "body": "Recorded body." } }],
+    "dispatch": [{ "path": "/api/v1/issues/DEMO-21/comments", "body": "[]" }]
   }
 }
 ```
@@ -42,8 +43,9 @@ Keep the case JSON outside the checkout:
 The `dispatchReads` list is optional; the issue and its comments are captured by default.
 List any other Dispatch GET paths the scenario needs, including their exact queries.
 A Job does not contact production Dispatch; requests for uncaptured paths return a local error instead of current data.
-The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle and does not pass it to the agent.
+The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle but does not pass the world object itself to the agent.
 The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
+Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; use each path at most once.
 
 ```sh
 bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records -- /path/to/submit-and-wait

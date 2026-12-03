@@ -48,6 +48,12 @@ export const CaseWorld = z.strictObject({
   }),
   anchors: z.array(nonEmpty).nonempty(),
   github: z.array(GhRoute),
+  dispatch: z
+    .array(z.strictObject({ path: ReadPath, body: nonEmpty }))
+    .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
+      message: "Dispatch override paths must be unique",
+    })
+    .optional(),
   input: z
     .discriminatedUnion("kind", [
       z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: issueKey.optional() }),
@@ -212,7 +218,7 @@ export async function rebuild(
     const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
     await deps.fetchCommits(commits, path.join(scratch, "repository"));
     const issue = `/api/v1/issues/${input.issue.key}`;
-    const dispatch = await deps.dispatch(
+    let dispatch = await deps.dispatch(
       {
         ...env,
         AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
@@ -231,6 +237,14 @@ export async function rebuild(
       .object({ resolved_repo: z.string().nullable() })
       .parse(JSON.parse(issueRead.body));
     checkRepository(resolved_repo ?? "(none)");
+    const overrides = input.world.dispatch;
+    if (overrides?.length) {
+      const byPath = new Map(dispatch.map((read) => [read.path, read]));
+      for (const { path, body } of overrides) {
+        byPath.set(path, { path, status: 200, contentType: "application/json", body });
+      }
+      dispatch = [...byPath.values()];
+    }
     const task = readTask(await deps.transcript(input.session.path), input.session.entry, input.at);
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
