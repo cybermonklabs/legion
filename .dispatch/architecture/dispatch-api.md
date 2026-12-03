@@ -213,3 +213,47 @@ On `PATCH /api/v2/issues/{key}`, `statusChangeInput` (`v2_issues.go`) refuses `d
 Every issue read and listing statement (`issueRowSelect`, `issueSummaryColumns` in `issue_queries.go`, over the listing's `issueListRowColumns`, which carry `i.due_date`) selects `to_char(i.due_date, 'YYYY-MM-DD')` and scans it into `DueDate`.
 `rawFieldSchemas` (`openapi_tables.go`) describes `due_date` on the create and PATCH bodies of `/api/v1` and `/api/v2` with the nullable `openAPIDay` fragment (`type: string`, `format: date`, `pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$`).
 A row of `rawFieldSchemas` is keyed by the struct that declares the field, and serves every body that embeds that struct, as `patchIssueV2Input` embeds `updateIssueInput` and `answerAskStateInput` embeds `answerAskInput`.
+
+The `/api/v2` issue list, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` (`listIssuesV2`, `listProjectIssuesV2` and `answerIssueListV2` in `v2_issues.go`, its statements in `issue_list_v2.go`), answers only what its reader may read.
+Each request resolves its reader once (`access.Resolve`, encoded by `access.VisibilityArgument`), and every statement text the builder writes (`buildV2IssueListTexts`: one text for each set of filters, pinned or not, paged or the keys-and-routes read of a `route_status`) holds `access.ProjectClause` over the issue's project, so an issue of a project the reader may not see is neither listed nor counted in `total`.
+`GET /api/v2/projects/{key}/issues` answers `404 PROJECT_NOT_FOUND` for a project the reader may not see, as for one that does not exist.
+`TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead` names every text the builder writes (`V2IssueListTexts`) and reads each under every credential kind.
+Each item is an `issueListItemV2`: the `model.IssueSummary` the list answered before, beside `last_event_id`, the id of the issue's newest event (`issues.last_event_id`, `dispatch-store`), null where the issue has none.
+The `/api/v1` listing's items do not change.
+The page is an `issueListPageV2`, whose `total` can be null.
+
+Three filters of the `/api/v2` issue list start its read from a set of their own, and the builder writes one statement for each set, with no arm a request of another set takes (`issueFilteredListingV2Query`, `issueChangedAfterListingV2Query`).
+`ancestor=<key>` keeps every issue below the named issue on its parent chain, to `refs.IssueDepthCap` links and across projects, and leaves out the named issue itself.
+It reads the named issue by its key and walks down `issues_parent_key` from it (`ancestor_walk`), and it reads the named issue's own parent chain only where the walk found an issue below it (`anchor_chain`).
+The chains that resolve each page item's inherited priority, repository, components and `advances` climb the rows of that walk (`ancestor_nodes`) and read no other row of `issues`.
+A leaf, or a key that no issue has, answers an empty page.
+`key=`, repeated, keeps the issues it names, each read by its key.
+More than 250 occurrences of it (`contracts.MaxIssuePageLimit`), counted before duplicates are dropped, is `400 INVALID_QUERY`; a key that names no readable issue adds no item; and beside `ref=`, the issue list keeps the issues both name.
+`changed_after=<event id>`, an integer of 0 or more, keeps the issues whose `last_event_id` is above it and at or below the commit-safe horizon, which the read awaits first (`sinceHorizon`, through the server's `events.Horizon`, `dispatch-events`), in the order of `last_event_id`, then `key`, in place of the lifecycle order.
+One read examines at most 1,000 issues in that order (`changedAfterExamined`), whatever filters it combines.
+With neither `ancestor=` nor `key=`, it walks the index `issues_last_event_id`, or `issues_project_last_event_id` for one project, one entry a step (`issueChangedCandidatesTerm`: each step reads the next entry with `order by … limit 1`, a plan the planner always serves from the index in its order), and stops at the horizon, after 1,000 steps, or once its page could fill.
+With either, it keeps the changes of the set that filter starts from.
+The page statement, and, where the page did not fill, the count of the issues the read examined (`issueChangedAfterExaminedV2Query`), run in one `repeatable read, read only` transaction, so both read one snapshot.
+The page answers `changed_through`, the caller's next cursor: the last item's `last_event_id` where the page filled, else the largest `last_event_id` the read examined, or the horizon where it examined every issue up to the horizon (`changedAfterCursor`).
+It answers `changed_complete` too, `true` where the read examined every issue up to the horizon, and a cursor at or above the horizon answers no item, `changed_through` the horizon and `changed_complete` `true`.
+Its `total` is null, since a count would read every issue changed after the cursor, and an `offset` other than 0 beside it is `400 INVALID_QUERY`.
+With `route_status`, the read takes the candidates' keys and routes and the examined count in that transaction, asks for the roster only once the transaction has ended, and then reads the page items' rows by their keys.
+`TestEachV2IssueFilterReadsOnlyItsOwnRows` holds each filter's statements, on custom and generic plans, to the rows of `issues` that the filter's set, the parent chains and the page items' own reads take.
+
+An unpaged `GET /api/v1/issues` of the present, with no `route_status` or with `route_status=unknown`, streams its body (`streamIssues`, `issue_list_stream.go`): the bytes `WriteJSON` writes for the same list, written a block at a time, so the server holds one block of the list however long the list is.
+A page, a read at a cut and a judged `route_status` keep the buffered read (`readIssueListing`): a cut names the members it leaves out before the first byte, and the buffered read refuses a judged `route_status` only where some listed issue has a route, which a stream cannot know before it writes.
+The stream reads the route roster first (`routeRosterOrUnknown`), and then holds one pooled connection from its transaction's begin to its end and takes no second one (`store.ErrNestedAcquire`).
+In one `repeatable read, read only` transaction, it declares one server-side cursor (`issue_list_stream`) over the unpaged statement the buffered read runs (`listIssuesQuery` or `listPinnedIssuesQuery`), with the same arguments.
+The transaction sets `cursor_tuple_fraction = 1`, so the cursor runs the plan of the whole result, a `statement_timeout` of 30 s, which bounds each fetch, and an `idle_in_transaction_session_timeout` of the stream's bound.
+The stream fetches blocks of 500 rows until a fetch answers fewer, and ends the transaction before it writes the last block.
+It writes each block with one write, and flushes a block the fetch filled once the first flush would carry `compressibleMinimum` bytes, so the client reads it while the stream reads the next.
+Its bound, `Deps.IssueStreamBound` (`DISPATCH_ISSUE_STREAM_BOUND`, default `DefaultIssueStreamBound`, 130 s), is the context's deadline from the stream's start, the connection's write deadline and the transaction's `idle_in_transaction_session_timeout`, and the stream records it on its request line (`accesslog.Stream.Deadline`).
+A failure before the first write answers as the buffered read does (`writeHandlerError`).
+A failure after the first write cannot answer another status.
+A fetch's database error, a fetch past its `statement_timeout`, the bound, a write that fails, and a row the listing refuses while it resolves it (a stored parent chain past `refs.IssueDepthCap`, or a claim that does not decode as an actor) each record their cause (`accesslog.Stream.End`) and panic with `http.ErrAbortHandler`: net/http drops the connection, the client reads a body cut before its end, and the request line reads `aborted=true` and `stream_end`.
+The buffered read answers `500` for such a row, and so does the stream where the row is in the first block, which it reads before its first write.
+A client that closes before the deadline ends the stream the same way, and its line reads `499` with no `aborted`.
+Where a gzip trailer, or the last held bytes, fail to write after the handler has returned, `compressAnswers` ends the answer early on every route: it records `stream_end=write` (`accesslog.NoteStreamEnd`) and panics with `http.ErrAbortHandler`, and where the client closed the request first, the line reads `499` instead.
+Each writer layer of the API (`drainingWriter`, `pastAnswer`, `typedWriter`, `compressingWriter` and `successorWriter`) has `FlushError`, which answers the inner writer's error, so `http.ResponseController.Flush` and the access log see a flush that failed.
+`listIssues` and `answerIssueListV2` record the form of the advances filter on the request line (`accesslog.NoteAdvancesForm`).
+A `route_status` listing whose own client left while it waited for the shared roster fetch is answered the same `503 ENVOY_UNAVAILABLE` and logged `499` (`accesslog.ClosedByClient`).

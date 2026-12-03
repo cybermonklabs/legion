@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  The `/api/v2` issue list (`GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`) takes
+  three filters: `ancestor=<key>`, every issue below that issue on its parent chain, across
+  projects; `key=`, repeated up to 250 times, the issues it names; and `changed_after=<event id>`,
+  the issues changed after that event, in the order of their newest event, each read examining at
+  most 1,000 issues and answering `changed_through`, the next cursor, and `changed_complete`, with
+  `total` null. Each item carries `last_event_id`, the id of the issue's newest event, from the new
+  column `issues.last_event_id`: statement triggers on `events` keep it for every writer, a process
+  of the release before included, and the boot fills it for the events stored before them. The
+  `/api/v2` issue list now lists and counts only the issues of projects its reader may see, and
+  `GET /api/v2/projects/{key}/issues` answers `404 PROJECT_NOT_FOUND` for a project the reader may
+  not see. The unpaged `GET /api/v1/issues` streams its body from one snapshot, with the bytes it
+  answered before, under `DISPATCH_ISSUE_STREAM_BOUND` (default `130s`); a failure after its first
+  write, a stored row it cannot resolve among them, ends the body early. On every route, a gzip
+  trailer that fails, or a failed last write of an answer already flushed or of more than 2,048
+  bytes, is now an early end, whose request line reads `aborted=true` and `stream_end=write`, where
+  the line read as a whole answer before. The request line names
+  `query_keys`, an issue list's `advances_form`, and a streamed answer's `stream_hold_start_ms`,
+  `stream_hold_ms`, `stream_fetches`, `first_byte_ms` and `stream_end`.
+time: 2026-12-03T22:44:33Z
+custom:
+    Issue: pr6938
