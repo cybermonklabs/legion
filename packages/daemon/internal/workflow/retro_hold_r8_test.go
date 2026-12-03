@@ -129,7 +129,11 @@ func heldForARestingRoot(t *testing.T) (*pgxpool.Pool, *Engine) {
 // before its retro: held from retro for its children, accepted by nothing, R's wait on P's request
 // standing, and P's architect told once which root holds it, in the words of the sign-off's
 // refusal. A retry of the hold is refused naming R. R's leave of the workflow ends the hold with
-// nobody acting: P's retro starts in the fact of the leave, which writes no issue of P's tree.
+// nobody acting: P's retro starts in the fact of the leave, which writes no issue of P's tree. The
+// release accepts P (record.Accepted), so it ends the wait of every step of another root on P's
+// request (startMove): here LEGION-207's, a root out of the workflow that holds nothing, whose step
+// still waits as a release that ended no such wait at a root's leave left it (a rollback, then
+// this release again).
 func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
 	t.Parallel()
 	pool, engine := heldForARestingRoot(t)
@@ -148,12 +152,21 @@ func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
 	}
 	retryRefusedWith(t, pool, engine, basisAncestor, "LEGION-100 waits before its retro while these roots that rest on its approval are still in the workflow: "+
 		"LEGION-208 (its spec step, in admitted). "+retroHeldStarts+" This retry changed nothing.")
+	const leftWaiting = "LEGION-207"
+	seedIssue(t, pool, record.Issue{Key: leftWaiting, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: leftWaiting, Project: "LEGION", Title: "left", Phase: phase.Done, Generation: 1, Status: "done", Rank: "S", LastDispatchSeq: 1})
+	waiting := pendingBasis()
+	waiting.RegisteredAt = basisEngineNow
+	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: leftWaiting, ArtifactID: "artifact-207", LatestVersion: 4}, *waiting, "ask-100"))
 
 	closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
 
 	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 	if got := issueOf(t, pool, engine, basisAncestor); got.Hold != nil || !record.Accepted(got) {
 		t.Fatalf("P after R left = %s with hold %+v, want its retro started and P accepted", got.Phase, got.Hold)
+	}
+	if gate := gatesOf(t, pool, leftWaiting)[record.DesignStepSpec]; gate.Basis != nil {
+		t.Fatalf("the spec step of %s after P's release = %#v, want its wait on ask-100 ended: the release accepts P", leftWaiting, gate)
 	}
 	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
 		t.Fatalf("R's leave wrote %d starts of P's retro, want one", len(starts))

@@ -317,28 +317,26 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	}
 	e.logOnCommit(ctx, "workflow: nothing holds a parent held before its retro any longer, and "+started, "issue", parent.Key, "tree", parent.Tree,
 		"task", w.Task, "act", "children_done", "from", phase.Held, "to", into, "status", parent.Status)
-	// The parent now stands in its retro or its merge, so it is accepted (record.Accepted) as the
-	// pass of its last step makes it, and every step of another root that waits on it as an
-	// ancestor ends its wait (dispatch://INFRA-3320, transition).
-	if err := e.endPendingOn(ctx, tx, parent.Key, movedAccepted(parent.Key, into)); err != nil {
-		return false, err
-	}
-	role := phase.RoleFor(into)
-	if _, err := e.clearHandoff(ctx, tx, parent, w, role); err != nil {
-		return false, err
-	}
 	// The rest is the part of a move the release shares with the pass of the last step (startMove,
-	// as transition calls it), with two differences, each for its own reason. The release sends no
-	// notice of its move: the notice of the hold told the owner what its release starts
-	// (retroHeldNotice, intake.HeldParentRetroStarts), and the log line above names the release. And
-	// a release into the retro, on the line of a run whose row holds retro_beside_merge false, asks
-	// nothing of the merge forward, as the hold before it asked nothing (holdBeforeRetro): the retro
-	// is where the merge comes next (classify.MergeComesNext), an ask made in implementing stays on
-	// the record for the move into merging, which asks the merger, and the merge policy of the retro
+	// as transition calls it), whose end of the waits on an accepted issue ends every wait of a step
+	// of another root on the parent as an ancestor: the parent now stands in its retro or its merge,
+	// with no hold, so it is accepted (record.Accepted) as the pass of its last step makes it
+	// (dispatch://INFRA-3320). It differs in three ways, each for its own reason. The role it starts,
+	// and whose handoff it clears, is the role of the phase the release puts back (phase.RoleFor):
+	// the implementer of the retro, or the merger of the merge. The release enters only those two
+	// phases, whose roles their phase names, where transition reads the role on the issue it moved
+	// (record.Issue.WorkerAt), because a move of the table can enter a step of a role the deployment
+	// defines (phase.Step), which phase.RoleFor names no role for. The release sends no notice of
+	// its move: the notice of the hold told the owner what its release starts (retroHeldNotice,
+	// intake.HeldParentRetroStarts), and the log line above names the release. And a release into
+	// the retro, on the line of a run whose row holds retro_beside_merge false, asks nothing of the
+	// merge forward, as the hold before it asked nothing (holdBeforeRetro): the retro is where the
+	// merge comes next (classify.MergeComesNext), an ask made in implementing stays on the record for
+	// the move into merging, which asks the merger, and the merge policy of the retro
 	// (mergeForwardOnEntry) writes, so the release does not apply it: it withdraws an implementer's
 	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
 	// conflict.
-	if err := e.startMove(ctx, tx, parent, w, pr, moveStart{into: into, role: role,
+	if err := e.startMove(ctx, tx, parent, w, pr, moveStart{into: into, role: phase.RoleFor(into),
 		task: func(at Standing) string { return task(parent, at, last, pr, "") }, from: phase.Held,
 		skipsMergeForward: !w.RetroBesideMerge}); err != nil {
 		return false, err

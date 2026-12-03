@@ -793,11 +793,11 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // closeMergedTelling closes issue on its merged pull request (closeMerged) and, when the close
 // waited for the issues beneath it instead, tells the architect that owns the issue once. It is
 // the two places a wait is newly entered — the merge arriving at an issue that awaits it (merged),
-// and an issue reaching merging on a pull request already merged (startMove, which the pass of a
-// step and the release of a parent held before its retro both run) — and nowhere else:
-// notices never de-duplicate (notice writes a row per call) and closeMerged is re-entered on the
-// departure of every issue beneath it (closeAwaitingMerge) and on every boot (sweepMerged), so
-// those two tell nobody.
+// and an issue reaching merging on a pull request already merged (startMove, which transition runs
+// for every move of the table that enters the phase its row names, and the release of a parent
+// held before its retro runs too) — and nowhere else: notices never de-duplicate (notice writes a
+// row per call) and closeMerged is re-entered on the departure of every issue beneath it
+// (closeAwaitingMerge) and on every boot (sweepMerged), so those two tell nobody.
 func (e *Engine) closeMergedTelling(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 	waiting, err := e.closeMerged(ctx, tx, issue, pr)
 	if err != nil || len(waiting) == 0 {

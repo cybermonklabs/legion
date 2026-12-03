@@ -316,7 +316,8 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 // release of a parent held for its child before its merge and its retro, once the child leaves
 // (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
 // (transition). The parent stays in merging, not done, and the task of the retro beside the merge
-// that the move gives does not say the issue is closed.
+// that the move gives does not say the issue is closed, and says that only a person writes done on
+// the parent, a root (retroStackedMergeTask).
 func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
@@ -359,8 +360,10 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 		}
 	}
 	// staysInMerging fails unless key stands in merging after the move named moved, not done, and
-	// the rows since mark give the retro beside the merge once, whose task names the stacked merge
-	// and says neither that the issue is closed nor that the merger merges.
+	// the rows since mark give the retro beside the merge once, whose task names the stacked merge,
+	// says that only a person writes done on key, a root (stepRoot), whose close `close_root`
+	// refuses once its phase has started, and says neither that the issue is closed, nor that the
+	// merger merges, nor that its architect writes done.
 	staysInMerging := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64, moved string) {
 		t.Helper()
 		if after := issueOf(t, pool, engine, key); after.Phase != phase.Merging || after.Status == record.DoneStatus {
@@ -372,13 +375,14 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 			t.Fatalf("starts of the retro at %s = %+v, want the retro beside the merge once", moved, retros)
 		}
 		want := "This issue is not closed: its pull request merged into another issue's branch, " +
-			"and it stays in merging until a person or its architect writes done. The retro moves the issue nowhere."
+			"and it stays in merging until a person writes done: `close_root` refuses it once its phase has started. The retro moves the issue nowhere."
 		if !strings.Contains(retros[0].Task, want) {
 			t.Fatalf("the retro's task at %s = %q, want it to say %q", moved, retros[0].Task, want)
 		}
-		for _, wrong := range []string{"This issue is closed", "the merger merges"} {
+		for _, wrong := range []string{"This issue is closed", "the merger merges", "or its architect"} {
 			if strings.Contains(retros[0].Task, wrong) {
-				t.Fatalf("the retro's task at %s = %q, want it not to say %q: %s stays in merging with no merger", moved, retros[0].Task, wrong, key)
+				t.Fatalf("the retro's task at %s = %q, want it not to say %q: %s, a root, stays in merging with no merger until a person writes done",
+					moved, retros[0].Task, wrong, key)
 			}
 		}
 	}
