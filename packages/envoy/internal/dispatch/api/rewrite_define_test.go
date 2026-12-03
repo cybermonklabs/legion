@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1614,6 +1616,117 @@ func TestADefineRefusesAVersionItCannotRead(t *testing.T) {
 	}
 	if definitions := countRows(t, rig.database, `select count(*) from definitions`); definitions != 0 {
 		t.Fatalf("the refused Defines left %d definitions, want none", definitions)
+	}
+}
+
+// A decision block whose document holds an unreadable version never fails a Define with 500: at
+// that version explicitly it defines from the record with no side question, and with that version
+// as the newest it keeps the ask row's wording, sending a side question for words the ask row
+// holds and none for words outside it.
+func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	blockID := rig.uploadBlock(rewriteDocument("Wait for the store."))
+	document, first := rig.blockDocument(blockID)
+	const edited = "Ship the reviewer today?\nWe spin up the node."
+	if response := agentRequest(t, rig.handler, http.MethodPatch, "/api/v1/asks/"+blockID, map[string]any{
+		"question": edited, "actor": map[string]any{"kind": "session", "id": askWriter},
+	}, "agent-token"); response.Code != http.StatusOK {
+		t.Fatalf("the writer's edit of the block: %d %s", response.Code, response.Body.String())
+	}
+	var newest int
+	pollUntil(t, 20*time.Second, "a new version of the document holding the edit", func() bool {
+		var markdown string
+		err := rig.database.Pool.QueryRow(context.Background(), `
+			select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`,
+			document).Scan(&newest, &markdown)
+		return err == nil && newest > first && strings.Contains(markdown, "Ship the reviewer today?")
+	})
+	storeUnreadableVersion(t, rig.database, document, newest)
+
+	defineAsks := func(t *testing.T, body map[string]any) (definitionRead, bool) {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("alice's Define of %v: %d %s", body, response.Code, response.Body.String())
+		}
+		defined := decodeBody[definitionRead](t, response)
+		frames := rig.definitionFrames(defined.ID)
+		switch agent := defined.Agent; {
+		case agent.State == definitionAgentWaiting && agent.Session == askWriter && agent.Question != "" && len(frames) == 1:
+			return defined, true
+		case agent.State == definitionAgentNone && agent.Session == "" && agent.Question == "" && len(frames) == 0:
+			return defined, false
+		}
+		t.Fatalf("alice's Define of %v: agent %+v and frames %+v, want a side question sent or none at all", body, defined.Agent, frames)
+		return defined, false
+	}
+
+	t.Run("explicit unreadable version", func(t *testing.T) {
+		defined, asked := defineAsks(t, map[string]any{
+			"ask_id": blockID, "version": newest, "words": []string{"We spin up the node."},
+		})
+		if asked || defined.Agent.State != definitionAgentNone {
+			t.Fatalf("a Define at unreadable version %d: agent=%+v asked=%v, want agent.state=none and no side question",
+				newest, defined.Agent, asked)
+		}
+	})
+
+	t.Run("unreadable newest version without version", func(t *testing.T) {
+		outside, asked := defineAsks(t, map[string]any{
+			"ask_id": blockID, "words": []string{"The plan for the rollout."},
+		})
+		if asked || outside.Agent.State != definitionAgentNone {
+			t.Fatalf("a Define of words outside the ask row: agent=%+v asked=%v, want agent.state=none", outside.Agent, asked)
+		}
+		inside, asked := defineAsks(t, map[string]any{
+			"ask_id": blockID, "words": []string{"Ship the reviewer today?"},
+		})
+		if !asked || inside.Agent.State != definitionAgentWaiting {
+			t.Fatalf("a Define of words of the ask row: agent=%+v asked=%v, want agent.state=waiting from the ask row's wording",
+				inside.Agent, asked)
+		}
+	})
+}
+
+// A Define version is a whole number from 1 to maxIntegerColumn: 0, negative numbers and numbers
+// past the integer column are refused 400 DEFINITION_INPUT before any query or model call, on
+// both /api/v1 and /api/v2 and for both a decision block and a document, with no ERROR log line.
+func TestADefineRefusesAVersionOutsideTheColumnsRange(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	blockID := rig.uploadBlock(rewriteDocument("Wait."))
+	document := rig.primaryDocument()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+
+	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
+		for _, version := range []int{0, -1, maxIntegerColumn + 1} {
+			for _, body := range []map[string]any{
+				{"ask_id": blockID, "version": version, "words": []string{"node"}},
+				{"document": document, "version": version, "words": []string{"store"}},
+			} {
+				response := dispatchRequest(t, rig.handler, http.MethodPost, path, body, "alice")
+				if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"DEFINITION_INPUT"`) {
+					t.Errorf("POST %s of %v: %d %s, want 400 DEFINITION_INPUT", path, body, response.Code, response.Body.String())
+				}
+			}
+		}
+	}
+	if requests := len(rig.stand.Requests()); requests != 0 {
+		t.Fatalf("the refused Defines made %d model calls, want none", requests)
+	}
+	if definitions := countRows(t, rig.database, `select count(*) from definitions`); definitions != 0 {
+		t.Fatalf("the refused Defines left %d definitions, want none", definitions)
+	}
+	var errorLines []string
+	for _, record := range records.Records() {
+		if record.Level >= slog.LevelError {
+			errorLines = append(errorLines, record.Message)
+		}
+	}
+	if len(errorLines) > 0 {
+		t.Fatalf("the refused Defines logged ERROR lines %v, want none", errorLines)
 	}
 }
 

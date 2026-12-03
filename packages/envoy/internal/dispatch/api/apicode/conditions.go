@@ -20,9 +20,9 @@ type Refusal struct {
 }
 
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
-// {attempt} names a row Dispatch stores, and that row does not exist (dispatch://INFRA-4071/spec
-// R7). VersionMissing is also the version a Define body names (POST /api/v2/definitions's
-// version) that its document does not have, which the version routes answer the same way.
+// {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
+// version a Define body names (POST /api/v2/definitions's version) that its document does not
+// have, which the version routes answer the same way.
 var (
 	IssueMissing             = Condition{"issue missing"}
 	ProjectMissing           = Condition{"project missing"}

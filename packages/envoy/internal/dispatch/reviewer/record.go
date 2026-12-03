@@ -3,7 +3,6 @@ package reviewer
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -241,9 +239,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		if issueKey == "" {
 			issueKey, projectKey = owner.issueKey, owner.projectKey
 		}
-		if err := blockQuestion(&record.Text, document.Markdown, subject.BlockID); err != nil {
-			return Record{}, err
-		}
+		blockQuestion(&record.Text, document.Markdown, subject.BlockID)
 	}
 	if issueKey != "" {
 		if err := readIssue(ctx, q, issueKey, at, &record); err != nil {
@@ -491,20 +487,17 @@ const versionAt = `coalesce((select v.markdown from artifact_versions v
 // holds it (docs.AskBlockQuestionMarkdown): with the pictures, the links and the marks the ask's
 // row leaves out, so every rule of what a rewrite keeps weighs them (Preserve) and the rewrite
 // writes them back (the server's rewriteDecisionBlock). It leaves every other kind's text as it
-// is, and a block the version read does not hold yet, whose row is all there is to read.
-func blockQuestion(text *Text, markdown, blockID string) error {
+// is, and keeps the ask row's wording when the version read does not hold the block or cannot be
+// read as a document.
+func blockQuestion(text *Text, markdown, blockID string) {
 	if text.Kind != KindDecisionBlock || blockID == "" {
-		return nil
+		return
 	}
 	question, err := docs.AskBlockQuestionMarkdown(markdown, blockID)
-	switch {
-	case errors.Is(err, pmdoc.ErrTargetNotFound):
-		return nil
-	case err != nil:
-		return fmt.Errorf("reviewer: read the question of decision block %s: %w", blockID, err)
+	if err != nil {
+		return
 	}
 	text.Body = question
-	return nil
 }
 
 // readDocument is the document id at at, and its owner.

@@ -435,9 +435,9 @@ var (
 	Unauthorized       = both("UNAUTHORIZED", http.StatusUnauthorized)
 	UnknownCheck       = both("UNKNOWN_CHECK", http.StatusBadRequest)
 	// VersionNotFound is a version of a document that it does not have: the 404 of a /api/v2 path
-	// that names one (dispatch://INFRA-4071/spec R7), and, since #4179 on main, of the form of The
-	// Spec's read of a version in either version (spec_form.go), which /api/v1 answers under the
-	// same name, and of the version a Define body names (definitions.go) in both.
+	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
+	// which /api/v1 answers under the same name, and of the version a Define body names
+	// (definitions.go) in both.
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
 	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
 )

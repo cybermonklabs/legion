@@ -12,9 +12,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file " +
-			"or an image or an agent conversation's upload, words that name no words, or a version with an ask that is no " +
-			"decision block's; at most 20 selections of 500 characters each). version is the version of the document the page " +
-			"draws, set where it draws a past one; with a decision block's ask_id, the block's question and options are read " +
+			"or an image or an agent conversation's upload, words that name no words, a version outside 1 to 2147483647, or " +
+			"a version with an ask that is no decision block's; at most 20 selections of 500 characters each). version is the " +
+			"version of the document the page draws, a whole number from 1 to 2147483647 (the largest version number the store " +
+			"holds), set where it draws a past one; with a decision block's ask_id, the block's question and options are read " +
 			"at that version of its document. An ask_id no ask has is 404 NOT_FOUND, a document no document is 404 " +
 			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. Answers 201 at once " +
 			"with the definition read from Dispatch's record, of every selection: {id, person, ask_id, artifact_id, version, " +

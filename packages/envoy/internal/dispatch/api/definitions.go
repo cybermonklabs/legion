@@ -86,9 +86,11 @@ type defineInput struct {
 	// Document is the document the words are in, of an issue or a project, read at Version, else
 	// at its latest version; set it or AskID, never both.
 	Document string `json:"document"`
-	// Version is the version of the document the page draws, set where the page draws a past
-	// one: of Document, or of the document of the decision block AskID names, whose own question
-	// and options are then read at that version. An ask that is no decision block's has none.
+	// Version is the version of the document the page draws, a whole number from 1 to
+	// maxIntegerColumn (2147483647, the largest version number the store holds), set where the page
+	// draws a past one: of Document, or of the document of the decision block AskID names, whose
+	// own question and options are then read at that version. A version outside that range, or with
+	// an ask that is no decision block's, is 400 DEFINITION_INPUT.
 	Version *int `json:"version"`
 	// Words are the person's selections, each the words as the text holds them.
 	Words []string `json:"words" required:"true"`
@@ -549,6 +551,9 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 	if (askID == "") == (document == "") {
 		return defineSubject{}, errorf(apicode.DefinitionInput, "name the words' ask in ask_id or their document in document, one of the two")
 	}
+	if input.Version != nil && (*input.Version < 1 || !fitsIntegerColumn(*input.Version)) {
+		return defineSubject{}, errorf(apicode.DefinitionInput, "version must be a whole number from 1 to %d", maxIntegerColumn)
+	}
 	if askID != "" {
 		if _, err := uuid.Parse(askID); err != nil {
 			return defineSubject{}, errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
@@ -633,8 +638,9 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 // as version of the block's document holds them (docs.AskBlockWording): what the page draws of
 // the block where it draws that version. An ask that is no decision block's has no version, 400
 // DEFINITION_INPUT, and a version the document does not have is 404 VERSION_NOT_FOUND. A version
-// that holds no such block, or none that reads as a decision, holds no words of it: the wording
-// answered is empty.
+// that holds no such block, none that reads as a decision, or markdown the parser cannot read,
+// holds no words of it: the wording answered is empty, so the selection is defined from the record
+// with no side question.
 func (s *server) blockWordingAt(ctx context.Context, askID string, subject reviewer.Subject, version int) (*model.TextWording, error) {
 	if subject.Text.Kind != reviewer.KindDecisionBlock {
 		return nil, errorf(apicode.DefinitionInput,
@@ -651,12 +657,13 @@ func (s *server) blockWordingAt(ctx context.Context, askID string, subject revie
 		return nil, err
 	}
 	question, options, err := docs.AskBlockWording(markdown, subject.BlockID)
-	var unreadable *docs.ErrAskBlockUnrepresentable
-	switch {
-	case errors.Is(err, pmdoc.ErrTargetNotFound), errors.As(err, &unreadable):
+	if err != nil {
+		var unreadable *docs.ErrAskBlockUnrepresentable
+		if !errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.As(err, &unreadable) {
+			slog.Warn("dispatch: read a decision block's wording at a past version",
+				"block", subject.BlockID, "version", version, "error", err)
+		}
 		return &model.TextWording{}, nil
-	case err != nil:
-		return nil, fmt.Errorf("read decision block %s at version %d: %w", subject.BlockID, version, err)
 	}
 	return &model.TextWording{Body: question, Options: options}, nil
 }
