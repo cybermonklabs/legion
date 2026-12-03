@@ -11,6 +11,7 @@ import { goOffline, stopOfflineWrite } from "./offline-writes";
 import {
   boardDropLeftOut,
   choiceLabel,
+  copyTab,
   dropIntoBacklogLeftOut,
   entryLine,
   expectQuestion,
@@ -21,9 +22,12 @@ import {
   leaveBoardForInbox,
   madeChanges,
   openBoard,
+  parentRanksFirst,
   placeBodies,
   question,
+  reloadIntoAnOlderBuild,
   seedLoneCard,
+  seedLoneCardBeforeTree,
   seedTree,
   sorted,
   standing,
@@ -385,7 +389,7 @@ test("parent-status-choice: a choice that keeps trying offline lets the question
 // assertion, the No priority lane card assertion and the priority assertion fail where the board
 // sends a place PATCH carrying the dropped lane's priority once the change lands; the error-line
 // assertion fails where the board drops the place without saying so, and where it places the card
-// late with nothing said, as at 8da034a2.
+// late with nothing said.
 // SLOW(>=2s): seeds a tree and a P0 anchor, loads the board with its lanes, drags a card between
 // them, and waits for the held change to land.
 test("parent-status-choice: a lane drop whose question closed while its chosen change was out keeps its own priority once the change lands, writes no place, and the board says the place was not kept", async ({
@@ -854,15 +858,15 @@ async function expectPlaceNotKept(
 }
 
 // Once the reader has left the board, nothing of it is drawn to say that a drop's place was not
-// kept, so the refused write `givePlaceUp` makes (`notKept`, board-moves.ts; `boardPlaceWrite`,
-// board-place.ts) is the shell's Pending changes' to show, with Discard and no Retry, since a
-// Retry would be refused the same way. Here the reader drops a parent's card into Backlog on the
-// flat board, chooses Move them with it and presses Escape while the change is held at the route;
-// leaves the board for the Inbox; and lets the change land. The Pending changes line assertion
-// fails where `givePlaceUp` records nothing or keeps the refusal inline once the board has gone;
-// the Retry assertion fails where `boardPlaceWrite` offers a Retry that cannot succeed; and the
-// `placeBodies(patches)` assertion fails where a place PATCH is sent once the change lands after
-// the question closed.
+// kept, so the place's mark, made as the question closed (`markGivenUp`, board-moves.ts;
+// `boardPlaceWrite`, board-place.ts), is the shell's Pending changes' to show once the change has
+// landed, with Discard and no Retry, since a Retry would be refused the same way. Here the reader
+// drops a parent's card into Backlog on the flat board, chooses Move them with it and presses
+// Escape while the change is held at the route; leaves the board for the Inbox; and lets the
+// change land. The Pending changes line assertion fails where the question's close makes no mark,
+// or where the mark keeps its refusal inline once the board has gone; the Retry assertion fails
+// where `boardPlaceWrite` offers a Retry that cannot succeed; and the `placeBodies(patches)`
+// assertion fails where a place PATCH is sent once the change lands after the question closed.
 // SLOW(>=2s): a seeded tree of four issues, a load of the board, a whole-card drag, the
 // question's dry runs, a page change and the held change's landing.
 test("parent-status-choice: a drop whose question closed while its chosen change was out is said in the shell's Pending changes as not kept once the change lands, with Discard and no Retry, and writes no place", async ({
@@ -907,32 +911,19 @@ test("parent-status-choice: a drop whose question closed while its chosen change
 // while the change is held; then the change lands and the question closes by itself. The rank
 // assertion, read again until the place has landed, fails where an open question sends no place
 // PATCH once its chosen change lands, and where the parent is not placed before the lone card and
-// each child Move them with it moved into Backlog. The Pending changes assertion fails where the
-// chosen write's landing says the place was not kept although a press of the page waited for it
-// and placed the card (`boardDropChangeWrite`, board-place.ts).
+// each child Move them with it moved into Backlog. The Pending changes assertion fails where a
+// drop whose question never closed with its change out says the place was not kept although the
+// board placed the card: the place's mark (`boardPlaceWrite`, board-place.ts) is made only as the
+// question closes while its change is out, and this one closed as the change landed.
 // SLOW(>=2s): a seeded lone card and tree of four issues, a load of the board, a whole-card drag,
 // the question's dry runs, the held change's landing and the place PATCH.
 test("parent-status-choice: a drop whose question stays open until its chosen change lands is placed at the drop", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const lone = await createIssue({ project: "CORE", title: "Open drop lone card" });
-  await patchIssue(lone.key, { status: "backlog" });
-  const tree = await seedTree("Open drop", "todo");
+  const seed = await seedLoneCardBeforeTree("Open drop");
+  const { lone, tree } = seed;
   const parent = tree.parent.key;
-  const [seededLone, seededParent, seededWorking, seededGrandchild, seededWaiting] =
-    await Promise.all(
-      [lone, tree.parent, tree.working, tree.grandchild, tree.waiting].map(({ key }) =>
-        getIssue(key)
-      )
-    );
-  expect(
-    seededLone.rank < seededParent.rank &&
-      seededLone.rank < seededWorking.rank &&
-      seededLone.rank < seededGrandchild.rank &&
-      seededLone.rank < seededWaiting.rank,
-    "the seed does not rank the lone card before the tree"
-  ).toBe(true);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -959,26 +950,11 @@ test("parent-status-choice: a drop whose question stays open until its chosen ch
       .toBe("backlog");
     // The place PATCH follows the landing, so the ranks are read again until it has landed.
     await expect
-      .poll(
-        async () => {
-          const [card, loneCard, workingCard, grandchildCard, waitingCard] = await Promise.all(
-            [parent, lone.key, tree.working.key, tree.grandchild.key, tree.waiting.key].map((key) =>
-              getIssue(key)
-            )
-          );
-          return (
-            card.rank < loneCard.rank &&
-            card.rank < workingCard.rank &&
-            card.rank < grandchildCard.rank &&
-            card.rank < waitingCard.rank
-          );
-        },
-        {
-          message:
-            "the parent was not placed before the lone card and its moved children at the head of Backlog",
-          timeout: 15_000,
-        }
-      )
+      .poll(() => parentRanksFirst(seed), {
+        message:
+          "the parent was not placed before the lone card and its moved children at the head of Backlog",
+        timeout: 15_000,
+      })
       .toBe(true);
     await expect(
       pendingWrites(page)
@@ -1136,16 +1112,17 @@ async function landTakenUpAfterReload(
   }
 }
 
-// A drop's chosen status change that a reload took up again lands with no move of the board left
-// to place the card, so its kind gives the place up itself (`boardDropChangeWrite`,
-// board-place.ts): the shell's Pending changes says, in the board's words, that the place was not
-// kept, with Discard and no Retry, and no place PATCH goes out. Here the reader drops a parent's
-// card into Backlog on the flat board, chooses Move them with it and presses Escape while the
-// change is held at the route; the page reloads before the change lands, draws the board again,
-// and the write store makes the change again (`Writes.resume`), held at the route as well; then it
-// lands. The Pending changes line assertion fails where the resumed change lands with nothing
-// said, as at 4abd1551, where only the board's landing callback makes the notice and the reload
-// has taken that callback away with the page.
+// A drop whose question closed while its chosen status change was out gives its place up, and the
+// place's mark (`boardPlaceWrite`, board-place.ts), made as the question closed, is kept with the
+// change for a reload, which takes both up again, the mark behind the change on the card's line:
+// once the change lands, the shell's Pending changes says, in the board's words, that the place
+// was not kept, with Discard and no Retry, and no place PATCH goes out. Here the reader drops a
+// parent's card into Backlog on the flat board, chooses Move them with it and presses Escape
+// while the change is held at the route; the page reloads before the change lands, draws the
+// board again, and the write store makes the change again (`Writes.resume`), held at the route as
+// well; then it lands. The Pending changes line assertion fails where the resumed change lands
+// with nothing said: where only the board's landing callback makes the notice, and the reload has
+// taken that callback away with the page.
 // SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
 // question's dry runs, a reload with the chosen change held at the route, and its landing.
 test("parent-status-choice: a drop whose question closed while its chosen change was out is said in the shell's Pending changes as not kept once the change, taken up again after a reload, lands", async ({
@@ -1154,20 +1131,179 @@ test("parent-status-choice: a drop whose question closed while its chosen change
   await landTakenUpAfterReload(browser, "Not kept reload closed", "closed");
 });
 
-// The same where the question is still open when the page reloads: the reload closes it, and the
-// resumed change lands with nothing left to place the card, so its kind gives the place up and
-// says so in the shell's Pending changes, with Discard and no Retry, and no place PATCH goes out.
-// Here the reader drops a parent's card into Backlog on the flat board, chooses Move them with it
-// and leaves the question open while it says Saving… over the change held at the route; the page
-// reloads before the change lands, draws the board again, and the write store makes the change
-// again (`Writes.resume`), held at the route as well; then it lands. The Pending changes line
-// assertion fails where the resumed change lands with nothing said, as at 4abd1551, where only the
-// board's landing callback makes the notice: an open question's move would have placed the card
-// at the drop (`placeAfterChange`), and no move of the board outlives the reload.
+// The same where the question is still open when the page reloads: the page's unload closes it
+// while its change is out, which makes the place's mark and keeps it before the page goes
+// (`pagehide`, useParentStatusMove.ts), and the resumed change lands with no move of the board
+// left to place the card, so the mark says in the shell's Pending changes that the place was not
+// kept, with Discard and no Retry, and no place PATCH goes out. Here the reader drops a parent's
+// card into Backlog on the flat board, chooses Move them with it and leaves the question open
+// while it says Saving… over the change held at the route; the page reloads before the change
+// lands, draws the board again, and the write store makes the change again (`Writes.resume`),
+// held at the route as well; then it lands. The Pending changes line assertion fails where the
+// resumed change lands with nothing said: where only the board's landing callback makes the
+// notice, an open question's move would have placed the card at the drop (`placeAfterChange`),
+// and no move of the board outlives the reload.
 // SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
 // question's dry runs, a reload with the chosen change held at the route, and its landing.
 test("parent-status-choice: a drop whose question was still open when the page reloaded is said in the shell's Pending changes as not kept once its chosen change, taken up again after the reload, lands", async ({
   browser,
 }) => {
   await landTakenUpAfterReload(browser, "Not kept reload open", "open");
+});
+
+// While a rollout or a rollback serves two builds, a reload can land on a build of the page that
+// knows none of the kinds of kept write this branch makes, and such a build drops a kept write of
+// a kind it does not know unmade (`Writes.resume`). A drop's chosen status change is a plain
+// write, which every build makes again, and only the place's mark (`boardPlaceWrite`,
+// board-place.ts) is a kind of its own, so the change survives that reload and lands, and only
+// the mark's words are lost. Here the reader drops a parent's card into Backlog on the flat board,
+// chooses Move them with it and presses Escape while the change is held at the route, which makes
+// the mark; the page reloads into a build that knows neither `board-place` nor
+// `board-drop-change`, which the row makes of the reload by renaming each kept write of those
+// kinds to a kind no build knows as the load begins (`reloadIntoAnOlderBuild`); the load draws the
+// board again and makes the change again; the route lets it through, and it lands. The status
+// assertion fails where the chosen change is a kind of its own that such a build drops unmade
+// along with the mark, so that nothing goes again; the count of chosen changes sent after it says
+// that the change that landed is the one the reload took up.
+// SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
+// question's dry runs, a reload with the chosen change held at the route, and its landing.
+test("parent-status-choice: a drop whose chosen change is out when the page reloads into a build that does not know the not-kept mark's kind still makes the change", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Older build");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    const posts = watchWrites(
+      page,
+      "POST",
+      `/api/v1/issues/${parent}/status-change`,
+      isStatusChange
+    );
+    await openBoard(page, false);
+    const card = page
+      .getByRole("region", { name: "In progress", exact: true })
+      .getByRole("article", { name: `${parent} ${tree.parent.title}` });
+    await dropIntoBacklogLeftOut(
+      page,
+      parent,
+      card,
+      page.getByRole("region", { name: "Backlog", exact: true })
+    );
+    // The route holds every chosen change until the row lets them go, so each the page sends is
+    // one held there: here the first, which the reload cancels.
+    await expect.poll(() => madeChanges(posts).length).toBe(1);
+
+    // The build the reload lands on draws the card where Dispatch holds it, since the change has
+    // not landed, and takes the kept change up again: the second chosen change, which the route
+    // now lets through, as it does every later one.
+    await reloadIntoAnOlderBuild(page);
+    await expect(card).toBeVisible();
+    change.land();
+    await expect
+      .poll(async () => (await getIssue(parent)).status, {
+        message:
+          "the drop's chosen change, out as the page reloaded into an older build, did not land",
+        timeout: 15_000,
+      })
+      .toBe("backlog");
+    expect(
+      madeChanges(posts).length,
+      "the change that landed was not the one the reload took up again"
+    ).toBe(2);
+  } finally {
+    await context.close();
+  }
+});
+
+// The mark of a drop's given-up place is made only as the question closes while its chosen change
+// is out (`markGivenUp`, board-moves.ts; `boardPlaceWrite`, board-place.ts). A copy of the tab
+// gets the tab's `sessionStorage`, so a copy made while the question is still open takes the kept
+// chosen change up again with no press of its own (`Writes.resume`) and holds no mark: it says
+// nothing of the place, which the original tab, whose question stays open, writes. Here a lone
+// card is seeded in Backlog before a tree whose parent is in Todo; the reader drops the parent
+// onto the top of the lone card, chooses Move them with it, and leaves the question open while the
+// change is held at the route; the tab is copied into a second page (`copyTab`) that holds the
+// chosen change at the route too and opens the same board, whose resumed change is held there;
+// the original's change lands, its question closes by itself and the board places the card at the
+// head of Backlog; then the copy's change lands, and Dispatch answers its key with the answer it
+// kept. The copy's Pending changes assertion fails where a drop's chosen change that lands with
+// no press of its page waiting for it says the place was not kept.
+// SLOW(>=2s): a seeded lone card and tree of four issues, two loads of the board, a whole-card
+// drag, the question's dry runs, two held changes' landings and the place PATCH.
+test("parent-status-choice: a copy of the tab made while the question is open says nothing of the place once the original tab writes it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const seed = await seedLoneCardBeforeTree("Copied tab");
+  const { lone, tree } = seed;
+  const parent = tree.parent.key;
+  const changePath = `/api/v1/issues/${parent}/status-change`;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await openBoard(page, false);
+    const backlog = page.getByRole("region", { name: "Backlog", exact: true });
+    await expect(backlog.getByRole("article")).toHaveCount(2);
+    // A drop in the top of a card goes above it: over the lone card, at the head of Backlog.
+    await mouseDrag(
+      page,
+      page.locator(`[data-board-card="${parent}"]`),
+      backlog.getByRole("article", { name: `${lone.key} ${lone.title}` }),
+      4
+    );
+    const shelving = question(page, parent, "backlog");
+    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+
+    // The copy takes the change the original keeps up again with no press, and its shell says it
+    // is saving while the copy's own route holds it.
+    const copy = await copyTab(page);
+    await copy.setViewportSize({ width: 1920, height: 900 });
+    const copyChange = await holdChosenChange(copy, parent);
+    const copyPosts = watchWrites(copy, "POST", changePath, isStatusChange);
+    await openBoard(copy, false);
+    await expect.poll(() => madeChanges(copyPosts).length).toBe(1);
+    const copySaving = pendingWrites(copy).getByRole("status");
+    await expect(copySaving).toBeVisible();
+
+    // The original's change lands with its question open, which closes by itself, and the board
+    // places the card at the drop. The place PATCH follows the landing, so the ranks are read
+    // again until it has landed.
+    change.land();
+    await expect(shelving).toHaveCount(0);
+    await expect
+      .poll(() => parentRanksFirst(seed), {
+        message:
+          "the parent was not placed before the lone card and its moved children at the head of Backlog",
+        timeout: 15_000,
+      })
+      .toBe(true);
+    const placed = (await getIssue(parent)).rank;
+
+    // Then the copy's change lands, and the copy's store lets go of it: its shell says no more
+    // that it is saving.
+    const copyAnswered = answerTo(copy, "POST", changePath);
+    copyChange.land();
+    expect((await copyAnswered).ok(), "Dispatch refused the copy's resumed change").toBe(true);
+    await expect(copySaving).toHaveCount(0);
+    await expect(
+      pendingWrites(copy)
+        .getByRole("listitem")
+        .filter({ hasText: new RegExp(`\\b${parent}\\b`) }),
+      "a not-kept line was said in a copy of the tab for a place the original wrote"
+    ).toHaveCount(0);
+    expect(
+      (await getIssue(parent)).rank,
+      "the parent no longer ranks where the original tab placed it"
+    ).toBe(placed);
+  } finally {
+    await context.close();
+  }
 });
