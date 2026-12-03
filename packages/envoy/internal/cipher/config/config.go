@@ -9,6 +9,7 @@
 package config
 
 import (
+	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
@@ -560,6 +561,14 @@ type Config struct {
 	// through ciphertoken.AccountToken, which reads the file again once what it last read is 30
 	// seconds old. Set with BROKER_PROJECT_ACCESS_URL or not at all.
 	ProjectAccessTokenFile string
+	// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL: a test's projectaccess.Client.FailureTTL, from 1ms to
+	// 2s: how long a person's read of Dispatch that failed is the answer to that person's next
+	// reads, how long an unknown member kind is kept, and how long a call may be in flight before
+	// a later read stops joining it. Unset, it is 0 and the client keeps its 2 s. It needs
+	// BROKER_PROJECT_ACCESS_URL, and a start that sets it without one is refused. For tests alone:
+	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
+	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
+	ProjectAccessTestFailureTTL time.Duration
 	// BROKER_HOLD_REQUIRES_DEADLINE: true on the broker of a deployment whose Dispatch runs behind
 	// Identity-Aware Proxy (DISPATCH_IDENTITY=iap), and unset or false everywhere else. With it
 	// true, the hold of refused people (internal/cipher/hold) serves Dispatch's answer that a
@@ -953,12 +962,16 @@ type Config struct {
 	// sweep of 1 or 5 seconds, 105 s at 10, 225 s at 30 and 360 s at 60. The broker refuses a
 	// shorter pair at boot and names the shortest lease that survives that sweep.
 	LeaseSeconds int
-	// BROKER_LEASE_TEST_SECONDS: an enrollment's lease, 1 to 3600 seconds, in place of
-	// BROKER_LEASE_SECONDS and not held to its floor, so a local stack can run a broker outage
-	// longer than a lease in seconds rather than minutes. Unset, it is 0 and BROKER_LEASE_SECONDS
-	// holds. For the broker's local stack alone: a production start, one whose store
-	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
-	LeaseTestSeconds int
+	// BROKER_TEST_SECOND: how long one second of the broker's lease and sweep lasts in a test, from
+	// 1ms to 1s (Config.TimeUnit). Unset, it is 0 and a second is a second. It scales
+	// BROKER_LEASE_SECONDS, BROKER_SWEEP_SECONDS (the sweeper's interval, and the serving clock's
+	// beat and its not-serving threshold) and the bound of the boot's read of the OAuth provider
+	// secret, ten units. A lease in the test unit is not held to the floor BROKER_LEASE_SECONDS is
+	// held to, which walks production's renewers and their 30-second client timeout, only to
+	// BROKER_LEASE_SECONDS > leasetime.NotServingSweeps * BROKER_SWEEP_SECONDS. For tests alone:
+	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
+	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
+	TestSecond time.Duration
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
 	// that session name under the same principal, or under an account BROKER_SESSION_ACCOUNT_PAIRS
@@ -1144,6 +1157,7 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_ENVOY_TOKEN_FILE", noSharedEnvoyBearer},
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
+	{"BROKER_LEASE_TEST_SECONDS", "replaced by BROKER_TEST_SECOND, which scales BROKER_LEASE_SECONDS and BROKER_SWEEP_SECONDS together for tests"},
 }
 
 // NATSCallout is the NATS auth service's settings: Config.NATS documents each.
@@ -1805,6 +1819,12 @@ func (c Config) RequireAirlock(proxied []string) error {
 			strings.Join(proxied, ", "), "BROKER_AIRLOCK_PROXY_URL", "BROKER_AIRLOCK_CA_CERT_FILE and BROKER_AIRLOCK_CA_KEY_FILE", strings.Join(missing, ", "))
 	}
 	return requireClusterRanges(c.AirlockClusterRanges, c.kubernetesServiceHost)
+}
+
+// TimeUnit is the duration of one "second" for the broker's lease, sweep and boot OAuth secret
+// read: TestSecond when set in a test build, otherwise time.Second.
+func (c Config) TimeUnit() time.Duration {
+	return cmp.Or(c.TestSecond, time.Second)
 }
 
 // loadProxyChain holds the proxy chain's settings to their forms: the pool to its resource name,
@@ -2696,6 +2716,20 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
+	if raw := getenv("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL"); raw != "" {
+		if cfg.kubernetesServiceHost != "" {
+			return Config{}, errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+		}
+		if cfg.ProjectAccessURL == "" {
+			return Config{}, errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is set and BROKER_PROJECT_ACCESS_URL is not: with no Dispatch URL there is no project-access client; set BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, or unset BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL")
+		}
+		trimmed := strings.TrimSpace(raw)
+		d, err := time.ParseDuration(trimmed)
+		if err != nil || d < time.Millisecond || d > 2*time.Second {
+			return Config{}, fmt.Errorf("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL must be a Go duration between 1ms and 2s, got %q", raw)
+		}
+		cfg.ProjectAccessTestFailureTTL = d
+	}
 	if cfg.HoldRequiresDeadline, err = onOffSetting("BROKER_HOLD_REQUIRES_DEADLINE", getenv("BROKER_HOLD_REQUIRES_DEADLINE")); err != nil {
 		return Config{}, err
 	}
@@ -2878,7 +2912,6 @@ func Load(getenv func(string) string) (Config, error) {
 		min, max int
 	}{
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
-		{"BROKER_LEASE_TEST_SECONDS", &cfg.LeaseTestSeconds, 0, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
 		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},
@@ -2902,6 +2935,17 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		*i.dst = n
 	}
+	if raw := getenv("BROKER_TEST_SECOND"); raw != "" {
+		if cfg.kubernetesServiceHost != "" {
+			return Config{}, errors.New("BROKER_TEST_SECOND is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+		}
+		trimmed := strings.TrimSpace(raw)
+		d, err := time.ParseDuration(trimmed)
+		if err != nil || d < time.Millisecond || d > time.Second {
+			return Config{}, fmt.Errorf("BROKER_TEST_SECOND must be a Go duration between 1ms and 1s, got %q", raw)
+		}
+		cfg.TestSecond = d
+	}
 	if !cfg.SignInOff {
 		if cfg.SignIn, err = parseSignIn(getenv, time.Duration(sessionSeconds)*time.Second); err != nil {
 			return Config{}, err
@@ -2920,10 +2964,15 @@ func Load(getenv func(string) string) (Config, error) {
 	// This refuses pairs an older broker booted: the rule it replaced counted only two thirds
 	// of the lease, so a deployment whose BROKER_LEASE_SECONDS is below the floor this prints
 	// has to raise it before the broker rolls, which operate.md says too.
-	lease, sweep := time.Duration(cfg.LeaseSeconds)*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
-	if model := leasetime.Production(); !model.Survives(lease, sweep) {
-		return Config{}, fmt.Errorf("BROKER_LEASE_SECONDS (%d) is too short for BROKER_SWEEP_SECONDS (%d): a session must outlive a gap of %d s that still counts as a broker serving and the time its renewer then takes to renew. The shortest lease that survives both renewers at this sweep is %d s.",
-			cfg.LeaseSeconds, cfg.SweepSeconds, leasetime.NotServingSweeps*cfg.SweepSeconds, int(model.Shortest(sweep)/time.Second))
+	if cfg.TestSecond == 0 {
+		lease, sweep := time.Duration(cfg.LeaseSeconds)*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
+		if model := leasetime.Production(); !model.Survives(lease, sweep) {
+			return Config{}, fmt.Errorf("BROKER_LEASE_SECONDS (%d) is too short for BROKER_SWEEP_SECONDS (%d): a session must outlive a gap of %d s that still counts as a broker serving and the time its renewer then takes to renew. The shortest lease that survives both renewers at this sweep is %d s.",
+				cfg.LeaseSeconds, cfg.SweepSeconds, leasetime.NotServingSweeps*cfg.SweepSeconds, int(model.Shortest(sweep)/time.Second))
+		}
+	} else if cfg.LeaseSeconds <= leasetime.NotServingSweeps*cfg.SweepSeconds {
+		return Config{}, fmt.Errorf("BROKER_LEASE_SECONDS (%d) must be greater than %d * BROKER_SWEEP_SECONDS (%d) when BROKER_TEST_SECOND is set",
+			cfg.LeaseSeconds, leasetime.NotServingSweeps, cfg.SweepSeconds)
 	}
 	// BROKER_PUBLIC_URL's scheme, http or https and nothing else: every proof, request object and
 	// metadata endpoint the broker names is under this URL, which its clients reach over HTTP.
