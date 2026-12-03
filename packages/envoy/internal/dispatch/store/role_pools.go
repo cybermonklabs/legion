@@ -62,7 +62,7 @@ const (
 
 var poolTable = [poolKindCount]PoolRow{
 	sharedPool:             {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 1, "pool", ""},
-	healthPool:             {"health", roles.All, false, "", healthPoolSize, 0, "health", "dispatch-health"},
+	healthPool:             {"health", roles.All, false, "", healthPoolSize, 0, "health", healthApplicationName},
 	registryPool:           {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "dispatch-registry"},
 	horizonPool:            {"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", horizonPoolSize, 1, "horizon", "dispatch-horizon"},
 	roomsPool:              {"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", RoomsPoolSize, 1, "rooms", roomsApplicationName},

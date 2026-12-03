@@ -317,6 +317,9 @@ const roomAppendsApplicationName = "dispatch-room-appends"
 // so one is not a ration but the whole design.
 const healthPoolSize = 1
 
+// healthApplicationName is how a connection of the health pool names itself in pg_stat_activity.
+const healthApplicationName = "dispatch-health"
+
 // healthProbeTimeout bounds the health probe's own wait, dial and query together, and owns the
 // argument for why the probe is bounded at all. Every prober treats silence as a dead process:
 // the ALB fails a poll at five seconds and three consecutive failures replace the task,
