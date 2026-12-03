@@ -61,7 +61,9 @@
 #     server of CI job 139182217230 crashed with `PANIC:  ERRORDATA_STACK_SIZE exceeded` after
 #     `ResourceOwnerEnlarge called after release started`, while a backend aborted a cancelled
 #     statement, and a second fault in that backend, which the log did not name, raised the crash.
-#     With these two, a recurrence logs the backtrace of the call that raised that error, and the
+#     With these two, a recurrence logs a backtrace for each error that ResourceOwnerEnlarge raises,
+#     the `ResourceOwnerEnlarge called after release started` that came before the panic (the
+#     panic itself comes from get_error_stack_entry, which the setting does not name), and the
 #     SQLSTATE and the source file, line and function of each message. backtrace_functions takes
 #     a backtrace only when a function it names raises an error; any other message costs one
 #     comparison of its function's name with that name. dispatch://INFRA-7577 carries that

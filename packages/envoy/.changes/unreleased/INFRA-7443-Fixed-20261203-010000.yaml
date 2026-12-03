@@ -2,10 +2,11 @@ kind: Fixed
 body: |-
   A process whose document room could not store its updates in time to answer another process's
   flush (an issue's close, or another write that flushes the other processes' rooms) now answers
-  so, on a channel of its own, as soon as its own wait runs out. The asker stops waiting for that
-  process when the answer arrives, and counts it as not answered, as before; it still waits out
-  its own 500 ms for a process that sends nothing, such as one on an older build. Before, a
-  process that gave up sent no answer, so the asker always waited out its whole bound for it.
+  so, on a channel of its own, as soon as its own wait runs out, unless it or that room is
+  shutting down. The asker stops waiting for that process when the answer arrives, and counts it
+  as not answered, as before; for a process that sends nothing, such as one on an older build,
+  it still waits up to its own 500 ms, or until its request ends. Before, a process that gave up
+  sent no answer, so the asker waited for it until its own bound or its request ended.
 time: 2026-12-03T01:00:00Z
 custom:
     Issue: INFRA-7443
