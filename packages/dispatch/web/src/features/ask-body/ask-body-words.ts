@@ -131,6 +131,11 @@ export const ASK_FORM_WORDS = Object.freeze({
   changed:
     "This question changed while you were answering. Review the latest wording and confirm your answer again; your draft text is still here.",
   clarification_failed: "Could not send your clarification.",
+  /** Inside the answer box, at its foot, saying what sends it (the design's Part 2, 9.2 row
+   *  10b). The design writes it with a full stop; the page's own word rule keeps a sentence
+   *  out of what it draws unasked (`issue-page/page-words.test.ts`, "what the page draws
+   *  unasked holds no sentence"), so the hint is the words alone. */
+  key_sends: "Ctrl/⌘+Enter sends",
   options: "Answer options",
   other: "Other",
   placeholder: Object.freeze({

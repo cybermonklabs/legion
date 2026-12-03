@@ -109,8 +109,6 @@ const REPLIED_SUMMARY = "The ledger hands its clock to the mirror at the next le
  *  author: a person's question about the request, and the agent's answer to it. */
 const PERSON_REPLY = "Does the mirror keep the clock if the lease moves mid-replay?";
 const AGENT_REPLY = "It does: the lease carries the clock's last reading to whoever holds it next.";
-/** What the reader writes in the column's reply box. */
-const READER_REPLY = "Then name that reading in the rollout note before I approve.";
 
 const VERIFICATION = [
   "# Verification",
@@ -374,7 +372,7 @@ function drawnInOrder(page: Page, selectors: readonly string[]): Promise<boolean
 // Verification c-a1 (version 22) names this row: at `main` the column draws the request's
 // question and the document's version and no reply on its ask, so the row fails at the first
 // reply it reads.
-test("the reading-pane row for an approval request with replies on its ask: each reply under the question, and a reply box that adds one", async ({
+test("the reading-pane row for an approval request with replies on its ask: each reply under the question, and one box, the note its sends carry", async ({
   browser,
 }) => {
   const seed = await seedApproval(REPLIED_SUMMARY);
@@ -410,17 +408,15 @@ test("the reading-pane row for an approval request with replies on its ask: each
       ])
     ).toBe(true);
 
-    // The reply box is there, and what it sends is a reply on the ask: the thread draws it, and
-    // the server holds it after the two that were there.
-    const box = thread.getByRole("textbox", { name: "Reply" });
-    await expect(box).toBeVisible();
-    await box.fill(READER_REPLY);
-    await thread.getByRole("button", { exact: true, name: "Reply" }).click();
-    await expect(thread.getByText(READER_REPLY, { exact: true })).toBeVisible();
-    await expect(box).toHaveValue("");
+    // One box, and it is the note Approve and Request changes carry: the thread draws no reply
+    // box of its own under an open request, where a second, empty box stood beside the note
+    // (the accepted root R37, "one box"; step 9's review, fix 6). The replies on the ask are
+    // the two that were written, and the card adds none.
+    await expect(thread.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+    await expect(pane.locator("[data-ask-answer]")).toHaveCount(1);
     await expect
       .poll(async () => ((await getAsk(seed.askId)).replies ?? []).map((reply) => reply.body))
-      .toEqual([PERSON_REPLY, AGENT_REPLY, READER_REPLY]);
+      .toEqual([PERSON_REPLY, AGENT_REPLY]);
 
     // The answer controls and the version stand as they were. This part answers the request
     // under the thread, in the card's own answer line, and its pane head draws no Approve
@@ -441,14 +437,16 @@ test("the reading-pane row for an approval request with replies on its ask: each
   }
 });
 
-// A reply the reader types in the approval request's reply box, in the reading pane, and has not
-// sent is a draft of a reply on an open ask. Wherever else the same request is drawn, no drawing
-// may read that draft as a reply typed under a settled ask that has since opened again: that note
-// says the reply "was not sent" and stands in the composer's place, though nothing settled and
-// nothing was refused. Below the reading column the Inbox reads the open row in place of the
+// A note the reader types in the approval request's one box, in the reading pane, and has not
+// sent is a draft on an open ask. Wherever else the same request is drawn, that box holds the
+// same draft and no drawing reads it as a reply typed under a settled ask that has since
+// opened again: that note says the reply "was not sent" and stands in a composer's place,
+// though nothing settled and nothing was refused. The box is the note Approve and Request
+// changes carry, the card's only one, where a second, empty reply box stood beside it (step
+// 9's review, fix 6). Below the reading column the Inbox reads the open row in place of the
 // list, in the column's own pane, and the request is drawn as a card in the Inbox drawer, at
 // every width: the row reads both.
-test("a reply typed in the approval pane and not sent is not read as a reply to a question that opened again", async ({
+test("a note typed in the approval pane and not sent is the ask's own draft, and no drawing reads it as a reply that was not sent", async ({
   browser,
 }) => {
   const seed = await seedApproval(REPLIED_SUMMARY);
@@ -461,8 +459,9 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
     const thread = paneScroller(page).getByTestId(`thread-${seed.askId}`);
     await expect(thread.getByText(PERSON_REPLY, { exact: true })).toBeVisible();
-    const draft = "A reply I have not sent yet.";
-    const box = thread.getByRole("textbox", { name: "Reply" });
+    const draft = "A note I have not sent yet.";
+    const box = inboxPane(page).locator("[data-ask-answer]");
+    await expect(box, "the pane draws the request's one box").toHaveCount(1);
     await box.fill(draft);
     await expect(box).toHaveValue(draft);
     // The box a drawing of the ask draws a reply it reads as unsent in, by the id it gives that
@@ -476,7 +475,7 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
     // Below the column, the reading view draws the same pane: its box holds the draft.
     await page.setViewportSize({ height: 900, width: SPLIT_WIDTH - 1 });
     await selectRow(page, seed.askId);
-    await expect(box, "the reading view's reply box holds the draft").toHaveValue(draft);
+    await expect(box, "the reading view's box holds the draft").toHaveValue(draft);
     await unsent();
 
     // The drawer draws the request as its card, over another page: the card reads the draft
@@ -489,6 +488,10 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
     const card = drawer(page).getByTestId(`ask-${seed.askId}`);
     await expect(card).toBeVisible();
     await expect(card.getByRole("button", { name: /^Approve/ })).toBeVisible();
+    await expect(
+      card.locator("[data-ask-answer]"),
+      "the drawer's card holds the draft in its box"
+    ).toHaveValue(draft);
     await unsent();
     await page.keyboard.press("Escape");
     await expect(drawer(page)).toHaveCount(0);
@@ -497,7 +500,7 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
     // holds it in its box.
     await navigateInApp(page, inboxAt(seed.askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
-    await expect(box, "the pane's reply box keeps the draft").toHaveValue(draft);
+    await expect(box, "the pane's box keeps the draft").toHaveValue(draft);
   } finally {
     await alice.close();
   }

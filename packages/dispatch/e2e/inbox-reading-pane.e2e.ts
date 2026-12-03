@@ -1038,8 +1038,12 @@ test("an approval whose Verification changed since its request is approved from 
     // Approve first: the head that read the spec alone drew none for this request.
     const approve = card.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
+    // The line names each document the request covers and its version, and a state of its own
+    // only where that state is not the one the chip over it says (the design's Part 2, 9.6
+    // row 2; INFRA-6758's architect, 2026-12-03, step 9's review, fix 21): the chip reads
+    // "Approved v1" for the spec, so the Verification document's own state stands here.
     await expect(requestDocuments(card)).toHaveText([
-      "spec.md v1 · Approved",
+      "spec.md v1",
       "verification.md v2 · Awaiting approval",
     ]);
     if (!hasReadingPane(page)) {
@@ -1138,10 +1142,9 @@ test("an approval whose spec changed since its request is approved from the Inbo
     const page = await alice.newPage();
     const sent = watchAnswers(page, seed.askId);
     const card = await pairedCard(page, seed.askId);
-    await expect(requestDocuments(card)).toHaveText([
-      "spec.md v2 · Awaiting approval",
-      "verification.md v1 · Awaiting approval",
-    ]);
+    // Both documents await, as the chip over them says, so the line names each and its
+    // version alone (fix 21, as above).
+    await expect(requestDocuments(card)).toHaveText(["spec.md v2", "verification.md v1"]);
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
@@ -1201,7 +1204,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     const sent = watchAnswers(page, seed.askId);
     const card = await pairedCard(page, seed.askId);
     await expect(requestDocuments(card)).toHaveText([
-      "spec.md v1 · Approved",
+      "spec.md v1",
       "verification.md v2 · Awaiting approval",
     ]);
     // From here every read of the Inbox waits, so the head keeps the revision it drew while the
@@ -1243,7 +1246,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     // The Inbox read again holds the request at version 3, which the card offers anew.
     release.resolve();
     await expect(requestDocuments(card)).toHaveText([
-      "spec.md v1 · Approved",
+      "spec.md v1",
       "verification.md v3 · Awaiting approval",
     ]);
     await expect(card.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();

@@ -306,7 +306,12 @@ export function PhoneReadingView({
           The strip lies over the column, so only its own controls take a press: the blank
           ground between and around them passes one on. Otherwise a press beside a control of
           the card's head, 21 px above its centre and inside the 44 px square a finger is owed
-          (Part 5, 22.3), landed on the strip's ground and missed the control. */}
+          (Part 5, 22.3), landed on the strip's ground and missed the control.
+
+          The strip's own controls fill its 44 px, so the card's head cannot start higher than
+          47 px: the two press squares would overlap (step 9's review, fix 4, read in the rows
+          file's row 15 - the item's first words are the strip's, within 56 px of the window's
+          top, and the card's body within 92 px). */}
       <div
         className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
         data-inbox-reading-bar=""

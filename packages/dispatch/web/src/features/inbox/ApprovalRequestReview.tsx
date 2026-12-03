@@ -202,10 +202,13 @@ export function ApprovalState({
   // reader's Approve beside the question for a moment and under the thread after it (row 26).
   const readWhole = documents.every(({ approved }) => approved !== undefined);
   const showActions = ask.state !== "open" || (readWhole && !awaitsReview(documents));
-  // Row 26 of the rows reads the state chip as the control whose place must not move after a
-  // load, and the keeps rows read "‹document› vN · Awaiting approval" on the line beneath it,
-  // so neither of the two may be taken away here: saying the state once (step 9's review, fix
-  // 21) is left for a round that can move both at once.
+  // The state stands once (the design's Part 2, 9.6 row 2; step 9's review, fix 21, the
+  // architect's ruling of 2026-12-03): the chip says the request's own state, and the line
+  // beneath names each document and the version the request covers, with a state of its own
+  // only where that state is not the chip's - "spec.md v2" alone under "Awaiting approval",
+  // "verification.md v1 · Approved" beside it. The chip speaks for the request's first
+  // document, which is the one the state it draws is read from.
+  const chipState = moved ? "moved" : artifact?.approval?.state;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-approval-state="">
       {moved ? (
@@ -213,13 +216,19 @@ export function ApprovalState({
           {APPROVAL_REQUEST_WORDS.moved.chip}
         </span>
       ) : artifact === undefined ? null : (
-        // The one approval control draws its own words, not the page's - its chip says
-        // "Awaiting approval of spec.md v2", the document and its version among them - so it is
-        // marked as a hosted control, as the Dashboard's stale approval marks it
+        // The one approval control draws its own words, not the page's, so it is marked as a
+        // hosted control, as the Dashboard's stale approval marks it
         // (`dashboard/WaitingList.tsx`'s `StaleItem`, R21); `contents` keeps the chip this
-        // line's item.
+        // line's item. It says the state alone: the line under it names every document the
+        // request covers and its version, so a pill that named them too said them twice and,
+        // at 390 px, wrapped its words past its one control height (step 9's review, fix 21).
         <div className="contents" {...page?.authorText}>
-          <ApprovalChip artifact={artifact} showActions={showActions} variant="header" />
+          <ApprovalChip
+            artifact={artifact}
+            scope={false}
+            showActions={showActions}
+            variant="header"
+          />
         </div>
       )}
       {moved ? (
@@ -255,7 +264,10 @@ export function ApprovalState({
             <span className={quiet} {...page?.authorText}>
               v{document.version}
             </span>
-            {approved === undefined ? null : (
+            {approved === undefined ||
+            (approved
+              ? chipState === "approved" || chipState === "stale"
+              : chipState === "awaiting") ? null : (
               <span
                 className={approved ? (tooltips ? successText : ON_PAGE.approved) : quiet}
                 {...page?.pageChrome}

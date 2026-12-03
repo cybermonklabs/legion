@@ -703,12 +703,16 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
     expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
     expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
     const documents = screen.getByRole("list", { name: "Documents of this request" });
+    // The line names each document and its version, and a state of its own only where that
+    // state is not the one the chip over it says (the design's Part 2, 9.6 row 2;
+    // INFRA-6758's architect, 2026-12-03, step 9's review, fix 21): the chip reads
+    // "Approved v4" for the spec, so the Verification document's own state stands here.
     await waitFor(() =>
       expect(
         within(documents)
           .getAllByRole("listitem")
           .map((item) => item.textContent)
-      ).toEqual(["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"])
+      ).toEqual(["spec.md v4", "verification.md v2 · Awaiting approval"])
     );
   } finally {
     view.unmount();

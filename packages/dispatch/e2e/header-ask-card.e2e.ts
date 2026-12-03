@@ -289,11 +289,13 @@ async function headIssueLine(page: Page, askId: string): Promise<number> {
  *  with no head over the card, which the owner's finding of 16:03Z puts there (row 15). */
 const PHONE_HEAD = 92;
 
-/** How far below the window's top the item's first drawn words stand, and how far its card's
- *  body: the words are read from what is painted - every text run the item's surface draws
- *  above the body, the shortest of their tops - rather than from a box, since a box may stand
- *  higher than the words in it, and a reader reads the words (Verification v65). `null` where
- *  the page draws no such card. */
+/** How far below the window's top the opened item's first drawn words stand, and how far its
+ *  card's body: the words are read from what is painted - every text run the item's surface
+ *  draws above the body, the shortest of their tops - rather than from a box, since a box may
+ *  stand higher than the words in it, and a reader reads the words (Verification v65). The
+ *  surface is the phone's reading view where it draws one, since its strip is the item's own
+ *  head there and draws the first words of it, and the pane otherwise. `null` where the page
+ *  draws no such card. */
 async function headWordsAndBodyTop(
   page: Page,
   askId: string
@@ -302,7 +304,9 @@ async function headWordsAndBodyTop(
     const card = document.querySelector(`[data-ask-card="${id}"]`);
     const body = card?.querySelector("[data-ask-body]") ?? null;
     const surface =
-      card?.closest('[data-testid="inbox-reading-view"], [data-testid="inbox-pane"]') ?? null;
+      card?.closest('[data-testid="inbox-reading-view"]') ??
+      card?.closest('[data-testid="inbox-pane"]') ??
+      null;
     if (body === null || surface === null) return null;
     const bodyTop = body.getBoundingClientRect().top;
     const range = document.createRange();
@@ -1562,14 +1566,17 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
         head.locator("[data-issue-unit]"),
         `${named}: the issue stands in the strip, not in the head`
       ).toHaveCount(0);
-      // The reader's eye reaches the item's first words at once: at 390 px the words of the
-      // first line the reading view draws - the strip's, over the card - start at most 56 px
-      // below the window's top, and the card's body at most 92 px below it (the accepted root
-      // R42; Verification v65). Both numbers stand in the failure, so a run says where the
-      // head went.
+      // The reader's eye reaches the item's first words at once: at 390 px the words the
+      // reading view draws first - its strip's, over the card - start at most 56 px below the
+      // window's top, and the card's body at most 92 px below it (R8 of
+      // dispatch://INFRA-6781; the accepted root R42; Verification v65). The strip's own
+      // controls fill its 44 px, so the card's head cannot start above 47 px and its own
+      // words stand at 58: the strip is what the reader reads first, and it names the issue
+      // (`PhoneReadingView`'s `ReadingViewTitle`; step 9's review, fix 4). Both numbers stand
+      // in the failure, so a run says where the head went.
       const top = await headWordsAndBodyTop(page, seed.askId);
       expect(top, `${named}: the item's words and its body`).not.toBeNull();
-      const reading = `the first words of the head start ${Math.round(top?.words ?? Number.NaN)} px below the window's top, and the card's body ${Math.round(top?.body ?? Number.NaN)} px below it`;
+      const reading = `the item's first words start ${Math.round(top?.words ?? Number.NaN)} px below the window's top, and the card's body ${Math.round(top?.body ?? Number.NaN)} px below it`;
       expect(Math.round(top?.words ?? Number.NaN), `${named}: ${reading}`).toBeLessThanOrEqual(56);
       expect(Math.round(top?.body ?? Number.NaN), `${named}: ${reading}`).toBeLessThanOrEqual(
         PHONE_HEAD
@@ -2516,6 +2523,54 @@ test("on a phone the card holds its own actions and More repeats no title @phone
   );
 });
 
+// Fix 30 of step 9's review: at 390 px the reading view's More menu drew its first row outside
+// its own panel - "Open page" started left of the panel's left edge, and the strip's back arrow
+// was cut the same way (`menu-reading-view-more-390x844-menu.png`; the design's Part 5, 21.2
+// rules 1, 9 and 10). Every row of the panel, and every control of the strip over it, stands
+// wholly inside the panel and inside the window.
+test("row 36: at 390 px the reading view's More menu and its strip stand inside the window @phone", async ({
+  page,
+}) => {
+  const seed = await seedOpenAsk({ replies: 1 });
+  await at(page, 390);
+  await openInboxItem(page, seed.askId);
+  await page.locator("[data-inbox-more]").click();
+  const menu = page.locator("[data-inbox-more-menu]");
+  await expect(menu, "the More panel").toBeVisible();
+  const outside = await page.evaluate(() => {
+    const window_ = { left: 0, right: document.documentElement.clientWidth };
+    const panel = document.querySelector("[data-inbox-more-menu]");
+    const strip = document.querySelector("[data-inbox-reading-bar]");
+    if (panel === null || strip === null) return ["the panel or the strip is not drawn"];
+    const found: string[] = [];
+    const read = (part: Element, box: DOMRect, named: string) => {
+      for (const child of part.querySelectorAll("*")) {
+        const own = child.getBoundingClientRect();
+        if (own.width <= 1 || own.height <= 1) continue;
+        // A control's 44 px press square is drawn by an `::after` that takes no room and no
+        // ink (`styles.css`), so each element is read by its own box.
+        const words = (child.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 24);
+        if (own.left < box.left - 1 || own.right > box.right + 1) {
+          found.push(
+            `${named}: "${words}" stands at ${Math.round(own.left)}..${Math.round(own.right)} px, outside ${Math.round(box.left)}..${Math.round(box.right)}`
+          );
+        }
+        if (own.left < window_.left - 1 || own.right > window_.right + 1) {
+          found.push(
+            `${named}: "${words}" stands outside the window at ${Math.round(own.left)}..${Math.round(own.right)} px`
+          );
+        }
+      }
+    };
+    read(panel, panel.getBoundingClientRect(), "the More panel");
+    read(strip, strip.getBoundingClientRect(), "the strip");
+    return found;
+  });
+  expect(outside, "the More menu's rows and the strip's controls, inside their own boxes").toEqual(
+    []
+  );
+});
+
 /** The head's badges that overlap its title: each drawn element of `head` that is neither the
  *  title, nor inside it, nor around it, whose box shares more than a pixel with the title's drawn
  *  words. The words are read where they are drawn, cut to the boxes that clip them on their way
@@ -2949,7 +3004,11 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
             const parent = node.parentElement;
             if (text.trim() === "" || parent === null || !drawn(parent)) continue;
             if (parent.closest("svg, option, script, style, textarea") !== null) continue;
-            range.selectNodeContents(node);
+            // The words themselves, without the white space at their edges: a space that is
+            // drawn stands in the gap between two runs' ink, and one the layout dropped
+            // leaves no gap at all (the junction rule below).
+            range.setStart(node, text.length - text.trimStart().length);
+            range.setEnd(node, text.trimEnd().length);
             const rects = [...range.getClientRects()].filter(
               (rect) => rect.width > 0 && rect.height > 0
             );
@@ -4014,9 +4073,13 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
         moved,
         `${named}: the Verification document at the version written since`
       ).toContainText("verification.md v2");
-      await soft(moved, `${named}: that version awaits the reader`).toContainText(
-        "Awaiting approval"
-      );
+      // The state stands once: the chip over the line says the request awaits the reader, and
+      // the line names the document and the version it covers (the design's Part 2, 9.6 row
+      // 2; INFRA-6758's architect, 2026-12-03, step 9's review, fix 21).
+      await soft(
+        card.locator("[data-approval-state]").first(),
+        `${named}: that version awaits the reader`
+      ).toContainText("Awaiting approval");
       await soft(
         card.getByRole("button", { exact: true, name: "Approve" }).first(),
         `${named}: Approve`

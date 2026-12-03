@@ -319,6 +319,10 @@ function askHeaderFacts(
   if (asker !== undefined) attributes["data-ask-asker"] = asker.label;
   if (copied !== undefined) attributes["data-ask-copy"] = buildDispatchReference(copied);
 
+  // The urgency as the word the card's head draws (`inbox/AskFrameHead.tsx`'s `UrgencyWord`):
+  // 12 px, weight 600, in its own tone, with no fill behind it. A filled, 10 px, upper-case
+  // pill said the kind by colour and drew a type size off the design language's scale (the
+  // design's Part 2, 9.4; Part 5, 21.2 rules 7 and 8; step 9's review, fix 26).
   const urgencyPill =
     block === undefined ? null : block.malformed ? (
       <span className={`${PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
@@ -326,7 +330,7 @@ function askHeaderFacts(
       </span>
     ) : (
       <span
-        className={`${PILL_CLASS} ${askBlockPill[block.urgency].bg} ${askBlockPill[block.urgency].text}`}
+        className={`text-xs font-semibold ${URGENCY_NOTCH_TEXT[block.urgency]}`}
         data-dispatch-ask-pill={block.urgency}
       >
         {ASK_SHARED_WORDS.urgency[block.urgency]}

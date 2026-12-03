@@ -716,7 +716,7 @@ export function AskBody({
   // "asked" alone, with no avatar beside it.
   const sourceLine = (
     <div
-      className={`flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+      className={`flex min-h-7 min-w-0 items-center gap-1 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
       data-ask-byline=""
     >
       {displayedAsk.author.id === "" ? null : (
@@ -734,11 +734,12 @@ export function AskBody({
           issue key, and wrapped at its spaces it read as two names on a phone (c-fixes row 25,
           INFRA-6757's acceptance). The whole name stays in the chip's text, which is what a
           screen reader reads out. */}
-      {/* The gap between the run's parts is the space between its words: a flex item drops the
-          white space at its own edges, which glued the line into "INFRA-1196· asked6 hours ago"
-          (step 9's review, fix 2). The words keep the spaces they read with, for a screen
-          reader and for a row that reads the line's text, and the 4 px gap draws them. */}
-      <span className="inline-flex min-w-0 items-baseline gap-x-1">
+      {/* The run draws the spaces its own words hold: a flex item drops the white space at its
+          edges, which glued the line into "INFRA-1196· asked6 hours ago" (step 9's review,
+          fix 2). `whitespace-pre` keeps them, so each space is the one the words read with and
+          costs the line no more than it (a gap of its own cost the name its last letters in
+          the Dashboard's card at 390 px, `ask-body-today.e2e.ts`'s name row). */}
+      <span className="inline-flex min-w-0 items-baseline">
         {displayedAsk.author.id === "" ? null : (
           <span className="min-w-0 truncate leading-6 font-medium" data-one-line-name="">
             <AskAgent
@@ -753,7 +754,7 @@ export function AskBody({
         {/* The dot and "asked" are the page speaking, and the run holds nothing of an
             author's, so the mark stands on the run itself (R21; `ask-text.tsx`'s `ownPart`
             says why a dot takes no mark of its own). */}
-        <span className="whitespace-nowrap" {...marks?.pageChrome}>
+        <span className="whitespace-pre" {...marks?.pageChrome}>
           {displayedAsk.author.id === "" ? null : " · "}
           {`${ASK_LINE_WORDS.asked} `}
         </span>

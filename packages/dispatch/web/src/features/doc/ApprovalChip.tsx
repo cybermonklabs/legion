@@ -103,8 +103,11 @@ export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
 }
 
-/** The chip's words. */
-function approvalLabel(approval: ArtifactApproval): string {
+/** The chip's words. `scope` draws the documents an open request covers beside "Awaiting
+ *  approval"; a host that names them itself under the chip leaves them out, so the pill keeps
+ *  one line of its one control height (`inbox/ApprovalRequestReview.tsx`; step 9's review,
+ *  fix 21). */
+function approvalLabel(approval: ArtifactApproval, scope: boolean): string {
   // A plan is approved by its plan review, never by a person, and its chip says so.
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
   const version = approvalVersion(approval);
@@ -112,7 +115,7 @@ function approvalLabel(approval: ArtifactApproval): string {
     case "draft":
       return "Draft";
     case "awaiting":
-      return `Awaiting approval${approvalScope(approval)}`;
+      return `Awaiting approval${scope ? approvalScope(approval) : ""}`;
     case "approved":
       return `${approved} v${version}`;
     case "stale":
@@ -416,6 +419,10 @@ export interface ApprovalChipProps {
    *  every width for the chip and for each action, since each is a target and a 24 px target
    *  holds at every width. `default` is every other host's. */
   size?: "compact" | "default";
+  /** Whether the pill names the documents an open request covers beside "Awaiting approval"
+   *  (`approvalLabel`). On by default; a host that names them itself under the pill turns it
+   *  off, so the pill's words keep one line of its one control height. */
+  scope?: boolean;
   /** Called beside the chip's own refreshes once the server has recorded the reader's review, so
    *  a host that selected the approval request learns it was reviewed here. */
   onReviewed?(): void;
@@ -446,6 +453,7 @@ export function ApprovalChip({
   keepActionsTogether = false,
   layout = "inline",
   onReviewed,
+  scope = true,
   size = "default",
   variant = "list",
   showActions = variant === "header",
@@ -588,7 +596,7 @@ export function ApprovalChip({
         }
         type="button"
       >
-        {approvalLabel(approval)}
+        {approvalLabel(approval, scope)}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>

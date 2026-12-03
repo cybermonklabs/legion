@@ -5,6 +5,7 @@ import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { MentionField } from "../conversation/MentionField";
 
 /** What the buttons under the area are given, by the name the host knows each refusal by: the id
@@ -147,32 +148,50 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
 
   return (
     <div className="space-y-2">
-      {field({
-        body: draft,
-        onChange: (change) => onDraftChange(change.body),
-        onDrop:
-          uploadOwner === undefined
-            ? undefined
-            : (event) => {
-                if (!readOnly) upload.drop(event, uploadOwner, uploadDraft);
-              },
-        // A draft sent before its upload lands would go without the picture; the buttons say the
-        // upload is what holds them (`busy`), and this key says nothing at all.
-        onKeyDown: (event) => {
-          const sent = submitOnModifiedEnter(event, { disabled: uploading || readOnly });
-          if (sent && keySends !== undefined) answer(keySends);
-        },
-        onPaste:
-          uploadOwner === undefined
-            ? undefined
-            : (event) => {
-                if (!readOnly) upload.paste(event, uploadOwner, uploadDraft);
-              },
-        readOnly,
-        // Two lines, as `main`'s answer and reply boxes drew, so a phone draws the placeholder
-        // whole: one line is the touch floor's 44 px.
-        rows: 2,
-      })}
+      {/* The box, and inside its own frame the key that sends it (the design's Part 2, 9.2 row
+          10b). The line stands at the box's foot, inside its border and out of the text's way:
+          nothing of the card's own stands under the box, so the box keeps its place next to
+          the newest reply (c-fixes row 12). It is drawn while the box is empty, where the
+          reader looks before they write and where no draft can reach it; once they write, the
+          sends under the thread say what they send. */}
+      <div className="relative">
+        {field({
+          body: draft,
+          onChange: (change) => onDraftChange(change.body),
+          onDrop:
+            uploadOwner === undefined
+              ? undefined
+              : (event) => {
+                  if (!readOnly) upload.drop(event, uploadOwner, uploadDraft);
+                },
+          // A draft sent before its upload lands would go without the picture; the buttons say
+          // the upload is what holds them (`busy`), and this key says nothing at all.
+          onKeyDown: (event) => {
+            const sent = submitOnModifiedEnter(event, { disabled: uploading || readOnly });
+            if (sent && keySends !== undefined) answer(keySends);
+          },
+          onPaste:
+            uploadOwner === undefined
+              ? undefined
+              : (event) => {
+                  if (!readOnly) upload.paste(event, uploadOwner, uploadDraft);
+                },
+          readOnly,
+          // Two lines, as `main`'s answer and reply boxes drew, so a phone draws the
+          // placeholder whole: one line is the touch floor's 44 px.
+          rows: 2,
+        })}
+        {keySends === undefined || draft !== "" ? null : (
+          // The page's own word, never the asker's (R21).
+          <span
+            className={`pointer-events-none absolute right-3 bottom-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+            data-send-hint=""
+            {...(reasonMark ?? page?.pageChrome)}
+          >
+            {ASK_FORM_WORDS.key_sends}
+          </span>
+        )}
+      </div>
       <DraftUploadStatus upload={upload} />
       {/* The reason a send refused, on screen beside the draft it was refused over once the
           reader's act asked for it, and then the description its button carries

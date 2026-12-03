@@ -712,11 +712,13 @@ test("the compact size draws the chip and both actions at the header's size, wit
         pageHeaderControl
       );
       // The chip is a button, so it takes the design language's one control height, not the
-      // pill's own 24 px (Part 3, 15.1; the audit of control heights read it at 26 px).
+      // pill's own 24 px (Part 3, 15.1; the audit of control heights read it at 26 px). That
+      // height is a floor: a label too long for its column wraps inside the pill's border
+      // rather than across it (step 9's review, fix 21).
       const chip = classOf(scope.getByRole("button", { name: "Awaiting approval" }));
       expect(chip).toContain("ds-control");
-      expect(chip).toContain("h-7");
-      expect(chip).toContain("max-md:h-9");
+      expect(chip).toContain("min-h-7");
+      expect(chip).toContain("max-md:min-h-9");
     } finally {
       undraw(view);
     }
@@ -1996,7 +1998,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "ApprovalSteps entry": "flex min-w-0 flex-wrap items-center gap-2",
     "ApprovalSteps step name": "text-xs font-medium text-slate-500 dark:text-slate-400",
     "ApprovalSteps chip":
-      "inline-flex min-w-0 items-center rounded-full border px-2 ds-control h-7 max-md:h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
+      "inline-flex min-w-0 items-center rounded-full border px-2 ds-control min-h-7 py-0.5 max-md:min-h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
     "ApprovalSteps Not requested":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
     "ApprovalSteps Approve":
