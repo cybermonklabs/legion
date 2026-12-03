@@ -296,3 +296,100 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
     });
   }
 }
+
+async function expectInboxLanding(
+  page: Page,
+  askId: string,
+  nextId: string | undefined,
+  width: number
+) {
+  await expect(inboxRow(page, askId)).toHaveCount(0);
+  await expect(inboxPane(page).getByTestId(`ask-${askId}`)).toHaveCount(0);
+  const inColumns = width === READING_PANE_WIDTH;
+  if (nextId !== undefined) {
+    if (inColumns) {
+      await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextId);
+    } else {
+      await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", nextId);
+    }
+    await expectHandoff(paneScroller(page), "the next item's reading pane scroller");
+  } else {
+    await expect(paneScroller(page)).toHaveCount(0);
+    const name = inColumns ? "Inbox items" : "Inbox";
+    await expectHandoff(page.getByRole("region", { exact: true, name }), name);
+  }
+}
+
+for (const width of [READING_PANE_WIDTH, 1024]) {
+  for (const another of [true, false]) {
+    const items = another ? "with another ask left" : "as the last item";
+    // SLOW(>=2s): seed the Unassigned view, open the ask and wait for the real assignment.
+    test(`Assign to me at ${width} px ${items} hands the focus on once its write lands`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ height: 900, width });
+      await seedProject();
+      const next = another ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
+      const { ask, issue } = await seedAsk("Replay budget", "How far back?");
+      const unassigned = next === undefined ? [issue.key] : [issue.key, next.issue.key];
+      // A blank hand-on keeps the open pane in Unassigned until the real PATCH lands.
+      await sql(
+        `UPDATE issues SET assignee = '' WHERE key IN (${unassigned.map(sqlLiteral).join(", ")})`,
+        `UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`
+      );
+      await page.goto("/?assignee=unassigned");
+      const head = await askControls(page, ask.id);
+      const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+      await pressAndRelease(assign, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`), {
+        // Let the ask follow the assignee that the server sets.
+        beforeRelease: () =>
+          sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`),
+      });
+
+      await expectInboxLanding(page, ask.id, next?.ask.id, width);
+    });
+
+    // SLOW(>=2s): open the real ask, read the picker's people and wait for the hand-on and redraw.
+    test(`Hand to at ${width} px ${items} hands the focus on once its write lands`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ height: 900, width });
+      await seedProject();
+      const next = another ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
+      const { ask } = await seedAsk("Lease handover", "Ship the lease handover?");
+      await page.goto("/");
+      const card = await askCard(page, ask.id);
+      const handTo = card.getByRole("combobox", { exact: true, name: "Hand this question to" });
+      // The reset seeds Alice and Bob. Focusing the select loads Bob, the option after Alice.
+      await handTo.focus();
+      await expect(handTo).toHaveValue("alice");
+      await expect(handTo.locator('option[value="bob"]')).toHaveCount(1);
+      await pressAndRelease(handTo, "PUT", new RegExp(`/api/v1/asks/${ask.id}/asked-of$`), {
+        key: "ArrowDown",
+      });
+
+      await expectInboxLanding(page, ask.id, next?.ask.id, width);
+    });
+
+    // SLOW(>=2s): seed an approval, open it in its pane and wait for the real review and redraw.
+    test(`Approve on an approval at ${width} px ${items} hands the focus on once its review lands`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ height: 900, width });
+      await seedProject();
+      const next = another ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
+      const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+      const { ask } = withOpenedAsk(
+        await requestApproval(issue.primary_artifact_id, {}, asSession())
+      );
+      await page.goto("/");
+      const head = await askControls(page, ask.id);
+      const approve = head
+        .getByRole("button", { exact: true, name: "Approve" })
+        .and(head.locator("[data-approval-request-approve]"));
+      await pressAndRelease(approve, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
+
+      await expectInboxLanding(page, ask.id, next?.ask.id, width);
+    });
+  }
+}
