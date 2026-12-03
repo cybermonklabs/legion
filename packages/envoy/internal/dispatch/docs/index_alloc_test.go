@@ -1,0 +1,163 @@
+//go:build !race
+
+// What an agent edit's index allocates (dispatch://INFRA-7453, section 9, index_alloc_test.go).
+// The race build must not compile this: the detector's shadow memory and its instrumented
+// allocations change the bytes an operation reports, so the measurement would say nothing about
+// the index pass, and nothing here exercises concurrency for the detector to catch
+// (docs/upload_memory_test.go gives the same reason for its own build tag).
+//
+// This is a test of new behaviour: it runs in both trees and fails at the base on its first row,
+// the allocation row, through failAsExpectedAtBase (edit_cost_helpers_test.go), since the base's
+// index pass reads every stored row of the document. It reads no recorder.
+
+package docs
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// editIndexAllocBudget is how far apart the two documents' index operations may allocate: 64 KiB,
+// the plan's bound. An index whose cost is its change allocates the same for both; one that reads
+// every stored row allocates in proportion to the document.
+const editIndexAllocBudget = 64 << 10
+
+// editIndexAllocSizes are the two documents the rows measure on: the same edit and the same
+// mentions, with 100 untouched paragraphs beside them and with 10,000.
+var editIndexAllocSizes = []int{100, 10_000}
+
+// editIndexAllocAttempts is how many times each measurement runs; the least of them is the
+// operation's cost (editCostAllocated).
+const editIndexAllocAttempts = 2
+
+// An agent edit's index allocates in proportion to what the edit changed, not to the document it
+// changed it in: the same edit with the same mentions, while the untouched paragraphs grow from
+// 100 to 10,000, indexes within editIndexAllocBudget of the same bytes. This is a test of new
+// behaviour: at the base, where the index pass reads every stored row of the document, the first
+// row fails through the EDITCOST-EXPECTED marker.
+//
+// Not parallel: it measures allocation.
+func TestAnEditsIndexAllocatesInProportion(t *testing.T) {
+	warm := map[int]uint64{}
+	for _, paragraphs := range editIndexAllocSizes {
+		warm[paragraphs] = editIndexAllocMeasure(t, paragraphs, false)
+	}
+	if grown := editIndexAllocGrowth(warm); grown > editIndexAllocBudget {
+		failAsExpectedAtBase(t, "the index allocation", "the warm edit's index",
+			"the index of the edit allocates %d bytes over %d untouched paragraphs and %d over %d, %d bytes apart, want them within %d",
+			warm[editIndexAllocSizes[1]], editIndexAllocSizes[1], warm[editIndexAllocSizes[0]], editIndexAllocSizes[0], grown, editIndexAllocBudget)
+	}
+
+	cold := map[int]uint64{}
+	for _, paragraphs := range editIndexAllocSizes {
+		cold[paragraphs] = editIndexAllocMeasure(t, paragraphs, true)
+	}
+	if grown := editIndexAllocGrowth(cold); grown > editIndexAllocBudget {
+		t.Errorf("the index of a cold edit allocates %d bytes over %d untouched paragraphs and %d over %d, %d bytes apart, want them within %d",
+			cold[editIndexAllocSizes[1]], editIndexAllocSizes[1], cold[editIndexAllocSizes[0]], editIndexAllocSizes[0], grown, editIndexAllocBudget)
+	}
+
+	for _, row := range editIndexParentRows() {
+		t.Run(row.name, func(t *testing.T) { row.run(t) })
+	}
+}
+
+// editIndexAllocGrowth is how much more the larger document's index allocated than the smaller
+// one's; a smaller larger document is no growth.
+func editIndexAllocGrowth(measured map[int]uint64) uint64 {
+	small, large := measured[editIndexAllocSizes[0]], measured[editIndexAllocSizes[1]]
+	if large <= small {
+		return 0
+	}
+	return large - small
+}
+
+// editIndexAllocMeasure is what the index operation of one edit allocates on a document holding
+// paragraphs untouched paragraphs beside the two that mention a target: the pass from
+// planBlockIndex through the rows it writes (indexRenderedVersion), measured on the version the
+// edit wrote, after the document's first indexing has filled the index's state. The pass runs in
+// a transaction of its own, which is rolled back, so each of the attempts measures the same work
+// on the same stored rows. With cold, no room of the document is resident while the edit runs.
+//
+// The edit's own version write leaves its blocks to the reconciliation (blockIndexBound), so the
+// measured pass is the only index of that version and the measurement holds nothing of the
+// write.
+func editIndexAllocMeasure(t *testing.T, paragraphs int, cold bool) uint64 {
+	t.Helper()
+	f := newEditIndexFixture(t)
+	artifactID := f.document(t, editIndexAllocDocument(paragraphs))
+	if cold {
+		closeDocumentRoom(t, f.service, artifactID)
+	}
+	bound := f.service.blockIndexBound
+	f.service.blockIndexBound = 0
+	if _, err := editCostApply(f.service, artifactID, []model.EditOp{
+		{Op: "replace", Find: "Alpha paragraph cites", With: "Alpha paragraph now cites"},
+	}, nil); err != nil {
+		t.Fatalf("the edit of the %d-paragraph document: %v", paragraphs, err)
+	}
+	f.service.blockIndexBound = bound
+	markdown, blocks, err := f.service.TextWithBlocks(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the %d-paragraph document: %v", paragraphs, err)
+	}
+	version, versionAt := editIndexLatestVersion(t, f, artifactID)
+	return editCostAllocated(editIndexAllocAttempts, func() {
+		ctx := context.Background()
+		tx, err := f.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the measured index of the %d-paragraph document: %v", paragraphs, err)
+		}
+		defer tx.Rollback(ctx)
+		if _, _, err := f.service.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil); err != nil {
+			t.Fatalf("index version %d of the %d-paragraph document: %v", version, paragraphs, err)
+		}
+	})
+}
+
+// editIndexLatestVersion is the document's latest version and the time it was written at.
+func editIndexLatestVersion(t *testing.T, f *editIndexFixture, artifactID string) (int, time.Time) {
+	t.Helper()
+	var number int
+	var at time.Time
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select number, created_at from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&number, &at); err != nil {
+		t.Fatalf("read the latest version of %s: %v", artifactID, err)
+	}
+	return number, at
+}
+
+// editIndexAllocDocument is the measured document: two paragraphs that mention a target, and
+// paragraphs untouched paragraphs beside them.
+func editIndexAllocDocument(paragraphs int) string {
+	var markdown strings.Builder
+	markdown.WriteString("Alpha paragraph cites dispatch://CORE-2 and the edit rewrites it.\n\n")
+	markdown.WriteString("Bravo paragraph cites dispatch://CORE-2 too and stands untouched.\n")
+	for paragraph := range paragraphs {
+		fmt.Fprintf(&markdown, "\nUntouched paragraph %d stands where it stood.\n", paragraph)
+	}
+	return markdown.String()
+}
+
+// editIndexParentRows are the cold rows of the parent placement: a block moved between
+// containers, one moved out to the top level and one moved into a container, each with no block's
+// text changed, whose rows and tuples the edit's index must leave as the whole pass leaves them.
+// They are rows of editIndexRow (index_test.go), run here with no resident room.
+func editIndexParentRows() []editIndexRow {
+	var rows []editIndexRow
+	for _, row := range editIndexRows() {
+		switch row.name {
+		case "a block moved between containers", "a nested block moved out to the top level", "a top-level block moved into a container":
+			row.name = "cold, " + row.name
+			row.cold = true
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}

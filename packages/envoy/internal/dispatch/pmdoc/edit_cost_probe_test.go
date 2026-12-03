@@ -1,0 +1,496 @@
+package pmdoc
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/yuin/goldmark/ast"
+)
+
+// blockPrimitives is the edit-cost probe of INFRA-7453 (its plan, sections 3 and 5): the per-block
+// primitives P1 to P10 that an agent edit runs in place of the whole-document computations, as the
+// tests of edit_cost_test.go and edit_cost_alloc_test.go reach them. Only the head holds them, so no
+// test file names one: the probe is the value (*Layout).BlockPrimitivesForTest answers, found by
+// reflection (reflect.ValueOf(&Layout{}).MethodByName("BlockPrimitivesForTest")), and each primitive
+// is one exported method of that value, looked up by name. A tree whose Layout has no
+// BlockPrimitivesForTest, the base, holds no primitive; a probe that lacks one method holds no
+// primitive of that name.
+//
+// The contract the head implements. BlockPrimitivesForTest is a method of *Layout of type
+// func() any, called on a zero Layout, and the value it answers has these methods, each taking and
+// answering only types both trees have; a method of another type fails the test that reads it
+// (primitive, headPrimitive). Where a method takes a *crdt.Doc and a *crdt.YXmlFragment, the
+// fragment is that document's, and the method opens its own transaction on the document (the head's
+// primitive runs inside the transaction an edit holds; the probe opens one so the test needs no
+// transaction type). Every *Node a method answers is the caller's own.
+//
+//   - P1, the streamed token.
+//     StreamedToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error):
+//     "sha256:" and the lowercase hex SHA-256 of exactly the bytes ValidDocument.TokenJSON(nil)
+//     writes for the document fragment holds with its top-level block touched[i] replaced by
+//     blocks[i] (touched ascending, one node for each), each touched block encoded from its node
+//     and every other block straight from its Yjs element, with no Node read and nothing allocated
+//     in proportion to the document. The error is TokenJSON's for that document, or the read's.
+//     StreamedBlockToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string) (string, bool, error):
+//     a block precondition's token, "sha256:" and the hex SHA-256 of the token span of the last
+//     node in pre-order whose BlockIDAttr is id (docs' spanTokens), encoded from that node alone;
+//     false where no node carries id.
+//   - P2, block reads. ReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.YXmlFragment, index int) (*Node, bool, error):
+//     the top-level element at index read into an owned *Node by ReadUnshared's rules (a string
+//     embed reads as text), and whether ReadInTransaction would refuse that block: its text holds
+//     content other than a string or a format (an embed, binary, Any, JSON, a type). The error is
+//     the refusal ReadUnshared gives reading that block.
+//   - P3, locators that allocate nothing in proportion. Each answers what the whole tree answers,
+//     range, position and error alike.
+//     BlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string, last bool) (int, bool):
+//     the top-level index of the block holding a node whose BlockIDAttr is id, nested ones
+//     included: the first holder in document order (an operation's), or with last the last
+//     holder in pre-order (a precondition's); false where none holds it.
+//     FindQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error):
+//     QuoteFinder.Find over the document read whole.
+//     FindListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence *int) (Range, error):
+//     QuoteFinder.FindListItem over the document read whole (the edit route's lookup after a miss).
+//     FindHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment, title string, occurrence *int) (Range, error):
+//     FindHeading over the document read whole (a `heading:Title` anchor).
+//     AnchorQuotes(doc *crdt.Doc, fragment *crdt.YXmlFragment, keys []MarkRef) map[MarkRef]MarkFound:
+//     FindMarks over the document read whole: each key found with its range, quote and attributes,
+//     a key not found (an orphan) absent.
+//   - P4, the touched-block parse. ParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]*Node, error):
+//     the bytes of each top-level block at the ascending indexes touched of markdown, the
+//     rendering layout was recorded with, parsed at its position (the first block as the
+//     document's start, every other with front matter off) with the document's footnote labels
+//     as stand-in definitions: in order, the top-level nodes ParseRendering of the whole markdown
+//     reads from those blocks' bytes (renderingBlocks), block ids aside; the error is the whole
+//     parse's refusal.
+//     AgreeWithReadBack(before *Node, layout *Layout, doc *Node, first, last int, halves bool) *Node:
+//     pmdoc.AgreeWithReadBack(before, doc, first, last, halves), from the touched blocks first to
+//     last and the layout of before's whole render for the untouched ones.
+//     StaleSpreads(before *Node, layout *Layout) (map[string]bool, bool): staleSpreads(before), from
+//     the layout of before's whole render.
+//   - P5, operations copy the path. Each answers what the method of the same name of
+//     ValidDocument answers (the whole operation), tree and refusal alike, leaves doc's tree as it
+//     was, and shares by pointer every top-level block it does not change:
+//     PathCopySplice(doc ValidDocument, r Range, with *Node) (*Node, error);
+//     PathCopyDeleteBlock(doc ValidDocument, id string) (*Node, error);
+//     PathCopyDeleteTextblock(doc ValidDocument, r Range) (*Node, bool, error);
+//     PathCopyInsertTableRows(doc ValidDocument, target Range, markdown string, after bool) (*Node, bool, error),
+//     on a fresh NewWriteBudget;
+//     PathCopyDeleteTableRow(doc ValidDocument, id string, index int) (*Node, error);
+//     PathCopyDeleteTableColumn(doc ValidDocument, id string, index int) (*Node, error);
+//     PathCopyMoveBlock(doc ValidDocument, id string, target Range, after bool) (*Node, error);
+//     PathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes Attrs) (*Node, error),
+//     which answers what RetypeBlock(doc.Node(), id, typeName, attributes) answers.
+//   - P6, UpdateDocument of the touched blocks, has no method: no pmdoc test reads it; the docs
+//     tests reach it through the edit path.
+//   - P7, the agent edit's Layout.Splice. AgentSplice(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int):
+//     Layout.Splice of the agent edit, narrowed (per-block span charges, G4 and G5 narrowed, the
+//     verbatim-text decline): the markdown, offsets and layout RenderWithLayout answers for the new
+//     document and ok, or ok false and the cause of the decline ("verbatim text" for the seventh
+//     case); and the indexes in the new document of the blocks it rendered beyond the runs' changed
+//     and inserted ones (G5's later lists whose flag flips), ascending. read is Layout.Splice's.
+//   - P8, read-back padding on the parser's count. ReadBackPadding(doc *Node, layout *Layout) ([]int, []int):
+//     for each top-level block of doc, whose whole render recorded layout, the cells the parser
+//     pads reading that block's spanless rendering (render(block, 0) parsed on readBackBudget),
+//     and the cells it pads reading its ordinary rendering (render(block, maxSpanCells)).
+//   - P8b, element weights. LayoutMeasure(markdown string, layout *Layout) (int, int, int, DocumentSize):
+//     over the blocks of markdown, the rendering layout was recorded with, the summed element
+//     weight, the summed node count the parser's guard reads, the summed table padding on a write's
+//     budget, and the DocumentSize those give, which is MeasureDocument(markdown)'s.
+//     ReadsBack(before *Node, layout *Layout, after *Node, runs []BlockRun) bool: whether
+//     ReadBack(after) succeeds, from the untouched blocks' readsBack the layout of before keeps and
+//     the touched blocks' read-back on the budget the untouched ones seed; runs is the change from
+//     before to after.
+//   - P9, the touched-block read-back verdict. MisreadVerdict(before *Node, layout *Layout, after *Node, runs []BlockRun) error:
+//     RefuseMisreadWrite(before, after) from the touched blocks, the same refusal and text, or nil.
+//   - P10, offsets. No method: the offsets are the ones AgentSplice and Layout.Splice answer.
+//   - The layout's per-block reads of section 9. BlockMentions(markdown string, layout *Layout, origins text.Origins, resolver text.Resolver) ([]text.Located, error):
+//     the union of each block's mention candidates, offsets mapped to the document, resolved by
+//     resolver: text.Mentions(markdown, origins, resolver). BlockQuestionBlocks(markdown string, layout *Layout) []QuestionBlock:
+//     QuestionBlocks(markdown). LayoutSince(doc *Node, layout *Layout) int: the larger of the root
+//     node's since and the largest block since layout keeps, DocumentSince(doc).
+//   - Head only, where no base seam stands in (their tests fail at the base naming the method).
+//     VerbatimTextCause(block *Node, first bool) string: P7's flag, the cause ("verbatim text") a
+//     top-level block holding text the renderer writes as it stands gives, first saying whether it
+//     is the document's first block, or "". ParseRenderingFragment(markdown string, frontMatter bool) (*Node, error):
+//     P4's parse of one block's bytes as ParseRendering reads them, front matter recognised only
+//     where frontMatter says. WholeWork(run func()) (int, int): runs run and answers how many times
+//     it entered RefuseMisreadWrite's whole check and how many renders of a whole document it made
+//     (renderDocument of a document, not ReadBackBlock's or renderSpanless' one-block wrappers).
+type blockPrimitives struct {
+	// probe is the value BlockPrimitivesForTest answered, invalid where the tree has none.
+	probe reflect.Value
+}
+
+// editCostProbe is this tree's probe: the one BlockPrimitivesForTest answers, or none.
+func editCostProbe(t testing.TB) blockPrimitives {
+	t.Helper()
+	method := reflect.ValueOf(&Layout{}).MethodByName("BlockPrimitivesForTest")
+	if !method.IsValid() {
+		return blockPrimitives{}
+	}
+	if want := reflect.TypeFor[func() any](); method.Type() != want {
+		t.Fatalf("(*Layout).BlockPrimitivesForTest is %v; the probe's contract is %v", method.Type(), want)
+	}
+	answered := method.Call(nil)[0]
+	if answered.IsNil() {
+		t.Fatal("(*Layout).BlockPrimitivesForTest answered nil")
+	}
+	return blockPrimitives{probe: answered.Elem()}
+}
+
+// primitive is the probe's method name, of standIn's type, or standIn, the whole computation, where
+// the tree holds no such primitive: so a parity test compares the head's primitive at the head and
+// the whole computation at the base.
+func primitive[F any](t testing.TB, p blockPrimitives, name string, standIn F) F {
+	t.Helper()
+	if !p.probe.IsValid() {
+		return standIn
+	}
+	method := p.probe.MethodByName(name)
+	if !method.IsValid() {
+		t.Logf("probe: no method %s; the whole computation stands in for it", name)
+		return standIn
+	}
+	if want := reflect.TypeOf(standIn); method.Type() != want {
+		t.Fatalf("probe method %s is %v; the contract's is %v", name, method.Type(), want)
+	}
+	return method.Interface().(F)
+}
+
+// headPrimitive is the probe's method name, of type F, for a test only the head runs: where the
+// tree holds no such method, the base, the test fails naming it.
+func headPrimitive[F any](t testing.TB, p blockPrimitives, name string) F {
+	t.Helper()
+	want := reflect.TypeFor[F]()
+	if !p.probe.IsValid() {
+		t.Fatalf("missing probe method %s: this tree's Layout has no BlockPrimitivesForTest, so it holds no %s (%v); this test runs only at the head", name, name, want)
+	}
+	method := p.probe.MethodByName(name)
+	if !method.IsValid() {
+		t.Fatalf("missing probe method %s: BlockPrimitivesForTest answers %v, which has no method %s (%v); this test runs only at the head", name, p.probe.Type(), name, want)
+	}
+	if method.Type() != want {
+		t.Fatalf("probe method %s is %v; the contract's is %v", name, method.Type(), want)
+	}
+	return method.Interface().(F)
+}
+
+// failAsExpectedAtBase is the one way a new-behaviour test fails on the assertion its base fails
+// on: its failure message carries the marker `EDITCOST-EXPECTED <check> <row>`, which section 10's
+// verdict reads to tell the base's expected failure from any other.
+func failAsExpectedAtBase(t testing.TB, check, row, format string, args ...any) {
+	t.Helper()
+	t.Fatalf("EDITCOST-EXPECTED %s %s: %s", check, row, fmt.Sprintf(format, args...))
+}
+
+// documentToken is "sha256:" and the lowercase hex SHA-256 of encoded, as docs' tokenHash writes it.
+func documentToken(encoded []byte) string {
+	sum := sha256.Sum256(encoded)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// The whole computations that stand in for each primitive where the tree holds none.
+
+func wholeStreamedToken(_ *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return "", err
+	}
+	if len(touched) != len(blocks) {
+		return "", fmt.Errorf("%d touched indexes, %d blocks", len(touched), len(blocks))
+	}
+	if len(touched) > 0 {
+		tree := whole.Node()
+		next := &Node{Type: tree.Type, Attrs: tree.Attrs, Children: slices.Clone(tree.Children)}
+		for at, index := range touched {
+			if index < 0 || index >= len(next.Children) {
+				return "", fmt.Errorf("touched index %d of %d blocks", index, len(next.Children))
+			}
+			next.Children[index] = blocks[at]
+		}
+		if whole, err = ValidateDocument(next, "StreamedToken"); err != nil {
+			return "", err
+		}
+	}
+	encoded, err := whole.TokenJSON(nil)
+	if err != nil {
+		return "", err
+	}
+	return documentToken(encoded), nil
+}
+
+func wholeStreamedBlockToken(_ *crdt.Doc, fragment *crdt.YXmlFragment, id string) (string, bool, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return "", false, err
+	}
+	var spans []TokenSpan
+	encoded, err := whole.TokenJSON(&spans)
+	if err != nil {
+		return "", false, err
+	}
+	for index := len(spans) - 1; index >= 0; index-- {
+		if spans[index].ID == id {
+			return documentToken(encoded[spans[index].Start:spans[index].End]), true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func wholeReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.YXmlFragment, index int) (*Node, bool, error) {
+	children := fragment.Children()
+	if index < 0 || index >= len(children) {
+		return nil, false, fmt.Errorf("block %d of %d", index, len(children))
+	}
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return nil, false, err
+	}
+	element, ok := children[index].(*crdt.YXmlElement)
+	if !ok {
+		return nil, false, fmt.Errorf("top-level child %d is %T", index, children[index])
+	}
+	var refused error
+	doc.Transact(func(*crdt.Transaction) {
+		_, refused = readElement(element, readTextInTransaction, 1, true)
+	})
+	return whole.Node().Children[index], refused != nil, nil
+}
+
+func wholeBlockIndex(_ *crdt.Doc, fragment *crdt.YXmlFragment, id string, last bool) (int, bool) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return 0, false
+	}
+	found := -1
+	for index, block := range whole.Node().Children {
+		Walk(block, func(node *Node) bool {
+			if holder, _ := node.Attrs[BlockIDAttr].(string); holder == id && (last || found < 0) {
+				found = index
+			}
+			return true
+		})
+		if found >= 0 && !last {
+			break
+		}
+	}
+	return found, found >= 0
+}
+
+func wholeFindQuote(_ *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return Range{}, err
+	}
+	return whole.QuoteFinder().Find(quote, occurrence, near)
+}
+
+func wholeFindListItem(_ *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence *int) (Range, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return Range{}, err
+	}
+	return whole.QuoteFinder().FindListItem(quote, occurrence)
+}
+
+func wholeFindHeading(_ *crdt.Doc, fragment *crdt.YXmlFragment, title string, occurrence *int) (Range, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return Range{}, err
+	}
+	return whole.FindHeading(title, occurrence)
+}
+
+func wholeAnchorQuotes(_ *crdt.Doc, fragment *crdt.YXmlFragment, keys []MarkRef) map[MarkRef]MarkFound {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return nil
+	}
+	return FindMarks(whole.Node(), keys)
+}
+
+func wholeParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]*Node, error) {
+	groups, err := renderingBlocks(markdown, layout)
+	if err != nil {
+		return nil, err
+	}
+	var blocks []*Node
+	for _, index := range touched {
+		if index < 0 || index >= len(groups) {
+			return nil, fmt.Errorf("touched index %d of %d blocks", index, len(groups))
+		}
+		blocks = append(blocks, groups[index]...)
+	}
+	return blocks, nil
+}
+
+// renderingBlocks is the whole parse of markdown, the rendering layout was recorded with, as
+// ParseRendering reads it (the read-back's budget), its top-level nodes grouped by the layout's
+// block whose bytes each starts in: the nodes each block's bytes read as in the whole document. A
+// node that starts at no byte (the empty paragraph of a document with no blocks) is the first
+// block's.
+func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
+	var starts []int
+	tree, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
+	})
+	if err != nil {
+		return nil, err
+	}
+	groups := make([][]*Node, layout.Blocks())
+	if len(groups) == 0 {
+		return groups, nil
+	}
+	for index, child := range tree.Children {
+		block := 0
+		for block < len(layout.ends)-1 && starts[index] > int(layout.ends[block]) {
+			block++
+		}
+		groups[block] = append(groups[block], child)
+	}
+	return groups, nil
+}
+
+func wholeAgreeWithReadBack(before *Node, _ *Layout, doc *Node, first, last int, halves bool) *Node {
+	return AgreeWithReadBack(before, doc, first, last, halves)
+}
+
+func wholeStaleSpreads(before *Node, _ *Layout) (map[string]bool, bool) {
+	return staleSpreads(before)
+}
+
+func wholePathCopySplice(doc ValidDocument, r Range, with *Node) (*Node, error) {
+	return doc.Splice(r, with)
+}
+
+func wholePathCopyDeleteBlock(doc ValidDocument, id string) (*Node, error) {
+	return doc.DeleteBlock(id)
+}
+
+func wholePathCopyDeleteTextblock(doc ValidDocument, r Range) (*Node, bool, error) {
+	return doc.DeleteTextblock(r)
+}
+
+func wholePathCopyInsertTableRows(doc ValidDocument, target Range, markdown string, after bool) (*Node, bool, error) {
+	return doc.InsertTableRows(target, markdown, after, NewWriteBudget())
+}
+
+func wholePathCopyDeleteTableRow(doc ValidDocument, id string, index int) (*Node, error) {
+	return doc.DeleteTableRow(id, index)
+}
+
+func wholePathCopyDeleteTableColumn(doc ValidDocument, id string, index int) (*Node, error) {
+	return doc.DeleteTableColumn(id, index)
+}
+
+func wholePathCopyMoveBlock(doc ValidDocument, id string, target Range, after bool) (*Node, error) {
+	return doc.MoveBlock(id, target, after)
+}
+
+func wholePathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes Attrs) (*Node, error) {
+	return RetypeBlock(doc.Node(), id, typeName, attributes)
+}
+
+// wholeAgentSplice is the base's own Layout.Splice, which names no cause and renders no neighbour.
+func wholeAgentSplice(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {
+	spliced, splicedOffsets, splicedLayout, ok := layout.Splice(markdown, offsets, runs, read)
+	if !ok {
+		return "", nil, nil, false, "the base's Layout.Splice declined", nil
+	}
+	return spliced, splicedOffsets, splicedLayout, true, "", nil
+}
+
+func wholeReadBackPadding(doc *Node, _ *Layout) ([]int, []int) {
+	spanless, written := make([]int, len(doc.Children)), make([]int, len(doc.Children))
+	for index, block := range doc.Children {
+		spanless[index], written[index] = blockReadBackPadding(block)
+	}
+	return spanless, written
+}
+
+// blockReadBackPadding is the cells the parser pads reading block's rendering alone, spanless and
+// as written, each on a read-back's own budget: -1 where the block does not render.
+func blockReadBackPadding(block *Node) (spanless, written int) {
+	doc := &Node{Type: "doc", Children: []*Node{block}}
+	return renderingPadding(doc, 0), renderingPadding(doc, maxSpanCells)
+}
+
+// renderingPadding is the cells the parser pads reading doc's rendering with spanCells for its
+// spans, counted on a read-back's budget (readBackBudget) whether or not the parse passes its limit,
+// or -1 where doc does not render.
+func renderingPadding(doc *Node, spanCells int) int {
+	r, err := render(doc, spanCells)
+	if err != nil {
+		return -1
+	}
+	budget := readBackBudget()
+	_, _ = parseUnstamped(r.b.String(), fromStart, true, budget)
+	return budget.cells
+}
+
+func wholeLayoutMeasure(markdown string, _ *Layout) (int, int, int, DocumentSize) {
+	measure := wholeParseMeasure(markdown)
+	return measure.weight, measure.nodes, measure.padding, MeasureDocument(markdown)
+}
+
+// parseMeasure is what the whole parse MeasureDocument makes counts of markdown: the weight of
+// its tree, where it finishes, the nodes its guard reads and the table padding on a write's budget.
+type parseMeasure struct {
+	weight, nodes, padding int
+	// finished says the parse built its whole tree: no error, the guard not passed, no padding
+	// refused.
+	finished bool
+}
+
+func wholeParseMeasure(markdown string) parseMeasure {
+	budget := NewWriteBudget()
+	source := []byte(markdown)
+	_, rest, unclosed := parseFrontmatterBlock(source)
+	root, count, pc, err := blockReader.read(source[rest:], unclosed, budget, 0)
+	measure := parseMeasure{nodes: budget.elements.nodes, padding: budget.cells}
+	if err != nil || count == nil || count.passed() {
+		return measure
+	}
+	if refused, _ := pc.Get(tablePaddingErrorKey).(error); refused != nil {
+		return measure
+	}
+	for node := root; node != nil; node = nextInTree(root, node) {
+		measure.weight += nodeWeight(node, source[rest:])
+	}
+	measure.finished = true
+	return measure
+}
+
+func wholeReadsBack(_ *Node, _ *Layout, after *Node, _ []BlockRun) bool {
+	_, err := ReadBack(after)
+	return err == nil
+}
+
+func wholeMisreadVerdict(before *Node, _ *Layout, after *Node, _ []BlockRun) error {
+	return RefuseMisreadWrite(before, after)
+}
+
+func wholeBlockMentions(markdown string, _ *Layout, origins text.Origins, resolver text.Resolver) ([]text.Located, error) {
+	return text.Mentions(markdown, origins, resolver)
+}
+
+func wholeBlockQuestionBlocks(markdown string, _ *Layout) []QuestionBlock {
+	return QuestionBlocks(markdown)
+}
+
+func wholeLayoutSince(doc *Node, _ *Layout) int {
+	return DocumentSince(doc)
+}
+
+// sameRefusal reports whether two answers refuse alike: both nil, or both errors of one text
+// (sameError) that agree on ErrSchema.
+func sameRefusal(got, want error) bool {
+	return sameError(got, want) && (got == nil || errors.Is(got, ErrSchema) == errors.Is(want, ErrSchema))
+}

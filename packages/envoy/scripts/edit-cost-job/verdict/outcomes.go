@@ -1,0 +1,388 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"text/tabwriter"
+)
+
+// runRecord is one command the Job ran, as job.sh appends it to runs.jsonl when the command ends.
+// Trees names every tree the command runs in, so a head-only command and a two-tree one tell
+// apart; JSON names the command's `go test -json` file under the same directory.
+type runRecord struct {
+	Mode  string `json:"mode"`
+	Tree  string `json:"tree"`
+	Name  string `json:"name"`
+	Pkg   string `json:"pkg"`
+	Run   string `json:"run"`
+	Bench string `json:"bench"`
+	Trees string `json:"trees"`
+	JSON  string `json:"json"`
+	Exit  int    `json:"exit"`
+}
+
+// trees is the list Trees holds.
+func (r runRecord) trees() []string { return strings.Split(r.Trees, ",") }
+
+// twoTree answers whether the command runs in the base as well as the head.
+func (r runRecord) twoTree() bool { return slices.Contains(r.trees(), "base") }
+
+// event is one line of Go's own structured test stream (go doc cmd/test2json). The verdict reads
+// the Action of each test and the lines of its output events, never the -v text.
+type event struct {
+	Action  string `json:"Action"`
+	Package string `json:"Package"`
+	Test    string `json:"Test"`
+	Output  string `json:"Output"`
+}
+
+// marker is the line a test of new behaviour prints before the row it fails on at the base.
+const marker = "EDITCOST-EXPECTED"
+
+// outcome is what one top-level test's events ended with: the Action of its own pass, fail or
+// skip, the marker line it printed, and whether a panic crossed it. A subtest's events count
+// towards its top-level test, since a row's marker and a row's panic are the test's.
+type outcome struct {
+	Name     string
+	Action   string
+	Marker   string
+	Panicked bool
+}
+
+// reading is one `go test -json` file: the tests it ran, the package's own final action, and a
+// panic the package carried outside any test.
+type reading struct {
+	Tests    map[string]*outcome
+	Action   string
+	Panicked bool
+}
+
+// panicLine answers whether output is the first line of a panic or of a runtime's fatal error.
+// The testing package indents everything a test logs, and a panic's own lines start at the line's
+// first column, so a test that logs the word panic is not one.
+func panicLine(output string) bool {
+	return strings.HasPrefix(output, "panic:") || strings.HasPrefix(output, "fatal error:")
+}
+
+// topLevel is the test a name belongs to: a subtest's row counts towards the test that ran it.
+func topLevel(test string) string {
+	if slash := strings.IndexByte(test, '/'); slash >= 0 {
+		return test[:slash]
+	}
+	return test
+}
+
+// readReading reads one `go test -json` file.
+func readReading(path string) (*reading, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	read := &reading{Tests: map[string]*outcome{}}
+	lines := bufio.NewScanner(file)
+	// A panic prints a goroutine dump, whose lines are long; a test's own output can be longer.
+	lines.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	for lines.Scan() {
+		line := lines.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var ev event
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if ev.Test == "" {
+			switch ev.Action {
+			case "pass", "fail", "skip":
+				read.Action = ev.Action
+			case "output":
+				if panicLine(ev.Output) {
+					read.Panicked = true
+				}
+			}
+			continue
+		}
+		name := topLevel(ev.Test)
+		test := read.Tests[name]
+		if test == nil {
+			test = &outcome{Name: name}
+			read.Tests[name] = test
+		}
+		switch ev.Action {
+		case "pass", "fail", "skip":
+			if ev.Test == name {
+				test.Action = ev.Action
+			}
+		case "output":
+			if at := strings.Index(ev.Output, marker); at >= 0 && test.Marker == "" {
+				test.Marker = strings.TrimSpace(ev.Output[at:])
+			}
+			if panicLine(ev.Output) {
+				test.Panicked = true
+			}
+		}
+	}
+	if err := lines.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return read, nil
+}
+
+// judge holds one test's outcome to what the table expects of it, and answers what is wrong with
+// it, or the empty string where nothing is.
+func judge(read *reading, name string, want expectation) string {
+	if read.Panicked {
+		return "the package panicked outside any test"
+	}
+	test := read.Tests[name]
+	if test == nil {
+		return "the run holds no event of it: the command ran nothing by that name"
+	}
+	if test.Panicked {
+		return "it panicked"
+	}
+	switch test.Action {
+	case "":
+		return "its events name no pass, fail or skip of it"
+	case "skip":
+		return "it skipped"
+	case "pass":
+		if want.Pass {
+			return ""
+		}
+		return fmt.Sprintf("it passed, where this tree holds its failure on %s", want.Row)
+	case "fail":
+		if want.Pass {
+			return "it failed"
+		}
+		if test.Marker == "" {
+			return fmt.Sprintf("it failed without the %s marker, so it is not the expected failure on %s", marker, want.Row)
+		}
+		return ""
+	}
+	return "its last action is " + test.Action
+}
+
+// testNames is the regular expression a package's test and benchmark declarations match.
+var testNames = regexp.MustCompile(`(?m)^func ((?:Test|Benchmark)[A-Za-z0-9_]*)\(`)
+
+// declared lists the tests and benchmarks the _test.go files of dir declare.
+func declared(dir string) (map[string]bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		for _, match := range testNames.FindAllSubmatch(source, -1) {
+			names[string(match[1])] = true
+		}
+	}
+	return names, nil
+}
+
+// name is one name of an anchored alternation.
+var name = regexp.MustCompile(`^(?:Test|Benchmark)[A-Za-z0-9_]*$`)
+
+// patternNames lists the names an anchored -run or -bench alternation holds: ^Name$, ^(A|B)$ and
+// ^(A|B) alike. ^$, which matches no test, holds none. A pattern that is not such an alternation
+// is refused, since the verdict could not then tell which names the command meant to run.
+func patternNames(pattern string) ([]string, error) {
+	if pattern == "" || pattern == "^$" {
+		return nil, nil
+	}
+	body, found := strings.CutPrefix(pattern, "^")
+	if !found {
+		return nil, fmt.Errorf("%q is not anchored at its start", pattern)
+	}
+	body = strings.TrimSuffix(body, "$")
+	if inner, found := strings.CutPrefix(body, "("); found {
+		closed, found := strings.CutSuffix(inner, ")")
+		if !found {
+			return nil, fmt.Errorf("%q opens a group it does not close", pattern)
+		}
+		body = closed
+	}
+	names := strings.Split(body, "|")
+	for _, each := range names {
+		if !name.MatchString(each) {
+			return nil, fmt.Errorf("%q holds %q, which is no test or benchmark name", pattern, each)
+		}
+	}
+	return names, nil
+}
+
+// readRuns reads the Job's runs.jsonl.
+func readRuns(dir string) ([]runRecord, error) {
+	file, err := os.Open(filepath.Join(dir, "runs.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var runs []runRecord
+	lines := bufio.NewScanner(file)
+	for lines.Scan() {
+		if len(lines.Bytes()) == 0 {
+			continue
+		}
+		var run runRecord
+		if err := json.Unmarshal(lines.Bytes(), &run); err != nil {
+			return nil, fmt.Errorf("runs.jsonl: %w", err)
+		}
+		runs = append(runs, run)
+	}
+	if err := lines.Err(); err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 {
+		return nil, fmt.Errorf("runs.jsonl names no command: the Job ran nothing")
+	}
+	return runs, nil
+}
+
+func outcomesMain(args []string) error {
+	var mode, out, baseDir, headDir string
+	set, err := flagsOf("outcomes", args, func(set *flag.FlagSet) {
+		set.StringVar(&mode, "mode", "", "the Job's mode: baseline or acceptance")
+		set.StringVar(&out, "out", "", "the directory holding runs.jsonl and each run's JSON")
+		set.StringVar(&baseDir, "base-dir", "", "the base tree's packages/envoy directory")
+		set.StringVar(&headDir, "head-dir", "", "the head tree's packages/envoy directory")
+	})
+	if err != nil {
+		return err
+	}
+	if mode != "baseline" && mode != "acceptance" {
+		return fmt.Errorf("%w: --mode is baseline or acceptance, not %q", errUsage, mode)
+	}
+	if out == "" || baseDir == "" || headDir == "" {
+		return fmt.Errorf("%w: --out, --base-dir and --head-dir are required", errUsage)
+	}
+	if set.NArg() != 0 {
+		return fmt.Errorf("%w: this mode takes no argument, and got %q", errUsage, set.Arg(0))
+	}
+	return outcomes(os.Stdout, mode, out, map[string]string{"base": baseDir, "head": headDir})
+}
+
+// outcomes judges every run of the Job and prints the table it judged.
+func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
+	runs, err := readRuns(out)
+	if err != nil {
+		return err
+	}
+	var problems []string
+	note := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	declaredIn := map[string]map[string]bool{}
+	names := map[string][]string{} // the names each tree ran, by test name to the trees
+	ran := map[string]bool{}
+	table := tabwriter.NewWriter(w, 2, 8, 2, ' ', 0)
+	fmt.Fprintf(table, "tree\trun\ttest\tkind\twanted\tgot\n")
+	for _, run := range runs {
+		if run.Mode != mode {
+			note("run %s of %s was made in the %s mode, and this verdict is the %s mode's", run.Name, run.Tree, run.Mode, mode)
+			continue
+		}
+		wanted, err := patternNames(run.Run)
+		if err != nil {
+			note("run %s of %s: -run %v", run.Name, run.Tree, err)
+			continue
+		}
+		benched, err := patternNames(run.Bench)
+		if err != nil {
+			note("run %s of %s: -bench %v", run.Name, run.Tree, err)
+			continue
+		}
+		// Every name of every anchored alternation is a test or a benchmark of its package, in
+		// each tree the command runs in.
+		for _, tree := range run.trees() {
+			dir, known := trees[tree]
+			if !known {
+				note("run %s names the tree %s, which is neither base nor head", run.Name, tree)
+				continue
+			}
+			key := tree + " " + run.Pkg
+			if declaredIn[key] == nil {
+				found, err := declared(filepath.Join(dir, run.Pkg))
+				if err != nil {
+					note("run %s: read %s of the %s tree: %v", run.Name, run.Pkg, tree, err)
+					continue
+				}
+				declaredIn[key] = found
+			}
+			for _, each := range slices.Concat(wanted, benched) {
+				if !declaredIn[key][each] {
+					note("run %s: %s declares no %s in the %s tree", run.Name, run.Pkg, each, tree)
+				}
+			}
+		}
+		for _, each := range slices.Concat(wanted, benched) {
+			ran[each] = true
+			names[each] = append(names[each], run.Tree)
+			if test, known := planned[each]; known && test.Kind == headOnly && run.twoTree() {
+				note("run %s runs in %s, and %s is head only", run.Name, run.Trees, each)
+			}
+		}
+		read, err := readReading(filepath.Join(out, run.JSON))
+		if err != nil {
+			note("run %s of %s: %v", run.Name, run.Tree, err)
+			continue
+		}
+		// A benchmark command runs no test, so its package's own pass is what holds it.
+		if len(benched) > 0 && read.Action != "pass" {
+			note("run %s of %s: the benchmark package ended %q, and its rows are no measurement", run.Name, run.Tree, read.Action)
+		}
+		for _, each := range wanted {
+			want := expect(each, run.Tree, mode)
+			wantedWord := "a pass"
+			if !want.Pass {
+				wantedWord = "the failure on " + want.Row
+			}
+			kind := "existing"
+			if test, known := planned[each]; known {
+				kind = test.Kind.String()
+			}
+			got := judge(read, each, want)
+			if got == "" {
+				got = "as wanted"
+			} else {
+				note("run %s of %s: %s: %s", run.Name, run.Tree, each, got)
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", run.Tree, run.Name, each, kind, wantedWord, got)
+		}
+	}
+	if err := table.Flush(); err != nil {
+		return err
+	}
+	// Every test the plan's section 9 names runs in some command: a head-only test only where the
+	// mode runs the head-only commands.
+	for _, test := range sectionNine {
+		if mode == "baseline" && test.Kind == headOnly {
+			continue
+		}
+		if !ran[test.Name] {
+			note("%s (%s, %s) is in no command the Job ran", test.Name, test.Pkg, test.Kind)
+		}
+	}
+	if len(problems) == 0 {
+		fmt.Fprintf(w, "\noutcomes: %d runs, %d of the plan's tests and benchmarks, every outcome as the table holds it\n", len(runs), len(ran))
+		return nil
+	}
+	sort.Strings(problems)
+	return fmt.Errorf("%d outcomes are not what the table holds:\n  %s", len(problems), strings.Join(problems, "\n  "))
+}

@@ -1,0 +1,164 @@
+package docs
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"testing"
+)
+
+// The helpers the edit-cost tests of this package share (dispatch://INFRA-7453): the marker a
+// test of new behaviour fails with at the base, the block-work recorder's JSON contract and its
+// reader, and the one way these tests reach what only the head has.
+//
+// A test of new behaviour runs in both trees and fails at the base on its first row, a named
+// assertion through a seam the base has, printed through failAsExpectedAtBase; it reads the
+// recorder, if at all, only after that row, and never fails on a method the base does not hold.
+// A head-only test runs at the head alone, and its file still compiles at the base because it
+// reaches what only the head has by reflection (readBlockWork, callServiceHookForTest), naming no
+// head-only symbol.
+
+// failAsExpectedAtBase is the one way a test of new behaviour fails on the assertion the base
+// fails on: its message carries the marker `EDITCOST-EXPECTED <check> <row>`, which the baseline
+// Job's verdict reads to tell the base's expected failure from any other. check names the check
+// the test makes and row the row that failed.
+func failAsExpectedAtBase(tb testing.TB, check, row, format string, args ...any) {
+	tb.Helper()
+	tb.Fatalf("EDITCOST-EXPECTED %s %s: %s", check, row, fmt.Sprintf(format, args...))
+}
+
+// blockWork is what the block-work recorder counted for one path, by top-level block id: the
+// tests' own type, decoded from the JSON `Service.BlockWorkForTest()` answers at the head, so no
+// file of this package names a symbol only the head has.
+//
+// This is the schema the head's production code implements, and the contract these tests hold it
+// to. Every count is per top-level block id, and a second read of one block is a count of two:
+//
+//		{
+//		  "read":     {"<block id>": 1},
+//		  "copied":   {"<block id>": 1},
+//		  "rendered": [{"block": "<block id>", "tag": "index"}],
+//		  "whole":    [{"site": "treeOf", "cause": "refused content"}],
+//		  "streamed": [{"site": "token"}],
+//		  "loaded":   [{"tag": "cold load"}]
+//		}
+//
+//	  - read: each top-level block read into a *pmdoc.Node, inside a speculation or from the
+//	    write's stored state.
+//	  - copied: each block an operation copied.
+//	  - rendered: one row per render of a block, by the splice, the touched-block read-back, the
+//	    read-back answer or the index (tag `index`), and the room's commit note's splice of a
+//	    published commit (tag `note`); the tag is empty for the splice and the read-back.
+//	  - whole: one row per whole read of a document (treeOf, treeOfUnshared, ReadInTransaction,
+//	    ReadUnshared) and per whole render, each tagged with the site that made it and the cause it
+//	    took the whole path for, the cause empty where there is none.
+//	  - streamed: one row per streaming pass over the whole document (the token, a locator), which
+//	    reads and allocates nothing in proportion.
+//	  - loaded: one row per decode of a stored history, tagged `cold load`, `write's stored state`
+//	    or `shadow`.
+type blockWork struct {
+	Read     map[string]int    `json:"read"`
+	Copied   map[string]int    `json:"copied"`
+	Rendered []blockWorkRender `json:"rendered"`
+	Whole    []blockWorkWhole  `json:"whole"`
+	Streamed []blockWorkPass   `json:"streamed"`
+	Loaded   []blockWorkLoad   `json:"loaded"`
+}
+
+// blockWorkRender is one render of one top-level block, with the tag of the site that made it:
+// empty for a splice or a touched-block read-back, `index` for the index's render, `note` for the
+// room's commit note.
+type blockWorkRender struct {
+	Block string `json:"block"`
+	Tag   string `json:"tag,omitempty"`
+}
+
+// blockWorkWhole is one whole read or whole render of a document, with the site that made it and
+// the cause the path was taken for.
+type blockWorkWhole struct {
+	Site  string `json:"site"`
+	Cause string `json:"cause,omitempty"`
+}
+
+// blockWorkPass is one streaming pass over the whole document, with the site that made it.
+type blockWorkPass struct {
+	Site string `json:"site"`
+}
+
+// blockWorkLoad is one decode of a stored history, with the tag of what decoded it: `cold load`,
+// `write's stored state` or `shadow`.
+type blockWorkLoad struct {
+	Tag string `json:"tag"`
+}
+
+// readBlockWork is the recorder's answer at the head, and false in a tree whose service has no
+// such method, which is the base. A test calls it only after the row it fails the base on, and
+// never fails on the method being missing: a missing method is the base, where the test has
+// already failed, and a head-only test says so in the row that reads it.
+func readBlockWork(tb testing.TB, service *Service) (blockWork, bool) {
+	tb.Helper()
+	method, held := serviceMethodForTest(service, "BlockWorkForTest")
+	if !held {
+		return blockWork{}, false
+	}
+	if want := reflect.TypeOf(func() []byte { return nil }); method.Type() != want {
+		tb.Fatalf("BlockWorkForTest is %v; the recorder's contract is %v", method.Type(), want)
+	}
+	encoded, _ := method.Call(nil)[0].Interface().([]byte)
+	var work blockWork
+	if err := json.Unmarshal(encoded, &work); err != nil {
+		tb.Fatalf("decode the block work %s: %v", encoded, err)
+	}
+	return work, true
+}
+
+// callServiceHookForTest calls the test method name on service with args and returns what it
+// returned, and false where this tree's service holds no such method, which is the base. It is
+// how a test reaches a hook only the head has - `afterSpeculativeMutation` and
+// `StoredTreesForTest` among them - without naming it, so its file compiles in both trees.
+//
+// reflect.Value.MethodByName finds exported methods alone, so every hook a test reaches is an
+// exported method of *Service whose name ends in ForTest. These are the ones the tests of this
+// issue call, and the contract the head implements:
+//
+//   - BlockWorkForTest() []byte: the block-work recorder, in the JSON blockWork decodes
+//     (readBlockWork).
+//   - SetAfterSpeculativeMutationForTest(func()): runs the function after a write's speculative
+//     mutation and before anything else reads the fork, so a test can panic there; a nil
+//     function takes the hook off (TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged, whose
+//     base row panics in a text observer on the fork instead).
+//   - SetWholeRenderSiteForTest(site string): makes the next edit render the document whole at
+//     site, `read-back` or `writtenRendering`, which the recorder must then hold in `whole` with
+//     that site (TestTheRecorderSeesAWholeRenderOnEveryPath, section 4's control).
+//   - LayoutFlagsForTest(room string) []byte: JSON `{"<block id>": true}`, the per-block flag the
+//     room's layout holds for a block whose content the transaction reader refuses
+//     (TestEveryTextContentTypeHasAFlagRow).
+//   - LayoutAddedBytesForTest(room string) []byte: JSON
+//     `{"blocks": N, "bytes": N, "parts": {"<part>": N}}`, the bytes the per-block values this
+//     issue adds to the room's layout hold, by part, the parts summing to bytes
+//     (TestTheLayoutsAddedBytesOnTheProseFixture names each part).
+//   - AskWordingDigestForTest(wording []byte) []byte: the digest of one ask wording, the JSON of
+//     a model.AskEditPrevious in and the digest out, so two wordings the exact comparison calls
+//     equal carry one digest (TestTheAskWordingDigestMatchesAsTheWordingMatch, which stands the
+//     exact comparison in for it where the method is missing).
+func callServiceHookForTest(tb testing.TB, service *Service, name string, args ...any) ([]reflect.Value, bool) {
+	tb.Helper()
+	method, held := serviceMethodForTest(service, name)
+	if !held {
+		return nil, false
+	}
+	values := make([]reflect.Value, 0, len(args))
+	for _, arg := range args {
+		values = append(values, reflect.ValueOf(arg))
+	}
+	return method.Call(values), true
+}
+
+// serviceMethodForTest is service's method name, and false where this tree's service has none.
+func serviceMethodForTest(service *Service, name string) (reflect.Value, bool) {
+	method := reflect.ValueOf(service).MethodByName(name)
+	if !method.IsValid() {
+		return reflect.Value{}, false
+	}
+	return method, true
+}

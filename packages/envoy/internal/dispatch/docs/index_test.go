@@ -1,0 +1,601 @@
+package docs
+
+// What an agent edit's index writes (dispatch://INFRA-7453, section 9, index_test.go): on two
+// documents seeded alike, one whose versions its own writes indexed and one whose versions the
+// whole pass indexed (indexRenderedVersion with a whole render, which is what the block-index
+// reconciliation runs), the rows of refs, the mention excerpts, document_blocks,
+// document_block_texts, block_refs and the tuples the pass states are equal.
+//
+// This is a parity test: a pass in both trees. Every assertion its rows name on the recorder -
+// that the edit read or rendered no block but its own - is a row of the head-only
+// TestAgentEditsTouchOnlyTheirBlocks on the same fixture (edit_work_test.go), since the base has
+// no recorder to make it with.
+//
+// The two documents are compared by their rows alone: their ids differ, so each document's own
+// uuid and ref_key are written as `<document>` before the comparison, and each timestamp as its
+// rank among that document's own distinct times, so a row that carries one row's own created_at
+// is compared as what it is - the same time as that other row - and not as a wall clock the two
+// documents cannot share.
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// An agent edit's index writes what the whole index writes: each row seeds two documents alike,
+// edits both, and compares every row and tuple the index left. This is a parity test: a pass in
+// both trees.
+func TestAnEditsIndexWritesWhatTheWholeIndexWrites(t *testing.T) {
+	t.Parallel()
+	for _, row := range editIndexRows() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
+	}
+}
+
+// editIndexRow is one comparison: the document both copies hold, what happens to each before the
+// edit, and the edit itself, built from the document the service holds so it names that copy's
+// own block ids.
+type editIndexRow struct {
+	name     string
+	markdown string
+	// before runs on each copy after its version 1 and before its edit: a browser commit,
+	// another process's version, an index left standing behind.
+	before func(t *testing.T, f *editIndexFixture, artifactID string)
+	// ops is the edit each copy takes.
+	ops func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp
+	// cold runs the edit with no room of the document resident.
+	cold bool
+	// after runs on each copy after its edit, before the rows are read.
+	after func(t *testing.T, f *editIndexFixture, artifactID string)
+	// custom replaces the row's one edit: a row whose subject is two versions in one
+	// transaction drives the writes itself, and names no ops.
+	custom func(t *testing.T, f *editIndexFixture, artifactID string)
+}
+
+// editIndexFixture is the one database and service two copies of a row's document live on.
+type editIndexFixture struct {
+	database *store.Store
+	service  *Service
+	// documents numbers the copies, so each takes a slug of its own.
+	documents int
+}
+
+// run seeds the row's two copies, puts each through the row's steps and compares what their
+// indexes hold.
+func (row editIndexRow) run(t *testing.T) {
+	t.Helper()
+	f := newEditIndexFixture(t)
+	byTheWrite := f.document(t, row.markdown)
+	byTheWholePass := f.document(t, row.markdown)
+	for _, copy := range []struct {
+		artifactID string
+		whole      bool
+	}{{byTheWrite, false}, {byTheWholePass, true}} {
+		if row.before != nil {
+			f.indexing(t, copy.whole, func() { row.before(t, f, copy.artifactID) })
+		}
+		if row.cold {
+			closeDocumentRoom(t, f.service, copy.artifactID)
+		}
+		var ops []model.EditOp
+		if row.ops != nil {
+			ops = row.ops(t, f, copy.artifactID)
+		}
+		f.indexing(t, copy.whole, func() {
+			if row.custom != nil {
+				row.custom(t, f, copy.artifactID)
+				return
+			}
+			if _, err := editCostApply(f.service, copy.artifactID, ops, nil); err != nil {
+				t.Fatalf("the edit of %s: %v", copy.artifactID, err)
+			}
+		})
+		if row.after != nil {
+			f.indexing(t, copy.whole, func() { row.after(t, f, copy.artifactID) })
+		}
+	}
+	editIndexSame(t, f.database, byTheWrite, byTheWholePass)
+}
+
+// newEditIndexFixture is the database, the project and the issues a row's documents live on, with
+// a service that settles nothing on a timer: a settlement writing a version between an edit and
+// the reading of its rows would index a version the other copy has not.
+func newEditIndexFixture(t *testing.T) *editIndexFixture {
+	t.Helper()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U'),
+			('CORE-2', 'CORE', 2, 'Two', '{"kind":"user","id":"alice"}', 'V');
+	`); err != nil {
+		t.Fatalf("seed project CORE: %v", err)
+	}
+	service := newTestServiceOn(t, database)
+	service.settle = stagedAhead
+	return &editIndexFixture{database: database, service: service}
+}
+
+// document seeds one copy of markdown and writes and indexes its version 1, which both copies
+// take from the whole pass so they start from one index. Its blocks take ids of their own,
+// minted the same way for both copies, so the two indexes name one set of blocks.
+func (f *editIndexFixture) document(t *testing.T, markdown string) string {
+	t.Helper()
+	f.documents++
+	minted := 0
+	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
+		minted++
+		return fmt.Sprintf("b-%08d", minted)
+	})
+	if err != nil {
+		t.Fatalf("parse the row's document: %v", err)
+	}
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		t.Fatalf("encode the row's document: %v", err)
+	}
+	var artifactID string
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('CORE-1', 'CORE', $1, 'index.md', 'doc', false, '{"kind":"user","id":"alice"}')
+		returning id::text
+	`, fmt.Sprintf("index-%d", f.documents)).Scan(&artifactID); err != nil {
+		t.Fatalf("create the row's document: %v", err)
+	}
+	if _, err := NewPgVersioned(f.database).AppendUpdate(context.Background(), artifactID, update); err != nil {
+		t.Fatalf("store the row's document: %v", err)
+	}
+	// Version 1 is written as a build with no block index writes it (createOwedDocument), which
+	// leaves the document owed one, and the reconciliation indexes it whole: both copies start
+	// from the same index, and what a row compares is what their version 2 wrote.
+	stored, err := documentMarkdown(tree)
+	if err != nil {
+		t.Fatalf("render the row's document: %v", err)
+	}
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
+	`, artifactID, stored); err != nil {
+		t.Fatalf("write version 1 of the row's document: %v", err)
+	}
+	f.indexing(t, true, func() {})
+	return artifactID
+}
+
+// indexing runs write and, for the copy the whole pass indexes, has the write defer its blocks to
+// the block-index reconciliation and then runs that reconciliation, which indexes the document's
+// latest version from a whole render of it (block_index.go's indexOwedDocument, which calls
+// indexRenderedVersion). For the other copy it runs write as it stands, so that copy's rows are
+// the ones its own writes wrote.
+func (f *editIndexFixture) indexing(t *testing.T, whole bool, write func()) {
+	t.Helper()
+	if !whole {
+		write()
+		return
+	}
+	bound := f.service.blockIndexBound
+	f.service.blockIndexBound = 0
+	write()
+	f.service.blockIndexBound = bound
+	for range 4 {
+		tick := reconcileBlockIndex(t, f.service, "")
+		if tick.Documents == 0 {
+			break
+		}
+	}
+}
+
+// editIndexBlockID is the id of the first top-level block of the document whose rendering holds
+// phrase.
+func editIndexBlockID(t *testing.T, service *Service, artifactID, phrase string) string {
+	t.Helper()
+	markdown, blocks, err := service.TextWithBlocks(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read %s: %v", artifactID, err)
+	}
+	at := strings.Index(markdown, phrase)
+	if at < 0 {
+		t.Fatalf("no block of %s holds %q: %q", artifactID, phrase, markdown)
+	}
+	holder := ""
+	width := 0
+	for _, block := range blocks {
+		if block.From <= at && at < block.To && (holder == "" || block.To-block.From < width) {
+			holder, width = block.ID, block.To-block.From
+		}
+	}
+	if holder == "" {
+		t.Fatalf("no block of %s holds %q: %q %#v", artifactID, phrase, markdown, blocks)
+	}
+	return holder
+}
+
+// editIndexTopLevelIDs is the id of each top-level block of the document the service holds, in
+// document order: the blocks of the render no other block holds. A test that reads the ids from
+// a parse of the document's markdown would read ids that parse minted, not the document's.
+func editIndexTopLevelIDs(t *testing.T, service *Service, artifactID string) []string {
+	t.Helper()
+	_, blocks, err := service.TextWithBlocks(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read %s: %v", artifactID, err)
+	}
+	var ids []string
+	for _, block := range blocks {
+		held := false
+		for _, other := range blocks {
+			if other.ID != block.ID && other.From <= block.From && block.To <= other.To {
+				held = true
+				break
+			}
+		}
+		if !held {
+			ids = append(ids, block.ID)
+		}
+	}
+	return ids
+}
+
+// editIndexSnapshot is everything an index pass of one document leaves: the document's own
+// references with their excerpts, its blocks, its block texts, its blocks' links, the versions it
+// indexed, and the tuples it stated. Every id of the document is written as `<document>` and
+// every time as its rank among the snapshot's own times, so two documents indexed alike hold the
+// same snapshot.
+type editIndexSnapshot struct {
+	Refs      []string
+	Blocks    []string
+	Texts     []string
+	BlockRefs []string
+	Indexed   []string
+	Tuples    []string
+}
+
+// editIndexSame fails unless the two documents' indexes hold the same rows and tuples, naming the
+// first part that differs and the first row of it.
+func editIndexSame(t *testing.T, database *store.Store, byTheWrite, byTheWholePass string) {
+	t.Helper()
+	write := editIndexRead(t, database, byTheWrite)
+	whole := editIndexRead(t, database, byTheWholePass)
+	for _, part := range []struct {
+		name         string
+		write, whole []string
+	}{
+		{"refs", write.Refs, whole.Refs},
+		{"document_blocks", write.Blocks, whole.Blocks},
+		{"document_block_texts", write.Texts, whole.Texts},
+		{"block_refs", write.BlockRefs, whole.BlockRefs},
+		{"document_indexed_versions", write.Indexed, whole.Indexed},
+		{"the stated tuples", write.Tuples, whole.Tuples},
+	} {
+		if slices.Equal(part.write, part.whole) {
+			continue
+		}
+		for at := range max(len(part.write), len(part.whole)) {
+			got, want := editIndexAt(part.write, at), editIndexAt(part.whole, at)
+			if got == want {
+				continue
+			}
+			t.Fatalf("%s row %d of the edited document reads\n  %s\nand the whole pass's reads\n  %s\n(%d rows against %d)",
+				part.name, at+1, got, want, len(part.write), len(part.whole))
+		}
+	}
+}
+
+// editIndexAt is the row at index, or a word for a document holding no row there.
+func editIndexAt(rows []string, at int) string {
+	if at >= len(rows) {
+		return "(no row)"
+	}
+	return rows[at]
+}
+
+// editIndexRead reads one document's index as a snapshot.
+func editIndexRead(t *testing.T, database *store.Store, artifactID string) editIndexSnapshot {
+	t.Helper()
+	ctx := context.Background()
+	var refKey string
+	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
+		t.Fatalf("read the ref key of %s: %v", artifactID, err)
+	}
+	names := &editIndexNames{artifactID: artifactID, refKey: refKey, times: map[time.Time]int{}}
+	snapshot := editIndexSnapshot{}
+	snapshot.Refs = editIndexRows1(t, database, names, `
+		select to_kind, to_id, coalesce(excerpt_block_id, ''), coalesce(excerpt_text, ''),
+			coalesce(excerpt_version::text, ''), created_at
+		from refs where from_kind = 'artifact' and from_id = $1
+		order by to_kind, to_id
+	`, artifactID)
+	snapshot.Blocks = editIndexRows1(t, database, names, `
+		select block_id, node_id, type, text_sha256, excerpt, changed_version::text, changed_at
+		from document_blocks where artifact_id = $1 order by block_id
+	`, artifactID)
+	snapshot.Texts = editIndexRows1(t, database, names, `
+		select block_id, version::text, coalesce(text, '(deleted)')
+		from document_block_texts where artifact_id = $1 order by block_id, version
+	`, artifactID)
+	snapshot.BlockRefs = editIndexRows1(t, database, names, `
+		select block_id, from_node, to_kind, to_id, kind, created_version::text, created_at
+		from block_refs where artifact_id = $1 order by block_id, to_kind, to_id, kind
+	`, artifactID)
+	snapshot.Indexed = editIndexRows1(t, database, names, `
+		select version::text from document_indexed_versions where artifact_id = $1 order by version
+	`, artifactID)
+	snapshot.Tuples = editIndexRows1(t, database, names, `
+		select t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted::text
+		from graph_tuples t
+		where t.from_id = $1 or t.from_id like $1 || '#%' or t.to_id = $1 or t.to_id like $1 || '#%'
+		order by t.seq
+	`, refKey)
+	return snapshot
+}
+
+// editIndexNames writes a document's own identity out of a row: its uuid and its ref key become
+// `<document>`, and each time its rank among the document's own distinct times.
+type editIndexNames struct {
+	artifactID string
+	refKey     string
+	times      map[time.Time]int
+}
+
+// value is one column as the comparison reads it.
+func (n *editIndexNames) value(value any) string {
+	switch typed := value.(type) {
+	case time.Time:
+		rank, named := n.times[typed]
+		if !named {
+			rank = len(n.times) + 1
+			n.times[typed] = rank
+		}
+		return fmt.Sprintf("time#%d", rank)
+	case string:
+		out := strings.ReplaceAll(typed, n.artifactID, "<document>")
+		return strings.ReplaceAll(out, n.refKey, "<document>")
+	default:
+		return fmt.Sprintf("%v", typed)
+	}
+}
+
+// editIndexRows1 reads one query's rows as compared strings.
+func editIndexRows1(t *testing.T, database *store.Store, names *editIndexNames, query string, args ...any) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), query, args...)
+	if err != nil {
+		t.Fatalf("read the index rows: %v", err)
+	}
+	defer rows.Close()
+	var read []string
+	for rows.Next() {
+		values, err := rows.Values()
+		if err != nil {
+			t.Fatalf("scan an index row: %v", err)
+		}
+		parts := make([]string, 0, len(values))
+		for _, value := range values {
+			parts = append(parts, names.value(value))
+		}
+		read = append(read, strings.Join(parts, " | "))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the index rows: %v", err)
+	}
+	return read
+}
+
+// editIndexBrowserEdit is one browser commit into the document's room: the change a row makes
+// behind the index's back before the agent's edit.
+func editIndexBrowserEdit(t *testing.T, f *editIndexFixture, artifactID string, edit func(tree *pmdoc.Node) *pmdoc.Node) {
+	t.Helper()
+	editLiveTree(t, f.service, artifactID, edit)
+}
+
+// editIndexReplace is the one-operation edit most rows take: a replace inside one block.
+func editIndexReplace(find, with string) func(*testing.T, *editIndexFixture, string) []model.EditOp {
+	return func(*testing.T, *editIndexFixture, string) []model.EditOp {
+		return []model.EditOp{{Op: "replace", Find: find, With: with}}
+	}
+}
+
+// editIndexRows is every comparison this test makes, each a shape of the plan's list; the rows
+// of edit_cost_more_test.go stand beside them.
+func editIndexRows() []editIndexRow {
+	const mentions = "Alpha paragraph holds the words the edit rewrites.\n\n" +
+		"Bravo paragraph cites dispatch://CORE-2 and stands beside it.\n"
+	rows := []editIndexRow{
+		{
+			// An untouched block holding a reference whose byte range shifted.
+			name:     "a reference in an untouched block whose byte range shifted",
+			markdown: mentions,
+			ops:      editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds rather more of"),
+		},
+		{
+			// A changed list item inside a top-level block, beside an untouched paragraph.
+			name:     "a list item changed inside its block",
+			markdown: "- one item\n- two items\n\nA paragraph citing dispatch://CORE-2 stands beside the list.\n",
+			ops:      editIndexReplace("two items", "two changed items"),
+		},
+		{
+			// An edit of a paragraph beside an untouched list.
+			name:     "a paragraph edited beside an untouched list",
+			markdown: "A paragraph the edit rewrites.\n\n- one item\n- two items citing dispatch://CORE-2\n",
+			ops:      editIndexReplace("the edit rewrites", "the edit has rewritten"),
+		},
+		{
+			// A task item checked.
+			name:     "a task item checked",
+			markdown: "- [ ] write the plan\n- [ ] review it\n\nA paragraph stands beside the tasks.\n",
+			ops:      editIndexReplace("- [ ] write the plan", "- [x] write the plan"),
+		},
+		{
+			// A deleted nested block.
+			name:     "a nested block deleted",
+			markdown: ":::callout{#note kind=\"note\" title=\"\"}\nThe first paragraph of the callout.\n\nThe second, which the edit deletes.\n:::\n\nA paragraph citing dispatch://CORE-2.\n",
+			ops: func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp {
+				return []model.EditOp{{Op: "delete", Block: editIndexBlockID(t, f.service, artifactID, "The second, which the edit deletes.")}}
+			},
+		},
+		{
+			// Two blocks A and B that mention one target, where the edit removes A's mention: the
+			// excerpt names B, as the whole pass's does.
+			name:     "one of two mentions of a target removed",
+			markdown: "Alpha paragraph cites dispatch://CORE-2 first.\n\nBravo paragraph cites dispatch://CORE-2 too.\n",
+			ops:      editIndexReplace("Alpha paragraph cites dispatch://CORE-2 first.", "Alpha paragraph cites nothing now."),
+		},
+		{
+			// The reverse: the edit adds a mention of that target to a block before B, and the
+			// excerpt moves to the new block.
+			name:     "a mention added to a block before the one holding it",
+			markdown: "Alpha paragraph cites nothing yet.\n\nBravo paragraph cites dispatch://CORE-2.\n",
+			ops:      editIndexReplace("Alpha paragraph cites nothing yet.", "Alpha paragraph cites dispatch://CORE-2 now."),
+		},
+		{
+			// A browser change to a block's text before the edit, which the index has not seen.
+			name:     "a browser commit before the edit",
+			markdown: mentions,
+			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
+				editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					tree.Children[1].Children[0].Text = "Bravo paragraph cites dispatch://CORE-2 and the browser rewrote it."
+					return tree
+				})
+			},
+			ops: editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+		},
+		{
+			// An indexed id a browser commit changed with no change of text before the edit:
+			// the browser names the new id, so both copies name one block.
+			name:     "a block whose id a browser commit changed before the edit",
+			markdown: mentions,
+			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
+				editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					tree.Children[1].Attrs[pmdoc.BlockIDAttr] = "renamed-by-the-browser"
+					return tree
+				})
+			},
+			ops: editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+		},
+		{
+			// A cold edit, with no room of the document resident.
+			name:     "a cold edit",
+			markdown: mentions,
+			cold:     true,
+			ops:      editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+		},
+		{
+			// A cold edit on a document holding the ids a, A, b and B.
+			name: "a cold edit on a document whose ids differ only in case",
+			markdown: ":::callout{#a kind=\"note\" title=\"\"}\nThe a callout.\n:::\n\n" +
+				":::callout{#A kind=\"note\" title=\"\"}\nThe A callout.\n:::\n\n" +
+				":::callout{#b kind=\"note\" title=\"\"}\nThe b callout citing dispatch://CORE-2.\n:::\n\n" +
+				":::callout{#B kind=\"note\" title=\"\"}\nThe B callout.\n:::\n",
+			cold: true,
+			ops:  editIndexReplace("The a callout.", "The a callout, rewritten."),
+		},
+		{
+			// A block moved from one container to another with no block's text changed.
+			name: "a block moved between containers",
+			markdown: ":::callout{#left kind=\"note\" title=\"\"}\nThe moving paragraph.\n\nThe paragraph the left callout keeps.\n:::\n\n" +
+				":::callout{#right kind=\"note\" title=\"\"}\nThe paragraph that stays.\n:::\n",
+			ops: func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp {
+				return []model.EditOp{{
+					Op:    "move",
+					Block: editIndexBlockID(t, f.service, artifactID, "The moving paragraph."),
+					After: "The paragraph that stays.",
+				}}
+			},
+		},
+		{
+			// A nested block moved out to the top level, its text unchanged.
+			name:     "a nested block moved out to the top level",
+			markdown: ":::callout{#note kind=\"note\" title=\"\"}\nThe moving paragraph.\n\nThe paragraph the callout keeps.\n:::\n\nA paragraph at the top level.\n",
+			ops: func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp {
+				return []model.EditOp{{
+					Op:    "move",
+					Block: editIndexBlockID(t, f.service, artifactID, "The moving paragraph."),
+					After: "end",
+				}}
+			},
+		},
+		{
+			// A top-level block moved into a container, its text unchanged.
+			name:     "a top-level block moved into a container",
+			markdown: ":::callout{#note kind=\"note\" title=\"\"}\nThe paragraph that stays.\n:::\n\nThe moving paragraph.\n",
+			ops: func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp {
+				return []model.EditOp{{
+					Op:    "move",
+					Block: editIndexBlockID(t, f.service, artifactID, "The moving paragraph."),
+					After: "The paragraph that stays.",
+				}}
+			},
+		},
+		{
+			// A version another process wrote before this one.
+			name:     "a version another process wrote before the edit",
+			markdown: mentions,
+			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
+				editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					tree.Children[1].Children[0].Text = "Bravo paragraph cites dispatch://CORE-2 after another process wrote it."
+					return tree
+				})
+				if err := joinedWrite(f.service, func(ctx context.Context) error {
+					_, err := f.service.SnapshotVersion(ctx, artifactID, editCostBrowser)
+					return err
+				}); err != nil {
+					t.Fatalf("write the other process's version of %s: %v", artifactID, err)
+				}
+			},
+			ops: editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+		},
+		{
+			// An index standing behind the previous version: the stand row is put back to the
+			// version before the edit's, as a pass that lost its fence leaves it.
+			name:     "an index standing behind the previous version",
+			markdown: mentions,
+			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
+				if _, err := f.database.Pool.Exec(context.Background(), `
+					update document_block_versions set version = null where artifact_id = $1
+				`, artifactID); err != nil {
+					t.Fatalf("leave the index of %s owed: %v", artifactID, err)
+				}
+			},
+			ops: editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+		},
+		{
+			// A stored row that names no node in an untouched block: the node address is cleared
+			// behind the index's back, as a row an older build wrote carries none.
+			name:     "a stored row naming no node",
+			markdown: mentions,
+			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
+				if _, err := f.database.Pool.Exec(context.Background(), `
+					update document_blocks set node_id = '' where artifact_id = $1 and block_id = 'b-00000002'
+				`, artifactID); err != nil {
+					t.Fatalf("clear the node of a block of %s: %v", artifactID, err)
+				}
+			},
+			ops: editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+		},
+		{
+			// The long-id block of docs/block_id_bound_test.go:21-25 beside a neighbouring edit:
+			// that block is neither read nor rendered, and the rows equal the whole pass's.
+			name:     "a block whose id is too long for the store's key",
+			markdown: "Alpha paragraph holds the words the edit rewrites.\n\n" + editIndexLongIDBlock(),
+			ops:      editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+		},
+	}
+	return append(rows, editIndexMoreRows()...)
+}
+
+// editIndexLongIDBlock is a typed block whose id is longer than the store's key holds
+// (docs/block_id_bound_test.go:21-25).
+func editIndexLongIDBlock() string {
+	return fmt.Sprintf(":::callout{#%s kind=\"note\" title=\"\"}\nThe long-id callout.\n:::\n", strings.Repeat("l", 3000))
+}
