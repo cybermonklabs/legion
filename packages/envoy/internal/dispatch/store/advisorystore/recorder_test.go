@@ -11,7 +11,6 @@ import (
 // write's own (dispatch://INFRA-7303/spec#b-r-order).
 func TestTheRecorderWritesEachTakeWithWhatItsConnectionHolds(t *testing.T) {
 	pool := testPool(t, false)
-	recording() // read RecordEnv first, so its once runs before this test's own directory
 	dir := t.TempDir()
 	recorder.mu.Lock()
 	wasOn, wasDir := recorder.on.Load(), recorder.dir

@@ -17,11 +17,14 @@ import (
 )
 
 // The lock-order recorder (dispatch://INFRA-7303/spec#b-r-order). With DISPATCH_LOCK_ORDER_RECORD
-// naming a directory, each take that a traced connection is granted writes one JSON line to
-// <dir>/<test binary's base name>-<pid>.jsonl: the classes the statement took, with the call site
-// that took them, and each class the connection held at that moment, with the call site that took
-// it. The registry reads the variable itself, at its first take, so every test binary of every
-// package records with no TestMain of its own. No production configuration sets it.
+// (RecordEnv) naming a directory, each take that a traced connection is granted writes one JSON
+// line to <dir>/<test binary's base name>-<pid>.jsonl: the classes the statement took, with the
+// call site that took them, and each class the connection held at that moment, with the call site
+// that took it. The registry reads no environment, as no part of the server but its settings table
+// does (textcheck's TestNoReaderBypassesTheSettingsTable): the tests' Postgres fixture
+// (storetest) hands it the variable's value when a test binary that imports the fixture starts,
+// and package store's TestMain, whose tests cannot import it, does the same (RecordTo). No
+// production configuration sets it.
 //
 // A class is a row's name, but for the owner lock of an owner that the transaction creates
 // (CreatedOwner): no other transaction can hold that key yet, so a take of it orders nothing
@@ -52,20 +55,22 @@ type Record struct {
 }
 
 var recorder struct {
-	once sync.Once
 	on   atomic.Bool
 	mu   sync.Mutex
 	dir  string
 	file *os.File
 }
 
-// recording reports whether takes are recorded, reading RecordEnv at the first call.
+// RecordTo turns the recorder on, writing record files into dir; an empty dir leaves it as it is.
+// A test binary calls it once, before its tests, with RecordEnv's value.
+func RecordTo(dir string) {
+	if dir != "" {
+		startRecording(dir)
+	}
+}
+
+// recording reports whether takes are recorded.
 func recording() bool {
-	recorder.once.Do(func() {
-		if dir := os.Getenv(RecordEnv); dir != "" {
-			startRecording(dir)
-		}
-	})
 	return recorder.on.Load()
 }
 

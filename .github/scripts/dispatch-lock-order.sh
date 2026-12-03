@@ -14,7 +14,7 @@
 # of the router does (docs/testing.md, "Which tests a CI job ran").
 set -euo pipefail
 
-: "${DISPATCH_TEST_DATABASE_URL:?the job's Postgres}" "${DISPATCH_LOCK_ORDER_RECORD:?the record directory}"
+: "${DISPATCH_TEST_DATABASE_URL:?the Postgres of the job}" "${DISPATCH_LOCK_ORDER_RECORD:?the record directory}"
 events=${RUNNER_TEMP:?}/go-test-events
 
 LOCK_ORDER_TESTS=(
