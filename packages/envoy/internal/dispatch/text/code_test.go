@@ -41,6 +41,45 @@ func TestMentionsMarksBareCandidatesInCode(t *testing.T) {
 	}
 }
 
+// An index holds what a text writes as an address wherever it writes it, and drops what it
+// writes bare inside code: the address in the code span keeps its place in the scan, and the
+// key and the `#id` written there are gone.
+func TestIndexedKeepsAnAddressInCodeAndDropsABareOne(t *testing.T) {
+	resolver := mapResolver{
+		issues:    map[string]bool{"CORE-1": true},
+		questions: map[string]Ref{"q2": {Kind: "ask", IssueKey: "CORE-1", ID: "a2"}},
+	}
+	body := "Run `dispatch://CORE-2/spec` and `CORE-1` and #q2, and\n\n    dispatch://CORE-3\n"
+	located, err := Mentions(body, NewOrigins("https://dispatch.test"), resolver)
+	if err != nil {
+		t.Fatalf("Mentions() error: %v", err)
+	}
+	if len(located) != 4 {
+		t.Fatalf("Mentions() read %#v, want the two addresses, the key and the `#id`", located)
+	}
+	indexed := Indexed(located)
+	want := []Ref{
+		{Kind: "artifact", IssueKey: "CORE-2", ID: "spec"},
+		{Kind: "ask", IssueKey: "CORE-1", ID: "a2"},
+		{Kind: "issue", IssueKey: "CORE-3", ID: "CORE-3"},
+	}
+	if got := Refs(indexed); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Indexed() holds %#v, want %#v: an address in code is a reference and a bare key in code is none", got, want)
+	}
+}
+
+// A body that writes nothing bare in code is answered as it stands, so no write copies a scan
+// it keeps whole.
+func TestIndexedAnswersTheScanItDropsNothingOf(t *testing.T) {
+	located := ExtractAt("Run `dispatch://CORE-2/spec` and see dispatch://CORE-3.", NewOrigins("https://dispatch.test"))
+	if len(located) != 2 || !located[0].InCode || !located[0].Address || !located[1].Address {
+		t.Fatalf("ExtractAt() read %#v, want both marked as addresses and the first in code", located)
+	}
+	if indexed := Indexed(located); &indexed[0] != &located[0] || len(indexed) != len(located) {
+		t.Fatalf("Indexed() copied a scan it drops nothing of: %#v", indexed)
+	}
+}
+
 // Code ranges are read once per body, however many references stand in them, and they run in
 // order so a reference's offset can be looked up in them.
 func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {

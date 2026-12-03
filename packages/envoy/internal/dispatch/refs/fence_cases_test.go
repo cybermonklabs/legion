@@ -40,7 +40,7 @@ func TestTheQuestionMapReadsTheFenceCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 	createReferenceProject(t, tx, "ACME")
 	createReferenceIssue(t, tx, "ACME-1", "ACME")
 	asks := 0

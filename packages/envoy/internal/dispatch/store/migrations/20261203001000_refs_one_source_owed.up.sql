@@ -1,7 +1,8 @@
 -- 20261203001000_refs_one_source_owed.up.sql
 -- The queue of text owed an index with the rule this release gives a mention one source
--- (dispatch://INFRA-7366): a reference written in code - a code span, a fence or an indented
--- block - is held by no index; the question and the options of an ask a document block holds
+-- (dispatch://INFRA-7366): a bare key or a `#id` written in code - a code span, a fence or an
+-- indented block - is held by no index, where an address written there is a reference as one
+-- written in prose is; the question and the options of an ask a document block holds
 -- belong to the block, so the document indexes them and the ask's own rows hold its answer alone;
 -- and a document reads no reference inside the `answer=` or `selected=` value of an ask block's
 -- opening line, which is a copy of the ask's answer. A build that predates the rule reads all

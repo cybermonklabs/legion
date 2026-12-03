@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,8 +33,8 @@ import (
 const convergeProject = "CONV"
 
 // convergeDocument is a document whose ask block's question names ask, whose option names
-// option, and whose last paragraph writes code, a key in a code span, which no index holds. The
-// `#q1` block is the one source of the two keys its question and its option write.
+// option, and whose last paragraph writes code, a bare key in a code span, which no index
+// holds. The `#q1` block is the one source of the two keys its question and its option write.
 func convergeDocument(ask, option, code string) string {
 	return "Context for the decision.\n\n" +
 		":::ask{#q1}\n" +
@@ -207,45 +208,45 @@ func (b *twoBuilds) rebuildRefsOnCurrent(t *testing.T) string {
 // what this build's own reconciliation drains after rebuild-refs marked them all owed. Its one
 // bound is the test binary's deadline: the block index drains on its own interval
 // (docs.BlockIndexReconcileInterval, 30 s), and a rebuild marks every record of the database.
+//
+// What it counts of the documents is the backlog the block index's own tick counts
+// (docs' ReconcileBlockIndex): a document no block-aware build has indexed (version null) and
+// one carrying a mark this build's pass lists (refs.OwedMarkListed), which is what rebuild-refs
+// leaves on every document it re-indexed - it writes each source's own references and leaves
+// the blocks to the block index it marks owed, so a wait that read the null versions alone
+// would answer before one block edge of the rebuild had been written.
+//
+// The read answers one text column, one row per value, which is what queryRows reads: the line
+// that names what is owed, then `true` or `false` for whether all of it is drained.
 func awaitBlockIndexesDrained(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	testwait.Until(t, "this build's block index to owe nothing after rebuild-refs", func() (string, bool) {
 		owed := queryRows(t, builds, "read what the block index owes", `
-			select 'documents ' || (select count(*) from document_block_versions where version is null)::text
-			    || ', asks ' || (select count(*) from ask_block_state where owed_at is not null)::text
-			    || ', comments ' || (select count(*) from comment_block_state where owed_at is not null)::text
-			    || ', messages ' || (select count(*) from message_block_state where owed_at is not null)::text,
-			       (select count(*) from document_block_versions where version is null)
-			     + (select count(*) from ask_block_state where owed_at is not null)
-			     + (select count(*) from comment_block_state where owed_at is not null)
-			     + (select count(*) from message_block_state where owed_at is not null) = 0
-		`)
+			with counted as (
+				select (select count(*) from document_block_versions b
+				        where b.version is null or `+refs.OwedMarkListed("b", "$1::integer")+`) as documents,
+				       (select count(*) from ask_block_state where owed_at is not null) as asks,
+				       (select count(*) from comment_block_state where owed_at is not null) as comments,
+				       (select count(*) from message_block_state where owed_at is not null) as messages
+			), lines as (
+				select 1 as place,
+				       'documents ' || documents::text || ', asks ' || asks::text
+				    || ', comments ' || comments::text || ', messages ' || messages::text as value
+				from counted
+				union all
+				select 2, (documents + asks + comments + messages = 0)::text from counted
+			)
+			select value from lines order by place
+		`, refs.BlockIndexMarkingRule)
 		return owed[0], owed[1] == "true"
 	})
 }
 
-// requireConverged fails unless the edges and the backlink counts of the previous build's
-// records are the ones this build wrote for the same texts.
-func requireConverged(t *testing.T, builds *twoBuilds, p *dispatchProcess, row string, previous, current convergeSources) {
-	t.Helper()
-	gotEdges := convergeEdgesWithoutTargets(t, builds, previous)
-	wantEdges := convergeEdgesWithoutTargets(t, builds, current)
-	if !slices.Equal(gotEdges, wantEdges) {
-		t.Fatalf("after %s, the edges of the %s's records are\n%s\nwhere this build's records of the same text hold\n%s",
-			row, previous.name, strings.Join(gotEdges, "\n"), strings.Join(wantEdges, "\n"))
-	}
-	gotCounts := convergeBacklinkCounts(t, p, previous)
-	wantCounts := convergeBacklinkCounts(t, p, current)
-	if !slices.Equal(gotCounts, wantCounts) {
-		t.Fatalf("after %s, the backlink counts of the %s's targets are %v, where this build's are %v",
-			row, previous.name, gotCounts, wantCounts)
-	}
-}
-
 // awaitConverged waits until the edges and the backlink counts of the previous build's records
 // are the ones this build wrote for the same texts, which is what row (b) waits for: this
-// build's drain runs on its own interval, under a lease a process of the previous build wins
-// for some periods (docs.RefsFormsLease), so the row waits on the records rather than on a
+// build's drain runs on its own interval, under a lease of this build's own that no process of
+// the previous build takes (docs.RefsDrainsLease), while a process of the previous build may
+// re-index one of those sources meanwhile, so the row waits on the records rather than on a
 // clock. Its one bound is the test binary's deadline.
 func awaitConverged(t *testing.T, builds *twoBuilds, p *dispatchProcess, row string, previous, current convergeSources) {
 	t.Helper()
@@ -299,7 +300,11 @@ func convergeCommentInCode(bare, code string) string {
 //     serve, the previous build's records hold the edges of the rule before this one - the ask's
 //     own question and option edges, and the edges of the keys in code - which the row records.
 //     This build then runs `rebuild-refs` and drains the block indexes it marked owed, and every
-//     edge row of those sources and each backlink count equals this build's own.
+//     edge row of those sources and each backlink count comes to equal this build's own. The row
+//     waits for that last step rather than reading it once: a block index this build marked owed
+//     is one a process of the previous build may take first, with the rule it knows, and what
+//     such a pass writes back owes the one-source queue again (migrations
+//     20261203001005-20261203001009), which this build's drain then converges.
 //   - Row (b): the same two texts, and no command run at all. This build's drain of the
 //     one-source queue (refs_one_source_owed, migrations 20261203001000-20261203001010) converges
 //     every source on its own. The previous build then moves an indexed bare key of its comment
@@ -320,7 +325,7 @@ func TestTwoBuildsConvergeTheEdgesOfAnAskBlockAndOfCodeAfterRebuildRefs(t *testi
 
 		t.Logf("this build's rebuild-refs: %s", strings.TrimSpace(builds.rebuildRefsOnCurrent(t)))
 		awaitBlockIndexesDrained(t, builds)
-		requireConverged(t, builds, currentProcess, "this build's rebuild-refs and the drain after it", previous, current)
+		awaitConverged(t, builds, currentProcess, "this build's rebuild-refs and the drain after it", previous, current)
 	})
 
 	t.Run("by the drain alone", func(t *testing.T) {

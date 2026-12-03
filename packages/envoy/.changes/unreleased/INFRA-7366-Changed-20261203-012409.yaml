@@ -17,10 +17,11 @@ body: |-
   not find. A `DISPATCH_SPEC_ROOTS` entry that is no key is refused at boot. No stored key
   changes.
 
-  A reference written in code is held by no index. A key or a `dispatch://` address in a code
-  span, a fenced block or an indented block makes no edge, no backlink and no block mention, in
-  a document, a comment, a reply, an issue message and an ask alike; one written outside code is
-  indexed as before.
+  A bare key or a `#id` written in code is held by no index. An issue key written bare, or a
+  `#id` naming an ask, inside a code span, a fenced block or an indented block makes no edge, no
+  backlink and no block mention, in a document, a comment, a reply, an issue message and an ask
+  alike. An address stays a reference wherever it is written: a `dispatch://` address or a
+  dashboard URL of this server in code is indexed as one written in prose is.
 
   A mention inside an ask block now makes one edge, and the document holds it. The question and
   the options of an ask that a document block holds belong to the block, so the ask indexes its
@@ -33,9 +34,10 @@ body: |-
   A new queue converges the edges already stored to these rules, with no command run. The
   migrations add it, its triggers owe it every write of a source and every edge an older build
   inserts, and a seed owes it every stored source whose edges the rules can change; the server
-  drains it beside the reference forms queue, in the same loop and under the same lease, so the
-  edges of text written before this release follow the rules with no edit and no `rebuild-refs`
-  run.
+  drains it beside the reference forms queue, in the same loop, under a lease named apart from
+  the release before this one's, so a period a process of that release serves leaves neither
+  queue undrained, and the edges of text written before this release follow the rules with no
+  edit and no `rebuild-refs` run.
 time: 2026-12-03T01:24:09Z
 custom:
   Issue: INFRA-7366

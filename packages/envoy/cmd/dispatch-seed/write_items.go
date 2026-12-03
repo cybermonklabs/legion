@@ -141,8 +141,9 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			}
 			// The ask's own refs rows hold the references of the text its row is indexed by
 			// (refs.AskIndexedText): its question, and nothing at all for an ask a document
-			// block holds, whose question the document's own index holds. A reference written
-			// in code is shown rather than written, so no index holds it (text.Indexed).
+			// block holds, whose question the document's own index holds. A bare key written
+			// in code is shown rather than written, so no index holds it, while an address
+			// written there is a reference as any other is (text.Indexed).
 			indexed := refs.AskIndexedText(model.Ask{BlockID: blockID, Question: question})
 			mentions.add(ask.ID, text.Refs(text.Indexed(text.ExtractAt(indexed.Question, seedOrigins))), ask.CreatedAt)
 			if index < r.sizes.AskFollowers {
@@ -441,9 +442,10 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.Edited {
 				at = comment.CreatedAt.Add(time.Hour)
 			}
-			// A reference the body writes in code is shown rather than written, so neither the
-			// comment's own refs rows nor its blocks' hold it (text.Indexed), as the server's
-			// own write of a comment reads it (refs.Reader.Mentions).
+			// A bare key the body writes in code is shown rather than written, so neither the
+			// comment's own refs rows nor its blocks' hold it, while an address written there
+			// keeps its edge (text.Indexed), as the server's own write of a comment reads it
+			// (refs.Reader.Mentions).
 			located := text.Indexed(text.ExtractAt(body, seedOrigins))
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
 				located, nil); err != nil {
@@ -576,7 +578,7 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 					return fmt.Errorf("index message %s under the older parser: %w", message.ID, err)
 				}
 			}
-			// A reference in code is shown rather than written, as the comments above read it.
+			// A bare key in code is shown rather than written, as the comments above read it.
 			located := text.Indexed(text.ExtractAt(body, seedOrigins))
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, body, seedOrigins,
 				message.CreatedAt, located, nil); err != nil {

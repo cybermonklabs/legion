@@ -98,16 +98,24 @@ type Ref struct {
 }
 
 // Located is a parsed reference, the byte offset of its first character in the body it
-// was extracted from, and whether that body writes it in a code context.
+// was extracted from, whether that body writes it in a code context, and whether it writes it as
+// an address.
 type Located struct {
 	Ref
 	Offset int
 	// InCode says the reference sits in a code context - a fenced code block, an indented code
-	// block or a code span, the three codeRanges reads - where it names nobody and is cited by
-	// nobody: a party reference there is delivered to no one and joins no party set
-	// (api.commentPartiesOf), and no index holds such a reference, since the text shows it
-	// rather than writes it (Indexed, which every indexer reads its scan through).
+	// block or a code span, the three codeRanges reads - where it names nobody: a party
+	// reference there is delivered to no one and joins no party set (api.commentPartiesOf), and
+	// a reference the text writes bare there is held by no index, since the text shows the key
+	// rather than writing the reference (Address, Indexed, which every indexer reads its scan
+	// through).
 	InCode bool
+	// Address says the text writes the reference as an address - a `dispatch://` address, or a
+	// dashboard URL of one of the server's origins, the two referencePattern finds - rather than
+	// bare, as the issue key or the `#id` the mention grammar resolves (Mentions). An address is
+	// written wherever it stands, so one in a code context is a reference as any other is, where
+	// a bare key or a `#id` there makes no edge (Indexed).
+	Address bool
 }
 
 // Extract parses Dispatch links from body. A dashboard URL of any of origins is the reference its
@@ -129,22 +137,23 @@ func Refs(located []Located) []Ref {
 	return refs
 }
 
-// Indexed is the references of located an index holds: every one written outside a code context
-// (Located.InCode), in the order and with the offsets the scan gave them. A key or an address in
-// a code span, a fenced block or an indented block is shown rather than written, so it makes no
-// edge, no backlink and no block mention, and every writer of an edge reads its scan through
-// this: refs.Reader.Mentions, which every indexer of the server reads a text through, and the
-// seed's own writes (cmd/dispatch-seed). What still reads the whole scan is delivery, which
-// tells a party in code from one in prose by the fact itself (api.readBodyParties), and the
-// readers of a text that index nothing: Extract, ExtractAt and Mentions answer every reference,
-// marked.
+// Indexed is the references of located an index holds: every one but a reference a code context
+// holds that the text writes bare (Located.InCode and not Located.Address), in the order and
+// with the offsets the scan gave them. A bare key or a `#id` in a code span, a fenced block or
+// an indented block is shown rather than written, so it makes no edge, no backlink and no block
+// mention; an address written there is a reference as one written in prose is, since an address
+// names its target wherever it stands. Every writer of an edge reads its scan through this:
+// refs.Reader.Mentions, which every indexer of the server reads a text through, and the seed's
+// own writes (cmd/dispatch-seed). What still reads the whole scan is delivery, which tells a
+// party in code from one in prose by the fact itself (api.readBodyParties), and the readers of a
+// text that index nothing: Extract, ExtractAt and Mentions answer every reference, marked.
 //
-// It answers located itself where the body writes none in code, which is the common text, so no
+// It answers located itself where the body writes none it drops, which is the common text, so no
 // write copies a scan it keeps whole.
 func Indexed(located []Located) []Located {
 	kept := 0
 	for _, mention := range located {
-		if !mention.InCode {
+		if mention.indexed() {
 			kept++
 		}
 	}
@@ -153,11 +162,17 @@ func Indexed(located []Located) []Located {
 	}
 	indexed := make([]Located, 0, kept)
 	for _, mention := range located {
-		if !mention.InCode {
+		if mention.indexed() {
 			indexed = append(indexed, mention)
 		}
 	}
 	return indexed
+}
+
+// indexed reports whether an index holds the reference: every one the text writes outside code,
+// and inside code the ones it writes as an address (Indexed).
+func (l Located) indexed() bool {
+	return !l.InCode || l.Address
 }
 
 // ExtractAt is Extract with each reference's byte offset into body, so a caller can find the
@@ -194,7 +209,10 @@ func extractAt(body string, origins Origins, bounded bool) []Located {
 // so a reader that walks the gaps between them as well - Mentions, reading what a text writes
 // bare - scans body for them once. It reads body's code contexts once here too (codeRanges),
 // marking each reference that sits in one, and hands them back for that same reader to mark what
-// it finds in the gaps: no consumer reads them a second time.
+// it finds in the gaps: no consumer reads them a second time. Every reference it builds is one
+// the text writes as an address (Located.Address), a span of referencePattern being a
+// `dispatch://` address or a URL, which is what keeps an address written in code a reference
+// (Indexed).
 func extractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]Located, []codeRange) {
 	refs := []Located{}
 	code := codeRanges(body)
@@ -204,7 +222,7 @@ func extractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 			continue
 		}
 		if ref, ok := locateSpan(raw, origins, bounded); ok {
-			refs = append(refs, Located{Ref: ref, Offset: span[0], InCode: inCode(code, span[0])})
+			refs = append(refs, Located{Ref: ref, Offset: span[0], InCode: inCode(code, span[0]), Address: true})
 		}
 	}
 	return refs, code

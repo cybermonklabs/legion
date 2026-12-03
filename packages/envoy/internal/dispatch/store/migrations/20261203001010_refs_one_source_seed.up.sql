@@ -45,7 +45,7 @@
 --     the ask's alone, so the document's edges from their words go;
 --   - each comment, ask, issue message and document at its latest markdown version whose text
 --     holds a backtick, a run of three tildes, a tab, or four spaces in a row ('`|\t|~~~| {4}',
---     where \t is the regular expression's tab): a reference written in code is held by no index
+--     where \t is the regular expression's tab): a bare key written in code is held by no index
 --     now, and a key in code stands in a code span (a backtick), a fence (backticks or tildes)
 --     or an indented block, and an indented line holds a tab or four spaces in a row past its
 --     containers' markers, a quote's or a list item's included (`>     CORE-1`), which a rule

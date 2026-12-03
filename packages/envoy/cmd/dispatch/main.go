@@ -984,10 +984,10 @@ func main() {
 	documentCompactionLeases := reserve("document compaction")
 	editNoticesLeases := reserve("edit notices")
 	blockIndexLeases := reserve("block index")
-	// The reference forms drain's, a caller of its own beside the block index's: the two passes
+	// The reference drains', a caller of its own beside the block index's: the two passes
 	// run on their own goroutines under their own leases, so each can hold a connection while the
 	// other does.
-	refsFormsLeases := reserve("refs forms")
+	refsDrainsLeases := reserve("refs drains")
 	issueAskRepairLeases := reserve("issue ask repair")
 	// The webhook redelivery sweep's and the CI reconcile pass's, reserved whether or not this
 	// configuration runs them, as every caller's here is: the count the pool is sized for is the
@@ -1359,11 +1359,11 @@ func main() {
 	// The reference drains: each comment, ask, issue message and document a build that
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
 	// (refs_forms_owed), and each source a build that predates the one-source rule indexed with
-	// the rule before it (refs_one_source_owed). One loop under one lease runs a pass of each
-	// queue, on the block index's interval: a period a process of the previous release served
-	// under the block index's lease would otherwise drain neither, and a document's row is
-	// settled only by this build's own index of the document.
-	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
+	// the rule before it (refs_one_source_owed). One loop under one lease (docs.RefsDrainsLease)
+	// runs a pass of each queue, on the block index's interval: a period a process of the
+	// previous release served under that release's own lease would otherwise drain neither, and
+	// a document's row is settled only by this build's own index of the document.
+	go documentService.RunRefsFormsReconciliation(ctx, refsDrainsLeases)
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)

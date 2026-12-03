@@ -11,12 +11,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RefsFormsLease names the lease one pass of the two reference drains runs under
+// RefsDrainsLease names the lease one pass of the two reference drains runs under
 // (RunRefsFormsReconciliation). A lease of its own rather than BlockIndexLease: a period one
 // process has served is skipped by the others (duty.Exclusive), and during a rolling update the
 // process that wins the block index's period may be one of the release before this one, which
 // knows nothing of refs_forms_owed and would drain none of it.
-const RefsFormsLease = "refs-forms"
+//
+// A name of its own rather than the `refs-forms` the release before this one runs its forms
+// drain under, for that same reason read against that release: its loop takes `refs-forms`
+// every BlockIndexReconcileInterval too, and whichever of the two processes ticks first inside
+// a period serves it, so the other's tick is refused for as long as the phase between their
+// timers holds - and a period that release serves drains nothing of refs_one_source_owed, a
+// queue it knows nothing of. Under a name no earlier release takes, this build's loop serves
+// every period of its own, and the release before it goes on serving `refs-forms` beside it:
+// during the roll each queue is drained by a build that reads its rule, and a source both
+// drains reach is indexed by whichever of them took the source's owner lock, which is what
+// orders two indexers of one text whatever the lease.
+const RefsDrainsLease = "refs-drains"
 
 // RefsFormsTick is what one pass of one of the two drains did (ReconcileRefsForms).
 type RefsFormsTick struct {
@@ -67,19 +78,20 @@ type refsFormsDrain struct {
 //     that build's index deleted the edges of;
 //   - refs_one_source_owed (refs.RefsOneSourceOwed, migrations
 //     20261203001000-20261203001010): every source an older build indexed without the rule that
-//     gives a mention one source - a reference written in code is held by no index, an ask a
-//     document block holds leaves its question and its options to the block, and a document
-//     reads no reference in an ask opener's answer - which that build's index wrote the edges of
+//     gives a mention one source - a bare key or a `#id` written in code is held by no index
+//     where an address written there is a reference as any other is, an ask a document block
+//     holds leaves its question and its options to the block, and a document reads no reference
+//     in an ask opener's answer - which that build's index wrote the edges of
 //     back.
 //
 // A row of either stays owed until a build that reads its rule has indexed that text itself.
 //
-// A duty of its own, under its own lease (RefsFormsLease), rather than a batch of the block-index
-// pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a rolling update a
-// period the older process served there would drain nothing of these queues. One pass of each at
-// start, then every blockIndexStep while either pass's batch is full and every
-// BlockIndexReconcileInterval once neither is, until ctx ends, as the block-index pass is paced
-// (duty.RunLeasedAfterEachPass). One loop under one lease, and no lease of its own for the
+// A duty of its own, under its own lease (RefsDrainsLease), rather than a batch of the
+// block-index pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a
+// rolling update a period the older process served there would drain nothing of these queues.
+// One pass of each at start, then every blockIndexStep while either pass's batch is full and
+// every BlockIndexReconcileInterval once neither is, until ctx ends, as the block-index pass is
+// paced (duty.RunLeasedAfterEachPass). One loop under one lease, and no lease of its own for the
 // second queue, so store.LeasePoolSize and the connections each process opens stay as they are.
 // Each drain keeps the block index's two pieces of state across its passes: the keyset cursor
 // each pass starts from, and the documents its passes found live ahead (refsFormsDrain).
@@ -89,7 +101,7 @@ func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Le
 		{queue: refs.RefsFormsOwed, liveAhead: newFormsLiveAhead()},
 		{queue: refs.RefsOneSourceOwed, liveAhead: newFormsLiveAhead()},
 	}
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsDrainsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
 		wait := BlockIndexReconcileInterval
 		for _, drain := range drains {
 			if next := s.refsFormsTick(ctx, drain); next < wait {

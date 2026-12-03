@@ -442,9 +442,10 @@ var RefsFormsOwed = OwedQueue{table: "refs_forms_owed", name: "refs forms"}
 
 // RefsOneSourceOwed is the queue of sources an older build indexed without the rule that gives
 // a mention one source (dispatch://INFRA-7366, migration 20261203001000, refs_one_source_owed):
-// a reference written in code is held by no index, the question and the options of an ask a
-// document block holds are the document's, and a document reads no reference inside an ask
-// opener's `answer=` or `selected=` value. The rule it keeps is the forms queue's one sentence:
+// a bare key or a `#id` written in code is held by no index, an address written there is a
+// reference as one written in prose is, the question and the options of an ask a document block
+// holds are the document's, and a document reads no reference inside an ask opener's `answer=`
+// or `selected=` value. The rule it keeps is the forms queue's one sentence:
 // a row stays owed until a build that reads this rule has indexed that text itself. A queue of
 // its own rather than a row in the forms queue, and drained beside it, a pass of its own in the
 // one loop (docs.Service.RunRefsFormsReconciliation): that migration says why.

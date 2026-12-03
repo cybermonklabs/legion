@@ -167,12 +167,12 @@ func (p *seedPlan) documentMentions(index int) []string {
 // documentCodeMention is the reference the latest version of document index writes inside a code
 // span, at the end of its first paragraph, and "" where it writes none: a document that writes
 // mentions writes one in code too, naming the kind after its own in the cycle, so the target it
-// names is of another kind than any the document writes in prose. A reference in code is shown
-// rather than written, so no index of the document holds it (text.Indexed, refs.DocumentIndexed,
-// which write_docs.go reads the version through): the seeded database holds a reference of that
-// shape for every reader that must leave it alone, the load test's reads among them. A document
-// that writes no mention writes none in code either, so the share of documents that cite
-// anything stays the plan's (sizes.DocumentMentions).
+// names is of another kind than any the document writes in prose. It is written as an address,
+// which names its target wherever it stands, so the index holds it as it holds one written in
+// prose (text.Indexed, refs.DocumentIndexed, which write_docs.go reads the version through):
+// the seeded database holds a reference of that shape for every reader of a code context, the
+// load test's reads among them. A document that writes no mention writes none in code either,
+// so the share of documents that cite anything stays the plan's (sizes.DocumentMentions).
 func (p *seedPlan) documentCodeMention(index int, mentions []string) string {
 	if len(mentions) == 0 {
 		return ""

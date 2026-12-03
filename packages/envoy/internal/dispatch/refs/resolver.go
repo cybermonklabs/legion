@@ -152,12 +152,12 @@ func writerOf(raw []byte) (model.Actor, error) {
 // keeps its byte offset, so a caller that places mentions in blocks passes the result through
 // unchanged.
 //
-// What it answers is what an index holds, not every reference the text shows: a reference
-// written in a code context is dropped (text.Indexed), and for a document source one written in
-// an ask block opener's `selected` or `answer` value is dropped too (DocumentIndexed), the ask
-// being the one source of its own answer. A reader that wants every reference the text shows,
-// marked - party delivery is the one (api.readBodyParties) - reads text.ExtractAt or
-// text.Mentions itself.
+// What it answers is what an index holds, not every reference the text shows: a bare key or a
+// `#id` written in a code context is dropped, an address written there kept (text.Indexed), and
+// for a document source one written in an ask block opener's `selected` or `answer` value is
+// dropped too (DocumentIndexed), the ask being the one source of its own answer. A reader that
+// wants every reference the text shows, marked - party delivery is the one
+// (api.readBodyParties) - reads text.ExtractAt or text.Mentions itself.
 //
 // A lookup that fails is not a mention that fails: the reader answers "nothing resolved" for
 // that kind, and the text is indexed as it is written, the way a mention of a target that does
@@ -184,7 +184,7 @@ func (r *Reader) Mentions(body string) []text.Located {
 // block's opening line (pmdoc.AnswerAttributeSpans). Those two values are a copy of a person's
 // answer that a version stored before dispatch://INFRA-5570's build served alone keeps, and the
 // ask is that answer's one source (AskIndexedText), so the document reads no reference in
-// either of them, as it reads none in code.
+// either of them, as it reads no bare key in code.
 //
 // Reader.Mentions of a document source answers it, and the seed, which writes a document's
 // edges itself, reads the same through it (cmd/dispatch-seed's write_docs.go). It costs the

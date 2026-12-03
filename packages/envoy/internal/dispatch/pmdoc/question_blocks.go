@@ -67,7 +67,7 @@ func QuestionBlocks(markdown string) []QuestionBlock {
 // (docs' answerWords), which a version stored before dispatch://INFRA-5570's build served alone
 // keeps in its opener and only a new write of the document takes off: the ask is the one source
 // of its own answer, so a document's index reads no reference written in one of them
-// (refs.DocumentIndexed, refs.Reader.Mentions of an artifact), as it reads none written in code.
+// (refs.DocumentIndexed, refs.Reader.Mentions of an artifact), as it reads no bare key in code.
 // Every other attribute of the line stays read: `answered_by` holds a login, and
 // `copied_from` names the ask a block was copied from.
 //

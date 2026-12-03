@@ -1364,12 +1364,13 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 	return found
 }
 
-// A seeded database holds the one rule for a mention: a reference a text writes in code is
-// shown rather than written, so no index holds it (text.Indexed, refs.DocumentIndexed), and an
-// ask a document block holds indexes its answer alone, its question and its options belonging
-// to the block (refs.AskIndexedText). The seed writes both shapes - every latest version that
-// cites anything writes one reference inside a code span (documentCodeMention), and the plan
-// gives some asks a block - so this reads the seeded edges for each.
+// A seeded database holds the one rule for a mention: a reference a text writes bare in code -
+// a key, a `#id` - is shown rather than written, so no index holds it, while an address written
+// there names its target as one written in prose does (text.Indexed, refs.DocumentIndexed), and
+// an ask a document block holds indexes its answer alone, its question and its options
+// belonging to the block (refs.AskIndexedText). The seed writes both shapes - every latest
+// version that cites anything writes one address inside a code span (documentCodeMention), and
+// the plan gives some asks a block - so this reads the seeded edges for each.
 //
 // It is one seed of its own: the checks below read every document's markdown and every ask's
 // row, which the pair of TestSeedAtASmallScale's databases is not needed for.
@@ -1404,9 +1405,10 @@ func TestSeedIndexesNoKeyInCodeAndNoAskBlockQuestion(t *testing.T) {
 	}
 	t.Logf("%d seeded asks a document block holds, %d of them citing something, none indexed by the ask", blockAsks, citing)
 
-	// Every reference a latest version writes only in code: no edge of the document and none of
-	// its blocks names it. A target the same version also writes outside code is left out, since
-	// that writing is its edge.
+	// Every address a latest version writes only inside a code span (documentCodeMention): the
+	// document holds its edge and the block that writes it holds one too, since an address is
+	// written wherever it stands. A target the same version also writes outside code is left
+	// out, since that writing is its edge as well.
 	rows, err := database.Pool.Query(ctx, `
 		select a.id::text, v.markdown from artifacts a
 		join lateral (
@@ -1454,15 +1456,15 @@ func TestSeedIndexesNoKeyInCodeAndNoAskBlockQuestion(t *testing.T) {
 			`, document.id, target.Kind, target.ID).Scan(&own, &blocks); err != nil {
 				t.Fatalf("count the edges of document %s to %s %s: %v", document.id, target.Kind, target.ID, err)
 			}
-			if own != 0 || blocks != 0 {
-				t.Fatalf("document %s writes %s %s in code alone, and holds %d edges of its own and %d of its blocks to it, want none",
+			if own != 1 || blocks == 0 {
+				t.Fatalf("document %s writes the address of %s %s in code alone, and holds %d edges of its own and %d of its blocks to it, want one of its own and one of its blocks at the least",
 					document.id, target.Kind, target.ID, own, blocks)
 			}
 		}
 	}
 	if inCode == 0 {
-		t.Fatalf("no seeded document writes a reference in code alone over %d documents: the rule above is tested by nothing",
+		t.Fatalf("no seeded document writes an address in code alone over %d documents: the rule above is tested by nothing",
 			len(documents))
 	}
-	t.Logf("%d references written in code alone over %d seeded documents, none of them indexed", inCode, len(documents))
+	t.Logf("%d addresses written in code alone over %d seeded documents, each one indexed", inCode, len(documents))
 }

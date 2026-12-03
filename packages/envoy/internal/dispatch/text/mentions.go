@@ -54,7 +54,9 @@ type Prefix struct {
 // run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. There is no
 // markdown parse here, so a candidate in code is read, as a reference in code is, and is marked
 // as written there (Located.InCode) by the one reading of the body's code contexts extractSpans
-// makes.
+// makes. A candidate is no address (Located.Address): a key and a `#id` are what the text shows
+// rather than writes where code holds them, so an index drops those two there and keeps an
+// address (Indexed).
 func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
 	spans := referencePattern.FindAllStringIndex(body, -1)
 	located, code := extractSpans(body, origins, spans, true)

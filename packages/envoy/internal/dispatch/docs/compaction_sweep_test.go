@@ -108,7 +108,7 @@ func TestEachLeasedLoopWritesItsLeaseLinesToTheServicesLogger(t *testing.T) {
 		run   func(*Service, context.Context, duty.Leases)
 	}{
 		{BlockIndexLease, (*Service).RunBlockIndexReconciliation},
-		{RefsFormsLease, (*Service).RunRefsFormsReconciliation},
+		{RefsDrainsLease, (*Service).RunRefsFormsReconciliation},
 		{compactionSweepLease, (*Service).RunCompactionSweep},
 	} {
 		t.Run(row.lease, func(t *testing.T) {
