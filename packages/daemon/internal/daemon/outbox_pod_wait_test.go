@@ -32,19 +32,34 @@ import (
 type podRolesRuntime struct {
 	*fake.Runtime
 	lacks      map[claim.Role]string
-	slotsDrift func(issue string) (runtime.DriftReasons, error)
+	slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)
 }
 
-func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue string) (runtime.DriftReasons, error) {
+func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue, podUID string) (runtime.DriftReasons, error) {
 	if r.slotsDrift == nil {
 		return nil, nil
 	}
-	return r.slotsDrift(issue)
+	return r.slotsDrift(issue, podUID)
 }
 
 func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
 	pod, lacks := r.lacks[role]
 	return pod, lacks
+}
+
+func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	var pod string
+	lack := runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := r.lacks[name]
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	if !lack.Any() {
+		return "", lack
+	}
+	return pod, lack
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the

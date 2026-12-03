@@ -6,8 +6,8 @@ body: |-
   A launch into a kept pod, and a start, that needs a slot the pod was built without wait for the
   pod's update round or its release rather than being charged, and the wait names what the pod was
   built without: the slot of the claim's agent, the role of its step, or both.
-  An outbox start row may name the claim it acts on, so a later release can bring up a second agent
-  of one role in its own slot and its own claim.
+  An outbox start row may name the claim it acts on, which a start of a second agent of one role
+  uses to run in that agent's own slot and its own claim.
 time: 2026-12-03T07:55:50Z
 custom:
     Issue: INFRA-4377

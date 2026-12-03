@@ -5170,12 +5170,11 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		start.Slot = claim.Agent(start.Role)
-		if claimed != "" {
-			if slot, ok := claim.Token(claimed).Slot(); ok {
-				start.Slot = slot
-			}
+		slot, err := StartSlot(start.Role, claim.Token(claimed))
+		if err != nil {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
+		start.Slot = slot
 		waiting[issue] = append(waiting[issue], start)
 	}
 	if err := rows.Err(); err != nil {

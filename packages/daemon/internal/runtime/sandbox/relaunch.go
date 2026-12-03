@@ -418,10 +418,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	if !replace {
-		// A pod it would keep that was built without the slot this claim runs in or the role of its
-		// step has no launcher, Secret or volume of that slot, or none of that role's own resources
-		// (lacks, above), so the launch writes nothing and waits for the pod's update round or its
-		// release (PodLacksRole, rolesDrift, slotsDrift). The refusal names the pod as
+		// A pod it would keep that lacks the slot this claim runs in or the role of its step (lacks,
+		// above) is not replaced, so the launch writes nothing and waits for the pod's update round
+		// or its release (PodLacksRole, rolesDrift, slotsDrift). The refusal names the pod as
 		// dispatchCredential's does, by the locator this launch's process in it would have had
 		// (runtime.AwaitsPodUpdate, an AwaitingPodRound too), and what the pod was built without: the
 		// supervisor charges nothing and keeps that pod on the claim, and the daemon's update round

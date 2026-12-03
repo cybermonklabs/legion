@@ -76,3 +76,30 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 		return false
 	})
 }
+
+// A start that names a claim of the row's own issue but of another project than the daemon's is
+// refused by the executor before it looks up a machine or admits a claim: the record's decode
+// cannot know the daemon's project, so it passes such a claim (its token spells a project of its
+// own), and the executor checks the claim's project against its own (claim.Token.Project). It makes
+// no claim and asks the runtime nothing. The fault: a start of issue A names another project's
+// claim of A, and the daemon admits a claim under its own project with that token.
+func TestAStartNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
+	t.Parallel()
+	runner, sup, rt, issue := podWaitRunner(t, nil)
+	foreign, err := claim.AgentToken("other", issue.Key, "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Claim: foreign, Task: "Build it.", Generation: issue.Generation}, time.Now())
+	row.ID = 96
+	err = runner.execute(context.Background(), row)
+	if err == nil || !strings.Contains(err.Error(), "not of the daemon's project") {
+		t.Errorf("the start naming %s = %v, want it refused as a claim of another project", foreign, err)
+	}
+	if _, found := sup.Machine(foreign); found {
+		t.Errorf("the start made the claim %s, want none", foreign)
+	}
+	if spawns := rt.CallsOf("Spawn"); len(spawns) > 0 {
+		t.Errorf("the runtime was asked %d spawns, want none", len(spawns))
+	}
+}

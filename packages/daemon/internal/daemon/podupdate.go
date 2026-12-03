@@ -3015,7 +3015,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 	if err != nil {
 		return nil, err
 	}
-	slotReasons, err := s.planSlotsDrift(ctx, issue)
+	slotReasons, err := s.planSlotsDrift(ctx, issue, pod)
 	if err != nil {
 		return nil, err
 	}
@@ -4396,7 +4396,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	// such as `implementer-2`, drifts on that slot, of the kind a start waits on (runtime.DriftRoles).
 	// A read that fails reads the pod as unread, as any failed drift read does (an error is never a
 	// statement that something drifted), and holds only this issue.
-	slotReasons, err := s.planSlotsDrift(ctx, issue)
+	slotReasons, err := s.planSlotsDrift(ctx, issue, pod)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read whether this issue's pod lacks a slot of its plan", "issue", issue, "error", err)
@@ -4419,17 +4419,19 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	return podDrift{reasons: reasons, repository: built, reading: podRead, recordUnread: !read}
 }
 
-// planSlotsDrift is the slots the issue's plan names that its live pod was built without
-// (runtime.PlanSlotsDrift.PodSlotsDrift, asked by the issue), the drift the by-claim reading
-// (groupDrift) and the boot readings (bootIssuePodDrift) both add beside waitingStartDrift, so a
-// round the plan's slot opens is read the same at a sweep and at a boot. A runtime that does not
-// implement it adds nothing. A read that fails is returned, and the caller reads the pod as unread.
-func (s *supervision) planSlotsDrift(ctx context.Context, issue string) (runtime.DriftReasons, error) {
+// planSlotsDrift is the slots the issue's plan names that the pod podUID was built without
+// (runtime.PlanSlotsDrift.PodSlotsDrift, asked by the issue and that pod's uid), the drift the
+// by-claim reading (groupDrift) and the boot readings (bootIssuePodDrift) both add beside
+// waitingStartDrift, so a round the plan's slot opens is read the same at a sweep and at a boot.
+// podUID binds the answer to the pod the caller reads, so a replacement between the two reads adds
+// nothing. A runtime that does not implement it adds nothing. A read that fails is returned, and
+// the caller reads the pod as unread.
+func (s *supervision) planSlotsDrift(ctx context.Context, issue, podUID string) (runtime.DriftReasons, error) {
 	slots, ok := s.runtime.(runtime.PlanSlotsDrift)
 	if !ok {
 		return nil, nil
 	}
-	return slots.PodSlotsDrift(ctx, issue)
+	return slots.PodSlotsDrift(ctx, issue, podUID)
 }
 
 // startsWaitingForPod is, for each issue of the project, the roles whose start waits because the
@@ -4452,19 +4454,25 @@ func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]rec
 
 // waitingStartDrift is a reason of runtime.DriftRoles, the kind a start waits on, for each start
 // of waiting, the starts that wait for issue's pod (startsWaitingForPod), where the runtime still
-// says the issue's live pod is pod and was built without that start's role (waitsOnPod). It is one
-// of the two reasons the daemon decides itself (repositoryDrift is the other): such a start makes
-// no claim, so no PodDrift of a claim reads the pod for its role (the runtime reads a pod against
-// the roles it is read for, rolesDrift). Its kind drains, since every role the pod was built with
-// keeps working in it, and opens a round at once (runtime.DriftReasons.OpensRound): the round asks
-// each role to push first, and its read of the workspace keeps a pod that holds work that origin
-// does not hold (roundKeeps). A role the pod holds, another pod or none, and a runtime with no
-// pods add none: the start goes on at its row's next try.
+// says the issue's live pod is pod and was built without the slot the start's claim runs in or the
+// role of its step (livePodLacking). It is one of the two reasons the daemon decides itself
+// (repositoryDrift is the other): such a start makes no claim, so no PodDrift of a claim reads the
+// pod for its slot (the runtime reads a pod against the roles it is read for, rolesDrift). Its kind
+// drains, since every role the pod was built with keeps working in it, and opens a round at once
+// (runtime.DriftReasons.OpensRound): the round asks each role to push first, and its read of the
+// workspace keeps a pod that holds work that origin does not hold (roundKeeps). The reason names
+// what the pod lacks (runtime.PodLack.Names), so two starts of one role on different slots are two
+// reasons rather than one the text dedupe folds. A start whose slot and role the pod holds, another
+// pod or none, and a runtime with no pods add none: the start goes on at its row's next try.
 func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.WaitingStart) runtime.DriftReasons {
+	podRoles, ok := s.runtime.(runtime.IssuePodRoles)
+	if !ok || pod == "" {
+		return nil
+	}
 	var reasons runtime.DriftReasons
 	for _, start := range waiting {
-		if waitsOnPod(s.runtime, issue, pod, start.Slot, start.Role) {
-			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Role, pod)})
+		if live, lack := livePodLacking(podRoles, issue, start.Slot, start.Role); lack.Any() && live == pod {
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, start.Role, lack, pod)})
 		}
 	}
 	return reasons
@@ -4514,10 +4522,11 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 }
 
 // waitingStartReason is the text of the reason waitingStartDrift adds to a round, as the round's
-// ask states it to each role and as an operator reads it: the role whose start waits, and the pod
-// it waits for, which was built without it.
-func waitingStartReason(role claim.Role, pod string) string {
-	return "start of " + string(role) + " waits for pod " + pod + ", built without " + string(role)
+// ask states it to each role and as an operator reads it: the role whose start waits, the pod it
+// waits for, and what the pod was built without (runtime.PodLack.Names), the slot of the start's
+// claim where that is a name no role has (`implementer-2`), the role of its step, or both.
+func waitingStartReason(slot claim.Agent, role claim.Role, lack runtime.PodLack, pod string) string {
+	return "start of " + string(role) + " waits for pod " + pod + ", built without " + lack.Names(slot, role)
 }
 
 // repositoryDrift is one of the two reasons the runtime cannot state itself (waitingStartDrift is

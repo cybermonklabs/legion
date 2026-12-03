@@ -19,6 +19,10 @@ import (
 // checkerToken is the claim of a role the deployment defines, checker, on the rig's issue.
 var checkerToken = claim.Token("legion-legion-legion-208-checker")
 
+// checkerTwoToken is the claim of a second agent of that role, checker-2, whose base role is
+// checker (claim.NumberedAgentRole over the runtime's issue roles).
+var checkerTwoToken = claim.Token("legion-legion-legion-208-checker-2")
+
 // withChecker is a deployment that defines the role checker, acting as the review App.
 func withChecker(o *Options) {
 	o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
@@ -418,5 +422,30 @@ func TestAPodRecreatedFromATemplateBuiltBeforeARoleIsBoundAtItsLaunchersHello(t 
 	wantBound(t, g, name, recreated, claim.Roles...)
 	if checker := roleSecretName(name, "checker"); g.secret(checker) != nil {
 		t.Errorf("the binding wrote %s, a Secret of a role the pod was built without", checker)
+	}
+}
+
+// The sweep's by-claim drift reads a pod for the slot of the claim and the role of its step alike
+// (PodDrift over claim.NumberedAgentRole), as the launch's wait does (relaunch): a claim of a
+// second agent `checker-2` whose base role checker the pod was built without drifts on both names,
+// the slot and the step's role, not the slot alone, so the launch and the drift ask the same
+// names. No plan of this release builds such a pod, since a step's role is one of Legion's own, so
+// this reads the rule directly. The control is PodDrift reading the slot alone (dropping the
+// claim.NumberedAgentRole append), which names `without checker-2` and drops the step's role.
+func TestTheByClaimDriftReadsTheSlotAndTheStepsRole(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := podBuiltBeforeChecker(t, g)
+	byClaim := loc
+	byClaim.Claim = checkerTwoToken
+	want := "roles architect, planner, implementer, tester, reviewer, merger, without checker-2, checker"
+	var roles []string
+	for _, reason := range driftReasonsOf(t, g, g.r, byClaim) {
+		if strings.HasPrefix(reason.Text, "roles ") {
+			roles = append(roles, reason.Text)
+		}
+	}
+	if !slices.Equal(roles, []string{want}) {
+		t.Errorf("the by-claim drift of checker-2 of a pod built without checker = %q, want the one roles reason %q naming the slot and the step's role", roles, want)
 	}
 }

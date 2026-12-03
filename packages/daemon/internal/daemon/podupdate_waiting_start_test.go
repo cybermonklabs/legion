@@ -55,6 +55,21 @@ func (r *podUpdateRig) startWaits(role claim.Role, lastError string, waits bool)
 	return id
 }
 
+// startWaitsClaim is startWaits for a start that names the claim it acts on
+// (record.SuperviseRequest.Claim), so its row waits on the slot of that claim rather than on the
+// role of its step: a second agent of one role, `…-implementer-2`, names its own token.
+func (r *podUpdateRig) startWaitsClaim(role claim.Role, named claim.Token, lastError string, waits bool) int64 {
+	r.t.Helper()
+	var id int64
+	if err := r.pool.QueryRow(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
+		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', $3::text, 'generation', 1), 0,
+		now() + interval '1 day', '', $4) returning id`, podUpdateIssue, string(role), string(named), r.clock.Now()).Scan(&id); err != nil {
+		r.t.Fatalf("queue the start of %s: %v", named, err)
+	}
+	r.startTried(id, lastError, waits)
+	return id
+}
+
 // startTried ends a try of the start row id as the outbox's retry ends one
 // (record.Store.RetryOutbox), due a day from now so no lane runs it meanwhile. lastError is the
 // text the try leaves for people to read, and waits whether the try ended in a wait for the pod,
@@ -193,7 +208,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOn(t *testing.T) {
 	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.sweepsSettled(2)
 
-	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod)}}.String()
+	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
 		t.Errorf("the implementer records round %q for %q, want the open round %q kept, its reasons written again as %q, with no mark of a drift that breaks",
 			c.UpdateRound, c.UpdateReasons, podUpdateRound, want)
@@ -215,7 +230,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 	t.Parallel()
 	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 	image := driftOf(runtime.DriftImage)
-	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod)}}.String()
+	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
 	for _, tc := range []struct {
 		name   string
 		member podUpdateRole

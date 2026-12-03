@@ -3436,10 +3436,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	// The row's claim is the one it acts on: the claim a start's row names
 	// (record.SuperviseRequest.Claim, which validateOutboxPayload allows only a start, of the row's
-	// own issue and the daemon's project), so a start of a role at a step whose agent has a name no
-	// role has, such as a second implementer `…-implementer-2`, runs in that agent's own slot and
-	// its own claim; else the claim of the role (claim.NewToken), the one every other row and every
-	// start the release before wrote reaches.
+	// own issue), so a start of a role at a step whose agent has a name no role has, such as a second
+	// implementer `…-implementer-2`, runs in that agent's own slot and its own claim; else the claim
+	// of the role (claim.NewToken). The executor refuses a claim of another project here, before the
+	// machine lookup and the admission, since the record cannot know the daemon's project; a project
+	// token names each.
 	token := payload.Claim
 	if token == "" {
 		roleToken, err := claim.NewToken(r.project, row.Issue, payload.Role)
@@ -3447,6 +3448,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 		}
 		token = roleToken
+	} else if project, ok := token.Project(); !ok || project != r.project {
+		return fmt.Errorf("outbox row %d names the claim %s, which is not of the daemon's project %s", row.ID, token, r.project)
 	}
 	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {
@@ -5857,21 +5860,12 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 }
 
 // livePodLacking is what the issue's live pod was built without of a launch whose claim runs in
-// slot on a step of role (runtime.PodLacks over podRoles.PodLacksRole), and that pod's uid. It is
-// the one read of PodLacks over the runtime the outbox's start makes (roleWaitsForItsPod). The pod
-// is the issue's one live pod, so its uid is read from whichever name lacks.
+// slot on a step of role, and that pod's uid, from one observation of the pod
+// (runtime.IssuePodRoles.PodLacks): the one read the outbox's start (roleWaitsForItsPod) and the
+// sweep's reading of a waiting start (waitsOnPod, waitingStartDrift) make of what the pod lacks, so
+// no replacement between two reads pairs a gone pod's missing names with another pod's uid.
 func livePodLacking(podRoles runtime.IssuePodRoles, issue string, slot claim.Agent, role claim.Role) (pod string, lack runtime.PodLack) {
-	lack = runtime.PodLacks(func(name claim.Role) bool {
-		_, lacks := podRoles.PodLacksRole(issue, name)
-		return lacks
-	}, slot, role)
-	switch {
-	case lack.Role:
-		pod, _ = podRoles.PodLacksRole(issue, role)
-	case lack.Slot:
-		pod, _ = podRoles.PodLacksRole(issue, claim.Role(slot))
-	}
-	return pod, lack
+	return podRoles.PodLacks(issue, slot, role)
 }
 
 // podMade is how a wait on an issue's pod says the pod was made, from what runtime.PodLacks found
@@ -5931,7 +5925,7 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	if held == workflow.IdleHoldNone {
 		return nil, nil
 	}
-	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, []claim.Role{role}, held, false)}, nil
+	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, []claim.Role{role}, made, held, false)}, nil
 }
 
 // podlessDeclineHold is the hold that declined, the decline on record of issue's pod, puts on pod
@@ -5989,7 +5983,7 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 // without one no round can open, the request is refused, and the idle release, which reads the same
 // decline by the same rule, holds the pod. The controller agent reads it in its session and people
 // read it in its history, so it follows ASD-STE100.
-func podWaitDeclinedWords(issue, pod string, roles []claim.Role, hold workflow.IdleHold, round bool) string {
+func podWaitDeclinedWords(issue, pod string, roles []claim.Role, made string, hold workflow.IdleHold, round bool) string {
 	who := runtime.JoinRoles(roles)
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
@@ -6003,9 +5997,9 @@ func podWaitDeclinedWords(issue, pod string, roles []claim.Role, hold workflow.I
 		then = fmt.Sprintf("No role runs in the pod, so the daemon opens no update round for it. Then the idle release reads the workspace again before it releases the pod. "+
 			"If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
 	}
-	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made before the deployment defined %s. %s "+
+	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. %s "+
 		"The daemon keeps the pod and opens no update round for %s while that read stands. %s %s You are told this once.",
-		who, issue, pod, issue, who, found, who, ends, then)
+		who, issue, pod, issue, made, found, who, ends, then)
 }
 
 // enqueueNotice writes one controller notice of issue in a transaction of its own on the pool,

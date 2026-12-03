@@ -533,10 +533,15 @@ func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Rol
 	return l
 }
 
-// IssuePodRoles answers whether the issue's Sandbox holds a live pod whose launcher was built
-// without role, and that pod's uid. A runtime with no pods (tmux) does not implement it.
+// IssuePodRoles answers what the issue's live pod lacks of a launch. A runtime with no pods (tmux)
+// does not implement it. PodLacksRole is whether the pod was built without role, and that pod's
+// uid. PodLacks is what the pod was built without of a launch whose claim runs in slot on a step of
+// role (PodLacks, the package rule), and that pod's uid, all from one observation of the pod, so a
+// replacement between two reads cannot pair an old pod's missing names with another pod's uid: the
+// outbox's start waits on it, and the sweep reads the dates of the waits by it.
 type IssuePodRoles interface {
 	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
+	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 }
 
 // PlanSlotsDrift answers the one reason an issue's pod drifts by that the issue's plan in force
@@ -544,12 +549,14 @@ type IssuePodRoles interface {
 // as `implementer-2`, whose slot the issue's live pod was built without (PodSlotsDrift), a reason
 // of the kind DriftRoles, which drains and opens a round at once (DriftKind.StartWaits): the agent
 // cannot start in that pod, and the round's read keeps a pod that holds work. It is asked by the
-// issue, as IssuePodDrift is, and reads the plan from the store, so the daemon's sweep and its boot
-// readings ask it once for each issue's pod; a read that fails is returned, and the caller reads
-// the pod as unread, as it does any failed drift read. A runtime with no pods (tmux) does not
-// implement it.
+// issue and the uid of the pod the round reads (podUID), as IssuePodDrift is, and binds its answer
+// to that pod: it answers nothing where the live pod's uid is not podUID, so a replacement between
+// the round's read and this one does not carry a gone pod's slots onto the new one. It reads the
+// plan from the store, so the daemon's sweep and its boot readings ask it once for each issue's
+// pod; a read that fails is returned, and the caller reads the pod as unread, as it does any failed
+// drift read. A runtime with no pods (tmux) does not implement it.
 type PlanSlotsDrift interface {
-	PodSlotsDrift(ctx context.Context, issue string) (DriftReasons, error)
+	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,

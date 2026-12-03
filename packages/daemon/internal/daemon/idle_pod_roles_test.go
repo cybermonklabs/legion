@@ -20,6 +20,24 @@ func (f podLacksFake) PodLacksRole(issue string, role claim.Role) (string, bool)
 	return pod, lacks
 }
 
+func (f podLacksFake) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	if issue != f.issue {
+		return "", runtime.PodLack{}
+	}
+	var pod string
+	lack := runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := f.lacks[name]
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	if !lack.Any() {
+		return "", lack
+	}
+	return pod, lack
+}
+
 var _ runtime.IssuePodRoles = podLacksFake{}
 
 // A standing hold needed only by roles without a recorded process reads as unused only when one

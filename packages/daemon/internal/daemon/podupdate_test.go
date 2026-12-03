@@ -239,6 +239,7 @@ type podUpdateRigOptions struct {
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
 	podLacks       map[claim.Role]string
+	slotsDrift     func(issue, podUID string) (runtime.DriftReasons, error)
 	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
 	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
 }
@@ -315,8 +316,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
 	var swept runtime.Runtime = rt
-	if opts.podLacks != nil {
-		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks}
+	if opts.podLacks != nil || opts.slotsDrift != nil {
+		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks, slotsDrift: opts.slotsDrift}
 	}
 	s := &supervision{
 		// The rig's claims run in an issue pod, so its configuration is a Kubernetes

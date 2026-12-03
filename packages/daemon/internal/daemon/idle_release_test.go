@@ -81,6 +81,23 @@ func (r *releaseRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) 
 	return pod, lacks
 }
 
+func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var pod string
+	lack := runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := r.lacks[name]
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	if !lack.Any() {
+		return "", lack
+	}
+	return pod, lack
+}
+
 func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
 	r.mu.Lock()
 	defer r.mu.Unlock()

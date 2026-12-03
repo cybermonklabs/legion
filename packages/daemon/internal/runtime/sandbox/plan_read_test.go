@@ -65,20 +65,21 @@ func TestAPodsDriftReadsNothingOfItsPlan(t *testing.T) {
 
 // The slots of a pod's plan are one read of that plan for each question (PodSlotsDrift), and a
 // plan that cannot be read is the error it answers: the sweep that asks it once for the issue's pod
-// then decides on the pod's other reasons.
+// reads the pod as unread on that error (the daemon's groupDrift), so it neither opens nor ends a
+// round for the outage.
 func TestAPodsPlanSlotsAreOneReadOfItsPlan(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
-	g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	before := g.store.planReadCount()
-	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree); len(drifted) > 0 {
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); len(drifted) > 0 {
 		t.Errorf("PodSlotsDrift of a pod built with the slots of its plan = %q, want nothing", drifted)
 	}
 	if reads := g.store.planReadCount() - before; reads != 1 {
 		t.Errorf("PodSlotsDrift read the issue's plan %d times, want once", reads)
 	}
 	g.store.failPlan(errPlanUnread)
-	if drifted, err := g.r.PodSlotsDrift(g.ctx, testTree); !errors.Is(err, errPlanUnread) || len(drifted) > 0 {
+	if drifted, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.PodUID); !errors.Is(err, errPlanUnread) || len(drifted) > 0 {
 		t.Errorf("PodSlotsDrift with the plan unread = %q, %v; want the read's error", drifted, err)
 	}
 }
