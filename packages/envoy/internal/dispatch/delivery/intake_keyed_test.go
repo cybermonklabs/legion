@@ -21,9 +21,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // heldPullRequests is a fake GitHub pull request read that records each fetch's start and end by
@@ -609,6 +611,7 @@ func TestAHandlerThatFinishesInsideTheStopIsAcknowledgedAtOnce(t *testing.T) {
 	// what the row reads is the durable's whole outstanding count, which on the shared server
 	// counts whatever another row left behind as well.
 	_, uri := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	natsClient := reconnectTestClient(t, uri)
 	stop := runIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
 	// Registered after runIntake, so it runs before the stop that cleanup makes: a stop begun

@@ -8,9 +8,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // A take-over's start, row by row, with no server: each row is a durable as ConsumerInfo reports
@@ -234,8 +236,9 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 63)
 	srv, uri := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	connect := func() *bus.Client {
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+		client, err := bus.Connect([]string{uri})
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}

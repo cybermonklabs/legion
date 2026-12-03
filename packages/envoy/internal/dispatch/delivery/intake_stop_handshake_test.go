@@ -12,8 +12,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // stopRow is one intake delivery subscribed through a handshake hold (testnats.HandshakeHold) on a
@@ -44,6 +46,7 @@ type stopRow struct {
 func startStopRow(t *testing.T, key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage), createDurable bool) *stopRow {
 	t.Helper()
 	server, uri := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	hold := testnats.StartHandshakeHold(t, uri)
 	client := reconnectTestClient(t, hold.URL())
 	// Registered after the client's close, so they run before it: nats.go's Close waits for its

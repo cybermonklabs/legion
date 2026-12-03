@@ -20,6 +20,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // deliveryTestParallelism is how many of this package's tests run at once when the command line
@@ -411,11 +413,21 @@ func startIntake(t *testing.T, intake *Intake) {
 	})
 }
 
+// intakeStreamFixtures tracks the one stream provision per test account, even when a test
+// opens several clients as separate Dispatch processes.
+var intakeStreamFixtures sync.Map // *testing.T -> *sync.Once
+
 // intakeTestClient connects one NATS client for an intake test, under options, and closes it with
 // the test.
 func intakeTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	natsClient, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
+	urls := []string{testnats.URL(t)}
+	fixture, _ := intakeStreamFixtures.LoadOrStore(t, new(sync.Once))
+	fixture.(*sync.Once).Do(func() {
+		t.Cleanup(func() { intakeStreamFixtures.Delete(t) })
+		bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	})
+	natsClient, err := bus.Connect(urls, options...)
 	if err != nil {
 		t.Fatalf("connect NATS: %v", err)
 	}

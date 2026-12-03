@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -285,15 +286,7 @@ func (r refusingCall) Delete(key string, opts ...natsgo.DeleteOpt) error {
 func (h *harness) sealBucketOnRedelivery(status int) {
 	ctx := testwait.Context(h.t)
 	h.webhook.SetRedeliver(func(githubapptest.Attempt) int {
-		js := h.state.Streams()
-		stream, err := js.Stream(ctx, "KV_"+h.state.Bucket())
-		if err != nil {
-			h.t.Errorf("read the sweep's bucket stream while GitHub redelivers: %v", err)
-			return status
-		}
-		config := stream.CachedInfo().Config
-		config.Sealed = true
-		if _, err := js.UpdateStream(ctx, config); err != nil {
+		if err := testnats.SealStream(ctx, h.state.Streams(), "KV_"+h.state.Bucket()); err != nil {
 			h.t.Errorf("seal the sweep's bucket while GitHub redelivers: %v", err)
 		}
 		return status

@@ -7,23 +7,28 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // deniedIntakeServer is a server whose intake user may publish anything but deny
-// (testnats.StartNkeyDenied), with the stream created by the server's admin (the returned client),
+// (testnats.StartNkeyDenied), with the stream provisioned under the server's admin grant,
 // and the intake user's seed set for the process the row starts.
 func deniedIntakeServer(t *testing.T, deny ...string) (string, *bus.Client) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
-	owner, err := bus.ConnectOwningStream([]string{uri})
+	urls := []string{uri}
+	adminEnv := testnats.SeedOnly("")
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: adminEnv})
+	admin, err := bus.Connect(urls, bus.WithEnvironment(adminEnv))
 	if err != nil {
-		t.Fatalf("the admin creates the stream: %v", err)
+		t.Fatalf("connect as the admin: %v", err)
 	}
-	t.Cleanup(owner.Close)
+	t.Cleanup(admin.Close)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	return uri, owner
+	return uri, admin
 }
 
 // A take-over step the intake's grant refuses -- the durable's create, or the delete of a durable
@@ -45,11 +50,11 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 			logs := captureIntakeLogs(t)
 			pool, ctx := deliveryTestPool(t)
 			seedDeliverySettings(t, ctx, pool)
-			uri, owner := deniedIntakeServer(t, row.deny...)
+			uri, admin := deniedIntakeServer(t, row.deny...)
 			if row.unbound {
 				// A durable no process delivers from, so the take-over deletes it and creates it again.
 				unbound := deliveryConsumerConfig(tuningFor(t))
-				if _, err := owner.JS().AddConsumer(bus.Stream, &unbound); err != nil {
+				if _, err := admin.JS().AddConsumer(bus.Stream, &unbound); err != nil {
 					t.Fatalf("the admin creates the unbound durable: %v", err)
 				}
 			}
