@@ -4,6 +4,7 @@ import { createContext, use, useLayoutEffect } from "react";
 import { api } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import { beginNamedPress, drawNamedResult, type NamedPress } from "../../lib/browser-timings";
+import { TIMING_MARK } from "../../lib/timing-contract";
 import { type BlockAsk, isDecisionAsk } from "./ask-decision";
 
 export interface InboxOpenTiming {
@@ -32,7 +33,7 @@ export function startInboxOpenTiming(
   event: Event | undefined
 ): void {
   if (id === selectedId) return;
-  const press = beginNamedPress("dispatch.inbox.open", event);
+  const press = beginNamedPress(TIMING_MARK.inboxOpen, event);
   if (press === undefined) {
     slot.current = undefined;
     return;
@@ -99,7 +100,7 @@ export function useInboxOpenResult(
     const id = CSS.escape(threadId);
     const selector =
       target === "decision"
-        ? `#inbox-pane [data-testid="ask-${id}"]`
+        ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"])`
         : `[data-inbox-thread="${id}"]`;
     return drawNamedResult(open.press, selector, open.isCurrent);
   }, [data, open, target, threadId]);

@@ -311,6 +311,7 @@ function AnsweredAsk({
   return (
     <article
       className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`}
+      data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
       ref={markRef}
     >
@@ -335,7 +336,8 @@ function AnsweredAsk({
                 {`${ASK_RECORD_WORDS.answered_by} `}
                 <span
                   className="font-semibold"
-                  data-ask-answer-result=""
+                  data-ask-answer-at={answer.at}
+                  data-ask-answer-result={ask.id}
                   {...{ elementtiming: "issue-answer-result" }}
                   key={`${ask.id}:${answer.at}`}
                 >
@@ -447,6 +449,7 @@ function ResolvedAsk({
   return (
     <article
       className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`}
+      data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}

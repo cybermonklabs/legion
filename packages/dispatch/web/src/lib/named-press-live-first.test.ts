@@ -11,11 +11,9 @@ import {
 } from "./browser-timings";
 import * as rum from "./rum";
 
-// Spec R1 (dispatch://LINUX-2409/spec#b-r-steps) times a press from the press to the first frame
-// that shows its result. A live update can draw the saved comment before the POST's own answer
-// arrives: the event path then beats the response, which happens most on the slowest responses.
-// That press still has a result and a request, so it still gives its named mark; dropping it
-// would leave the slow presses out of the record.
+// A press is timed to the first frame that shows its result. A live update can draw the saved
+// comment before the POST's response arrives. That press still has a result and a request, so
+// it still gives its mark.
 test("a named comment whose saved row a live update drew before the POST answered still gives its mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOn(rum, "rumMark").mockImplementation(() => {});

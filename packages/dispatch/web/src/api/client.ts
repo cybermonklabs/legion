@@ -27,24 +27,17 @@ import {
 import {
   DISPATCH_ASKS_HEADER,
   DISPATCH_TIMING_GET_ROUTES,
-  DISPATCH_TIMING_HEADER,
-  DISPATCH_TIMING_ID_HEADER,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
 import {
-  cancelNamedWriteResult,
-  finishNamedRequest,
+  type BrowserRequestTiming,
   type InboxPressRoute,
   type NamedPress,
-  type PressRoute,
-  prepareNamedRequest,
-  recordNamedWriteAnswer,
-  recordSendAnswer,
-  recordSendRequest,
-  startNamedRequest,
-  takeNamedWrite,
+  timeInboxRead,
+  timeNamedWrite,
+  type WritePressRoute,
 } from "../lib/browser-timings";
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
@@ -352,12 +345,6 @@ export interface WriteBounds extends RequestBounds {
   readonly login?: string;
   readonly sent?: (request: WriteRequest) => void;
   readonly progress?: (loaded: number, total: number) => void;
-}
-
-interface TimedExchange {
-  readonly press: NamedPress;
-  readonly route: PressRoute;
-  attemptAt?: number | undefined;
 }
 
 /** A write Dispatch had already made, with no answer it can give for it (`code`): Dispatch gives
@@ -737,12 +724,7 @@ export function agentMessageRequest(
   sessionID: string,
   input: Body<"/api/v1/agents/{session_id}/messages", "post">
 ) {
-  return writeRequest(
-    "post",
-    DISPATCH_TIMING_POST_ROUTES["dispatch.agent-live.send"],
-    { session_id: sessionID },
-    input
-  );
+  return writeRequest("post", DISPATCH_TIMING_POST_ROUTES.live, { session_id: sessionID }, input);
 }
 
 /** `PUT /api/v1/me/asks/{id}/snooze` (`snoozeAsk`). */
@@ -997,9 +979,8 @@ export class DispatchApiClient {
     init: RequestInit,
     deadlineMs: number | null | undefined,
     read: (response: Response) => Promise<T>,
-    uploaded?: (loaded: number, total: number) => void,
-    sendKey?: string,
-    timing?: TimedExchange
+    timing?: BrowserRequestTiming,
+    uploaded?: (loaded: number, total: number) => void
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1012,29 +993,14 @@ export class DispatchApiClient {
         ? read
         : async (response: Response) => {
             const result = await read(response);
-            if (
-              timing.attemptAt !== undefined &&
-              !response.headers.has(IDEMPOTENCY_REPLAYED_HEADER)
-            ) {
-              finishNamedRequest(
-                timing.press,
-                timing.route,
-                timing.attemptAt,
-                response.headers.get(DISPATCH_TIMING_ID_HEADER)
-              );
-              if (sendKey !== undefined) recordNamedWriteAnswer(timing.press, result);
-            } else {
-              cancelNamedWriteResult(timing.press);
-            }
+            timing.answered(response, result);
             return result;
           };
     if (limit === null) {
       try {
-        return await readAnswer(
-          await this.answered(path, init, undefined, uploaded, sendKey, timing)
-        );
+        return await readAnswer(await this.answered(path, init, undefined, timing, uploaded));
       } catch (error) {
-        if (timing !== undefined) cancelNamedWriteResult(timing.press);
+        timing?.failed();
         throw error;
       }
     }
@@ -1049,10 +1015,10 @@ export class DispatchApiClient {
       const signal =
         caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
       return await readAnswer(
-        await this.answered(path, { ...init, signal }, arrived, uploaded, sendKey, timing)
+        await this.answered(path, { ...init, signal }, arrived, timing, uploaded)
       );
     } catch (error) {
-      if (timing !== undefined) cancelNamedWriteResult(timing.press);
+      timing?.failed();
       // An answer Dispatch gave stays its answer and the caller's abort stays the caller's: only
       // what the deadline cut short is a timeout.
       if (deadline.signal.aborted && !(error instanceof ApiError) && caller?.aborted !== true) {
@@ -1084,9 +1050,8 @@ export class DispatchApiClient {
     path: string,
     init: RequestInit,
     arrived?: () => void,
-    uploaded?: (loaded: number, total: number) => void,
-    sendKey?: string,
-    timing?: TimedExchange
+    timing?: BrowserRequestTiming,
+    uploaded?: (loaded: number, total: number) => void
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
@@ -1110,14 +1075,10 @@ export class DispatchApiClient {
     const attempt = async (): Promise<Response> => {
       let answer: Response;
       try {
-        const named = timing !== undefined && prepareNamedRequest(timing.press);
-        const outgoing: RequestInit = named
-          ? { ...sent, headers: [...sent.headers, [DISPATCH_TIMING_HEADER, "1"]] }
-          : sent;
-        if (timing !== undefined) {
-          timing.attemptAt = named ? startNamedRequest(timing.press) : undefined;
-        }
-        if (sendKey !== undefined) recordSendRequest(sendKey);
+        const header = timing?.headers();
+        const outgoing: RequestInit =
+          header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
+        timing?.sent();
         answer =
           outgoing.body instanceof FormData && this.upload !== undefined
             ? await this.upload(path, outgoing, progress)
@@ -1128,7 +1089,7 @@ export class DispatchApiClient {
         unreachable(routeOf(init.method, path));
         throw new NetworkError(path, error);
       }
-      if (timing !== undefined && answer.redirected) timing.attemptAt = undefined;
+      timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
       const response = arrived === undefined ? answer : watchBody(answer, arrived);
@@ -1178,7 +1139,7 @@ export class DispatchApiClient {
   send<T>(
     request: WriteRequest<T>,
     { deadlineMs, key, login, progress, sent }: WriteBounds,
-    timingRoute?: PressRoute
+    timingRoute?: WritePressRoute
   ): Promise<T> {
     const { body, method, path } = request;
     const keyed = goesUnderKey(method);
@@ -1222,19 +1183,10 @@ export class DispatchApiClient {
           typeof reason === "string" ? reason : "Dispatch did not keep this write's answer"
         );
       }
-      recordSendAnswer(key, answer, replayed);
       return answer as T;
     };
-    const press = timingRoute === undefined ? undefined : takeNamedWrite(key, timingRoute);
-    return this.exchange(
-      path,
-      init,
-      deadlineMs,
-      read,
-      progress,
-      key,
-      press === undefined || timingRoute === undefined ? undefined : { press, route: timingRoute }
-    );
+    const timing = timingRoute === undefined ? undefined : timeNamedWrite(key, timingRoute);
+    return this.exchange(path, init, deadlineMs, read, timing, progress);
   }
 
   /** One read of a route the document holds, named by its own path pattern: `params` fills the
@@ -1262,15 +1214,14 @@ export class DispatchApiClient {
     query: QueryParams<Op<P, "get">> | undefined,
     press: NamedPress | undefined
   ): Promise<Json200<Op<P, "get">>> {
-    if (press === undefined) return this.read(pattern, params, query);
+    const timing = timeInboxRead(pattern, press);
+    if (timing === undefined) return this.read(pattern, params, query);
     return this.exchange(
       routeUrl(pattern, params, query),
       {},
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
-      undefined,
-      undefined,
-      { press, route: pattern }
+      timing
     );
   }
 
@@ -1675,7 +1626,7 @@ export class DispatchApiClient {
   }
 
   answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
-    const route = DISPATCH_TIMING_POST_ROUTES["dispatch.issue.answer"];
+    const route = DISPATCH_TIMING_POST_ROUTES.askAnswer;
     return this.send(writeRequest("post", route, { id }, input), bounds, route);
   }
 
@@ -1778,7 +1729,7 @@ export class DispatchApiClient {
     input: Body<"/api/v1/issues/{key}/comments", "post">,
     bounds: WriteBounds
   ) {
-    const route = DISPATCH_TIMING_POST_ROUTES["dispatch.issue.comment"];
+    const route = DISPATCH_TIMING_POST_ROUTES.issueComments;
     return this.send(writeRequest("post", route, { key }, input), bounds, route);
   }
 
@@ -1845,7 +1796,7 @@ export class DispatchApiClient {
     return this.send(
       agentMessageRequest(sessionID, input),
       bounds,
-      DISPATCH_TIMING_POST_ROUTES["dispatch.agent-live.send"]
+      DISPATCH_TIMING_POST_ROUTES.live
     );
   }
 

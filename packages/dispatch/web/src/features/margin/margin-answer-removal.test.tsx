@@ -23,9 +23,8 @@ const unanchoredAsk: Ask = {
   question: "Approve the release?",
 };
 
-// Spec R5 (dispatch://LINUX-2409/spec#b-r-safe): the telemetry changes nothing that a person sees.
-// On main, an issue-level ask answered from the margin's Needs you leaves that list as the answer
-// goes out, before Dispatch answers. That holds with no RUM configured, as here.
+// An issue-level ask answered from the margin's Needs you leaves that list as the answer goes
+// out, before Dispatch answers, even with no RUM configured.
 test("an unanchored margin ask leaves Needs you while its answer is still out", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({

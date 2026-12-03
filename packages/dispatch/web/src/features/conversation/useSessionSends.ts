@@ -3,6 +3,7 @@ import type { MutationKey } from "@tanstack/react-query";
 
 import { beginNamedPress, recordSendPress, registerNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
+import { TIMING_MARK } from "../../lib/timing-contract";
 import { type HeldSend, useHeldSendOutcomes, useHeldSends, useHeldSendsTo } from "./held-sends";
 
 export interface SessionSends {
@@ -63,7 +64,7 @@ export function useSessionSends(sessionId: string, landed?: () => void): Session
     send: (name, body, delivery, press) => {
       const sendKey = newSendKey();
       recordSendPress(sessionId, sendKey, press?.timeStamp);
-      registerNamedWrite(sendKey, beginNamedPress("dispatch.agent-live.send", press));
+      registerNamedWrite(sendKey, beginNamedPress(TIMING_MARK.liveSend, press));
       store.send([...name, sendKey], {
         anchor: undefined,
         ask: { multiple: false, options: [], urgency: "med" },

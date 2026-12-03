@@ -1,17 +1,23 @@
 import {
+  DISPLAY_MISSING_REASON,
+  displayDurationMs,
+  isInboxRumView,
+  LIVE_RUM_VIEW,
+  NAMED_PRESS_NAMES,
+  PRESS_LIMIT_MS,
+  RENDER_SOURCE,
+  TIMING_MARK,
+} from "../../web/src/lib/timing-contract";
+import {
   ACCEPT_WINDOW,
   DAY,
   inWindow,
-  isInboxRumView,
   type JournalEvent,
-  LIVE_RUM_VIEW,
   type ListenerRow,
   logElapsed,
   type Mark,
-  NAMED_PRESS_NAMES,
   namedPressLogWindow,
   PRESS_CLOCK_SKEW_MS,
-  PRESS_LIMIT_MS,
   type RequestRow,
   ROUTES,
   stamp,
@@ -381,20 +387,7 @@ export function deliveryMatches(
 }
 
 export function displayMilliseconds(mark: Mark): number | undefined {
-  const { published, relayed, roundTrip, arrivalToDraw } = mark;
-  if (
-    published === undefined ||
-    published <= 0 ||
-    relayed === undefined ||
-    relayed < published ||
-    roundTrip === undefined ||
-    roundTrip <= 0 ||
-    arrivalToDraw === undefined ||
-    arrivalToDraw <= 0
-  )
-    return;
-  const ms = relayed - published + roundTrip / 2 + arrivalToDraw;
-  if (Number.isFinite(ms)) return ms;
+  return displayDurationMs(mark.published, mark.relayed, mark.roundTrip, mark.arrivalToDraw);
 }
 
 interface Sample {
@@ -446,13 +439,13 @@ interface Summary {
 
 function browserStep(mark: Mark, [a, b]: Inputs["issues"]): Step | undefined {
   switch (mark.name) {
-    case "dispatch.first-screen":
+    case TIMING_MARK.firstScreen:
       if (isInboxRumView(mark.view)) return "inbox-first";
       if (mark.view === LIVE_RUM_VIEW) return "live-first";
       if (mark.issue === a) return "issue-a-first";
       if (mark.issue === b) return "issue-b-first";
       break;
-    case "dispatch.display":
+    case TIMING_MARK.display:
       if (mark.view === LIVE_RUM_VIEW) return "display";
   }
 }
@@ -485,13 +478,13 @@ function issuePressStep(
 
 function pressStep(mark: Mark, issues: Inputs["issues"]): PressStep | undefined {
   switch (mark.name) {
-    case "dispatch.inbox.open":
+    case TIMING_MARK.inboxOpen:
       return "inbox-open";
-    case "dispatch.issue.answer":
+    case TIMING_MARK.askAnswer:
       return issuePressStep("answer", mark.issue, issues);
-    case "dispatch.issue.comment":
+    case TIMING_MARK.issueComment:
       return issuePressStep("comment", mark.issue, issues);
-    case "dispatch.agent-live.send":
+    case TIMING_MARK.liveSend:
       return "live-send";
   }
 }
@@ -555,7 +548,7 @@ function collectNamedPresses(
   for (const mark of marks) {
     const step = pressStep(mark, issues);
     if (step === undefined) {
-      if (mark.name === "dispatch.issue.answer" || mark.name === "dispatch.issue.comment") {
+      if (mark.name === TIMING_MARK.askAnswer || mark.name === TIMING_MARK.issueComment) {
         ++unassigned;
         if (mark.login === input.login) ++unassignedConfigured;
       }
@@ -565,7 +558,7 @@ function collectNamedPresses(
     const span = mark.pressToMark === undefined ? elapsed : mark.pressToMark;
     const row = requestId === undefined ? undefined : byRequest.get(requestId);
     const part = requestRoute === undefined ? undefined : pressServerPart(step, requestRoute);
-    const issueMatches = mark.name !== "dispatch.issue.comment" || row?.issue === mark.issue;
+    const issueMatches = mark.name !== TIMING_MARK.issueComment || row?.issue === mark.issue;
     const joined =
       row !== undefined &&
       row !== null &&
@@ -587,9 +580,10 @@ function collectNamedPresses(
       requestMs <= span &&
       row.elapsed <= requestMs &&
       handlerFitsPress(mark.at, span, elapsed, row) &&
-      (render === "element" ||
-        (render === "frame_bound" && (renderBound === undefined || renderBound <= elapsed)));
-    const bucket = !joined ? "excluded" : render === "element" ? "observed" : "bounded";
+      (render === RENDER_SOURCE.element ||
+        (render === RENDER_SOURCE.frameBound &&
+          (renderBound === undefined || renderBound <= elapsed)));
+    const bucket = !joined ? "excluded" : render === RENDER_SOURCE.element ? "observed" : "bounded";
     for (const cohort of COHORTS) {
       if (cohort === "configured" && mark.login !== input.login) continue;
       let counts = coverage[cohort].get(step);
@@ -608,7 +602,7 @@ function collectNamedPresses(
     };
     collect(
       step,
-      render === "element" ? PRIMARY : "Draw upper bound",
+      render === RENDER_SOURCE.element ? PRIMARY : "Draw upper bound",
       build,
       `RUM ${mark.name}: press to visible result, joined to its exact request log line`,
       sample
@@ -654,11 +648,11 @@ function missingStep(step: Step, withRum: boolean): string {
   if (step === "display")
     return withRum
       ? "No valid publish, relay, round-trip and element draw in a RUM action"
-      : "No historical publish, relay or draw stamp. The dispatch.display RUM action adds these parts";
+      : `No historical publish, relay or draw stamp. The ${TIMING_MARK.display} RUM action adds these parts`;
   if (step.endsWith("first"))
     return withRum
-      ? "No exact element draw in a dispatch.first-screen action"
-      : "No historical navigation-to-draw mark. The dispatch.first-screen RUM action adds it";
+      ? `No exact element draw in a ${TIMING_MARK.firstScreen} action`
+      : `No historical navigation-to-draw mark. The ${TIMING_MARK.firstScreen} RUM action adds it`;
   return withRum
     ? "No exact request join with an observed draw in the named RUM actions"
     : "No historical browser clock for the press, request or visible result. Named RUM actions add these measurements";
@@ -1023,13 +1017,13 @@ export function makeReport(
   }
   const sendMarkCount = new Map<string, number>();
   for (const mark of rumMarks) {
-    if (mark.name === "dispatch.send" && mark.message)
+    if (mark.name === TIMING_MARK.send && mark.message)
       sendMarkCount.set(mark.message, (sendMarkCount.get(mark.message) ?? 0) + 1);
   }
   let unmatchedSends = 0;
   let multipleAttempts = 0;
   for (const mark of rumMarks) {
-    if (mark.name === "dispatch.send") {
+    if (mark.name === TIMING_MARK.send) {
       if (mark.view === LIVE_RUM_VIEW && mark.message && (mark.requestAttempts ?? 0) > 1) {
         ++multipleAttempts;
         continue;
@@ -1096,7 +1090,7 @@ export function makeReport(
         "RUM, request and event logs, and transcript: Send-to-turn session-and-time estimate across clocks",
         sample
       );
-      collect("delivery", "Browser press to Send request", mark.build, "RUM dispatch.send", {
+      collect("delivery", "Browser press to Send request", mark.build, `RUM ${TIMING_MARK.send}`, {
         ...sample,
         ms: mark.elapsed,
       });
@@ -1123,7 +1117,7 @@ export function makeReport(
     const sample = { at: mark.at, login: mark.login, ms, evidence: [input.sources.rum(mark)] };
     collect(
       step,
-      mark.render === "frame_bound" ? "Draw upper bound" : PRIMARY,
+      mark.render === RENDER_SOURCE.frameBound ? "Draw upper bound" : PRIMARY,
       mark.build,
       `RUM ${mark.name}${step === "display" ? ": relay minus publish plus half the round trip plus arrival to draw" : ""}`,
       sample
@@ -1139,21 +1133,23 @@ export function makeReport(
         step,
         "Publish to relay",
         mark.build,
-        "RUM dispatch.display: host and Dispatch clocks",
+        `RUM ${TIMING_MARK.display}: host and Dispatch clocks`,
         { ...sample, ms: mark.relayed - mark.published }
       );
       collect(
         step,
         "Half socket round trip",
         mark.build,
-        "RUM dispatch.display: estimate of the relay-to-browser interval",
+        `RUM ${TIMING_MARK.display}: estimate of the relay-to-browser interval`,
         { ...sample, ms: mark.roundTrip / 2 }
       );
       collect(
         step,
-        mark.render === "frame_bound" ? "Arrival to draw upper bound" : "Arrival to draw",
+        mark.render === RENDER_SOURCE.frameBound
+          ? "Arrival to draw upper bound"
+          : "Arrival to draw",
         mark.build,
-        "RUM dispatch.display: browser monotonic clock",
+        `RUM ${TIMING_MARK.display}: browser monotonic clock`,
         { ...sample, ms: mark.arrivalToDraw }
       );
     }
@@ -1167,19 +1163,19 @@ export function makeReport(
         (mark) => mark.view === LIVE_RUM_VIEW && (cohort === "all" || mark.login === input.login)
       );
       const count = (reason: Mark["missing"]) =>
-        scoped.filter((mark) => mark.name === "dispatch.display-missing" && mark.missing === reason)
+        scoped.filter((mark) => mark.name === TIMING_MARK.displayMissing && mark.missing === reason)
           .length;
       const unsigned = scoped.filter(
-        (mark) => mark.name === "dispatch.display" && mark.publishMissing
+        (mark) => mark.name === TIMING_MARK.display && mark.publishMissing
       ).length;
       const invalid = scoped.filter(
         (mark) =>
-          mark.name === "dispatch.display" &&
+          mark.name === TIMING_MARK.display &&
           !mark.publishMissing &&
           displayMilliseconds(mark) === undefined
       ).length;
       notes.push(
-        `${cohortLabel(cohort)} display: missing publish ${count("missing_publish") + unsigned}, missing relay ${count("missing_relay")}, legacy missing stamp (publish or relay) ${count("missing_stamp")}, missing round trip ${count("missing_rtt")}, invalid timing ${count("invalid_timing") + invalid}, unrecognized missing-mark reason ${count(undefined)}. Clock skew between the host and Dispatch is unknown. No time uses the frame's conversation timestamp.`
+        `${cohortLabel(cohort)} display: missing publish ${count(DISPLAY_MISSING_REASON.publish) + unsigned}, missing relay ${count(DISPLAY_MISSING_REASON.relay)}, legacy missing stamp (publish or relay) ${count("missing_stamp")}, missing round trip ${count(DISPLAY_MISSING_REASON.roundTrip)}, invalid timing ${count(DISPLAY_MISSING_REASON.invalid) + invalid}, unrecognized missing-mark reason ${count(undefined)}. Clock skew between the host and Dispatch is unknown. No time uses the frame's conversation timestamp.`
       );
     }
   }

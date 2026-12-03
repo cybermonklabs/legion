@@ -1634,7 +1634,6 @@ export function ConversationTab({
                     initialThreadUpdatedAt={asks.dataUpdatedAt}
                     markRead
                     thread="collapsed"
-                    timeAnswer
                     variant="compact"
                   />
                 </div>

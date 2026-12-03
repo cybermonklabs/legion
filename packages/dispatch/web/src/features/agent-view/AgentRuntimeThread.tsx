@@ -8,6 +8,7 @@ import { isShellCommandReport } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message, MessageRead } from "../../api/types";
+import { dispatchId } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
@@ -22,7 +23,6 @@ import {
 } from "./conversation";
 import {
   type DispatchAuthor,
-  dispatchId,
   dispatchMetadata,
   type KeyedMessage,
   turnKey,

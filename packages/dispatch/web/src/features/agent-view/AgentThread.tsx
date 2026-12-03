@@ -19,8 +19,9 @@ import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
-import { rememberTrustedPress } from "../../lib/browser-timings";
 import { rumTracking } from "../../lib/rum";
+import { TIMING_ACTION } from "../../lib/timing-contract";
+import { usePressCapture } from "../../lib/usePressCapture";
 import {
   cardHoverBorder,
   selectedCardBg,
@@ -218,7 +219,12 @@ function UserMessage(): ReactNode {
     );
   }
   return (
-    <div className="mt-4 flex justify-end" data-message-id={turn} data-testid="agent-message-user">
+    <div
+      className="mt-4 flex justify-end"
+      data-agent-turn="user"
+      data-message-id={turn}
+      data-testid="agent-message-user"
+    >
       <div
         className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
       >
@@ -266,6 +272,7 @@ function AssistantMessage(): ReactNode {
   return (
     <div
       className={`mt-4 text-sm ${textPrimaryOnCanvas}`}
+      data-agent-turn="assistant"
       data-message-id={turn}
       data-testid="agent-message-assistant"
     >
@@ -681,10 +688,7 @@ export function AgentThread({
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
-  const sendPress = useRef<Event | undefined>(undefined);
-  const rememberPress = (event: Event) => {
-    if (submittedAt !== undefined && front) rememberTrustedPress(sendPress, event);
-  };
+  const sendPress = usePressCapture(submittedAt !== undefined && front);
   const hintId = useId();
   // A file pasted or dropped into the composer is the session's own artifact, as one pasted into
   // a direct message on the Agents page is, and its line joins the draft rather than replacing
@@ -816,28 +820,25 @@ export function AgentThread({
         <ComposerPrimitive.Root
           className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
           data-testid="agent-composer"
-          onClickCapture={(event) => {
-            if (event.target instanceof Element && event.target.closest("button[type=submit]")) {
-              rememberPress(event.nativeEvent);
-            }
-          }}
+          onClickCapture={sendPress.onClickCapture}
           // The input is assistant-ui's own, so the paste and the drop are taken here, where
           // they bubble to: a file goes to the session's artifacts in place of the paste, and
           // the text the browser would have pasted never reaches the box. `onDragOver` is what
           // makes the form a drop target at all - without it the browser opens the file.
           onDragOver={(event) => event.preventDefault()}
           onDrop={(event) => upload.drop(event, { session: sessionId })}
+          onKeyDownCapture={sendPress.onKeyDownCapture}
           onPaste={(event) => upload.paste(event, { session: sessionId })}
           // Where both ways out of this box arrive - the button's press and Enter, which
           // assistant-ui's input turns into this form's own submit - so this is the one place a
           // picture still uploading holds the message: the composer root runs its send only
           // where this handler has not prevented the default (`composeEventHandlers`).
           onSubmit={(event) => {
+            const press = sendPress.take(event);
             if (uploading) {
               event.preventDefault();
             } else if (submittedAt !== undefined) {
-              submittedAt.current = sendPress.current;
-              sendPress.current = undefined;
+              submittedAt.current = press;
             }
           }}
           ref={composerRef}
@@ -859,17 +860,7 @@ export function AgentThread({
               data-agent-message=""
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
-              onKeyDownCapture={(event) => {
-                referenceKeys.current?.(event);
-                if (
-                  !event.defaultPrevented &&
-                  event.key === "Enter" &&
-                  !event.shiftKey &&
-                  !event.nativeEvent.isComposing
-                ) {
-                  rememberPress(event.nativeEvent);
-                }
-              }}
+              onKeyDownCapture={(event) => referenceKeys.current?.(event)}
               placeholder={placeholder}
               ref={inputRef}
               rows={1}
@@ -906,7 +897,10 @@ export function AgentThread({
               refusal={refusal}
               refusalShownBy={shownRefusal === null ? undefined : hintId}
               type="submit"
-              wordsMark={{ "data-dd-action-name": "Agent live send" }}
+              wordsMark={{
+                "data-dd-action-name": TIMING_ACTION.liveSend,
+                "data-timing-submit": "",
+              }}
             >
               Send
             </RefusableButton>

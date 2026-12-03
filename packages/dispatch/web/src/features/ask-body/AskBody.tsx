@@ -8,7 +8,8 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
-import { rememberTrustedPress } from "../../lib/browser-timings";
+import { TIMING_ACTION } from "../../lib/timing-contract";
+import { usePressCapture } from "../../lib/usePressCapture";
 import {
   growingField,
   inlineWarningText,
@@ -222,7 +223,6 @@ export function AskBody({
     isApproval,
     mutation,
     otherSelected,
-    answerTiming,
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
@@ -253,29 +253,7 @@ export function AskBody({
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
   const answerFieldRef = useRef<MentionFieldHandle | null>(null);
-  const answerPress = useRef<Event | undefined>(undefined);
-  const answerResult = useRef<Element | null>(null);
-  const markCompletion = useCallback(
-    (element: Element | null) => {
-      answerResult.current = element;
-      const unmark = markRecord?.(element);
-      return () => {
-        unmark?.();
-        answerResult.current = null;
-      };
-    },
-    [markRecord]
-  );
-  useLayoutEffect(() => {
-    if (answerTiming === undefined || completed?.answer == null) return;
-    const result = answerResult.current?.querySelector("[data-ask-answer-result]");
-    if (result == null) return;
-    const draw = { at: completed.answer.at, element: result, id: completed.id };
-    answerTiming.current = draw;
-    return () => {
-      if (answerTiming.current === draw) answerTiming.current = undefined;
-    };
-  }, [answerTiming, completed]);
+  const answerPress = usePressCapture();
   // Picking Request changes moves the person straight to the field the server insists on. The
   // form keeps whether the field stood for a reason at the last commit
   // (`reasonFieldShownBefore`), so the field takes the focus as it comes to, and a body drawn
@@ -394,15 +372,15 @@ export function AskBody({
           }
           held={refusing}
           look="secondary"
-          onPress={() => {
-            const event = answerPress.current;
-            answerPress.current = undefined;
-            sendAnswer(answerText, event);
-          }}
+          onPress={() => sendAnswer(answerText, answerPress.take())}
           onRefusedPress={refusedPress.anyway}
           refusal={answerRefusal}
           refusalShownBy={reasonId.anyway}
-          wordsMark={{ ...marks?.pageChrome, "data-dd-action-name": "Issue answer" }}
+          wordsMark={{
+            ...marks?.pageChrome,
+            "data-dd-action-name": TIMING_ACTION.askAnswer,
+            "data-timing-submit": "",
+          }}
         >
           {ASK_FORM_WORDS.answer_anyway}
         </RefusableButton>
@@ -417,7 +395,11 @@ export function AskBody({
           refusal={answerRefusal}
           refusalShownBy={reasonId.answer}
           type="submit"
-          wordsMark={{ ...marks?.pageChrome, "data-dd-action-name": "Issue answer" }}
+          wordsMark={{
+            ...marks?.pageChrome,
+            "data-dd-action-name": TIMING_ACTION.askAnswer,
+            "data-timing-submit": "",
+          }}
         >
           {answerLabel}
         </RefusableButton>
@@ -537,7 +519,7 @@ export function AskBody({
           documentLink={documentLink}
           edits={edits}
           frame={frame}
-          markRef={answerTiming === undefined ? markRecord : markCompletion}
+          markRef={markRecord}
           onChangeAnswer={canChangeAnswer ? startChanging : undefined}
           owner={askOwner}
           palette={palette}
@@ -685,32 +667,14 @@ export function AskBody({
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
         className="mt-3 space-y-3"
-        onClickCapture={
-          answerTiming === undefined
-            ? undefined
-            : (event) => {
-                if (
-                  event.target instanceof Element &&
-                  event.target.closest('button[data-dd-action-name="Issue answer"]') !== null
-                ) {
-                  rememberTrustedPress(answerPress, event.nativeEvent);
-                }
-              }
-        }
-        onKeyDownCapture={
-          answerTiming === undefined
-            ? undefined
-            : (event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                  rememberTrustedPress(answerPress, event.nativeEvent);
-                }
-              }
-        }
+        data-ask-answer-at={displayedAsk.answer?.at}
+        data-ask-answer-form={displayedAsk.id}
+        onClickCapture={answerPress.onClickCapture}
+        onKeyDownCapture={answerPress.onKeyDownCapture}
         // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
         // or Enter in an option, still reaches it then (`refusing`).
         onSubmit={(event) => {
-          const press = answerPress.current;
-          answerPress.current = undefined;
+          const press = answerPress.take(event);
           if (refusing) event.preventDefault();
           else submit(event, press);
         }}

@@ -4,12 +4,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { ISSUE_RUM_VIEW, LIVE_RUM_VIEW } from "../../web/src/lib/timing-contract";
 import {
   ACCEPT_WINDOW,
   DAY,
-  ISSUE_RUM_VIEW,
   type JournalEvent,
-  LIVE_RUM_VIEW,
   type ListenerRow,
   logsFromFile,
   type Mark,
@@ -647,10 +646,9 @@ test("a named press draw upper bound stays separate while its exact request stil
   );
 });
 
-// Spec v11 R1 (dispatch://LINUX-2409/spec#b-r-steps): the named presses are the presses whose
-// result waits for a read or a write — opening a row in the Inbox, answering an ask and posting a
-// comment on the issue page, and Send in the live view — each joined to the line of the request its
-// result waited for. A press whose result waits for no request (a filter, a disclosure, a help
+// These named presses wait for a read or a write: opening a row in the Inbox, answering an ask
+// and posting a comment on the issue page, and Send in the live view. Each joins the log line of
+// the request it waited for. A press that waits for no request (a filter, disclosure or help
 // panel) is RUM's own Interaction to Next Paint, not a named press with a 200 ms target.
 test("the record times each named press that waits for a request, with that request's server part", () => {
   const markdown = renderReport(makeReport(allSteps()), [], []);

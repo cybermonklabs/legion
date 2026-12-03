@@ -36,11 +36,9 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
-import {
-  beginNamedPress,
-  registerNamedWrite,
-  rememberTrustedPress,
-} from "../../lib/browser-timings";
+import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
+import { usePressCapture } from "../../lib/usePressCapture";
 import {
   calloutInfoBg,
   calloutInfoBorder,
@@ -603,6 +601,25 @@ function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
     event.preventDefault();
   }
 }
+
+function isIssueComment(
+  owner: ComposerOwner,
+  kind: ComposerKind,
+  edit: unknown,
+  replyTo: SentRequest["replyTo"]
+): owner is Extract<ComposerOwner, { kind: "issue" }> {
+  return (
+    owner.kind === "issue" &&
+    kind === "comment" &&
+    edit === undefined &&
+    replyTo?.parentKind !== "message"
+  );
+}
+
+const ISSUE_COMMENT_ACTION = {
+  "data-dd-action-name": TIMING_ACTION.issueComment,
+  "data-timing-submit": "",
+};
 
 /** Enter on the line of the issue page's box sends, as the prototype's does, and Shift+Enter
  *  breaks the line (`OutlineLook`). Enter while an input method composes is the method's
@@ -1474,27 +1491,28 @@ export function MentionComposer({
       setPressed({ at: pressedAt, said: submitReason });
     }
   };
+  const commentAction = isIssueComment(owner, kind, edit ?? outline?.editing, replyTo)
+    ? ISSUE_COMMENT_ACTION
+    : undefined;
+  const submitPress = usePressCapture(commentAction !== undefined);
   /** Sends the draft as it stands, its whole request frozen here (`sentRequest`), so nothing done
    *  after this call can change where it goes. Until the server answers, one fieldset holds every
    *  control that could change or discard the draft; the held send covers that hold in this task
    *  before React draws the fieldset held. From here on the held send keeps the draft, so the
    *  unsent copy under the send name goes. */
-  const submitPress = useRef<Event | undefined>(undefined);
-  const send = () =>
+  const send = (press: Event | undefined) =>
     outgoing.send((refused) => {
       setConfirmingDiscard(false);
       field.current?.closePicker();
       forgetUnsent();
       const request = sentRequest(refused);
       if (
-        request.owner.kind === "issue" &&
-        request.kind === "comment" &&
-        request.edit === undefined &&
+        isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
         request.sendKey !== refused?.request.sendKey
       ) {
         registerNamedWrite(
           request.sendKey,
-          beginNamedPress("dispatch.issue.comment", submitPress.current, request.owner.issueKey)
+          beginNamedPress(TIMING_MARK.issueComment, press, request.owner.issueKey)
         );
       }
       return request;
@@ -1517,20 +1535,12 @@ export function MentionComposer({
     if (heldFromBrowser(event)) event.preventDefault();
   };
   const submit = (event: FormEvent<HTMLFormElement>) => {
+    const press = submitPress.take(event);
     event.preventDefault();
-    if (canSubmit) send();
+    if (canSubmit) send(press);
     // Enter on the issue page's line is a press of its Send (`sendOnEnter`).
     else refusedPress();
-    submitPress.current = undefined;
   };
-  const commentAction =
-    owner.kind === "issue" &&
-    kind === "comment" &&
-    edit === undefined &&
-    outline?.editing === undefined &&
-    replyTo?.parentKind !== "message"
-      ? { "data-dd-action-name": "Issue comment" }
-      : undefined;
   /** Drops the draft and a refusal with it, an edit waiting beside a newer body, which is the
    *  draft the reader wrote there, and a draft offered beside the field, which Close and Escape
    *  asked over as over the field's own (`closeOrAsk`). Offered only while no send is out - the
@@ -1773,7 +1783,7 @@ export function MentionComposer({
       ? outline?.statementTwice
       : undefined;
   // Retry sends the draft as it stands, so it asks what Send asks of it.
-  const retry = canSubmit && statementTwice === undefined ? send : undefined;
+  const retry = canSubmit && statementTwice === undefined ? () => send(undefined) : undefined;
   // A file pasted or dropped into the draft, as its upload stands: on the issue page's box
   // `DraftUploadStatus`'s lines in the page's own words and colours (`OutlineLook`), a refused
   // upload's drawn as the box's other refusals are (`OutlineRefusal`); `DraftUploadStatus` itself
@@ -2346,19 +2356,8 @@ export function MentionComposer({
       aria-label={outline?.names?.form ?? "Comment composer"}
       className={outlined ? pageComposer.box : composerFormClass}
       data-issue-composer={outlined ? "" : undefined}
-      onClickCapture={(event) => {
-        if (
-          event.target instanceof Element &&
-          event.target.closest("button[type=submit]") !== null
-        ) {
-          rememberTrustedPress(submitPress, event.nativeEvent);
-        }
-      }}
-      onKeyDownCapture={(event) => {
-        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-          rememberTrustedPress(submitPress, event.nativeEvent);
-        }
-      }}
+      onClickCapture={submitPress.onClickCapture}
+      onKeyDownCapture={submitPress.onKeyDownCapture}
       onSubmit={submit}
       ref={formRef}
     >

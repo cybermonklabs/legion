@@ -2,12 +2,13 @@ import type { DatadogRum, RumEvent, RumInitConfiguration } from "@datadog/browse
 
 import { runningBuild } from "../api/build";
 import { importRumSDK } from "./rum-sdk-loader";
+import type { TimingMarkContexts, TimingMarkName } from "./timing-contract";
 
 type RumConfig = Pick<
   RumInitConfiguration,
   "applicationId" | "clientToken" | "site" | "env" | "proxy"
 >;
-type MarkContext = Readonly<Record<string, number | string>>;
+type MarkContext = TimingMarkContexts[TimingMarkName];
 type EventContext = Parameters<NonNullable<RumInitConfiguration["beforeSend"]>>[1];
 
 export function readRumConfig(script: HTMLElement | null): RumConfig | undefined {
@@ -191,7 +192,10 @@ export function startRumView(pattern: string): void {
   sdk?.startView(pattern);
 }
 
-export function rumMark(name: string, context: MarkContext): void {
+export function rumMark<Name extends TimingMarkName>(
+  name: Name,
+  context: TimingMarkContexts[Name]
+): void {
   if (!rumTracking() || view === undefined) return;
   if (sdk !== undefined) sdk.addAction(name, context);
   else if (pending.length < 32) pending.push({ context, name });

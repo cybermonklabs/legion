@@ -13,11 +13,8 @@ import { buildIssuePath } from "../features/refs/page-routes";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
-  captureNamedAnswer,
-  displayTiming,
   finishNamedRequest,
   identifyBrowserUser,
-  type NamedAnswerDraw,
   prepareNamedRequest,
   recordNamedWriteAnswer,
   recordSendPress,
@@ -27,6 +24,7 @@ import {
 } from "./browser-timings";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
+import { displayTiming } from "./timing-contract";
 
 const stamp = {
   publishedAt: 1_800_000_000_000,
@@ -252,10 +250,10 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
   };
   const saved = (id: string, headers: HeadersInit = timingHeaders) =>
     Response.json({ id }, { headers, status: 201 });
-  const draw = (turn: string, testId = "agent-message-user") => {
+  const draw = (turn: string, role = "user") => {
     const row = document.createElement("div");
     row.dataset.messageId = turn;
-    row.dataset.testid = testId;
+    if (role !== "held") row.dataset.agentTurn = role;
     const text = document.createElement("p");
     text.setAttribute("elementtiming", "agent-live-content");
     text.textContent = "Result";
@@ -268,12 +266,12 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined, session);
     const answer = Promise.withResolvers<Response>();
     const pending = send("fresh", answer.promise);
-    draw("pending:fresh", "agent-send-held");
+    draw("pending:fresh", "held");
     await nextFrame();
     expect(mark).not.toHaveBeenCalled();
     answer.resolve(saved(id));
     await pending;
-    draw(`dispatch:${id}`, "agent-message-assistant");
+    draw(`dispatch:${id}`, "assistant");
     await nextFrame();
     await nextFrame();
     expect(mark).not.toHaveBeenCalled();
@@ -343,7 +341,10 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
       })
     );
     const measured = mark.mock.calls.at(-1)?.[1];
-    expect(Number(measured?.duration_ms)).toBeLessThan(Number(measured?.press_to_mark_ms));
+    if (measured === undefined || !("press_to_mark_ms" in measured)) {
+      throw new Error("Expected the saved Send's named-press timing");
+    }
+    expect(measured.duration_ms).toBeLessThan(measured.press_to_mark_ms);
 
     history.replaceState(null, "", path);
     startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined, session);
@@ -565,9 +566,13 @@ test("only an issue Conversation answer marks its own visible completion", async
   const issueKey = "EXAMPLE-1";
   const path = buildIssuePath({ key: issueKey, kind: "conversation" });
   const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+  const id = "00000000-0000-4000-8000-000000000021";
   const pressIn = (host: HTMLElement) => {
+    const form = document.createElement("form");
+    form.dataset.askAnswerForm = id;
+    host.append(form);
     const button = document.createElement("button");
-    host.append(button);
+    form.append(button);
     return beginNamedPress(
       "dispatch.issue.answer",
       { isTrusted: true, target: button, timeStamp: performance.now() - 1, type: "click" },
@@ -581,19 +586,17 @@ test("only an issue Conversation answer marks its own visible completion", async
     expect(pressIn(spec)).toBeUndefined();
     const press = pressIn(conversation);
     if (press === undefined) throw new Error("Conversation answer was not tracked");
-    const id = "00000000-0000-4000-8000-000000000021";
     const at = "2026-09-10T00:01:00Z";
-    const surface: { current: NamedAnswerDraw | undefined } = { current: undefined };
-    captureNamedAnswer(press, id, undefined, surface);
     expect(prepareNamedRequest(press)).toBe(true);
     const startedAt = startNamedRequest(press);
 
     // A live update draws the completion before the POST can confirm it.
     const result = document.createElement("p");
+    result.dataset.askAnswerAt = at;
+    result.dataset.askAnswerResult = id;
     result.textContent = "Answered";
     result.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
     conversation.append(result);
-    surface.current = { at, element: result, id };
     for (const _ of [0, 1, 2, 3]) await nextFrame();
     expect(mark).not.toHaveBeenCalled();
 
@@ -612,6 +615,109 @@ test("only an issue Conversation answer marks its own visible completion", async
     identifyBrowserUser(undefined);
     main.remove();
     margin.remove();
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
+    mark.mockRestore();
+    tracking.mockRestore();
+  }
+});
+
+test.each([
+  "previous answer in the form",
+  "completion present before the request",
+  "wrong ask in the response",
+  "wrong ask in the DOM",
+  "different timestamp for the same ask",
+  "matching completion outside Conversation",
+  "new completion after editing an answer",
+])("a named answer joins only the fresh completion (%s)", async (other) => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  const originalURL = location.href;
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const conversation = document.createElement("section");
+  conversation.id = "issue-conversation-panel";
+  const margin = document.createElement("aside");
+  main.append(conversation, margin);
+  document.body.append(main);
+  const id = "00000000-0000-4000-8000-000000000021";
+  const otherId = "00000000-0000-4000-8000-000000000022";
+  const at = "2026-09-10T00:01:00Z";
+  const form = document.createElement("form");
+  form.dataset.askAnswerForm = id;
+  if (other === "previous answer in the form") form.dataset.askAnswerAt = at;
+  if (other === "new completion after editing an answer") {
+    form.dataset.askAnswerAt = "2026-09-10T00:00:00Z";
+  }
+  const button = document.createElement("button");
+  form.append(button);
+  conversation.append(form);
+  const result = document.createElement("p");
+  result.dataset.askAnswerAt =
+    other === "different timestamp for the same ask" ? "2026-09-10T00:01:00.000Z" : at;
+  result.dataset.askAnswerResult = other === "wrong ask in the DOM" ? otherId : id;
+  result.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+  const baseline = other === "completion present before the request" ? result.cloneNode() : null;
+  if (baseline !== null) conversation.append(baseline);
+  const issueKey = "EXAMPLE-1";
+  const path = buildIssuePath({ key: issueKey, kind: "conversation" });
+  const answer = Promise.withResolvers<Response>();
+  const client = createApiClient((_path, init) => {
+    expect(new Headers(init?.headers).get(DISPATCH_TIMING_HEADER)).toBe("1");
+    return answer.promise;
+  });
+  try {
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey, null);
+    registerNamedWrite(
+      "answer",
+      beginNamedPress(
+        "dispatch.issue.answer",
+        { isTrusted: true, target: button, timeStamp: performance.now() - 1, type: "click" },
+        issueKey
+      )
+    );
+    const pending = client.answerAsk(
+      id,
+      { expected_edited_at: null, selected: [], text: "Fixture" },
+      { key: "answer" }
+    );
+    if (baseline !== null) conversation.removeChild(baseline);
+    const host = other === "matching completion outside Conversation" ? margin : conversation;
+    host.append(result);
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+    answer.resolve(
+      Response.json(
+        {
+          answer: { at },
+          id: other === "wrong ask in the response" ? otherId : id,
+          state: "answered",
+        },
+        { headers: { [DISPATCH_TIMING_ID_HEADER]: "6b8adbc8-9422-4055-9250-4d858c646d17" } }
+      )
+    );
+    await pending;
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+    if (other === "new completion after editing an answer") {
+      expect(mark).toHaveBeenCalledTimes(1);
+      expect(mark).toHaveBeenCalledWith(
+        "dispatch.issue.answer",
+        expect.objectContaining({ request_id: "6b8adbc8-9422-4055-9250-4d858c646d17" })
+      );
+    } else {
+      expect(mark).not.toHaveBeenCalled();
+    }
+  } finally {
+    identifyBrowserUser(undefined);
+    main.remove();
     history.replaceState(null, "", originalURL);
     if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
     else Object.defineProperty(document, "hidden", hidden);

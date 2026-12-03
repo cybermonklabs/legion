@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { RUM_MARKS } from "../../web/src/lib/timing-contract";
 import { shellQuote } from "../local-instance-support";
 import {
   ACCEPT_WINDOW,
@@ -27,7 +28,6 @@ import {
   projectTurn,
   type RequestRow,
   ROUTES,
-  RUM_MARKS,
   type RumScope,
   record,
   stamp,

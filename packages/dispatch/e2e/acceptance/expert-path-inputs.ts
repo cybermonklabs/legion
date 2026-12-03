@@ -2,6 +2,22 @@ import {
   DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_POST_ROUTES,
 } from "@legion/contracts/dispatch-api-limits";
+import {
+  type DisplayMissingReason,
+  ISSUE_RUM_VIEW,
+  isDisplayMissingReason,
+  isInboxRumView,
+  LIVE_RUM_VIEW,
+  NAMED_PRESS_NAMES,
+  PRESS_LIMIT_MS,
+  type RawTimingContext,
+  RENDER_SOURCE,
+  type RenderSource,
+  RUM_MARKS,
+  TIMED_WRITE_ROUTE_KEY,
+  TIMING_MARK,
+  type TimingMarkName,
+} from "../../web/src/lib/timing-contract";
 
 const REQUEST = "dispatch: request";
 const FLEET = "dispatch: every live server process serves one build; announced it";
@@ -9,30 +25,15 @@ export const LISTENER_SEND = "listener send";
 
 export const DAY = 86_400_000;
 export const ACCEPT_WINDOW = 60_000;
-export const NAMED_PRESS_NAMES = [
-  "dispatch.inbox.open",
-  "dispatch.issue.answer",
-  "dispatch.issue.comment",
-  "dispatch.agent-live.send",
-] as const;
-export type NamedPressName = (typeof NAMED_PRESS_NAMES)[number];
-export const PRESS_LIMIT_MS = 15_000;
 // A RUM action and the handler exit are stamped by different wall clocks.
 export const PRESS_CLOCK_SKEW_MS = 5_000;
 
-export const RUM_MARKS = [
-  "dispatch.first-screen",
-  ...NAMED_PRESS_NAMES,
-  "dispatch.send",
-  "dispatch.display",
-  "dispatch.display-missing",
-] as const;
 export const ROUTES = {
   inbox: "/api/v1/inbox",
   replies: "/api/v1/me/replies",
   issue: "/api/v1/issues/{key}",
   ...DISPATCH_TIMING_GET_ROUTES,
-  askAnswer: DISPATCH_TIMING_POST_ROUTES["dispatch.issue.answer"],
+  askAnswer: DISPATCH_TIMING_POST_ROUTES.askAnswer,
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
@@ -578,19 +579,11 @@ export interface RumScope {
   site: string;
 }
 
-export const LIVE_RUM_VIEW = "/agents/:sessionId/live";
-export const ISSUE_RUM_VIEW = "/issues/:key/*";
-
-export function isInboxRumView(view: unknown): view is "/" | "/credentials/*" {
-  return view === "/" || view === "/credentials/*";
-}
-
-type MarkName = (typeof RUM_MARKS)[number];
 export interface Mark {
   id: string;
   action: string | undefined;
   at: number;
-  name: MarkName;
+  name: TimingMarkName;
   view: string;
   login: string;
   build: string;
@@ -600,7 +593,7 @@ export interface Mark {
   requestMs: number | undefined;
   // Missing on older builds. Null means the new evidence was present but unusable.
   pressToMark: number | null | undefined;
-  render: "element" | "frame_bound" | undefined;
+  render: RenderSource | undefined;
   renderBound: number | undefined;
   elapsed: number | undefined;
   inputDelay: number | undefined;
@@ -614,20 +607,14 @@ export interface Mark {
   relayed: number | undefined;
   roundTrip: number | undefined;
   arrivalToDraw: number | undefined;
-  missing:
-    | "missing_publish"
-    | "missing_stamp"
-    | "missing_relay"
-    | "missing_rtt"
-    | "invalid_timing"
-    | undefined;
+  missing: DisplayMissingReason | "missing_stamp" | undefined;
 }
 
 export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const data = record(raw);
   const outer = record(data?.attributes);
   const event = record(outer?.attributes);
-  const context = record(event?.context);
+  const context: RawTimingContext | undefined = record(event?.context);
   const action = record(event?.action);
   const named = record(action?.target)?.name;
   const name = RUM_MARKS.find((mark) => mark === named);
@@ -637,7 +624,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     ? context?.press_view
     : undefined;
   const view =
-    name === "dispatch.send" ? context?.send_view : pressView === undefined ? sdkView : pressView;
+    name === TIMING_MARK.send ? context?.send_view : pressView === undefined ? sdkView : pressView;
   if (
     data?.type !== "rum" ||
     event?.type !== "action" ||
@@ -649,7 +636,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     context?.web_build !== scope.build ||
     name === undefined ||
     typeof view !== "string" ||
-    (name === "dispatch.send"
+    (name === TIMING_MARK.send
       ? view !== LIVE_RUM_VIEW
       : !isInboxRumView(view) && view !== ISSUE_RUM_VIEW && view !== LIVE_RUM_VIEW)
   )
@@ -667,13 +654,14 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const requestRoute = context.request_route;
   const emissionSpan = context.press_to_mark_ms;
   const namedRequest =
-    name === "dispatch.inbox.open"
+    name === TIMING_MARK.inboxOpen
       ? isInboxRumView(view) && isInboxPressRoute(requestRoute)
-      : name === "dispatch.agent-live.send"
-        ? view === LIVE_RUM_VIEW && requestRoute === DISPATCH_TIMING_POST_ROUTES[name]
-        : (name === "dispatch.issue.answer" || name === "dispatch.issue.comment") &&
+      : name === TIMING_MARK.liveSend
+        ? view === LIVE_RUM_VIEW &&
+          requestRoute === DISPATCH_TIMING_POST_ROUTES[TIMED_WRITE_ROUTE_KEY[name]]
+        : (name === TIMING_MARK.askAnswer || name === TIMING_MARK.issueComment) &&
           view === ISSUE_RUM_VIEW &&
-          requestRoute === DISPATCH_TIMING_POST_ROUTES[name];
+          requestRoute === DISPATCH_TIMING_POST_ROUTES[TIMED_WRITE_ROUTE_KEY[name]];
   return {
     id,
     at,
@@ -690,15 +678,16 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
       emissionSpan === undefined && pressView === undefined
         ? undefined
         : (number(emissionSpan) ?? null),
-    render: render === "element" || render === "frame_bound" ? render : undefined,
-    renderBound: render === "frame_bound" ? number(context.render_bound_ms) : undefined,
+    render:
+      render === RENDER_SOURCE.element || render === RENDER_SOURCE.frameBound ? render : undefined,
+    renderBound: render === RENDER_SOURCE.frameBound ? number(context.render_bound_ms) : undefined,
     elapsed: number(context.duration_ms),
     inputDelay: number(context.input_delay_ms),
     processing: number(context.processing_ms),
     presentation: number(context.presentation_ms),
     eventDuration: number(context.event_duration_ms),
     message: text(context.message_id, uuidPattern)?.toLowerCase(),
-    requestAttempts: name === "dispatch.send" ? integer(context.request_attempts) : undefined,
+    requestAttempts: name === TIMING_MARK.send ? integer(context.request_attempts) : undefined,
     published:
       typeof context.published_at_ms === "number" ? integer(context.published_at_ms) : undefined,
     publishMissing: context.published_at_ms === undefined,
@@ -706,12 +695,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     roundTrip: number(context.round_trip_ms),
     arrivalToDraw: number(context.arrival_to_draw_ms),
     missing:
-      context.count === 1 &&
-      (reason === "missing_publish" ||
-        reason === "missing_stamp" ||
-        reason === "missing_relay" ||
-        reason === "missing_rtt" ||
-        reason === "invalid_timing")
+      context.count === 1 && (reason === "missing_stamp" || isDisplayMissingReason(reason))
         ? reason
         : undefined,
   };

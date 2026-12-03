@@ -36,11 +36,11 @@ export const DISPATCH_TIMING_GET_ROUTES = {
   live: "/api/v1/agents/{session_id}/messages",
 } as const;
 
-/** POST route patterns the dashboard can time, keyed by the press they answer. */
+/** POST route patterns the dashboard can time. */
 export const DISPATCH_TIMING_POST_ROUTES = {
-  "dispatch.agent-live.send": DISPATCH_TIMING_GET_ROUTES.live,
-  "dispatch.issue.answer": "/api/v1/asks/{id}/answer",
-  "dispatch.issue.comment": DISPATCH_TIMING_GET_ROUTES.issueComments,
+  live: DISPATCH_TIMING_GET_ROUTES.live,
+  askAnswer: "/api/v1/asks/{id}/answer",
+  issueComments: DISPATCH_TIMING_GET_ROUTES.issueComments,
 } as const;
 
 export type AskTurn = (typeof ASK_TURNS)[number];
