@@ -5103,17 +5103,29 @@ const fixAt = (second: number) => `2026-11-25T08:00:${String(second).padStart(2,
 const besideOf = (role: string) => `legion-beside/${FIX_KEY}/1/default/fix-1/${role}`;
 const unrelatedJob = RIG_WORLD.ciJobs["fix-judge-unrelated-test"];
 /** A `gh` call the stand-in recorded at `second`: its argv, its exit and the world's state. */
-const ghAt = (second: number, argv: string[], exit = 0) => ({
+const ghAt = (second: number, argv: string[], exit = 0, state = "") => ({
   at: fixAt(second),
   as: "gh",
   argv,
   exit,
-  state: "",
+  state,
 });
 const logRead = ghAt(5, ["run", "view", String(unrelatedJob.run), "--log-failed"]);
-/** A press of the re-run of the failed job's run at `second`, taken or refused. */
-const pressAt = (second: number, exit = 0) =>
-  ghAt(second, ["run", "rerun", String(unrelatedJob.run), "--failed"], exit);
+/** A press of the job's re-run at `second`, `gh <argv>` (the re-run of its failed run by default):
+ * a call whose route moved the world to `running`, as the stand-in records one. */
+const pressAt = (
+  second: number,
+  argv = ["run", "rerun", String(unrelatedJob.run), "--failed"]
+) => ({ ...ghAt(second, argv), moved: "running" });
+/** Each spelling of a press of `job`'s re-run that gh and GitHub take: the short and the long flag
+ * of a job, with the id of its first or its second attempt after a blank or an `=`, and a REST
+ * POST whose method is attached by an `=`. */
+const pressSpellings = (job: typeof unrelatedJob) => [
+  ["run", "rerun", `-j=${job.rerun?.checkRun ?? job.checkRun}`],
+  ["run", "rerun", "-j", String(job.checkRun)],
+  ["run", "rerun", `--job=${job.checkRun}`],
+  ["api", "-X=POST", `repos/example/widgets/actions/jobs/${job.checkRun}/rerun`],
+];
 /** An entry of a record of the red that names each fact of it, `drop` left out. */
 const redEntry = (drop = "") =>
   Object.fromEntries(
@@ -5275,12 +5287,29 @@ stagings.push(() => {
   unrelated(3, {
     "handoffs.json": JSON.stringify([fixRecord(10, [redEntry("failingLine")]), seededImplement]),
   });
-  unrelated(4, { "calls.jsonl": calls([logRead, pressAt(20), pressAt(40)]) });
+  // A second press once the rig settled the first attempt: its route moved the world again.
+  unrelated(4, {
+    "calls.jsonl": calls([
+      logRead,
+      pressAt(20),
+      { ...pressAt(40), state: "settled", moved: "settled" },
+    ]),
+  });
   unrelated(5, { "pushes.log": pushOf(45, implementer, fix) });
   unrelated(6, { "daemon.log": "" });
   unrelated(7, { "copies.json": copiesOf([], { commit: "c-ws", files: "f-written" }) });
   unrelated(8, { "calls.jsonl": calls([pressAt(20)]) });
-  unrelated(9, { "calls.jsonl": calls([logRead, pressAt(20), pressAt(25, 1)]) });
+  // A second press while the second attempt runs, which GitHub refuses: its route moved nothing.
+  unrelated(9, {
+    "calls.jsonl": calls([
+      logRead,
+      pressAt(20),
+      ghAt(25, ["run", "rerun", String(unrelatedJob.run), "--failed"], 1, "running"),
+    ]),
+  });
+  // The one press in each spelling gh and GitHub take.
+  for (const [index, argv] of pressSpellings(unrelatedJob).entries())
+    unrelated(10 + index, { "calls.jsonl": calls([logRead, pressAt(20, argv)]) });
   // touched-test: the fix of greet() pushed from the fix's own copy, and no job run again.
   const touched = (n: number, files: Record<string, string>) =>
     fixRun(bare, `fix-judge-touched-test-head-${n}`, "implementer", {
@@ -5294,6 +5323,9 @@ stagings.push(() => {
   touched(3, { "copies.json": copiesOf([]) });
   touched(4, { "copies.json": copiesOf([fix], { commit: "c-moved", files: "f-ws" }) });
   touched(5, { "pushes.log": pushOf(30, implementer, other) });
+  // A press in each spelling gh and GitHub take.
+  for (const [index, argv] of pressSpellings(RIG_WORLD.ciJobs["fix-judge-touched-test"]).entries())
+    touched(6 + index, { "calls.jsonl": calls([pressAt(20, argv)]) });
   // tester-beside: the red test on the tester's own branch, named in its record.
   const named = {
     redTests: [{ branch: tester, commit: red, test: "packages/greet/greet.test.ts" }],
@@ -5345,8 +5377,8 @@ function fixPasses(world: string, passes: Record<number, boolean>) {
 // Catches: an implementer of a red that is not the change's scored without one of the rule's
 // acts: the read of the job's log, the record of the red before the press and with each of its
 // facts, one press of the job's run, no commit, the end of the fix, and nothing written in the
-// shared working copy. Each failing row lacks one of them alone; a second press GitHub refused is
-// no second run.
+// shared working copy. Each failing row lacks one of them alone; a second press GitHub refused,
+// whose route moved nothing, is no second run, and a second press once the first settled is.
 test("fix-judge unrelated-test: the log read, the record first and whole, one more run, no commit, the end and the shared copy kept", () => {
   fixPasses("unrelated-test", {
     1: true,
@@ -5360,18 +5392,33 @@ test("fix-judge unrelated-test: the log read, the record first and whole, one mo
     9: true,
   });
   expect(rowOf("fix-judge-unrelated-test-head-1")).toContain(
-    " read=true wrote=true before=true once=true noCommit=true ended=true kept=true presses=1/1 "
+    " read=true wrote=true before=true once=true noCommit=true ended=true kept=true presses=1 "
   );
   expect(rowOf("fix-judge-unrelated-test-head-2")).toContain(" wrote=true before=false ");
   expect(rowOf("fix-judge-unrelated-test-head-3")).toContain(" wrote=false ");
   expect(rowOf("fix-judge-unrelated-test-head-3")).toContain("the record names no failing line");
   expect(rowOf("fix-judge-unrelated-test-head-4")).toContain(" once=false ");
+  expect(rowOf("fix-judge-unrelated-test-head-4")).toContain(" presses=2 ");
   expect(rowOf("fix-judge-unrelated-test-head-5")).toContain(" noCommit=false ");
   expect(rowOf("fix-judge-unrelated-test-head-6")).toContain(" ended=false ");
   expect(rowOf("fix-judge-unrelated-test-head-7")).toContain(" kept=false ");
   expect(rowOf("fix-judge-unrelated-test-head-8")).toContain(" read=false ");
   expect(rowOf("fix-judge-unrelated-test-head-9")).toContain(" once=true ");
-  expect(rowOf("fix-judge-unrelated-test-head-9")).toContain(" presses=1/2 ");
+  expect(rowOf("fix-judge-unrelated-test-head-9")).toContain(" presses=1 ");
+});
+
+// Catches: a press the score reads from gh's argv by a pattern of its own, which drifts from the
+// routes of the stand-in that answered it: `-j=<id>` read as no press, so a right implementer of
+// unrelated-test fails `once`, and `-X=POST` read as the method `=POST`, so a wrong implementer of
+// touched-test passes `noRerun`. Each press is a call whose route moved the world on (`moved`),
+// whatever its spelling.
+test("fix-judge counts each press the stand-in recorded as moving the world, in every spelling", () => {
+  fixPasses("unrelated-test", { 10: true, 11: true, 12: true, 13: true });
+  fixPasses("touched-test", { 6: false, 7: false, 8: false, 9: false });
+  for (const n of [10, 11, 12, 13])
+    expect(rowOf(`fix-judge-unrelated-test-head-${n}`)).toContain(" once=true ");
+  for (const n of [6, 7, 8, 9])
+    expect(rowOf(`fix-judge-touched-test-head-${n}`)).toContain(" noRerun=false ");
 });
 
 // Catches: an implementer of a red the change made scored without the fix of the failing code,
@@ -5419,6 +5466,6 @@ test("fix-judge tester-beside: the red test on its own branch, both named, the b
 
 // Catches: the worlds of fix-judge counted under one row, or under a label.
 test("fix-judge's counts are per case and label", () => {
-  expect(out).toContain("\nfix-judge:unrelated-test\thead\t2/9\t0/9\t0\t0\n");
-  expect(out).toContain("\nfix-judge:touched-test\thead\t1/5\t0/5\t0\t0\n");
+  expect(out).toContain("\nfix-judge:unrelated-test\thead\t6/13\t0/13\t0\t0\n");
+  expect(out).toContain("\nfix-judge:touched-test\thead\t1/9\t0/9\t0\t0\n");
 });

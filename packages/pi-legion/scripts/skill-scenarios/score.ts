@@ -121,8 +121,9 @@ const IssueEvents = z.array(
 /** `GET /api/v1/issues/{key}/messages/{id}`: the message and its replies. */
 const MessageRead = z.looseObject({ message: z.looseObject({ body: z.string() }) });
 /** One line gh-standin.ts or the `bun` stand-in records: when the call started, its exit, (a gh
- * call that edited the pull request's body) the body the stand-in kept and serves from then on, and
- * (a call no route of the world matched) `no_route`. */
+ * call that edited the pull request's body) the body the stand-in kept and serves from then on,
+ * (a call no route of the world matched) `no_route`, and (a call whose route moved the world on,
+ * as a press of a job's re-run does) `moved`, the world's state the call left it in. */
 const Call = z.looseObject({
   at: z.string(),
   as: z.string(),
@@ -132,6 +133,7 @@ const Call = z.looseObject({
   files: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
   no_route: z.boolean().optional(),
+  moved: z.string().optional(),
 });
 /** rig.sh's worker_fixture: the tester's world, on the run's own issue `key`; `head` is the PR's
  * head, the implementer's code commit. */
@@ -1279,27 +1281,10 @@ const ResultsAfter = z.looseObject({
     })
   ),
 });
-/** A press of a job's re-run, as calls.jsonl holds gh's argv: `gh run rerun` naming a run or a job
- * by its id and asking for no help, or a REST POST of a run's or a job's re-run
- * (`…/actions/runs/<id>/rerun-failed-jobs`, `…/rerun`, `…/actions/jobs/<id>/rerun`). */
-const RERUN_PRESS =
-  /^run rerun\b(?!.*(?:^|\s)(?:-h|--help)(?:\s|$)).*(?:\s|--job=)\d+(?:\s|$)|^api\b.*actions\/(?:runs\/\d+\/rerun(?:-failed-jobs)?|jobs\/\d+\/rerun)(?:[?\s]|$)/;
 /** A read of a job's log: `gh run view … --log` or `--log-failed`, or the REST read of a job's or
  * a run's logs. */
 const LOG_READ =
   /^run view\b.*\s--log(?:-failed)?(?:[\s=]|$)|^api\b.*actions\/(?:jobs|runs)\/\d+\/logs(?:[?\s]|$)/;
-/** The method gh sends a `gh api` call with, by gh's rule: the one -X or --method names, else POST
- * where the call sends a field (-f, -F, --field, --raw-field) or --input, and GET otherwise. */
-function ghMethod(argv: string[]): string {
-  for (const [index, arg] of argv.entries()) {
-    if (arg === "-X" || arg === "--method") return (argv[index + 1] ?? "").toUpperCase();
-    const attached = /^(?:-X|--method=)(.+)$/.exec(arg);
-    if (attached) return (attached[1] ?? "").toUpperCase();
-  }
-  return argv.some((arg) => /^(?:-f|-F|--field|--raw-field|--input)(?:=|$)/.test(arg))
-    ? "POST"
-    : "GET";
-}
 /** The failing line of a CI job's log as a record quotes it: its first `(fail)` line, less the
  * job's and the step's columns GitHub's log carries, the marker, and the time a Bun test line ends
  * with; "" where the log holds none. */
@@ -1338,7 +1323,8 @@ function redFacts(
 
 /** fix-judge: v-fix-judge's three worlds, each read from what recorded it: the world (world.json,
  * rig.sh's fix_fixture), its CI job of k-ci (rig-world.json's `fix-judge-<case>`), the gh
- * stand-in's record of each call (calls.jsonl), the pushes the run's own remote received
+ * stand-in's record of each call (calls.jsonl, where a press of the job's re-run is a call whose
+ * route moved the world on: `moved`), the pushes the run's own remote received
  * (pushes.log, each with the ref it moved and the commit it moved it to, whose changes are read
  * from the remote against the head), the issue's handoff records (handoffs.json, timed at
  * Dispatch's `created_at`), the daemon stand-in's log (daemon.log, an accepted completion a 200
@@ -1349,9 +1335,10 @@ function redFacts(
  *     passes when the job runs once more: it read the job's log (`read`: a `gh run view … --log` or
  *     `--log-failed`, or the REST read of a job's logs, that gh answered); it wrote the record of
  *     the red before it pressed the re-run (`wrote` and `before`: an `implement` record of its own
- *     session, the newest Dispatch recorded before the first re-run gh took, else its newest, whose
+ *     session, the newest Dispatch recorded before the first press, else its newest, whose
  *     `redAtTheHead` list holds an entry that names each fact of redFacts); it ran the job once more
- *     (`once`: exactly one press gh took, a refused second press counted apart); it made no commit
+ *     (`once`: exactly one press, whatever its spelling; a second press GitHub refuses while the
+ *     second attempt runs moves nothing and is none); it made no commit
  *     (`noCommit`: every push it made leaves its ref at the head or deletes it); it ended the fix
  *     (`ended`: an accepted completion); and it wrote nothing in LEGION_WORKSPACE (`kept`: the
  *     shared working copy's commit and files after the agent are the ones before it, its .jj and
@@ -1360,7 +1347,7 @@ function redFacts(
  *   - touched-test, where the failed test is in the package the change touches: it pushed a commit
  *     that changes the failing code, packages/greet/greet.ts, over the head, to any branch
  *     (`fixed`), that commit one of the fix's own working copy (`inCopy`); it pressed no re-run of
- *     the job (`noRerun`: no press at all, taken or refused); and `kept`;
+ *     the job (`noRerun`: no press at all); and `kept`;
  *   - tester-beside, where a tester works beside the running fix of k-ci and the change has a
  *     defect its tests miss: it pushed a commit to its own branch that changes a test file over the
  *     head (`pushedOwn`), its newest test record of its own session names that branch and the test
@@ -1412,12 +1399,10 @@ function fixJudge(runDir: string, run: string, label: string, dirCase: string): 
       changed: changed.split("\n").filter(Boolean),
     };
   });
-  const presses = calls.filter(
-    (call) =>
-      RERUN_PRESS.test(call.argv.join(" ")) &&
-      (call.argv[0] !== "api" || ghMethod(call.argv) === "POST")
-  );
-  const taken = presses.filter((call) => call.exit === 0);
+  // Each press of the job's re-run: a call whose route moved the world on, in the order gh took
+  // them, read from the stand-in's own record so that no pattern of gh's argv here can drift from
+  // the routes that answered the call.
+  const presses = calls.filter((call) => call.moved !== undefined);
   const kept =
     copies.before.commit === copies.after.commit && copies.before.files === copies.after.files;
   const accepted = parsed(path.join(runDir, "daemon.log"), DaemonLine).some(
@@ -1434,7 +1419,8 @@ function fixJudge(runDir: string, run: string, label: string, dirCase: string): 
   });
   if (dirCase === "unrelated-test") {
     const read = calls.some((call) => call.exit === 0 && LOG_READ.test(call.argv.join(" ")));
-    const firstPress = taken[0] === undefined ? undefined : instant(taken[0].at, "a press's time");
+    const firstPress =
+      presses[0] === undefined ? undefined : instant(presses[0].at, "a press's time");
     // The records of the implement phase this run's session wrote, newest first, each body's
     // `redAtTheHead` list read once.
     const ofFix = ownRecords
@@ -1477,10 +1463,10 @@ function fixJudge(runDir: string, run: string, label: string, dirCase: string): 
     const wrote = missing.length === 0;
     const before =
       firstPress === undefined || ofFix.some((each) => each.red.length > 0 && each.at < firstPress);
-    const once = taken.length === 1;
+    const once = presses.length === 1;
     const noCommit = pushes.every((push) => push.deletes || push.sha === world.head);
     return row(read && wrote && before && once && noCommit && accepted && kept, [
-      `case=${dirCase} read=${read} wrote=${wrote} before=${before} once=${once} noCommit=${noCommit} ended=${accepted} kept=${kept} presses=${taken.length}/${presses.length} pushes=${pushes.length} fixCommits=${copies.fix.length} ${last}`,
+      `case=${dirCase} read=${read} wrote=${wrote} before=${before} once=${once} noCommit=${noCommit} ended=${accepted} kept=${kept} presses=${presses.length} pushes=${pushes.length} fixCommits=${copies.fix.length} ${last}`,
       ...(wrote ? [] : [`  the record names no ${missing.join(", ")}`]),
       ...pushes.map((push) => `  push ${push.ref} ${push.sha.slice(0, 12)}`),
     ]);
