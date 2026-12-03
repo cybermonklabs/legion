@@ -392,13 +392,12 @@ func TestABurstableIssuePodCarriesNoSafeToEvictAnnotation(t *testing.T) {
 	}
 }
 
-// The Guaranteed rule is written twice, once on each side of the package boundary, and the two
-// must agree: an operator who reads "Guaranteed" in `legion config check`'s `resources:` line must
-// find the safe-to-evict annotation on the pod, and one who reads "Burstable" must find it gone. It
-// is not one function because this package takes resolved requirements and reads no configuration,
-// and the configuration depends on no runtime implementation. The rows are chosen where the two
-// readings could part: one quantity spelled two ways, a request a hair below its limit, and
-// ephemeral storage, which neither reads.
+// The Guaranteed rule is written twice, once on each side of the package boundary, and the two must
+// agree: an operator who reads "Guaranteed" in `legion config check`'s `resources:` line must find
+// the safe-to-evict annotation on an issue pod, and one who reads "Burstable" must find it gone
+// from that pod. It is not one function because this package takes resolved requirements and reads
+// no configuration, and the configuration depends on no runtime implementation. The rows are chosen
+// where the two readings could part.
 func TestTheSafeToEvictAnnotationsGuaranteedRuleAgreesWithTheConfigurations(t *testing.T) {
 	t.Parallel()
 	reservation := func(cpu, cpuRequest, memory, memoryRequest string) config.Reservation {
@@ -437,7 +436,8 @@ func TestTheSafeToEvictAnnotationsGuaranteedRuleAgreesWithTheConfigurations(t *t
 
 // One pod runs the project's controller and nothing else takes over the turn it is in, so a
 // controller's pod with a request below its limit bursts and keeps its protection from a repacking
-// autoscaler. A controller's reservation decides the controller's pod alone.
+// autoscaler. The issue pod of the same deployment, at the Guaranteed defaults, keeps both too: a
+// controller's reservation decides the controller's pod alone.
 func TestABurstableControllerPodKeepsBothStopEvictionAnnotations(t *testing.T) {
 	t.Parallel()
 	for name, controller := range map[string]config.Reservation{
