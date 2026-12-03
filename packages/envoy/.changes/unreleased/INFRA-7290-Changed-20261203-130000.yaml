@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch's `/api/v2` issue read, document row, document lists, rename and upload answers and
+  reference rows read each document's newest version by one index probe and its kept count of
+  versions, never its whole version list, and the document version and text reads of both
+  versions read the version asked for and one probe for a newer one: their cost no longer grows
+  with a document's history. A new column, `artifacts.version_count`, holds the count: triggers in
+  the database keep it for every build's writes, and a fill at boot counts the documents stored
+  before it, before the server listens. The daemon's boot read,
+  `GET /api/v2/issues/{key}?exclude=artifacts`, and every `/api/v2` issue read without
+  `include=progress` no longer count the issue's children. Each read that has more than one form
+  names it on its access line in a new `read_shape` field after the line's fixed fields (members
+  sorted, a filter as `set` and never its value). Every `/api/v1` answer keeps its bytes.
+time: 2026-12-03T13:00:00Z
+custom:
+    Issue: INFRA-7290
