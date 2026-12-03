@@ -37,10 +37,10 @@ Create no commit and push nothing: your handoff is a record on the Dispatch issu
 
 When the checks the base branch requires are green at the head on GitHub (the read your Go daemon part below gives; tester evidence is no CI read; a check the base does not require holds no approval, but a red one whose log shows the change breaks something is a finding) and the round is clean, confirm in `gh api graphql` that every thread you opened, and every bot's thread, carries your answer and that no finding stands (verify against GitHub, not the PR body's Threads section). Then approve the head by name with the one review submission above — `event` `APPROVE`, `commit_id` the head's SHA, and the footer's `head` that same SHA, the head whose diff and checks you read — through `gh api` (your pane's `gh` holds the review App's credential, so the approval is the review App's). An approval whose footer names another head approves nothing: it is set aside and the round stays open. After your approval, a later step of your task can send the work back, and the new head then comes to your review again. A merge forward of the base that lands once your step ran makes a new head too, and the daemon asks you for no new review of it. Retro commits nothing. After your approval, only those two or a push by a later step of your task move the head. Nothing in Legion holds the head that merges to the one you approved, as the daemon part below says.
 
-When the merger asks for review after a forward merge, compare the head it names with your recorded review head.
+When the merger asks on your role topic for approval after a forward merge under the base's review rules, compare the named head with your recorded review head.
 If they differ, end the turn with no review: the daemon then starts your process again at the merge's head.
 At the merge's head, read the full pull request with `legion review-read diff` and the changes since the previous head with `legion review-read diff <previous head>`.
-Check the merge resolution before you decide.
+Check the merge resolution before you approve or request changes.
 Name the recorded head in the Legion footer.
 Write no handoff and make no completion for this review.
 
