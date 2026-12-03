@@ -37,10 +37,8 @@ const AwaitingChildrenNoticeKind = record.NoticeKind("awaiting-children")
 const waitingOnChildren = "WAITING_ON_CHILDREN"
 
 // parentWaitsLine and parentReturnsLine are the lines the engine writes once its fact commits at
-// each move of a parent into awaiting_children (awaitChildren: its issue, its tree, the phase it
-// left, the start it holds and its open children) and at each return out of it
-// (ReturnFromChildren: its issue, its tree, the start it held, the phase it goes back to and
-// whether its pull request merged during the wait).
+// each move of a parent into awaiting_children (awaitChildren) and, for each task whose held start
+// it sends back, at each return out of it (ReturnFromChildren).
 const (
 	parentWaitsLine   = "workflow: a parent waits on its open children"
 	parentReturnsLine = "workflow: a parent's open children are finished, so it goes back to the step its return takes"
