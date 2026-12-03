@@ -2631,11 +2631,7 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 // takes. A claim this daemon does not supervise holds no task to retire. A task on its way to the
 // agent keeps the row (supervise.ErrTaskSending, a wait), which runs again once the send has
 // settled.
-func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
-	token, err := payload.ClaimOf(r.project, row.Issue)
-	if err != nil {
-		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
-	}
+func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
 	machine, found := r.supervisor.Machine(token)
 	if !found {
 		return nil
@@ -2663,11 +2659,7 @@ func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, pa
 // on its way to the agent keeps the row (supervise.ErrTaskSending, a wait), which runs again once
 // the send has settled. The lines name the look by its number alone, never the look id or the
 // task (R3 of dispatch://INFRA-3518).
-func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
-	token, err := payload.ClaimOf(r.project, row.Issue)
-	if err != nil {
-		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
-	}
+func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
 	machine, found := r.supervisor.Machine(token)
 	if !found {
 		r.log.Info("outbox look retirement finished without acting: this daemon supervises no claim of the check's role", "row", row.ID,
@@ -3334,23 +3326,31 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
+	// The row's claim is the one it acts on, read once here (record.SuperviseRequest.ClaimOf), so a
+	// claim of another project is refused before any path acts on it — before reservedTreeClose
+	// reserves the tree's cleanup. The five helpers and the start path below take it; pauseStop reads
+	// its own, keyed by the issue its payload names.
+	token, err := payload.ClaimOf(r.project, row.Issue)
+	if err != nil {
+		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	}
 	// A close row of the issue's own tree runs through that tree's cleanup reservation. A suspend
 	// or tree close of a tree the issue has since left runs through stopInLeftTree; the checks below
 	// decide every other row.
 	if payload.Op == "tree_close" && payload.Tree == issue.Tree {
-		if handled, err := r.reservedTreeClose(ctx, row, payload); handled || err != nil {
+		if handled, err := r.reservedTreeClose(ctx, row, payload, token); handled || err != nil {
 			return err
 		}
 	}
 	if (payload.Op == "suspend" || payload.Op == "tree_close") && payload.Tree != issue.Tree {
-		return r.stopInLeftTree(ctx, row, payload, issue)
+		return r.stopInLeftTree(ctx, row, payload, issue, token)
 	}
 	// A look's retirement names a look that has ended, of a check that may have closed since or of
 	// an issue running again at a later generation, on a claim in any state: it is decided here,
 	// above the look's start fence (checkLookHolds) and the generation and tree checks below, each of
 	// which would finish it unrun. The claim's look fence decides what it retires (retireLookTask).
 	if payload.Op == "retire_look" {
-		return r.retireLookTask(ctx, row, payload, issue)
+		return r.retireLookTask(ctx, row, payload, issue, token)
 	}
 	// A check start (CheckLook) runs after the close: its issue holds no phase, its generation may
 	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
@@ -3372,7 +3372,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	case payload.RetroRun > 0:
-		if holds, err := r.retroHolds(ctx, row, payload, issue); err != nil || !holds {
+		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
 			return err
 		}
 	case payload.RetroWake:
@@ -3392,7 +3392,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// entry it names (retireStoppedTask). It carries no check look (record's validation
 		// refuses one on any operation but a start), so it always reaches this branch.
 		if payload.Op == "retire_task" {
-			return r.retireStoppedTask(ctx, row, payload, issue)
+			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
 		// A start names the phase it was queued for, and one of a phase the issue has left is not
 		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
@@ -3432,17 +3432,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
-	}
-	// The row's claim is the one it acts on (record.SuperviseRequest.ClaimOf): the claim the row
-	// names, a claim of the row's own issue (validateOutboxPayload) and the daemon's project
-	// (ClaimOf), else the claim of its role (claim.NewToken). So a start of a role at a step whose
-	// agent has a name no role has, such as a second implementer `…-implementer-2`, runs in that
-	// agent's own slot and its own claim, and a row of a walk over every claim of an issue acts on
-	// the stored claim it names. ClaimOf refuses a claim of another project, which the record cannot
-	// know, so every executor path that reads a row's claim through it refuses one alike.
-	token, err := payload.ClaimOf(r.project, row.Issue)
-	if err != nil {
-		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
 	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {
@@ -4244,11 +4233,7 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 // start run on the issue's lifecycle lane, so the claim cannot be re-pointed between this check and
 // the suspension. A stop this call completes wakes the old tree's close rows; this row releases no
 // tree resources itself.
-func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
-	token, err := payload.ClaimOf(r.project, row.Issue)
-	if err != nil {
-		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
-	}
+func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
 	machine, found := r.supervisor.Machine(token)
 	if !found {
 		may, err := r.trees.StoredClaimMayRunIn(ctx, token, payload.Tree)
@@ -4332,17 +4317,13 @@ func carriedStopDeadline(oldRoot *record.Issue, now time.Time, stop time.Duratio
 // reservation. It reports false, acting on nothing, when the tree holds no unconfirmed
 // reservation and this close could not take one; the ordinary fences then decide. A cleanup that
 // finished ends the pods of the tree's issues (endTreePods).
-func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
+func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) (bool, error) {
 	lifecycle, reserved, err := r.trees.ReserveWorkflowTreeCleanup(ctx, r.project, payload.Tree, payload.Linger)
 	if err != nil {
 		return true, fmt.Errorf("reserve cleanup of workflow tree %s: %w", payload.Tree, err)
 	}
 	if !reserved {
 		return false, nil
-	}
-	token, err := payload.ClaimOf(r.project, row.Issue)
-	if err != nil {
-		return true, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
 	if machine, found := r.supervisor.Machine(token); found {
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
@@ -6052,11 +6033,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 // back in the workflow (the todo that took it back ended the retro in the same transaction) or a
 // start of a role that is not the retro's agent leave the row nothing to start, and it finishes
 // without acting, logged with why, as a check start whose look is gone does (checkLookHolds).
-func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (bool, error) {
-	agent, err := payload.ClaimOf(r.project, row.Issue)
-	if err != nil {
-		return false, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
-	}
+func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, agent claim.Token) (bool, error) {
 	retro, err := r.runRetro(ctx, row.Issue, payload.RetroRun)
 	if err != nil {
 		return false, err

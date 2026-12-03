@@ -548,6 +548,41 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	}
 }
 
+// A live claim whose token is not its role's own — a keyed agent an operator spawn makes, here
+// `…-checker` on the tester's step — is stopped by the claim it names, not by the role's own token:
+// StopRow names stop.Claim (record.SuperviseClaimNamed), so its `pause_stop` row carries that claim
+// and the executor suspends it (daemon's pauseStop over ClaimOf). A claim that is its role's own
+// names no claim key. The control is StopRow without Claim, which leaves the keyed row naming none.
+func TestAPauseStopsAKeyedClaimNamesItInItsRow(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	seedClaims(t, r.st)
+	const keyed claim.Token = "legion-legion-legion-208-checker"
+	if err := r.st.PutClaim(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleTester, Generation: 1, State: supervise.StateIdle}); err != nil {
+		t.Fatalf("seed the keyed claim: %v", err)
+	}
+	pause, err := r.svc.Pause(ctx, operator, "the model provider is down")
+	if err != nil {
+		t.Fatalf("pause with a keyed claim: %v", err)
+	}
+	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
+	if err := r.st.Pool().QueryRow(ctx, `select issue, payload from outbox where kind = 'supervise' and issue = 'LEGION-208' and payload->>'claim' = $1`, string(keyed)).
+		Scan(&row.Issue, &row.Payload); err != nil {
+		t.Fatalf("read the stop row that names %s: %v", keyed, err)
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("decode the stop row of %s: %v", keyed, err)
+	}
+	if request := payload.(record.SuperviseRequest); request.Op != "pause_stop" || request.Claim != keyed || request.Role != claim.RoleTester || request.Pause != pause.ID {
+		t.Fatalf("the stop row of %s = %+v, want it to name that claim on the tester's step for pause %d", keyed, request, pause.ID)
+	}
+	if got := count(t, r.st, `select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-208' and payload->>'role' = 'implementer' and not payload ? 'claim'`); got != 1 {
+		t.Fatalf("the implementer's own stop row of LEGION-208 naming no claim = %d, want one: a role's own claim names none", got)
+	}
+}
+
 // A resume of a project that runs is refused with the store's own *store.NotPausedError, before
 // any pause and after one has ended, and runs no after-commit step and logs nothing.
 func TestAResumeOfARunningProjectIsRefused(t *testing.T) {
