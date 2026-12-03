@@ -2659,7 +2659,7 @@ The migrating login needs `CREATEROLE`, which production's `dispatch` login hold
 No down migration and no test drops the role, and the release before this one never takes it, so a rollback is an image rollback.
 The census does not read what the migration's `do` block, `grant`, `revoke` and `alter default privileges` change, so it exempts no pending migration after it from `CensusTableLimit` (`internal/pgmigrate`): after it, a catalog-only change, a concurrent index build and a bounded write of a table above that limit are each refused on size ("Pre-deploy census", below).
 So no migration that a deploy applies after this one may lock a table above the limit, and a later migration that touches only smaller tables, such as one that adds a column to `projects` with no backfill, is admitted.
-Among this branch's own migrations it is the last.
+Among this branch's own migrations only `20261203064547_person_node_full_member` comes after it, which replaces a function and locks no table.
 
 **Each table is in one class.**
 `store.RowSecurityClasses` names the class of every table of schema `public` with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog, so a table a later migration makes fails that test until it is classed.
@@ -2807,7 +2807,9 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261202234015_limited_member_own_writes` makes `delivery_change_log`, the function each Delivery table's trigger calls to write the change log's row of its write, `security definer`, so a limited member's write of a session group or of the delivery settings, which names no repository, commits; and its `alter policy` lets `projects`' policy admit, in `using` and `with check`, a row whose `owner` is the viewer's person and which is public or met through the person's browser, as `access.VisibleProjectsSQL` admits a project, so a limited member's create of a project of her own commits, while an agent credential still reads no private project its list does not name.
 
-- `20261202234111_dispatch_app_role`, the role above, last.
+- `20261202234111_dispatch_app_role`, the role above.
+
+- `20261203064547_person_node_full_member` replaces `dispatch_node_visible`, whose person arm now reads a person no `people` row holds as a full member, as `access.VisibleProjectsSQL` reads such a person for every credential: a limited member who sees a public project reads that person's node, as she reads the node of a full member on no access list; `create or replace function` writes the catalog alone.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;
