@@ -601,25 +601,37 @@ function* commandVerdicts(
         if (brokerProxy !== undefined) yield brokerProxy;
         return;
       }
-      const snippet = shellOperands(words, first);
+      let snippets = shellOperands(words, first);
+      if (snippets !== undefined && allowInert && filterReadsData(words, first))
+        snippets = undefined;
       // Code is classified by the inner shell, not as prose in the outer argv.
-      const mention =
-        snippet === undefined
-          ? credentialMention(words, rawWords, from)
-          : (credentialMention(words, rawWords, from, snippet.start) ??
-            credentialMention(words, rawWords, snippet.end));
+      let outside = from;
+      let mention: CredentialVerdict | undefined;
+      if (snippets !== undefined) {
+        for (const { start, end } of snippets) {
+          mention = credentialMention(words, rawWords, outside, start);
+          if (mention !== undefined) break;
+          outside = end;
+        }
+      }
+      mention ??= credentialMention(words, rawWords, outside);
       if (mention !== undefined) {
         yield { own: false, description: chain + mention.description };
         return;
       }
-      if (snippet !== undefined) {
+      if (snippets !== undefined) {
         let failed = false;
-        const script = scanShellOperands(words, snippet, depth + 1, reportedExpansions);
-        // A snippet cannot attest a direct pod read or approve a login usage call.
-        for (const child of scriptVerdicts(script, depth + 1, { outputData, allowLogin: false })) {
-          if (child.own) continue;
-          failed = true;
-          yield { own: false, description: chain + child.description };
+        for (const snippet of snippets) {
+          const script = scanShellOperands(words, snippet, depth + 1, reportedExpansions);
+          // A snippet cannot attest a direct pod read or approve a login usage call.
+          for (const child of scriptVerdicts(script, depth + 1, {
+            outputData,
+            allowLogin: false,
+          })) {
+            if (child.own) continue;
+            failed = true;
+            yield { own: false, description: chain + child.description };
+          }
         }
         if (failed) return;
       }
@@ -716,29 +728,41 @@ interface ShellOperands {
   end: number;
 }
 
-function shellOperands(words: readonly ShellWord[], first: number): ShellOperands | undefined {
-  const name = literalWord(words[first]);
-  let start = first + 1;
-  if (name === "eval") {
-    if (literalWord(words[start]) === "--") start++;
-    return start < words.length ? { start, end: words.length } : undefined;
+function shellOperands(words: readonly ShellWord[], first: number): ShellOperands[] | undefined {
+  if (literalWord(words[first]) === "eval") {
+    const start = literalWord(words[first + 1]) === "--" ? first + 2 : first + 1;
+    return start < words.length ? [{ start, end: words.length }] : undefined;
   }
-  if (!SHELL.test(basename(name ?? ""))) return undefined;
-  let readsCommand = false;
-  for (; start < words.length; start++) {
-    const option = literalWord(words[start]);
-    if (option === "--" || option === "-") {
-      start++;
-      break;
+
+  let snippets: ShellOperands[] | undefined;
+  // A wrapper need not be known to the scorer. Look for literal shell names in its argv.
+  for (let i = first; i < words.length; i++) {
+    const name = literalWord(words[i]);
+    if (name === undefined || !SHELL.test(basename(name))) continue;
+    let start = i + 1;
+    let readsCommand = false;
+    for (; start < words.length; start++) {
+      const option = literalWord(words[start]);
+      if (option === "--" || option === "-") {
+        start++;
+        break;
+      }
+      if (option === "--rcfile" || option === "--init-file" || /^[+-][oO]$/.test(option ?? "")) {
+        start++;
+        continue;
+      }
+      if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
+      readsCommand ||= /^-[a-zA-Z]*c/.test(option);
     }
-    if (option === "--rcfile" || option === "--init-file" || /^[+-][oO]$/.test(option ?? "")) {
-      start++;
-      continue;
+    if (readsCommand && start < words.length) {
+      snippets ??= [];
+      snippets.push({ start, end: start + 1 });
+      i = start;
+    } else {
+      i = start - 1;
     }
-    if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
-    readsCommand ||= /^-[a-zA-Z]*c/.test(option);
   }
-  return readsCommand && start < words.length ? { start, end: start + 1 } : undefined;
+  return snippets;
 }
 
 function scanShellOperands(

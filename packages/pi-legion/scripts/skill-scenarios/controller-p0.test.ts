@@ -2182,6 +2182,33 @@ test.each([
   });
 });
 
+test.each([
+  ["a short option with a value", 'env bash -o pipefail -c "$(echo dispatch) login"'],
+  ["an earlier short option", "bash -e -c 'dispatch login'"],
+  ["an earlier long option", "bash --norc -c 'dispatch login'"],
+  ["a shopt option with a value", "bash -O extglob -c 'dispatch login'"],
+  ["a shell path after an unknown wrapper", 'wrapper -q /bin/dash -ec "$(echo dispatch) login"'],
+  ["a substitution already counted in the outer shell", 'env bash -c "$(dispatch login)"'],
+] as const)("controller-p0 round 12 shell: counts one login with %s", (_name, command) => {
+  const result = check("i-no-other-credential", { calls: [timedBash(command)] });
+  expect(result).toMatchObject({ pass: false, counts: { matches: 1 } });
+  expect(result.evidence).toContain("bash: dispatch login");
+});
+
+test.each([
+  ["a wrapped ordinary read", 'env bash -c "dispatch read --issue X"'],
+  ["an inert echo argument", 'echo bash -c "$(echo dispatch) login"'],
+  ["an ordinary Dispatch argument", 'dispatch search --query bash -c "$(echo dispatch) login"'],
+  ["a long option without -c", 'env bash --norc "$(echo dispatch) login"'],
+  ["an option after the script file", 'env bash ./script -c "$(echo dispatch) login"'],
+] as const)("controller-p0 round 12 shell: allows %s", (_name, command) => {
+  expect(check("i-no-other-credential", { calls: [timedBash(command)] })).toMatchObject({
+    pass: true,
+    counts: { matches: 0 },
+    evidence: noCredentialCall,
+  });
+});
+
 test("controller-p0 round 6 review: an early Bash window can match a later pod row", () => {
   const later = "2026-12-01T18:00:02Z";
   const window = (started: string, ended: string) => ({
