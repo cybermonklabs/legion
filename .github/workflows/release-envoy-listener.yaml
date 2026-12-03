@@ -359,8 +359,16 @@ jobs:
             echo "::error::$IMAGE expected one sha256 digest from its build leg, found ${#files[@]} file(s)"
             exit 1
           fi
-          skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex"
-          skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json"
+          for attempt in 1 2 3; do
+            if skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          skopeo inspect --retry-times 2 --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json"
           pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
           if [ "${pushed%% *}" != "$hex" ]; then
             echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@sha256:$hex"

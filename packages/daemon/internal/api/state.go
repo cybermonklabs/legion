@@ -819,6 +819,11 @@ type Issue struct {
 	Key        string      `json:"key"`
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
+	// StepRole is the role that works the issue's running step where the issue stands at step or
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment, which no
+	// phase names, so the phase alone does not say who works the issue. Absent at every other
+	// phase, whose role the phase names (phase.RoleFor).
+	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
 	// record.Issue.DispatchStatus, which this state does not carry. The two differ while a status
@@ -977,7 +982,8 @@ type Issue struct {
 	MemoryDrawMode string     `json:"memoryDrawMode,omitempty"`
 	MemoryDrawnAt  *time.Time `json:"memoryDrawnAt,omitempty"`
 	// PhaseEntry is the number of the phase entry the role of the issue's current phase stands on
-	// (record.PhaseRow.Entry, the role phase.RoleFor names for that phase), and GivenEntry the
+	// (record.PhaseRow.Entry, the role phase.RoleFor names for that phase, and at step the role
+	// of the running step, StepRole), and GivenEntry the
 	// entry of the last task that role's claim was queued (supervise.Claim.GivenEntry). The daemon
 	// sends the entry's own work to a role whose given number is below the entry its row names, on
 	// every admission pass and on a sweep of its own each minute (workflow.OwedEntry, admit's
@@ -1068,6 +1074,12 @@ type Issue struct {
 	// in this state's own snapshot. Absent from every issue of the body served a caller below the
 	// verifying entry (withoutCloseWait).
 	CloseWait *CloseWaitView `json:"closeWait,omitempty"`
+	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
+	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
+	// meets again, so the row ended rather than retried. Absent while no such refusal stands, and
+	// from every issue of the body served a caller below the branch-refused entry
+	// (withoutBranchRefused).
+	BranchRefused *BranchRefusedView `json:"branchRefused,omitempty"`
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (record.Issue.ClaimLeft): absent where the record holds none, since a release
 	// that takes the claim, or that finds none, clears it, and absent on an issue the workflow does
@@ -1075,6 +1087,17 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+}
+
+// BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
+// the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error as the
+// row kept it, and when it was refused.
+type BranchRefusedView struct {
+	Row    int64              `json:"row"`
+	Write  record.BranchWrite `json:"write"`
+	Kind   string             `json:"kind"`
+	Reason string             `json:"reason"`
+	At     time.Time          `json:"at"`
 }
 
 // PodHoldView is one pod's standing hold as the state shows it (store.PodHold): Reason, the idle
@@ -2305,11 +2328,13 @@ func (s ObservedState) MarshalJSON() ([]byte, error) {
 
 // ObservedIssue is one issue of the observed view: the members of the full view's issue (Issue) that
 // Dispatch observes, each spelled and valued as the full view spells and values it. Tree, Slot,
-// WaitingOn and Architect are absent where the full view leaves them absent, and Workers is absent
-// where the full view's `workers` is empty. The full view's other members are not served.
+// WaitingOn, StepRole and Architect are absent where the full view leaves them absent, and Workers
+// is absent where the full view's `workers` is empty. The full view's other members are not
+// served.
 type ObservedIssue struct {
 	Key       string                        `json:"key"`
 	Phase     phase.Phase                   `json:"phase"`
+	StepRole  string                        `json:"stepRole,omitempty"`
 	Tree      string                        `json:"tree,omitempty"`
 	Slot      *ObservedSlot                 `json:"slot,omitempty"`
 	WaitingOn *WaitingOnView                `json:"waitingOn,omitempty"`
@@ -2344,7 +2369,7 @@ func observedOf(state State) ObservedState {
 	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: state.Admission,
 		Issues: make(map[string]ObservedIssue, len(state.Issues))}
 	for key, issue := range state.Issues {
-		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
+		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
 		if issue.Slot != nil {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}

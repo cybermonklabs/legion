@@ -2586,11 +2586,12 @@ notice comes once per handoff commit, from whichever read finds it first.
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
-    know, or a GitHub Actions suite completed with `conclusion=action_required` on which GitHub
-    lists no pull request, a workflow run waiting for a person to approve it (a fork's pull
-    request from a first-time contributor), which holds the head until the approved runs are
-    read; the same suite listing its pull request, as a bot's review wait on a head in the pull
-    request's own repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
+    know, or a GitHub Actions suite of a workflow run waiting for a person to approve it (a fork's
+    pull request from a first-time contributor), which GitHub reports completed with
+    `conclusion=action_required` and no pull request listed, and which the record holds as
+    `status=waiting conclusion=action_required` until the approved runs are read; the same suite
+    listing its pull request, as a bot's review wait on a head in the pull request's own
+    repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
     and `claimed` name the other holds. It is a warning when every recorded check run has
     finished. The listener reads the record from the bucket's
     stream leader for this line; when that read fails, the line is a warning with
@@ -2605,12 +2606,26 @@ notice comes once per handoff commit, from whichever read finds it first.
     record keeps the same snapshot. Dispatch writes `ci verify read a held head from GitHub` for
     each request it answers; a run GitHub finished then reaches the record and the head settles.
   - A record without the `webhook` mark asks nothing: a fork's head, whose webhooks name no pull
-    request, held on a workflow run waiting for approval or not, and a head whose record was
-    written before the mark, until a webhook of the head marks it. Dispatch's CI reconcile reads
-    such a head itself, 10 minutes after its first read and then on a wait that doubles up to 6
-    hours, while its pull request is open at that commit, and writes `ci reconcile reads a head
-    again later: its record carries nothing on by itself` with `retry_in` at each read; approved
-    or rerun CI reaches the record at its next read.
+    request, held on a workflow run waiting for approval or not, and a head whose record a
+    listener of a release before #6376 wrote, until a webhook of a listener that marks records
+    marks it. Dispatch's CI reconcile reads such a head itself, while its pull request is open at
+    that commit. Beside a listener that marks records it reads it 10 minutes after its first read
+    and then on a wait that doubles up to 6 hours, and writes `ci reconcile reads a head again
+    later: its record carries nothing on by itself` with `retry_in` at each read. Beside a listener
+    of the release before, which marks no record, it reads every open head again in turn, stamped
+    or not, those it has not read first, the newest event first, and then those it read longest
+    ago, and its pass line reads `listener_marks=false`; so a head it stamped beside a listener
+    that marks records is read again too, from an hour after the last mark a listener's webhook
+    wrote, and a head it gave up is read again once in each round. It tells the two listeners apart
+    by the newest webhook mark the CI bucket holds, which no write of Dispatch's moves, so a restart
+    of Dispatch beside a listener that marks records reads no head an event left read. No pass
+    clears the stamps of other heads. A pass whose read of those marks fails writes `ci reconcile
+    did not read the webhook marks of the CI bucket`, its line reads `marks_read=false`, and it goes
+    on with what the reads before it found; a process none of whose reads has succeeded, and one
+    whose last read that succeeded is more than an hour old and that has not served every period
+    of the last hour, as after a gap, reads every unread head in turn and no stamped head until a
+    read succeeds or it has served a whole hour. Approved or rerun CI reaches the record at its
+    next read.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the

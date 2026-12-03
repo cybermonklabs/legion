@@ -1,7 +1,7 @@
 # The packages each leg of a Go job runs. A job that runs in legs runs one copy of itself per leg,
 # at the same time, each over the packages its leg lists here, with the same flags (-race, -skip,
-# -timeout) in every leg; a job of the job's old name then passes only when every leg passed, so
-# its check-run name and ci-ok's reading of it stay as they were.
+# -timeout) in every leg; ci-ok reads every leg through the result of the ci.yaml job that calls
+# the legs' file (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
 # Each package of a module is in exactly one place here: one leg of one job, or `elsewhere`, a
 # job that runs it outside these legs. A package too long for one leg is in several legs of one
