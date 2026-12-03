@@ -18,7 +18,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -638,7 +640,9 @@ func urgencySample(t *testing.T, kind texts.Kind, v texts.Variant) record.Notice
 // to each of its three readers in each phase. And each kind's delivery sends that urgency in the
 // publish body the Envoy listener reads: every notice through the notice executor to the
 // architect, every controller notice and every controller copy through the controller's, and
-// every role message through its own executor.
+// every role message through its own executor. A CI settlement on the pull request of a parent
+// standing in awaiting_children queues no role message, wakes no role and queues no start
+// (dispatch://INFRA-3320 R11), and basis-ended is med.
 func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 	t.Parallel()
 	t.Run("the list", func(t *testing.T) {
@@ -673,6 +677,26 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 					}
 				}
 				t.Logf("%s to %s: med for every variant", entry.Kind, reader)
+			}
+		}
+		// basis-ended, the architect's notice that its step's wait on an ancestor's approval ended,
+		// is on the Design's list of no `low` kind: the read above holds it as every other kind, and
+		// this read names it, so a rule that made it low is found as basis-ended and not as one
+		// more kind.
+		ended, found := texts.Lookup(texts.BasisEnded)
+		if !found || len(ended.Readers) == 0 {
+			t.Fatalf("%s is not a kind on the list with a reader", texts.BasisEnded)
+		}
+		for _, reader := range ended.Readers {
+			med := true
+			for _, v := range variants {
+				if got := texts.UrgencyOf(texts.BasisEnded, reader, v); got != texts.Med {
+					med = false
+					t.Errorf("basis-ended to %s with %+v is %q, want med: the architect acts on it, and the Design lists it nowhere as low", reader, v, got)
+				}
+			}
+			if med {
+				t.Logf("basis-ended to %s: med for every variant", reader)
 			}
 		}
 	})
@@ -853,4 +877,144 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 			}
 		}
 	})
+
+	// A settlement on the pull request of a parent in awaiting_children reaches no role and wakes
+	// none, as dispatch://INFRA-3320 R11 says: no role works the parent while it waits, so the
+	// settlement queues no role message to any role, the root's architect included, wakes no
+	// released pod and queues no start. The control is the same settlement on the same root in
+	// implementing, which wakes the released implementer and tells the architect, so that the rows
+	// read below are the rows a settlement queues where a role works the issue.
+	t.Run("a settlement in awaiting_children", func(t *testing.T) {
+		architect := string(mustClaimToken(t, urgencyIssue, claim.RoleArchitect))
+		control := urgencySettle(t, phase.Implementing)
+		if !slices.Equal(control.roleMessages, []string{architect}) || !slices.Equal(control.supervise, []string{"start implementer"}) ||
+			!slices.Equal(control.resumes, [][2]string{{"implementer", string(pods.WakeChecks)}}) {
+			t.Fatalf("the settlement in implementing queued role messages to %v, supervise rows %v, pod resumes %v and other rows %v; want one message to the architect %s, the start of the woken implementer and its one resume: the control proves nothing",
+				control.roleMessages, control.supervise, control.resumes, control.others, architect)
+		}
+
+		waiting := urgencySettle(t, phase.AwaitingChildren)
+		if len(waiting.roleMessages) != 0 {
+			t.Errorf("the settlement in awaiting_children queued role messages to %v, want none: no role works the parent while it waits, and not its architect", waiting.roleMessages)
+		}
+		if len(waiting.supervise) != 0 {
+			t.Errorf("the settlement in awaiting_children queued supervise rows %v, want no start", waiting.supervise)
+		}
+		if len(waiting.resumes) != 0 {
+			t.Errorf("the settlement in awaiting_children recorded pod resumes %v, want no wake", waiting.resumes)
+		}
+		if len(waiting.others) != 0 {
+			t.Errorf("the settlement in awaiting_children queued other rows %v, want none", waiting.others)
+		}
+	})
+}
+
+// urgencySettlement is what a CI settlement left in the outbox and the pod tables (urgencySettle):
+// the claim token each role message is for, each supervise row as its op and role, the kind of
+// each other row of the workflow's lanes, and each pod resume as its role and kind.
+type urgencySettlement struct {
+	roleMessages []string
+	supervise    []string
+	others       []string
+	resumes      [][2]string
+}
+
+// urgencySettle applies a CI settlement of the pull request of urgencyIssue, a root standing at
+// `at`, as the daemon applies one: through the engine the daemon builds (engineConfig, with the
+// store's pod tables as openWorkflow hands them) and intake.ApplyFact, the settlement's own
+// transaction. The root's implementer and architect are released, as the idle rule leaves a quiet
+// pod, so a settlement that wakes a role or tells one leaves a row; a root in awaiting_children
+// holds the start its wait kept (record.ChildrenWait). The rows it reads are every non-state row of
+// the outbox, which holds nothing before the settlement.
+func urgencySettle(t *testing.T, at phase.Phase) urgencySettlement {
+	t.Helper()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: urgencyIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: urgencyIssue, Title: "root", Phase: at, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	if at == phase.AwaitingChildren {
+		waited := time.Now().UTC().Add(-time.Hour)
+		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue root. Issue: " + urgencyIssue + ". Phase: implementing.",
+			Reason: "the admission pass stopped the implementer's implementing phase, while these Dispatch children of " + urgencyIssue + " were open: LEGION-209 (todo)",
+			Since:  waited}
+		issue.ChildrenWaitedAt = &waited
+	}
+	putOutboxIssue(t, pool, records, issue)
+	st := outboxTreeStore(t, pool, issue.Key)
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, issue.Key, role), Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+			Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
+			t.Fatalf("seed the released %s of %s: %v", role, issue.Key, err)
+		}
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
+			Number: 42, Branch: "legion/" + issue.Key, HeadSHA: "head1", Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("record the pull request of %s: %v", issue.Key, err)
+	}
+	if queued := outboxRows(t, pool); queued != 0 {
+		t.Fatalf("the outbox holds %d rows before the settlement, want none: this test reads what the settlement queues", queued)
+	}
+
+	cfg := engineConfig(idleRigProjectConfig(), "", nil)
+	var err error
+	if cfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {
+		t.Fatalf("read the pod tables: %v", err)
+	}
+	engine := workflow.New(records, cfg, quietLogger())
+	applyFact(t, pool, "github", "settled-"+string(at), intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head1", Generation: 1,
+		Snapshot: "head1-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: []string{"build"}}, engine)
+
+	var settled urgencySettlement
+	rows, err := pool.Query(ctx, "select kind, payload from outbox where "+notStateRows+" order by id")
+	if err != nil {
+		t.Fatalf("read the rows the settlement queued: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind record.OutboxKind
+		var payload []byte
+		if err := rows.Scan(&kind, &payload); err != nil {
+			t.Fatalf("read a row the settlement queued: %v", err)
+		}
+		switch kind {
+		case record.OutboxKindRoleMessage:
+			var message record.RoleMessage
+			if err := json.Unmarshal(payload, &message); err != nil {
+				t.Fatalf("decode a role message row %s: %v", payload, err)
+			}
+			settled.roleMessages = append(settled.roleMessages, message.Role)
+		case record.OutboxKindSupervise:
+			var request record.SuperviseRequest
+			if err := json.Unmarshal(payload, &request); err != nil {
+				t.Fatalf("decode a supervise row %s: %v", payload, err)
+			}
+			settled.supervise = append(settled.supervise, string(request.Op)+" "+string(request.Role))
+		default:
+			settled.others = append(settled.others, string(kind))
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the rows the settlement queued: %v", err)
+	}
+	resumes, err := pool.Query(ctx, "select role, kind from pod_resumes where issue = $1 order by id", issue.Key)
+	if err != nil {
+		t.Fatalf("read the pod resumes: %v", err)
+	}
+	defer resumes.Close()
+	for resumes.Next() {
+		var role, kind string
+		if err := resumes.Scan(&role, &kind); err != nil {
+			t.Fatalf("read a pod resume: %v", err)
+		}
+		settled.resumes = append(settled.resumes, [2]string{role, kind})
+	}
+	if err := resumes.Err(); err != nil {
+		t.Fatalf("read the pod resumes: %v", err)
+	}
+	return settled
 }
