@@ -50,7 +50,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
-import { replyRowId } from "./inbox-threads";
+import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
@@ -536,6 +536,9 @@ const LINE_SURFACES: readonly LineSurface[] = [
     name: "Dashboard's reply-thread item",
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
+      // The margin beside it draws the same ask, whose newest reply a second on screen marks
+      // read, which would take the item off the list while the row pages to it.
+      await holdReadMarks(page);
       await page.goto(presetPath(seed.key, "dashboard"));
       const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
       const count = countOf(waiting);

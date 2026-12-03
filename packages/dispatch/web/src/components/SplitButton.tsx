@@ -101,6 +101,7 @@ export function SplitButton({
   menuOpen,
   onActionRefusedPress,
   onMenuOpenChange,
+  wordsMark,
 }: {
   action: string;
   /** The label while a press is in flight, or while an upload holds it: `aria-disabled`, and a
@@ -120,6 +121,11 @@ export function SplitButton({
    *  then (`AskAnswerArea`). */
   onActionRefusedPress?: () => void;
   onMenuOpenChange: (open: boolean) => void;
+  /** The mark of the words each of its controls holds, where its host divides its own words
+   *  from an author's (the ask body's `marks.pageChrome`, `features/ask-body/ask-text.tsx`):
+   *  set on the action, on its own hidden reason and on each menu item, never on a box that
+   *  holds two of them, so no two read as one run. */
+  wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
   const reasonId = useId();
@@ -204,11 +210,12 @@ export function SplitButton({
         }}
         title={tooltips ? (actionRefusal ?? undefined) : undefined}
         type="submit"
+        {...wordsMark}
       >
         {actionBusy ?? action}
       </button>
       {!isRefused || actionRefusalShownBy !== undefined ? null : (
-        <span className="sr-only" id={ownActionReasonId}>
+        <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
           {actionRefusal}
         </span>
       )}
@@ -300,6 +307,7 @@ export function SplitButton({
                       role="menuitem"
                       title={tooltips ? item.refused : undefined}
                       type="button"
+                      {...wordsMark}
                     >
                       <span>{item.label}</span>
                       <kbd

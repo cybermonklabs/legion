@@ -4,14 +4,17 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
+import { PAGE_CHROME_ATTRIBUTE } from "../features/issue-page/page-structure";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
 
 function SplitButton({
   actionRefusal = null,
   groups,
+  wordsMark,
 }: {
   actionRefusal?: string | null;
   groups: readonly (readonly SplitButtonItem[])[];
+  wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   return (
@@ -22,6 +25,7 @@ function SplitButton({
         groups={groups}
         menuOpen={open}
         onMenuOpenChange={setOpen}
+        wordsMark={wordsMark}
       />
     </form>
   );
@@ -89,6 +93,43 @@ test("the chevron opens the menu while the action is refused", async () => {
     expect(action).toHaveAccessibleDescription("Pick an option or write an answer.");
     await user.click(screen.getByRole("button", { name: "More actions" }));
     expect(screen.getByRole("menuitem", { name: "Ask back" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A host that divides its own words from an author's hands the split button its mark, which each
+// of its controls carries on its own: the action, the action's hidden reason and each menu item. A
+// mark on a box around the action and its reason reads them as one run ("AnswerPick an option").
+test("the host's mark is on the action, its hidden reason and each item, never on a box of two", async () => {
+  const user = userEvent.setup();
+  const reason = "Pick an option or write an answer.";
+  const view = render(
+    <SplitButton
+      actionRefusal={reason}
+      groups={[[item("ask-back", "Ask back", "b")]]}
+      wordsMark={{ [PAGE_CHROME_ATTRIBUTE]: "" }}
+    />
+  );
+  try {
+    const action = screen.getByRole("button", { name: "Answer" });
+    const ownReason = document.getElementById(action.getAttribute("aria-describedby") ?? "");
+    expect(ownReason?.textContent).toBe(reason);
+    expect(action, "the action does not carry the mark").toHaveAttribute(PAGE_CHROME_ATTRIBUTE);
+    expect(ownReason, "the action's reason does not carry the mark").toHaveAttribute(
+      PAGE_CHROME_ATTRIBUTE
+    );
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    expect(
+      screen.getByRole("menuitem", { name: "Ask back" }),
+      "a menu item does not carry the mark"
+    ).toHaveAttribute(PAGE_CHROME_ATTRIBUTE);
+    expect(
+      [...document.querySelectorAll(`[${PAGE_CHROME_ATTRIBUTE}]`)]
+        .map((marked) => marked.textContent ?? "")
+        .filter((text) => text.includes("Answer") && text.includes(reason)),
+      "one marked element holds both the action and its reason"
+    ).toEqual([]);
   } finally {
     view.unmount();
   }

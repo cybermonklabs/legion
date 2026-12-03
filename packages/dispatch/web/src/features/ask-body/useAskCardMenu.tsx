@@ -265,7 +265,7 @@ export function useAskCardMenu({
     onRefusedPress?: () => void;
     reasonId?: string;
   }) => (
-    <div className="inline-flex" ref={actionsRef} {...marks?.pageChrome}>
+    <div className="inline-flex" ref={actionsRef}>
       <SplitButton
         action={actionLabel}
         actionBusy={actionBusy}
@@ -276,6 +276,7 @@ export function useAskCardMenu({
         menuOpen={menuOpen}
         onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}
+        wordsMark={marks?.pageChrome}
       />
     </div>
   );

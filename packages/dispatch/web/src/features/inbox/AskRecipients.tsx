@@ -10,6 +10,7 @@ import {
 } from "../../api/client";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
@@ -261,6 +262,9 @@ export function AskRecipients({
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
+  // Inside `NoTooltips` no row sets a `title`: a session's id and a wide subscription's reason
+  // are tooltips, which that surface draws none of.
+  const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
     followers,
@@ -352,7 +356,7 @@ export function AskRecipients({
         <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">
           {followers.map((follower) => (
             <li className={sessionChipClassName} key={follower.session_id}>
-              <span title={follower.session_id}>
+              <span title={tooltips ? follower.session_id : undefined}>
                 <AgentName sessionId={follower.session_id} storedTitle={undefined} />
               </span>
               <button
@@ -372,11 +376,11 @@ export function AskRecipients({
           {issueRows.map((row) => (
             <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
               {row.reaches ? (
-                <span title={row.id}>
+                <span title={tooltips ? row.id : undefined}>
                   <AgentName sessionId={row.id} storedTitle={undefined} />
                 </span>
               ) : (
-                <span title={row.id}>{row.id}</span>
+                <span title={tooltips ? row.id : undefined}>{row.id}</span>
               )}
               <span className="text-xs italic">{row.via}</span>
               {row.reachUnknown ? (
@@ -404,7 +408,7 @@ export function AskRecipients({
           >
             {subscribers.map((subscriber) => (
               <li className={sessionChipClassName} key={subscriber.session_id}>
-                <span title={subscriber.session_id}>
+                <span title={tooltips ? subscriber.session_id : undefined}>
                   <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
                 </span>
                 {subscriber.removable ? (
@@ -421,7 +425,11 @@ export function AskRecipients({
                 ) : (
                   <span
                     className="text-xs italic"
-                    title={`Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`}
+                    title={
+                      tooltips
+                        ? `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
+                        : undefined
+                    }
                   >
                     via {subscriber.via}
                   </span>
