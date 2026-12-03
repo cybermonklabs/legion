@@ -232,16 +232,6 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 	if consumer.Config.Metadata["takeover_recovery_attempt"] != attempt {
 		return result, fmt.Errorf("recovery subject scan consumer %s belongs to another recovery attempt", name)
 	}
-	if !budget.take() {
-		return result, nil
-	}
-	initialConsumer, err := js.ConsumerInfo(bus.Stream, name, nats.Context(ctx))
-	if err != nil {
-		return result, fmt.Errorf("read initial recovery subject scan consumer: %w", err)
-	}
-	if !budget.take() {
-		return result, nil
-	}
 	conn := cfg.client.Connection()
 	if conn == nil {
 		return result, errors.New("recovery subject scan has no NATS connection")
@@ -303,7 +293,7 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		before.State.FirstSeq != after.State.FirstSeq || before.State.NumDeleted != after.State.NumDeleted {
 		return result, nil
 	}
-	result.complete = int(initialConsumer.NumPending) == len(result.present) && afterConsumer.NumPending == 0
+	result.complete = len(result.present) <= len(subjects) && afterConsumer.NumPending == 0
 	return result, nil
 }
 
