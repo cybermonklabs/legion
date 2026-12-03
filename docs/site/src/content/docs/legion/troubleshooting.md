@@ -644,8 +644,8 @@ whether the provider marked the error retryable, and the send that follows it lo
 provider error can clear; the task goes to the same session again after a wait`, with the attempt
 and the wait. The re-sent prompt tells the agent the turn stopped, names the HTTP status the
 provider answered when it answered one, and carries none of the provider's own words. A content
-filter is sent again because the session has already stepped down to the next model of its
-fallback chain, so the next prompt goes to another model
+filter is sent again because Oh My Pi's router has already cooled the model that refused, so the
+next prompt goes to the next model of its fallback chain that is not cooling
 ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#starting-fresh-when-a-session-is-lost-or-wedged));
 a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
 too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
@@ -669,18 +669,19 @@ record carries that failure under the cause word `provider_error`, with the same
 
 **OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
 refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400,
-and a request Oh My Pi held after such a refusal carries none). Oh My Pi moves the session to the
-next model of its `retry.fallbackChains` that is not cooling, in the same session, and pi-legion
-reads the refusal as a content filter, as it reads every provider's, so where Oh My Pi left the
-session on the refused model it steps the session down itself. Oh My Pi cools every OpenAI route
+and a request Oh My Pi held after such a refusal carries none). Oh My Pi's router serves the
+session's next run on the next model of its `retry.fallbackChains` that is not cooling, in the same
+session, and pi-legion reads the refusal as a content filter, as it reads every provider's: where
+Oh My Pi left a refusal where it is, pi-legion records it with Oh My Pi
+(`ctx.models.recordFailure`) and makes no switch of its own. Oh My Pi cools every OpenAI route
 for `retry.cyberPolicyCooldownMs` (one hour by default) and sends no request to one while that
-cooldown runs; the first turn after it ends goes back to the session's own model. Nothing else
+cooldown runs; the first run after it ends serves on the session's own model again. Nothing else
 ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt
-of the daemon's, no message and no input. pi-legion keeps no cooldown and makes no return of its
-own. The daemon sends the task again on the ladder above, as for every error that clears, and the
-re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal of this
-session's content`. The return sends the session's history to OpenAI again, the refused content
-included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
+of the daemon's, no message and no input. pi-legion keeps no cooldown and no deadline, and makes
+no return of its own. The daemon sends the task again on the ladder above, as for every error that
+clears, and the re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
+of this session's content`. The return sends the session's history to OpenAI again, the refused
+content included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
 ladder that retried the refused request four times inside the turn is removed, with its
 `LEGION_CYBER_POLICY_*` settings.
 
