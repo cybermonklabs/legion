@@ -24,6 +24,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -5690,25 +5691,33 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 		t.Fatalf("load live document: %v", err)
 	}
 	// The settlement Shutdown runs stops once it holds the document's locks, and stays stopped
-	// past the shutdown budget, as a settlement that renders 1 MiB under load does.
+	// past the shutdown budget, as a settlement that renders 1 MiB under load does. A row that
+	// ends before it lets the settlement go lets it go in a cleanup, ahead of the service's own
+	// shutdown, so no settlement stays held.
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	letSettle := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, letSettle)
 	var enteredOnce sync.Once
 	service.afterSettleLock = func(string) {
 		enteredOnce.Do(func() { close(entered) })
 		<-release
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// The caller's budget runs on a fake that passes it only once the settlement holds the
+	// document's locks: on the wall clock, a loaded machine spent the budget before Shutdown
+	// reached them, and the row failed with nothing wrong.
+	const budget = 300 * time.Millisecond
+	fake := clocktest.New(time.Now())
+	ctx, cancel := fake.WithTimeout(context.Background(), budget)
 	defer cancel()
-	err := service.Shutdown(ctx)
-	close(release)
+	result := make(chan error, 1)
+	go func() { result <- service.Shutdown(ctx) }()
+	testwait.Receive(t, "Shutdown to run the document's settlement and hold its locks", entered)
+	fake.Advance(budget)
+	err := testwait.Receive(t, "Shutdown to answer at its caller's deadline", result)
+	letSettle()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("shutdown past its budget = %v, want deadline exceeded", err)
-	}
-	select {
-	case <-entered:
-	default:
-		t.Fatal("shutdown never ran the document's settlement")
 	}
 	if asks := indexedAsks(t, service, artifactID); asks != 0 {
 		t.Fatalf("the settlement shutdown cut short indexed %d asks", asks)
@@ -5723,13 +5732,10 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 	if err := restarted.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document on the restarted server: %v", err)
 	}
-	deadline := time.Now().Add(recoveryBound)
-	for indexedAsks(t, restarted, artifactID) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the restarted server never ran the settlement the shutdown left: its ask block is unindexed")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Until(t, "the restarted server to run the settlement the shutdown left and index its ask block", func() (int, bool) {
+		asks := indexedAsks(t, restarted, artifactID)
+		return asks, asks > 0
+	})
 	if !strings.Contains(err.Error(), artifactID) {
 		t.Fatalf("shutdown error %q does not name the document whose settlement it left", err)
 	}
