@@ -573,15 +573,17 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 // plan rows, for the merge and for a step of the key owner, whose start waits for nothing. The agent
 // is busy where the issue's running steps, read from the store in this transaction, since each
 // start before this one in it can have changed them, give it a step of another task, or where a step
-// of another task has waited for it since earlier (record.Store.AgentWaiters), skipping any waiting
-// step whose own start the issue's wait on its open children holds (waiterHeldByChildren), so a
-// freed agent goes to the step that waited longest among those that can start. The step a move just
-// put at s's task's place is a running step until this start (moveTask), and it is of s's task, so
-// it is no busy step. A step that waits keeps the moment its wait began, so its place in the line
-// holds, and the log names the task and the step
-// the agent runs, or the task whose step waits before it. A step whose agent is free waits for
-// nothing: a wait it had, which the settle's hand-on of its freed agent reaches, ends on its task's
-// row and on s's walk, and s's copy reads the issue's running steps again, which now hold it.
+// of another task has waited for it since earlier, so a freed agent goes to the step that waited
+// longest among those that can start: where no children wait stands, that waiter is read with
+// record.Store.AgentWaiter; where one stands, record.Store.AgentWaiters is scanned skipping any
+// waiting step whose own start the children wait holds (waiterHeldByChildren, on s.plan, which every
+// caller of Engine.start read fresh in tx). The step a move just put at s's task's place is a
+// running step until this start (moveTask), and it is of s's task, so it is no busy step. A step
+// that waits keeps the moment its wait began, so its place in the line holds, and the log names the
+// task and the step the agent runs, or the task whose step waits before it. A step whose agent is
+// free waits for nothing: a wait it had, which the settle's hand-on of its freed agent reaches,
+// ends on its task's row and on s's walk, and s's copy reads the issue's running steps again, which
+// now hold it.
 func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role) (bool, error) {
 	issue, w := s.issue, &s.walk
 	step, ok := w.stepAt(w.Place)
@@ -596,25 +598,28 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	runs := slices.IndexFunc(running, func(step record.RunningStep) bool { return step.Agent == agent && step.Task != w.Task })
 	behind := ""
 	if runs < 0 {
-		waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return false, err
-		}
-		stored := s.plan
-		if issue.ChildrenWait != nil {
-			stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if issue.ChildrenWait == nil {
+			waiter, err := e.store.AgentWaiter(ctx, tx, issue.Key, issue.Generation, agent)
 			if err != nil {
 				return false, err
 			}
-		}
-		for _, waiter := range waiters {
-			if waiter.Agent != agent || waiterHeldByChildren(issue, stored, waiter) {
-				continue
+			if waiter != w.Task {
+				behind = waiter
 			}
-			if waiter.Task != w.Task {
-				behind = waiter.Task
+		} else {
+			waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return false, err
 			}
-			break
+			for _, waiter := range waiters {
+				if waiter.Agent != agent || waiterHeldByChildren(issue, s.plan, waiter) {
+					continue
+				}
+				if waiter.Task != w.Task {
+					behind = waiter.Task
+				}
+				break
+			}
 		}
 	}
 	if runs < 0 && behind == "" {
