@@ -4186,8 +4186,11 @@ It is a new-table migration: the release before it neither reads nor writes eith
 
 Migration `20261130135509_embedding_sets` creates the catalog of vector sets and the store of every set but the one that `embeddings` holds ([Search](#search)).
 `embedding_sets` is the catalog, one row for each set: its store, its embedder identity (null for the set of `embeddings`, whose identity is the one in `embedder_active`), its text version, its size from 1 to 2,000, and the moments of its registration, of the steps of its fill and of its drop.
-`embedding_set_rows` holds the rows of every set of the new store, keyed by `(set_id, kind, id)`, with the queue columns of `embeddings`, no `model` column, and a vector column of no fixed size.
-The migration builds the B-tree indexes of the queue and of the coverage report on the empty table, each led by `set_id`, and they serve every set.
+`embedding_set_rows` holds the rows of every set of the new store, keyed by `(kind, id, set_id)`, with the queue columns of `embeddings`, no `model` column, and a vector column of no fixed size.
+The migration builds the B-tree indexes of the queue and of the coverage report on the empty table, and they serve every set.
+The key and `embedding_set_rows_window_owner` take the columns of their `embeddings` counterparts, `(kind, id)` and `(kind, split_part(id, '#', 1))`, with `set_id` after them, so that the planner prices a read of one kind through them as it prices a read of `embeddings`:
+a leading `set_id` has a correlation of 1 while the table holds one set, which makes the planner price the heap reads as sequential and take plain index scans that read the same heap pages again.
+The other indexes of the queue and of the coverage report are led by `set_id`, since no meaning statement can prove their predicates, and `embedding_set_rows_set` on `(set_id)` serves the drop of a set and the recount of its counts.
 It builds no index that a meaning statement reads: those are each set's own, and Dispatch builds them at run time (`vectorsets.BuildIndexes`).
 `embedding_set_counts` and `embedding_set_count_deltas` hold each set's coverage counts, which statement triggers on `embedding_set_rows` keep from the set's first row, so the counts need no fill.
 `embedding_windows_owed` holds the owners whose windows a set is owed, `embedding_set_moves` the record of each move of search from one set to the next, and `embedding_rate_limits` one token bucket for each embedder identity, beside `embeddings_rate_limit`.

@@ -485,7 +485,7 @@ create table embedding_sets (
 create unique index embedding_sets_live on embedding_sets (identity, text_version)
   where store = 'embedding_set_rows' and dropped_at is null;
 create table embedding_set_rows (set_id integer, kind text, id text, embedding real[], text_snapshot text,
-  content_hash text, embedded_hash text, primary key (set_id, kind, id));
+  content_hash text, embedded_hash text, primary key (kind, id, set_id));
 create table embedding_set_counts (set_id integer, kind text, items bigint);
 create table embedding_set_count_deltas (set_id integer, kind text, items bigint);
 create table embedding_windows_owed (set_id integer, kind text, owner_key text);

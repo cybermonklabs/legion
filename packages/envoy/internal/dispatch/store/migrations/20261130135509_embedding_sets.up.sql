@@ -27,18 +27,27 @@
 --     it, later in its boot, and the drop (vectorsets.Drop) keeps a set named so lately, whatever
 --     the registry says yet.
 --   - embedding_set_rows, the rows of every set of the new store: embeddings' queue columns, keyed
---     by (set_id, kind, id), with no model and no dead_model, since the set fixes the identity, and
+--     by (kind, id, set_id), with no model and no dead_model, since the set fixes the identity, and
 --     an embedding of no fixed size, which each reader and the commit cast to the set's size. The
 --     queue's B-tree indexes are built here on the empty table, each with the predicate of its
 --     embeddings counterpart word for word (embeddings_pending of 0072, embeddings_window_owner of
---     20261102233630, and the two "since" indexes of 20261124011835 and 20261124011836) and the
---     counterpart's key led by set_id, less model, which this table has none of. They serve every
---     set, as does the coverage route's index of an issue's oldest wait for its vector
+--     20261102233630, and the two "since" indexes of 20261124011835 and 20261124011836). The key
+--     and embedding_set_rows_window_owner take the columns of embeddings_pkey, (kind, id), and of
+--     embeddings_window_owner, (kind, split_part(id, '#', 1)), with set_id after them, so that the
+--     planner prices a read of one kind through them as it prices main's read of embeddings: a
+--     leading set_id has a correlation of 1 while the table holds one set, which makes the planner
+--     price the heap reads as sequential and take plain index scans that read the same heap pages
+--     again. The other queue indexes, embedding_set_rows_pending and the two "since" indexes, keep
+--     their counterpart's key led by set_id, less model, which this table has none of, since no
+--     meaning arm can prove their predicates. All of them serve every set, as does the coverage
+--     route's index of an issue's oldest wait for its vector
 --     (embedding_set_rows_issue_unembedded_since, the window kinds' unembedded_since index's
---     predicate for the issue), which embeddings has no counterpart of, since the issue's counts
---     there are search_coverage_issues'. The indexes the meaning arms read are each set's own, built
---     at run time, concurrently, by the index function (vectorsets.IndexStatements), since a set's
---     size is known only when a process names it.
+--     predicate for the issue, led by set_id too), which embeddings has no counterpart of, since
+--     the issue's counts there are search_coverage_issues'. embedding_set_rows_set, on set_id
+--     alone, serves the reads that name a set and nothing else: the drop's (vectorsets'
+--     droppedSetsHoldingStorage and deleteSetRows) and the recount's (recountSet). The indexes the
+--     meaning arms read are each set's own, built at run time, concurrently, by the index function
+--     (vectorsets.IndexStatements), since a set's size is known only when a process names it.
 --   - embedding_set_counts and embedding_set_count_deltas, the counts of each set of the new store,
 --     as 20261124011834's search_coverage_counts and search_coverage_deltas are embeddings', of the
 --     classes (set_id, kind, matched, dead): a row is an item when its text has something to embed
@@ -233,11 +242,11 @@ create table public.embedding_set_rows (
   pending_since timestamptz not null default now(),
   covers text[],
   project_key text,
-  primary key (set_id, kind, id)
+  primary key (kind, id, set_id)
 );
 create index embedding_set_rows_pending on public.embedding_set_rows (set_id, next_attempt_at, kind, id)
   where embedded_hash is distinct from content_hash and not dead;
-create index embedding_set_rows_window_owner on public.embedding_set_rows (set_id, kind, split_part(id, '#', 1))
+create index embedding_set_rows_window_owner on public.embedding_set_rows (kind, split_part(id, '#', 1), set_id)
   where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');
 create index embedding_set_rows_window_unembedded_since on public.embedding_set_rows (set_id, kind, dead, pending_since)
   where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash);
@@ -245,6 +254,7 @@ create index embedding_set_rows_window_embedded_since on public.embedding_set_ro
   where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash;
 create index embedding_set_rows_issue_unembedded_since on public.embedding_set_rows (set_id, dead, pending_since)
   where kind = 'issue' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash);
+create index embedding_set_rows_set on public.embedding_set_rows (set_id);
 
 create table public.embedding_set_counts (
   set_id integer not null,
