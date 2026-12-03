@@ -39,9 +39,16 @@ func TestTheAdoptionIsOfTheDeliverysBranch(t *testing.T) {
 // delivery's branch, else the issue's own.
 func TestTheAbandonedSessionsSentenceNamesTheDeliverysBranch(t *testing.T) {
 	c := Claim{Token: testToken, Issue: "LEGION-208", Role: "implementer", Abandoned: AbandonedSession{Session: "ses-1", Why: "too large"}}
-	for branch, want := range map[string]string{"legion/LEGION-208.b": "your branch legion/LEGION-208.b ", "": "your branch legion/LEGION-208 "} {
-		if got := abandonedTask(c, branch, true); !strings.Contains(got, want) {
-			t.Fatalf("the abandoned session's sentence for the branch %q = %q, want it to name %q", branch, got, want)
+	for _, tc := range []struct {
+		d    *Delivery
+		want string
+	}{
+		{&Delivery{Branch: "legion/LEGION-208.b"}, "your branch legion/LEGION-208.b "},
+		{&Delivery{}, "your branch legion/LEGION-208 "},
+		{nil, "your branch legion/LEGION-208 "},
+	} {
+		if got := abandonedTask(c, tc.d, true); !strings.Contains(got, tc.want) {
+			t.Fatalf("the abandoned session's sentence for %#v = %q, want it to name %q", tc.d, got, tc.want)
 		}
 	}
 }
