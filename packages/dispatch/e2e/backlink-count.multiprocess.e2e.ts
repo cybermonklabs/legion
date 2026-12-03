@@ -409,6 +409,13 @@ async function matchAndRecordSample(params: {
       worker_start_ms: Math.max(0, s.claimedAtMs - s.oldestMarkAtMs),
     })
   );
+  // The record splits each run's time into the wait for the worker, the worker's start, the
+  // count, the notice, the read and the drawing (Verification c-lag): a run for which process B
+  // logged no read of the issue by the page measured no read.
+  expect(
+    readElapsedMs,
+    `run ${params.run} of ${params.issue} (${params.pageKind}): process B's log holds no access-log line of the page's issue read after the notice, so the record has no read time`
+  ).not.toBeNull();
 }
 
 // ---------------------------------------------------------------------------
