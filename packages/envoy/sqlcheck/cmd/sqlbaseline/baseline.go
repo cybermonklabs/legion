@@ -225,7 +225,10 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 		}
 		return renames, nil
 	}
-	return checkPGXExceptions(repo, rev, oldConfig, admission, readRenames)
+	if err := checkPGXExceptions(repo, rev, oldConfig, admission, readRenames); err != nil {
+		return err
+	}
+	return checkLintEscapes(repo, base, git)
 }
 
 func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission fileAdmission, readRenames func() (map[string]string, error)) error {

@@ -43,6 +43,9 @@ For example, from the repository root, run `git diff --name-only --diff-filter=A
 From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline-add-files /path/to/pr-files.txt` and include the changed SQL baseline files and `.golangci-boundaries.yml` in the pull request.
 The command adds new lines and globs only for the named files; it does not increase an existing SQL count.
 
+The blocking lint also checks generated Go files (`linters.exclusions.generated: disable`).
+In non-test Go files that Dispatch module notes claim, the baseline step refuses new `//nolint` directives that name `sqlowner`, `depguard`, or `all`, or name no linter.
+
 When you move a Dispatch package, rename its SQL baseline file to the new package path and update each exact pgx glob for its moved files in the same change.
 The baseline step uses Git's rename detection and logs each moved glob.
 Git requires at least 50% similarity by default, so a file rewritten below that threshold counts as a new exemption.

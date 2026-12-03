@@ -360,6 +360,8 @@ linters:
           pkg: ^github\.com/sjawhar/envoy/internal/bus$
           msg: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles (dispatch://INFRA-7180)
   exclusions:
+    # A generated-code header must not suppress findings.
+    generated: disable
     # An exemption applies only to the named import or selector at the named path.
     warn-unused: true
     rules:
