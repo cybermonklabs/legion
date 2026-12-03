@@ -136,8 +136,8 @@ func (row stopContextRow) requireStopping(t *testing.T, when string, ended bool)
 //     deadline is armed after release, nor once the function has run.
 //   - release with ctx not ended: no deadline armed, and the stop's context ended.
 //
-// Control: stopContext and run (arm does nothing, and only the scheduled function arms the
-// deadline) fail the first subtest by name at its first read, after arm.
+// Control: stopContext and run with arm doing nothing, so that only the scheduled function arms the
+// deadline, fail the first subtest by name at its first read, after arm.
 func TestAStopIsArmedOneDeadlineByWhicheverOfItsCtxsEndAndRunArmsItFirst(t *testing.T) {
 	t.Parallel()
 	t.Run("run arms the deadline before the function scheduled at ctx's end runs", func(t *testing.T) {

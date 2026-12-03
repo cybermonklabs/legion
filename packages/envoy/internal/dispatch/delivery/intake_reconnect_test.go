@@ -174,10 +174,8 @@ func holderTriesDuringCreate(ctx context.Context, processes *connectionEventProc
 	}
 	ended := firstTryEnded(processes.holder)
 	return testwait.InHelper("holderTriesDuringCreate", "the holder's try for the hold after its loss to end", func() bool {
-		select {
-		case <-ended:
+		if closedChannel(ended) {
 			return true
-		default:
 		}
 		processes.holderClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			for _, at := range armed {

@@ -113,7 +113,7 @@ func signalDurable(t *testing.T, js natsgo.JetStreamContext, name string) {
 // everythingAcknowledged is awaitEverythingAcknowledged's condition (internal/dispatch/delivery)
 // on info: nothing outstanding, nothing pending, the ack floor level with what the durable has
 // delivered, and that floor at or past stream sequence last, the stream's last sequence the wait
-// read first.
+// read first. With last 0 the floor clause always holds, and it reads the durable's counts alone.
 func everythingAcknowledged(info *natsgo.ConsumerInfo, last uint64) bool {
 	return info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer
 }
