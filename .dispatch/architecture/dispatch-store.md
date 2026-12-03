@@ -132,7 +132,8 @@ With no `WITH` list and no `U&"..."` identifier, `Bind` passes an ordinary `show
 `Bind` judges a read by its first token after its WITH list, so a read that calls a function that writes, such as `nextval`, passes `Bind`.
 So `store.Pool` runs each statement that it sends at a cut in a read-only transaction, and PostgreSQL refuses in it each write that a read-only transaction may not make (`store/pool_cut.go`).
 At a cut the pool also refuses each connection it hands out (`Acquire`, `AcquireFunc`, `Listener`, `Dedicated`) and each copy (`RefusedAtCutError`), and `AcquireAllIdle` takes no connection, so the shared pool sends no insert, update, delete or merge at a cut.
-The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut, and send each statement as the caller wrote it.
+The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut, and send each statement as the caller wrote it, except in a transaction that `store.SnapshotOn` opens on one of them or that `store.BeginOn` opens on one of their connections.
+Such a transaction is the store's classed type: under a cut it is read-only and binds each of its statements to the cut, as the shared pool's transactions do (`beginTransaction` in `store/tx.go`).
 The lease pool that `LeaseCallers.For` hands out checks no cut too.
 `asof.MachineryTables` names, each with its reason, tables with no shadow that a read at a cut reads as they are now.
 `asof.CutReadTables` names tables with no shadow that a read at a cut reads, each with the predicate that such a read must apply to it.
