@@ -3,6 +3,7 @@
 # Weights are the daily shares, with 8640 for each zero-baseline line (1 request/s at 10x).
 # Zero-baseline floor: dispatch://INFRA-7291/comment/149152f3-b19e-4be7-a6dc-9fdfe85a3efc
 # Positive rows total 889,692 requests/day, or 102.9736 requests/s at 10x, plus three floors.
+# listInbox serves people only (an agent token gets 403 OAUTH_SCOPE_REQUIRED), so Inbox lines use person credentials.
 
 # route=GET /api/v1/artifacts/{id}/asks
 # requests_per_day=3570
@@ -38,7 +39,7 @@
 
 # route=GET /api/v1/inbox
 # requests_per_day=345
-345 agent agent GET /api/v1/inbox
+345 cli person GET /api/v1/inbox
 # requests_per_day=11630
 11630 browser person GET /api/v1/inbox trees
 # requests_per_day=345
@@ -46,7 +47,7 @@
 # requests_per_day=11630
 11630 browser person GET /api/v1/inbox?assignee=me trees
 # requests_per_day=345
-345 agent agent GET /api/v1/inbox?project={project}
+345 cli person GET /api/v1/inbox?project={project}
 # requests_per_day=11630
 11630 browser person GET /api/v1/inbox?project={project} trees
 

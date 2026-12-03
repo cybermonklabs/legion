@@ -121,7 +121,7 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	if err != nil {
 		return p, err
 	}
-	docAsks, err := assign("document_asks", askSeedDocs, true)
+	docAsks, err := assign("document_asks", min(askSeedDocs, c.Populations["document_asks"].Members), true)
 	if err != nil {
 		return p, err
 	}
@@ -270,7 +270,7 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	}
 	p.requests += len(p.docs) + (linkTotal+seedLinkBlocks-1)/seedLinkBlocks
 
-	threadCounts, err := assign("thread_replies", askSeedRoots, false)
+	threadCounts, err := assign("thread_replies", min(askSeedRoots, c.Populations["thread_replies"].Members), false)
 	if err != nil {
 		return p, err
 	}

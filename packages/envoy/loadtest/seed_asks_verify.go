@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -131,25 +132,20 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 			return obs, fmt.Errorf("GET %s: %d %s %v", path, res.status, trunc(res.body), res.err)
 		}
 		obs.Bytes += len(res.body)
-		var obj map[string]json.RawMessage
-		var rows []json.RawMessage
-		body := bytes.TrimSpace(res.body)
-		if len(body) != 0 && body[0] == '[' {
-			if err := json.Unmarshal(body, &rows); err != nil {
-				return obs, err
-			}
-		} else if err := json.Unmarshal(body, &obj); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(res.body))
+		dec.UseNumber()
+		var answer any
+		if err := dec.Decode(&answer); err != nil {
 			return obs, err
 		}
+		if len(bytes.TrimSpace(res.body[dec.InputOffset():])) != 0 {
+			return obs, fmt.Errorf("unexpected data after JSON answer")
+		}
 		if c.TextBytes > 0 {
-			textBytes, err := seedAnswerTextBytes(body)
-			if err != nil {
-				return obs, err
-			}
-			obs.TextBytes += textBytes
+			obs.TextBytes += seedAnswerTextBytes(answer)
 		}
 		for i, want := range c.Counts {
-			got, err := seedFieldCount(body, obj, rows, want.Field)
+			got, err := seedFieldCount(answer, want.Field)
 			if err != nil {
 				return obs, fmt.Errorf("%s: %w", want.Population, err)
 			}
@@ -158,11 +154,11 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 		if !strings.Contains(c.Path, "state=dismissed") {
 			return obs, nil
 		}
-		var cursor string
-		if raw := obj["next_cursor"]; raw != nil {
-			if err := json.Unmarshal(raw, &cursor); err != nil {
-				return obs, err
-			}
+		obj, _ := answer.(map[string]any)
+		rawCursor := obj["next_cursor"]
+		cursor, ok := rawCursor.(string)
+		if !ok && rawCursor != nil {
+			return obs, fmt.Errorf("expected a string next_cursor")
 		}
 		if cursor == "" {
 			return obs, nil
@@ -175,132 +171,93 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 	}
 }
 
-// Count the text fields the seed wrote, rather than letting fixed JSON fields make a short
-// body pass the byte check. A thread read may carry a wording or answer in more than one place.
-type seedReadText struct {
-	Body      string         `json:"body"`
-	Question  string         `json:"question"`
-	Subject   string         `json:"subject"`
-	FirstLine string         `json:"first_line"`
-	Text      string         `json:"text"`
-	Answer    *seedReadText  `json:"answer"`
-	Ask       *seedReadText  `json:"ask"`
-	Comment   *seedReadText  `json:"comment"`
-	Previous  *seedReadText  `json:"previous"`
-	Reply     *seedReadText  `json:"reply"`
-	Thread    *seedReadText  `json:"thread"`
-	Replies   []seedReadText `json:"replies"`
-	Edits     []seedReadText `json:"edits"`
-	Answers   []seedReadText `json:"answers"`
-	Rows      []seedReadText `json:"rows"`
-}
-
-func (r *seedReadText) size() int {
-	if r == nil {
-		return 0
-	}
-	n := len(r.Body) + len(r.Question) + len(r.Subject) + len(r.FirstLine) + len(r.Text)
-	n += r.Answer.size() + r.Ask.size() + r.Comment.size() + r.Previous.size() + r.Reply.size() + r.Thread.size()
-	for _, list := range [][]seedReadText{r.Replies, r.Edits, r.Answers, r.Rows} {
-		for i := range list {
-			n += list[i].size()
+// Count only text and containers the seed checks. For example, an ask's answers
+// carry text, but a comment's answers is an ID and contributes no bytes.
+func seedAnswerTextBytes(value any) int {
+	var n int
+	switch value := value.(type) {
+	case []any:
+		for _, item := range value {
+			n += seedAnswerTextBytes(item)
+		}
+	case map[string]any:
+		for field, item := range value {
+			switch field {
+			case "body", "question", "subject", "first_line", "text":
+				text, _ := item.(string)
+				n += len(text)
+			case "answer", "ask", "comment", "previous", "reply", "thread", "replies", "edits", "answers", "rows":
+				n += seedAnswerTextBytes(item)
+			}
 		}
 	}
 	return n
 }
 
-func seedAnswerTextBytes(body []byte) (int, error) {
-	if len(body) > 0 && body[0] == '[' {
-		var rows []seedReadText
-		if err := json.Unmarshal(body, &rows); err != nil {
-			return 0, err
+func seedFieldCount(answer any, field string) (int, error) {
+	turn, byTurn := strings.CutPrefix(field, "waiting_on:")
+	if field == "$" || field == "waiting_on_person" || byTurn {
+		rows, ok := answer.([]any)
+		if !ok {
+			return 0, fmt.Errorf("expected a JSON list for %s", field)
 		}
-		return (&seedReadText{Rows: rows}).size(), nil
-	}
-	var read seedReadText
-	if err := json.Unmarshal(body, &read); err != nil {
-		return 0, err
-	}
-	return read.size(), nil
-}
-
-func seedFieldCount(body []byte, obj map[string]json.RawMessage, rows []json.RawMessage, field string) (int, error) {
-	if field == "$" {
-		if len(body) != 0 && body[0] == '[' {
+		switch {
+		case field == "$":
 			return len(rows), nil
+		case field == "waiting_on_person":
+			people := make(map[string]struct{})
+			for _, item := range rows {
+				row, _ := item.(map[string]any)
+				person, _ := row["waiting_on_person"].(string)
+				if person == "" {
+					return 0, fmt.Errorf("open ask has no waiting_on_person")
+				}
+				people[person] = struct{}{}
+			}
+			return len(people), nil
+		default:
+			var count int
+			for _, item := range rows {
+				row, _ := item.(map[string]any)
+				if row["waiting_on"] == turn {
+					count++
+				}
+			}
+			return count, nil
 		}
-		return 0, fmt.Errorf("expected a JSON list")
 	}
-	if field == "waiting_on_person" {
-		people := make(map[string]struct{})
-		for _, raw := range rows {
-			var row struct {
-				Person string `json:"waiting_on_person"`
-			}
-			if err := json.Unmarshal(raw, &row); err != nil {
-				return 0, err
-			}
-			if row.Person == "" {
-				return 0, fmt.Errorf("open ask has no waiting_on_person")
-			}
-			people[row.Person] = struct{}{}
-		}
-		return len(people), nil
-	}
-	if turn, ok := strings.CutPrefix(field, "waiting_on:"); ok {
-		var got int
-		for _, raw := range rows {
-			var row struct {
-				WaitingOn string `json:"waiting_on"`
-			}
-			if err := json.Unmarshal(raw, &row); err != nil {
-				return 0, err
-			}
-			if row.WaitingOn == turn {
-				got++
-			}
-		}
-		return got, nil
-	}
+	obj, _ := answer.(map[string]any)
 	if key, ok := strings.CutPrefix(field, "ask."); ok {
-		if err := json.Unmarshal(obj["ask"], &obj); err != nil {
-			return 0, err
-		}
+		obj, _ = obj["ask"].(map[string]any)
 		field = key
 	}
 	key, kind, byKind := strings.Cut(field, ":")
-	raw, ok := obj[key]
+	value, ok := obj[key]
 	if !ok {
 		return 0, fmt.Errorf("missing answer field %s", field)
 	}
 	if key == "referenced_by_count" {
-		var count *int
-		if err := json.Unmarshal(raw, &count); err != nil {
-			return 0, err
+		number, ok := value.(json.Number)
+		if !ok {
+			return 0, fmt.Errorf("expected an integer %s", field)
 		}
-		if count == nil {
-			return 0, fmt.Errorf("null referenced_by_count")
-		}
-		return *count, nil
+		return strconv.Atoi(number.String())
+	}
+	if value == nil {
+		return 0, nil
+	}
+	list, ok := value.([]any)
+	if !ok {
+		return 0, fmt.Errorf("expected a JSON list for %s", field)
 	}
 	if !byKind {
-		var list []json.RawMessage
-		if err := json.Unmarshal(raw, &list); err != nil {
-			return 0, err
-		}
 		return len(list), nil
 	}
-	var edges []struct {
-		Node struct {
-			Kind string `json:"kind"`
-		} `json:"node"`
-	}
-	if err := json.Unmarshal(raw, &edges); err != nil {
-		return 0, err
-	}
 	var count int
-	for _, edge := range edges {
-		if edge.Node.Kind == kind {
+	for _, item := range list {
+		edge, _ := item.(map[string]any)
+		node, _ := edge["node"].(map[string]any)
+		if node["kind"] == kind {
 			count++
 		}
 	}
