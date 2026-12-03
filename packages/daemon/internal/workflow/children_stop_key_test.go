@@ -101,6 +101,11 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindIssueSuspend)); len(rows) != 1 {
 			t.Fatalf("the leave queued %d issue suspensions, want one because no claim was spared", len(rows))
 		}
+		// claimTargets names no role's worker for such a key, so the close reaches no claim: a
+		// target of the empty worker would queue an issue_close row naming no claim for each role.
+		if closes := superviseRowsOf(t, pool, key, "issue_close"); len(closes) != 0 {
+			t.Fatalf("the leave queued the issue closes %+v, want none: an issue whose key names no claim has no worker to close", closes)
+		}
 	})
 	t.Run("retroHoldsRole", func(t *testing.T) {
 		pool := migratedPool(t)
