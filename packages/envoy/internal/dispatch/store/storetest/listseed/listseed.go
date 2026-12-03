@@ -84,11 +84,14 @@ type Sizes struct {
 	// Sessions is the roster's size.
 	Sessions int
 	// SessionEvents are events written by sessions: the j'th by the session at index 3j mod
-	// Sessions, so every third session has events and the others none.
+	// Sessions, so every third session has these events and the others none of them.
 	SessionEvents int
-	// Asks are the asks of the four owners, every state, written mostly by sessions.
+	// Asks are the asks of the four owners, every state, written mostly by sessions, each with
+	// the ask.opened event the server appends with it (askOpenedEventsStatement), which its
+	// author's activity counts.
 	Asks int
-	// IssueComments and IssueEvents are BigIssue's; DocumentComments the big document's.
+	// IssueComments and IssueEvents are BigIssue's, whose events follow the ask.opened of its ask
+	// (Corpus.IssueAsk); DocumentComments the big document's.
 	IssueComments    int
 	IssueEvents      int
 	DocumentComments int
@@ -257,6 +260,9 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		corpus.DocumentComments = append(corpus.DocumentComments, ID("document-comment", n))
 	}
 
+	// The thread asks are the asker of ask 0's (asksStatement), the roster's second session, so
+	// their ask.opened events add no event to the first session's.
+	threadAsker := sessionIDs[1%len(sessionIDs)]
 	steps := []struct {
 		what      string
 		statement string
@@ -267,7 +273,9 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the documents", documentsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch, markDocuments}},
 		{"the documents' versions", documentVersionsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch}},
 		{"the asks", asksStatement, []any{sessionIDs, sizes.Asks, Epoch, corpus.AskDocuments}},
-		{"the asks the comment threads are in", threadAsksStatement, []any{corpus.IssueAsk, corpus.DocumentAsk, sessionIDs[0], Epoch, corpus.BigDocument}},
+		{"the asks the comment threads are in", threadAsksStatement, []any{corpus.IssueAsk, corpus.DocumentAsk, threadAsker, Epoch, corpus.BigDocument}},
+		{"the asks' ask.opened events", askOpenedEventsStatement, nil},
+		{"the ask.opened events' own ids", askOpenedIdentityStatement, nil},
 		{"the issue's comments", issueCommentsStatement, []any{sessionIDs, corpus.AnchorDocument, corpus.IssueAsk, Epoch, sizes.IssueComments}},
 		{"the document's comments", documentCommentsStatement, []any{sessionIDs, corpus.BigDocument, corpus.DocumentAsk, Epoch, sizes.DocumentComments}},
 		{"the issue's events", issueEventsStatement, []any{sessionIDs, Epoch, sizes.IssueEvents}},
@@ -459,7 +467,7 @@ const documentVersionsStatement = `
 // issues and the documents ($4) of both projects, and stands, by (k / 5) mod 4, open, answered,
 // resolved or withdrawn (resolved with the kind an issue's close writes). Every tenth is the
 // asking person's; the rest are by session ((k / 2) * 11 + 1) mod the roster's size of $1, so a
-// session asks two in a row. $3 is Epoch.
+// session asks two in a row. $3 is Epoch. Each ask's ask.opened is askOpenedEventsStatement's.
 const asksStatement = `
 	insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution, created_at)
 	select md5('` + idPrefix + `ask/' || k)::uuid,
@@ -487,6 +495,45 @@ const threadAsksStatement = `
 	values ($1::uuid, '` + BigIssue + `', null, jsonb_build_object('kind', 'session', 'id', $3::text), 'Which way for the issue?', $4::timestamptz),
 	       ($2::uuid, null, $5::uuid, jsonb_build_object('kind', 'session', 'id', $3::text),
 	        'Which way for the document?', $4::timestamptz)`
+
+// askOpenedEventsStatement appends every ask's ask.opened event, as the server's ask writer
+// appends it in the ask's own transaction (api/asks.go's openAsk, through events.Broker's
+// QueueAppendWithLogins): owned by the ask's owner, by the ask's author, at the ask's created_at
+// (the transaction's now(), which the row and the event share), its payload the ask as it opened
+// (model.NewAskEventPayload over the open ask, no reference moved: the questions name nothing)
+// with the thread_logins its insert reads from user_threads, which the ask's insert trigger left.
+// Every read of an ask resolves this event (events.OpenedEventIDs) and fails the request when
+// there is none, and a read at a cut finds an ask only by its events (asof's asks shadow). It runs
+// before any other event is written, so each owner's events are numbered from its first ask's, in
+// the order of the asks' times, and their ids follow that order, as the broker draws both under
+// the owner's lock; each is published, as every event the seed writes is. A settled ask's later
+// events (ask.answered, ask.resolved) are not written: at a cut after its settling, an ask reads
+// open, from this event.
+const askOpenedEventsStatement = `
+	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
+	select a.issue_key, a.artifact_id,
+	       row_number() over (partition by a.issue_key, a.artifact_id order by a.created_at, a.id),
+	       'ask.opened', a.author,
+	       jsonb_build_object(
+	           'id', a.id::text, 'issue_key', a.issue_key, 'artifact_id', a.artifact_id::text,
+	           'block_id', a.block_id, 'author', a.author, 'kind', a.kind, 'question', a.question,
+	           'options', a.options, 'multiple', a.multiple, 'urgency', a.urgency, 'anchor', a.anchor,
+	           'state', 'open', 'answer', null,
+	           'created_at', to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+	                         || rtrim(rtrim(to_char(a.created_at at time zone 'UTC', '.US'), '0'), '.') || 'Z',
+	           'edited_at', null, 'asked_of', null, 'asked_of_by', null, 'asked_of_at', null,
+	           'thread_logins', (select coalesce(array_agg(t.login order by t.login), '{}')
+	                             from user_threads t where t.thread_id = a.id)),
+	       false, a.created_at, a.created_at
+	from asks a
+	order by a.created_at, a.id`
+
+// askOpenedIdentityStatement records each ask.opened event's own id in its payload
+// (opened_event_id), as the broker's statement after the event's insert does ("record ask.opened
+// event identity").
+const askOpenedIdentityStatement = `
+	update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
+	where type = 'ask.opened' and not payload ? 'opened_event_id'`
 
 // The comment lists' shape, comment n of each: a session's on every third and Author's
 // otherwise; in the thread of the list's ask on every 25th; a reply to comment n-1 on every
@@ -524,15 +571,17 @@ const (
 // a person's, each with a payload that only says it is seeded.
 const eventTypes = `array['child.added', 'child.status', 'comment.resolved', 'message.accepted', 'artifact.version.created']`
 
-// issueEventsStatement writes BigIssue's $3 events, seq 1 to $3, a second apart from Epoch ($2),
-// three in five by a session of $1 and the rest by Author, each published.
+// issueEventsStatement writes BigIssue's $3 events, a second apart from Epoch ($2), numbered on
+// from the issue's events before them (the ask.opened of its ask, at Epoch), three in five by a
+// session of $1 and the rest by Author, each published.
 const issueEventsStatement = `
 	insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-	select '` + BigIssue + `', s, (` + eventTypes + `)[(s - 1) % 5 + 1],
+	select '` + BigIssue + `', earlier.top + s, (` + eventTypes + `)[(s - 1) % 5 + 1],
 	       case when (s - 1) % 5 < 3 then jsonb_build_object('kind', 'session', 'id', ($1::text[])[s % cardinality($1::text[]) + 1])
 	            else '{"kind":"user","id":"` + Author + `"}'::jsonb end,
 	       '{"seeded":true}', false, $2::timestamptz + s * interval '1 second', $2::timestamptz + s * interval '1 second'
-	from generate_series(1, $3::int) s`
+	from (select coalesce(max(seq), 0) as top from events where issue_key = '` + BigIssue + `') earlier,
+	     generate_series(1, $3::int) s`
 
 // sessionEventsStatement writes the $3 sessions' events on SecondProject: event j by session 3j
 // mod the roster's size of $1, at a time drawn across 30 days from Epoch ($2) by j.
@@ -545,15 +594,21 @@ const sessionEventsStatement = `
 	       $2::timestamptz + ((j::bigint * 7919) % 2592000) * interval '1 second'
 	from generate_series(0, $3::int - 1) j`
 
-// settleCountersStatement brings each owner's last_seq to the highest seq it carries, and
-// BigIssue's newest-event pair with it, as cmd/dispatch-seed's settleEventCounters does, so a
-// write after the seed takes the next seq rather than failing the unique (owner, seq).
+// settleCountersStatement brings each owner's last_seq to the highest seq it carries, and each
+// issue's newest-event pair with it, as cmd/dispatch-seed's settleEventCounters does, so a write
+// after the seed takes the next seq rather than failing the unique (owner, seq): the issues and the
+// documents that own asks carry their ask.opened events, and SecondProject the sessions' events.
 const settleCountersStatement = `
 	with issue_top as (
 		update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
 		from (select distinct on (issue_key) issue_key, seq, created_at from events
 		      where issue_key is not null order by issue_key, seq desc) e
 		where e.issue_key = i.key
+		returning 1
+	), artifact_top as (
+		update artifacts a set last_seq = e.top
+		from (select artifact_id, max(seq) as top from events where artifact_id is not null group by artifact_id) e
+		where e.artifact_id = a.id
 		returning 1
 	)
 	update projects p set last_seq = e.top
