@@ -65,9 +65,8 @@ func chainCasesCarry(version any, changes string, carriedTo any) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: %s, were the whole change since version %v, which that approval was carried to.", version, changes, carriedTo)
 }
 
-// attributesChange is the change of the one carry case the later releases write,
-// attributeRemovalCase's, and checkMarksChange the change of the case the newest of them adds,
-// checkMarksCase's.
+// attributesChange and checkMarksChange are the changes of the two carry cases the later releases
+// write, attributeRemovalCase's and checkMarksCase's.
 const (
 	attributesChange = "the server-owned attributes of its ask blocks, which hold no answer"
 	checkMarksChange = "the marks its check blocks gained, subject or program, where the approved blocks held neither"
