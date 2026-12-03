@@ -16,7 +16,7 @@ import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey } from "../shell/user-preference-key";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";

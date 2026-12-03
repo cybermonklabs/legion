@@ -24,6 +24,7 @@ import {
 import { drawMermaidDiagrams } from "./mermaid-diagrams";
 import {
   collectReferenceAnchors,
+  HeldReferenceNames,
   linkifyDispatchRefs,
   type ReferenceAnchor,
   type ReferenceLinking,
@@ -366,7 +367,8 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
  * Dispatch dashboard URL, at any of its origins, is already a real link by then (GFM autolinked
  * it, or the author wrote it as Markdown link syntax). Either way, every reference anchor gets its
  * href rewritten to the SPA route and its text handed to a portal-mounted `RefLink` for the
- * resolved title.
+ * resolved title, or, under a host that names every reference its words cite
+ * (`HeldReferenceNames`), for the name that host holds.
  * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
  * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
  * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
@@ -458,6 +460,7 @@ export function useRenderedMarkdown(
   onRenderedRef.current = onRendered;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
+  const held = useContext(HeldReferenceNames);
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
@@ -725,6 +728,7 @@ export function useRenderedMarkdown(
             <RefLink
               address={address}
               anchor={anchor}
+              held={held}
               marked={marked}
               reads={reads}
               route={route}

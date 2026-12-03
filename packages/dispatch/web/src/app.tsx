@@ -6,6 +6,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1366,7 +1367,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           tabIndex={-1}
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
-            <Suspense fallback={pageFallback}>
+            {/* Keyed by the hold, so the routes mount under a boundary that never showed the
+                page's fallback as its own content: a boundary whose committed content suspends
+                keeps that content in the page, hidden, beside its fallback, and `<main>` would
+                hold the hold's skeleton and the boundary's at once. */}
+            <Suspense fallback={pageFallback} key={chunksSettled ? "routes" : "hold"}>
               {chunksSettled ? (
                 <Routes>
                   <Route element={<InboxPage />} path="/" />
@@ -1439,14 +1444,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
 }
 
 function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
-  // Signed in, and before any page's own write, the writes this person's reload interrupted go
-  // on under their keys, and their refusals show again (`write-store.ts`): a composer's send, a
-  // broadcast, a pin, a read mark and every other write. In an effect, not in the render: a
-  // resume sends requests and writes to the store, which a render must not do, and React runs the
-  // render twice under StrictMode. The store takes them up once, so a later effect does nothing.
+  // Signed in, and before the commit that draws the shell is painted, the writes this person's
+  // reload interrupted go on under their keys, and their refusals show again (`write-store.ts`):
+  // a composer's send, a broadcast, a pin, a read mark and every other write. The page draws in
+  // that very commit, from the landing's answer, so a take-up any later would leave its first
+  // frame showing the server's value under a pick the reload kept. In a layout effect, not in the
+  // render: a resume sends requests and writes to the store and the caches, which a render must
+  // not do, and React runs the render twice under StrictMode. The store takes them up once, so a
+  // later run does nothing.
   const queryClient = useQueryClient();
   const login = user.login;
-  useEffect(() => {
+  useLayoutEffect(() => {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
   useEventFeed();

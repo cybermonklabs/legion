@@ -1,18 +1,20 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { NOTHING_PUBLISHED } from "../refs/reference-names";
+import { NOTHING_PUBLISHED, type PublishedReferences } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
 import { AppProviders } from "./slots/stage-fixtures";
+import { Publisher, publishedNames } from "./projection-fixture";
 
 /**
  * A row's words as the page draws them from the server's reading (`RowText`), read through the
@@ -37,8 +39,9 @@ const MARKED_LINK = "[the **HTTP** rule](https://example.com/x)";
 const MARKED_REFERENCE = "[the **spec** rule](dispatch://CORE-1/spec)";
 
 /** The page's outline of one comment of alice's whose words are `text`, under the page's own
- *  providers and its `issue` scope. */
-function drawComment(text: string): RenderResult {
+ *  providers and its `issue` scope, with `published` published as the page publishes its batched
+ *  read (`useIssueTree.ts`). */
+function drawComment(text: string, published: PublishedReferences = NOTHING_PUBLISHED): RenderResult {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -55,6 +58,7 @@ function drawComment(text: string): RenderResult {
   return render(
     <MemoryRouter>
       <AppProviders client={client}>
+        <Publisher published={published} />
         <IssueScope />
         <IssueTree
           artifacts={new Map()}
@@ -64,7 +68,7 @@ function drawComment(text: string): RenderResult {
           holdsEscape={false}
           isClosed={false}
           onEditing={() => {}}
-          published={NOTHING_PUBLISHED}
+          published={published}
           reveal={undefined}
           root={root}
           rootRow
@@ -177,6 +181,32 @@ test("a row's marked reference link is one stop of the f key", async () => {
         .map((stop) => stop.textContent),
       `\`f\` stopped on ${stops.map((stop) => stop.outerHTML).join(", ")}`
     ).toEqual(["the spec rule"]);
+  } finally {
+    getIssueSummary.mockRestore();
+    view.unmount();
+  }
+});
+
+// A dashboard address in a row's words is a link the paint drew, which the body portals a
+// `RefLink` into (`collectReferenceAnchors`). The row names it from the page's published names,
+// as it names a bare reference, so the link reads no target of its own.
+test("a row's dashboard address of an issue is named from the page and reads no summary", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  const view = drawComment(
+    `${TEST_ORIGIN}/issues/CORE-1`,
+    publishedNames(new Map([["dispatch://CORE-1", "Core one"]]))
+  );
+  try {
+    const row = await commentRow(view);
+    const link = await within(row).findByRole("link", { name: "CORE-1 Core one" });
+    expect(link.getAttribute("href")).toBe("/issues/CORE-1");
+    expect(getIssueSummary).toHaveBeenCalledTimes(0);
   } finally {
     getIssueSummary.mockRestore();
     view.unmount();

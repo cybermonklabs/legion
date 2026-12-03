@@ -42,7 +42,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey } from "../shell/user-preference-key";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";

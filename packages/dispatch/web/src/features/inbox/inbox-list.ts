@@ -48,14 +48,17 @@ export function inboxSelection(route: InboxRoute, viewer: string | undefined): r
   return route.assignees ?? (viewer === undefined ? [] : [viewer]);
 }
 
+/** Whether the session `agent` asked `ask`. */
+export function askedBy(ask: InboxRow, agent: string): boolean {
+  return ask.author.kind === "session" && ask.author.id === agent;
+}
+
 /** The asks the session `agent` asked, or every ask where the address names no agent. */
-export function asksOfAgent(
+function asksOfAgent(
   asks: readonly InboxRow[],
   agent: string | undefined
 ): readonly InboxRow[] {
-  return agent === undefined
-    ? asks
-    : asks.filter((ask) => ask.author.kind === "session" && ask.author.id === agent);
+  return agent === undefined ? asks : asks.filter((ask) => askedBy(ask, agent));
 }
 
 /**

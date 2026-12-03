@@ -7,7 +7,7 @@ import {
   wordsAreAddress,
   wordsFormatting,
 } from "@legion/contracts/dispatch-mentions";
-import { type ReactNode, useContext, useLayoutEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
 import { borderDefault } from "../../theme/shell-classes";
@@ -82,6 +82,24 @@ export interface ReferenceLinking {
   readonly cited: ReadonlySet<string>;
 }
 
+/** The name a host holds for a reference its words cite (`HeldReferenceNames`): the words drawn
+ *  in place of the reference's, an issue's title apart from its key, and whether its post is
+ *  deleted, which draws them in the deleted line's italic. */
+export interface HeldReferenceName {
+  readonly deleted: boolean;
+  readonly words: string;
+}
+
+/** How a host whose words already name every reference they cite names the one `route` names:
+ *  undefined where it holds no name for it. */
+export type HeldReferenceNaming = (route: DispatchReferenceRoute) => HeldReferenceName | undefined;
+
+/** The naming of the host a body is drawn in, where that host names every reference its words
+ *  cite by a read of its own: a row of the issue page (`issue-page/RowText.tsx`, `useRowNames`).
+ *  Each reference link the body's paint drew (`collectReferenceAnchors`) is then named by it and
+ *  reads no target of its own (`RefLink`'s `held`). Undefined everywhere else. */
+export const HeldReferenceNames = createContext<HeldReferenceNaming | undefined>(undefined);
+
 /** Portal content for an inline reference anchor.
  *
  * One rule says what it reads as, the same rule in a document, a comment, an ask, a message and
@@ -97,7 +115,10 @@ export interface ReferenceLinking {
  * there to say. A reference the reader may not see is the same case as the words themselves:
  * the words the writer wrote, with no title drawn over them. A reference whose target Dispatch
  * answered does not exist is its words with no link at all (R8), as the document editor draws
- * it: the element that is its link (`anchor`) stops being one (`unlinkMissingReference`).
+ * it: the element that is its link (`anchor`) stops being one (`unlinkMissingReference`). Under a
+ * host that names every reference its words cite (`held`), the name is the host's, by the same
+ * rule of what the words read as: the link reads no target of its own and draws no picture, and
+ * keeps the words its author wrote where the host holds no name.
  *
  * A search hit's marks follow the same rule (`marked`). Wherever the words are drawn, the server's
  * marks stay on them exactly as it sent them; only a title drawn in their place is marked, whole,
@@ -116,6 +137,7 @@ export interface ReferenceLinking {
 export function RefLink({
   address,
   anchor,
+  held,
   marked = NO_STRETCHES,
   reads,
   route,
@@ -125,6 +147,9 @@ export function RefLink({
   /** Whether `text` is an address of the target (`ReferenceAnchor.address`). */
   address: boolean;
   anchor?: HTMLElement;
+  /** How the host the link is drawn in names it (`HeldReferenceNames`); undefined where the
+   *  link reads its own target. */
+  held?: HeldReferenceNaming;
   /** The stretches of `text` a search marked (`ReferenceAnchor.marked`); none by default. */
   marked?: readonly WordStretch[];
   /** What the words the anchor showed read as (`ReferenceAnchor.reads`). */
@@ -138,12 +163,21 @@ export function RefLink({
    *  formatted in part are kept, and they read as `words`, so no name is drawn beside them. */
   wordsKept?: boolean;
 }): ReactNode {
-  const target = useReferenceTarget(route, { text: false });
+  // Under a host that names the link nothing is read for it but its href.
+  const target = useReferenceTarget(held === undefined ? route : undefined, { text: false });
   const { known, missing, picture } = target;
   // A link whose words its author wrote keeps them, so it reads no label and makes none of the
   // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`),
   // a post as its citation only where its words are its address.
-  const label = useReferenceLabel(reads === "words" ? undefined : route, target, address);
+  const label = useReferenceLabel(
+    reads === "words" || held !== undefined ? undefined : route,
+    target,
+    address
+  );
+  // A host that names the link names it in place of the label.
+  const hostName = held?.(route);
+  const title = held === undefined ? label.text : hostName?.words;
+  const deleted = held === undefined ? label.deleted : hostName?.deleted === true;
   // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
   // path the gate refuses - gets no href: its element stays no link.
   const href = useReferenceHref(route);
@@ -162,15 +196,16 @@ export function RefLink({
   // uploaded since gets its own load instead of inheriting the last one's failure.
   const [failedPicture, setFailedPicture] = useState<string>();
   // Until the target answers, for an issue the reader cannot read, for a target that does not
-  // exist and for a link whose words its author wrote, the words the author wrote stand.
+  // exist, for one its host holds no name for and for a link whose words its author wrote, the
+  // words the author wrote stand.
   const named =
     reads === "words" || missing
       ? undefined
       : reads === "mention"
-        ? mentionDrawn({ known, title: label.text }, shortForm(route))
-        : label.text === undefined
+        ? mentionDrawn({ known, title }, shortForm(route))
+        : title === undefined
           ? undefined
-          : drawnName(route, label.text, label.deleted);
+          : drawnName(route, title, deleted);
   return (
     <>
       {picture === undefined || picture === failedPicture ? null : (

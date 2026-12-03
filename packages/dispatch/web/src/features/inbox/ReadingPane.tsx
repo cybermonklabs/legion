@@ -584,11 +584,15 @@ function DecisionBody({
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
   // The block's card lists whom an answer reaches (`AskRecipients`), from a read of the
   // subscribers of the ask's owner that it makes as it mounts, once the editor has drawn the
-  // block. Made here, under the card's own options, it starts with the column. The card names
-  // its owner by the ask it is drawn for, which is this row's ask: the same issue, or the same
-  // document where the ask is on none.
+  // block. Made here, under the card's own options, it starts with the column's reads of the
+  // document: once the selection has settled on it (`useSettledOnDocument`), so a reader stepping
+  // over rows reads nothing for a row stepped over, and from the first commit for a row the page
+  // landed on. The card names its owner by the ask it is drawn for, which is this row's ask: the
+  // same issue, or the same document where the ask is on none.
   const human = useIsHuman();
-  useQuery(askSubscribersQuery(ask, human));
+  const settled = useSettledOnDocument(artifactId);
+  const subscribers = askSubscribersQuery(ask, human);
+  useQuery({ ...subscribers, enabled: subscribers.enabled && settled });
   return (
     <>
       <DecisionThreadSeed ask={ask} key={ask.id} />

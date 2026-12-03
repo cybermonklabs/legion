@@ -1080,8 +1080,10 @@ export class Writes {
     const now = Date.now();
     // A write pressed in this page before this take-up is kept in the tab from its press, so the
     // tab holds it too: it is already in its line here, and is not taken up beside itself. The app
-    // resumes in the shell's effect, which React runs after every effect of the shell's children,
-    // so a write a child makes as it mounts is pressed first.
+    // resumes in the shell's layout effect (`app.tsx`'s `AuthenticatedApp`), which React runs after
+    // the layout effects of the shell's children and before any passive effect of theirs: a write
+    // a child presses in a layout effect as it mounts is pressed first, and one it presses in a
+    // passive effect is pressed after the take-up, as every write of a page drawn later is.
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
     for (const kept of this.#kept.load(login)) {
       if (held.has(kept.key)) continue;

@@ -635,8 +635,9 @@ test("a resumed write that learns its issue from its attempt names it in its row
 
 // A write pressed in this page before the app takes up what a reload kept is kept in the tab from
 // its press, so the take-up finds it there too: it is this page's write, already in its line, and
-// is not taken up a second time beside itself. The app's resume runs in the shell's effect, which
-// React runs after every effect of the shell's children, so a child's write on mount comes first.
+// is not taken up a second time beside itself. The app's resume runs in the shell's layout effect,
+// which React runs after the layout effects of the shell's children, so a child's write in a layout
+// effect as it mounts comes first.
 test("a write pressed before the take-up of a reload's writes is not taken up beside itself", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();

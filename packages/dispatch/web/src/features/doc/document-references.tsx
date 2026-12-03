@@ -231,9 +231,12 @@ export function DocumentReferences({
     enabled: false,
   });
   const reading = held.data?.markdown_tree;
+  // Read only while the editor has offered none: its own candidates stand from its first offer,
+  // and a change of the held text after it scans nothing.
+  const offeredNone = offered === undefined;
   const heldOffers = useMemo(
-    () => (reading === undefined ? NO_OFFERS : treeOffers(reading, scan)),
-    [reading, scan]
+    () => (!offeredNone || reading === undefined ? NO_OFFERS : treeOffers(reading, scan)),
+    [offeredNone, reading, scan]
   );
   const candidates = offered ?? heldOffers;
 

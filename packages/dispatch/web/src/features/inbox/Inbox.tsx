@@ -70,7 +70,7 @@ import { AskHandOnLiveContext } from "./hand-on-live";
 import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } from "./InboxBar";
 import { groupItems } from "./InboxGroups";
 import {
-  asksOfAgent,
+  askedBy,
   drawnRows,
   inboxAsksOnly,
   inboxBands,
@@ -1813,7 +1813,7 @@ export function Inbox({
   // id when none of its asks is listed; either way its registry title names it when listed.
   // Without the filter there is no agent to name.
   const agentAuthor =
-    agent === undefined ? undefined : asksOfAgent(adoptedInbox ?? [], agent)[0]?.author;
+    agent === undefined ? undefined : adoptedInbox?.find((ask) => askedBy(ask, agent))?.author;
   const agentSubject =
     agent === undefined
       ? undefined

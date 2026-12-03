@@ -7,18 +7,16 @@
  */
 
 import type { InboxGroupBy } from "../refs/routes";
+import { userPreferenceStorageKey } from "../shell/user-preference-key";
 import { DEFAULT_FOLDED_GROUPS } from "./grouping";
 
 /** The folded bands of every grouping, as the preference stores them: one list of band keys per
  *  Group by value, so folding `P1` under Priority says nothing about the Project bands. */
 export type FoldedByGrouping = Partial<Record<InboxGroupBy, readonly string[]>>;
 
-/** The start of the key a browser keeps one person's folds under, their login after it: the key
- *  `userPreferenceStorageKey(login, "inbox.folded-groups")` writes
- *  (`features/shell/userPreference.ts`). That module reads the sign-in query, which the landing
- *  read answers, so the landing read cannot import it; the landing's table test writes the folds
- *  through it and reads them back here, which holds the two spellings to one. */
-const FOLDED_GROUPS_KEY = "dispatch.inbox.folded-groups:";
+/** The start of the key a browser keeps one person's folds under, their login after it
+ *  (`userPreferenceStorageKey`). */
+const FOLDED_GROUPS_KEY = userPreferenceStorageKey("", "inbox.folded-groups");
 
 /** The folds `stored` holds, as the preference stored them. */
 export function readFolded(stored: string | null): FoldedByGrouping {

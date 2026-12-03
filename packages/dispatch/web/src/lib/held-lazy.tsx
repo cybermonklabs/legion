@@ -29,8 +29,9 @@ export type HeldLazy<P> = ((props: P) => ReactNode) & {
  * `load`, which suspends as `lazy` does. Each mount keeps the one it began with for as long as it
  * lasts: a component of another type in its place would mount the page again. The preload and
  * the render call the one loader, so the two cannot fetch different chunks. A load that fails
- * holds nothing, and the next mount asks for the module again through `lazy`, whose failure
- * reaches the error boundary above it as any lazy component's does.
+ * holds nothing. Where the preload's own call failed, the next mount asks for the module again
+ * through `lazy`, whose failure reaches the error boundary above it as any lazy component's
+ * does; a failure of `lazy`'s own call React keeps, and throws again on every later mount.
  */
 export function heldLazy<P extends object>(load: () => Promise<ComponentModule<P>>): HeldLazy<P> {
   let held: ComponentType<P> | undefined;
