@@ -35,6 +35,7 @@ import {
   seedTree,
   sorted,
   standing,
+  withoutBeforeUnload,
 } from "./parent-status";
 import { holdIssuePatches, listRead, logReads, readAnsweredSince, stopTrying } from "./pick-writes";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
@@ -1070,14 +1071,16 @@ interface TakenUpAfterReload {
  * progress into Backlog and chooses Move them with it, which puts the change out; closes the
  * question with Escape (`dropIntoBacklogLeftOut`), or leaves it open while it says Saving…;
  * reloads the page with that change held, waits for the board to draw the card again where
- * Dispatch holds it, since the change has not landed, and hands the page to `check`.
+ * Dispatch holds it, since the change has not landed, and hands the page to `check`. `beforeLoad`,
+ * where a row gives one, sets the page up before its first load, as `withoutBeforeUnload` does.
  */
 async function landTakenUpAfterReload(
   browser: Browser,
   name: string,
   atReload: "closed" | "open",
   reload: (page: Page) => Promise<unknown>,
-  check: (taken: TakenUpAfterReload) => Promise<void>
+  check: (taken: TakenUpAfterReload) => Promise<void>,
+  beforeLoad?: (page: Page) => Promise<void>
 ): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const tree = await seedTree(name);
@@ -1086,6 +1089,7 @@ async function landTakenUpAfterReload(
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1920, height: 900 });
+    await beforeLoad?.(page);
     const change = await holdChosenChange(page, parent);
     const posts = watchWrites(
       page,
@@ -1180,7 +1184,10 @@ test("parent-status-choice: a drop whose question closed while its chosen change
 // notice, an open question's move would have placed the card at the drop (`placeAfterChange`),
 // and no move of the board outlives the reload. It carries `@webkit` for the clause above the
 // `webkit` project in playwright.config.ts on whether the engine fires `pagehide` on a reload,
-// which the mark is made on: WebKit on iOS may not fire `beforeunload`.
+// which the mark is made on: WebKit on iOS may not fire `beforeunload`. Every engine this suite
+// runs fires `beforeunload` on a reload, so the row makes the page behave as one that does not,
+// from its first load on (`withoutBeforeUnload`): a mark hung on `beforeunload` alone is then
+// never made, and the Pending changes line assertion fails in each engine.
 // SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
 // question's dry runs, a reload with the chosen change held at the route, and its landing.
 test("parent-status-choice: a drop whose question was still open when the page reloaded is said in the shell's Pending changes as not kept once its chosen change, taken up again after the reload, lands @webkit", async ({
@@ -1191,7 +1198,8 @@ test("parent-status-choice: a drop whose question was still open when the page r
     "Not kept reload open",
     "open",
     (page) => page.reload(),
-    saidNotKeptOnceLanded
+    saidNotKeptOnceLanded,
+    withoutBeforeUnload
   );
 });
 

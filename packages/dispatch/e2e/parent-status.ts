@@ -521,6 +521,20 @@ export async function reloadAsIfPressedEarlier(page: Page, ms: number): Promise<
   expect(aged.length, "the reload met no kept write to move earlier").toBeGreaterThan(0);
 }
 
+/**
+ * Makes every load of `page` from now on behave as a browser that fires no `beforeunload` as it
+ * leaves the page, as WebKit on iOS may not: before any script of the load runs, an init script
+ * adds the first `beforeunload` listener of `window`, which stops the event reaching every
+ * listener the page adds after it (`stopImmediatePropagation`). Called before the page's first
+ * load, so the page it leaves on a reload has that listener first too. What the page does as it
+ * goes then rests on `pagehide` alone.
+ */
+export async function withoutBeforeUnload(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.addEventListener("beforeunload", (event) => event.stopImmediatePropagation(), true);
+  });
+}
+
 /** The entry of a copied tab's `sessionStorage` that says `copyTab` has set the tab's first
  *  entries: a name no build of the page reads. */
 const COPIED_TAB = "e2e.copied-tab";
