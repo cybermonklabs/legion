@@ -191,8 +191,8 @@ jobs:
 
       # The result is written into the run: rather than set in an env:, which check-ci-filters.sh
       # reads as able to move what the legs' go commands compile. The error says this job restates
-      # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
-      # holds, so a leg the platform killed still reads as a runner shutdown.
+      # its legs' result. .github/scripts/runner-shutdown.sh passes over no check run that restates
+      # its legs' result, so a leg the platform killed reads as this job's failure.
       - name: Pass only when every leg passed
         run: |
           if [ "${{ needs.envoy-refill-legs.result }}" != success ]; then
