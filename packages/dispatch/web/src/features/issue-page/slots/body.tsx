@@ -37,7 +37,7 @@ import { useOutlineRequest } from "../outline-request";
 import { KEY_REPORTS } from "../page-structure";
 import { ADDRESS_FALLBACK_WORDS, EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
-import { abortOnReaderAct } from "../reader-acts";
+import { abortOnReaderAct, startedFor } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { statementNumbers } from "../spec-filter/spec-index";
 import { specSummary } from "../spec-summary";
@@ -45,6 +45,7 @@ import { focusIsLoose } from "../tree-focus";
 import { pathTo } from "../tree-fold";
 import { nodesInOrder } from "../tree-keys";
 import { FailedReadLine } from "./failed-read-line";
+import { useFirstFrame } from "./first-frame";
 import { useFollowing } from "./following";
 
 /** Filled by INFRA-1196 part G, "A node's row", then part I, "The outline". */
@@ -67,7 +68,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // line's place. With no filter on the line reads no words, and does not wait on the names.
   // What the page publishes of its batched names read the tree hands its rows and crumbs in the
   // render that draws them (`published`), so none of them reads a reference the page asks for.
-  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } =
+  const { failed, names, namesHeld, published, reads, readsHeld, readsSettled, root } =
     useOutlineReads(issue);
   const key = issue.key;
   // The conversation's current point (R12), read from the whole tree so a filter does not move it.
@@ -156,6 +157,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // the body draws for the row to take onto its own stage (`useOutlineEditing`).
   const { onEditing, panels } = useOutlineEditing(issue);
   const isClosed = issue.closed_at !== null;
+  const firstFrame = useFirstFrame({ names, namesHeld, readsSettled }, address.filter);
   return (
     <NoTooltips>
       {given === undefined && <ReaderActsWatch into={own} key={following} />}
@@ -165,9 +167,10 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
           phone 4 px from the left edge and 10 px from the right, as the prototype's `#reading`
           is there, so the bullets keep the picture's place. Its `data-issue-body` is the body's
           own mark, which tells it from a view drawn in its place (`StageSlot`): a view draws a
-          tree named as the outline is. */}
+          tree named as the outline is. Its rows are drawn at the page's first frame
+          (`useFirstFrame`), the frame the view row draws its controls in. */}
       <div className={pageOutlineColumn} data-issue-body="" ref={box}>
-        {fallback?.kind === "landing" ? (
+        {!firstFrame ? null : fallback?.kind === "landing" ? (
           // Keyed on the following, so a link to the same item followed again is drawn anew and
           // takes the focus again.
           <ItemFallback fallback={fallback} key={following} takesFocus={takesFocus} />
@@ -260,11 +263,13 @@ function readerTopOf(state: unknown): boolean {
  * following itself reads the following's own controller.
  */
 export function ReaderActsWatch({ into }: { into: ReaderActs }): ReactNode {
+  const following = useFollowing();
   useLayoutEffect(() => {
     const watched = abortOnReaderAct();
+    startedFor(watched, following);
     into.current = watched;
     return () => watched.abort();
-  }, [into]);
+  }, [following, into]);
   return null;
 }
 

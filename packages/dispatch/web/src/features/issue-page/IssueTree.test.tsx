@@ -10165,45 +10165,6 @@ test("a line drawn after the reader's row left the outline and they pressed a co
   }
 });
 
-// The line saying the outline holds no row of the block a `#b-` address names is drawn once the
-// last of the tree's reads answers, which can be after a read that answered first drew the rows
-// and the reader moved to one of them by keys: the page places no focus of its own until every
-// read has answered, so they entered the outline with Tab. Drawn in place of the outline, the
-// line takes the focus the outline took off the page with it, as an item's line does. Here the
-// messages' read is the last to answer.
-test("the line that names no row of a block, drawn in place of the outline after the reader moved to a row, takes the focus", async () => {
-  setViewport(1440);
-  const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const answer = Promise.withResolvers<never[]>();
-  const messages = spyOn(api, "listIssueMessages").mockReturnValue(answer.promise as never);
-  try {
-    const { view } = renderAddressedBody(
-      `/issues/${KEY}#b-no-such-block`,
-      TWO_THREADS,
-      BodySlot,
-      undefined,
-      [["issue-messages", KEY]]
-    );
-    await waitFor(() => expect(messages).toHaveBeenCalled());
-    await user.tab();
-    await moveOnFromFirstRow(user, view.container);
-
-    await act(async () => answer.resolve([]));
-    const title = await waitFor(() => view.getByRole("heading", { name: "No row for this block" }));
-    await waitFor(() =>
-      expect(
-        document.activeElement,
-        "the line that names no row of the block, drawn in place of the outline the reader had moved in, left the focus on the page's body"
-      ).toBe(title)
-    );
-    view.unmount();
-  } finally {
-    names.mockRestore();
-    messages.mockRestore();
-  }
-});
-
 // The mark was read by React's `onFocus` and `onBlur` on the body's box, which hear only what React
 // draws inside the box: the document a row is being edited in is drawn there by a React portal
 // whose React parent is beside the box (`document-stage.tsx`), so the focus leaving it for a

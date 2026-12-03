@@ -577,8 +577,13 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
     await expectIssuePageDrawn(page);
     const address = await typefaceAddress(page);
 
-    // A reader whose request for the file is held until the list is drawn in the fallback, the
-    // Outline sheet opened on a phone before the file arrives.
+    // A reader whose request for the file is held until the list is drawn in the fallback. The
+    // page's root and the Contents pane, which the tree's reads fill, stand while the file is
+    // held; the outline and the view row draw once the face has arrived (design part 5: until
+    // then the row holds no control, the Outline control included). So the pane is read in the
+    // fallback and again in the typeface, and on a phone, where the list is in the Outline sheet
+    // that the control opens, the sheet is read as soon as the row draws the control once the
+    // face has arrived.
     const reader = await asUser(browser, "alice");
     const arrives = Promise.withResolvers<void>();
     try {
@@ -593,16 +598,35 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
       await late.setViewportSize(size);
       // `commit`, because the page's load event waits on the held file.
       await late.goto(`/issues/${seeded.key}/conversation`, { waitUntil: "commit" });
-      await expectIssuePageDrawn(late);
-      if (phone) await outlineControl(late).click();
-      const entry = (phone ? outlineSheet(late) : contentsPane(late)).locator(
-        `[data-contents-entry="${question.id}"]`
-      );
-      await expect(entry, "the Contents list does not list the question").toBeVisible();
+      await expect(issuePage(late), "the page draws no [data-issue-page] root").toHaveCount(1);
       await expect
         .poll(() => typefaceStatuses(late), { message: `the ${TYPEFACE} file is not held` })
         .toEqual(["loading"]);
       expect(held, "no request for the typeface reached the hold").toBeGreaterThan(0);
+      const entryOf = (list: Locator) => list.locator(`[data-contents-entry="${question.id}"]`);
+      if (phone) {
+        await expect(
+          outlineControl(late),
+          "the view row drew its Outline control before the typeface arrived"
+        ).toHaveCount(0);
+        arrives.resolve();
+        await expect
+          .poll(() => typefaceStatuses(late), {
+            message: `the ${TYPEFACE} face did not load once its file was let through`,
+          })
+          .toEqual(["loaded"]);
+        await outlineControl(late).click();
+        const inSheet = entryOf(outlineSheet(late));
+        await expect(inSheet, "the Contents list does not list the question").toBeVisible();
+        await expect
+          .poll(() => contentsLineFaults(inSheet, FACE_MOVING_QUESTION), {
+            message: `the entry's line in the Outline sheet is not cut to its box in ${TYPEFACE}`,
+          })
+          .toEqual([]);
+        return;
+      }
+      const entry = entryOf(contentsPane(late));
+      await expect(entry, "the Contents list does not list the question").toBeVisible();
       await expect
         .poll(() => contentsLineFaults(entry, FACE_MOVING_QUESTION), {
           message: "the entry's line is not cut to its box in the fallback",

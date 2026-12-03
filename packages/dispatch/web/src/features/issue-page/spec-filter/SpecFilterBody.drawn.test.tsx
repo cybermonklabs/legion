@@ -1305,7 +1305,7 @@ test("the Spec view opened more than 30 s after whoami answered asks for it noth
 // The address's statement takes the tab stop only where the reader has not acted since they
 // followed the address, in whatever render the view first draws it. The coverage and every
 // document's blocks, which the statements come from and the settling waits on as well, are held,
-// so the view draws no statement and the stage finds no row to give the focus, which stays on the
+// so the view draws nothing and the stage finds no row to give the focus, which stays on the
 // page's body. The reader turns the wheel there. The reads then answer together, and the
 // statements are first drawn in the render the reads settle in: the landing yields to the wheel,
 // and the stage gives the focus it finds on nothing to the tab-stop row, the first statement, and
@@ -1329,12 +1329,13 @@ test("a Spec address whose statements are drawn only once the reads settle keeps
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const view = drawStage("#b-r2", { client, issue: issueDetails(), preset: "spec" });
   try {
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-spec-tree]"),
-        "the stage drew no Spec view"
-      ).toBeInTheDocument()
-    );
+    // The view draws nothing while a read of the tree is out: its body waits for the page's first
+    // frame (`slots/first-frame.ts`) with the view row.
+    await act(() => nextFrame());
+    expect(
+      view.container.querySelector("[data-spec-body]"),
+      "the view drew its body before the reads answered"
+    ).toBeNull();
     expect(
       view.container.querySelector("[data-spec-body] [data-node-row]"),
       "the view drew a statement before the reads answered"

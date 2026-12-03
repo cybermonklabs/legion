@@ -1829,10 +1829,10 @@ test("a focus moved onto the view's tree from its Retry stays on the tree", asyn
 });
 
 // A read still out beside one that was refused - here the spec's blocks not yet answered, and
-// the plan's refused - leaves the view's tree busy: it holds nothing because a read has not
-// answered yet. Once the spec's answer is in, only the refused read is left, waiting for its
-// Retry, and the tree is not busy.
-test("the view's tree reads busy while a read is out beside a refused one, and not once it answers", async () => {
+// the plan's refused - keeps the view off the page: its body waits for every read of the page's
+// tree with the view row (`slots/first-frame.ts`). Once the spec's answer is in, only the refused
+// read is left, waiting for its Retry: the view draws its line, and the tree is not busy.
+test("the view draws nothing while a read is out beside a refused one, and its refused line and a tree not busy once it answers", async () => {
   setViewport(1440);
   const spec = Promise.withResolvers<ArtifactBlock[]>();
   const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(((id: string) =>
@@ -1848,23 +1848,18 @@ test("the view's tree reads busy while a read is out beside a refused one, and n
       [...view.container.querySelectorAll("[data-plan-unreadable]")].map((line) =>
         line.getAttribute("data-plan-unreadable")
       );
+    // A read of the page's tree out beside the refused one keeps the view's body off the page, as
+    // it keeps the view row's controls (`slots/first-frame.ts`): no line and no tree is drawn.
+    await act(() => nextFrame());
+    expect(lines(), "the view drew the refused plan read's line with a read out").toEqual([]);
+    expect(busy(), "the view drew its tree with a read out").toBeUndefined();
+    spec.resolve([]);
     await waitFor(() =>
       expect(lines(), "the view says nothing of the refused plan read").toEqual(["plan"])
     );
-    await settled();
-    expect(
-      busy(),
-      "the tree of a view whose spec read is out beside a refused one is not busy"
-    ).toBe("true");
-    spec.resolve([]);
-    await waitFor(() =>
-      expect(busy(), "the tree of a view whose one read not answered is refused reads busy").toBe(
-        "false"
-      )
+    expect(busy(), "the tree of a view whose one read not answered is refused reads busy").toBe(
+      "false"
     );
-    expect(lines(), "the refused plan read's line leaves once the spec's blocks answer").toEqual([
-      "plan",
-    ]);
   } finally {
     view.unmount();
     blocks.mockRestore();

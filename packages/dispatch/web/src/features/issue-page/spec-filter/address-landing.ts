@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
 import { landOnRow } from "../IssueTree";
+import { followingOf } from "../reader-acts";
 import { useFollowing } from "../slots/following";
 
 /**
@@ -78,7 +79,9 @@ export function useAddressLanding({
  * The stage starts each following's controller as that following's first commit is laid out, after
  * its render, which still reads the last following's controller; this hook notes its following as
  * each of its commits is laid out, after the stage. So a render of a following the view has not
- * committed in yet reads `acted: false`: the reader cannot have acted in it yet.
+ * committed in yet reads `acted: false` - the reader cannot have acted in it yet - unless the
+ * controller it reads was started for that following (`followingOf`), which a view mounted after
+ * the following's first commit finds.
  */
 export function useAddressActed(acts: RefObject<AbortController | undefined> | undefined): {
   readonly acted: boolean;
@@ -89,8 +92,13 @@ export function useAddressActed(acts: RefObject<AbortController | undefined> | u
   useLayoutEffect(() => {
     committed.current = following;
   }, [following]);
+  const controller = acts?.current;
+  // A view that mounts after its following's first commit - the page's first frame held it back
+  // (`slots/first-frame.ts`) - has committed in no following yet, yet the controller it finds was
+  // started for this one (`reader-acts.ts`'s `followingOf`), and says whether the reader acted.
+  const own = committed.current === following || followingOf(controller) === following;
   return {
-    acted: committed.current === following && acts?.current?.signal.aborted === true,
+    acted: own && controller?.signal.aborted === true,
     following,
   };
 }

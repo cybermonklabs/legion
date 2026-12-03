@@ -401,11 +401,13 @@ test("a view turned on after another puts the scrolled page at its top, and an a
   const decisions = presetPath(KEY, "decisions");
   try {
     const stage = drawStage("", { held, preset: "decisions" });
-    expect(drawnSlot(stage), "the Decisions view is not drawn").toBe("the view");
+    // No read answers, so each view draws nothing yet (`useFirstFrame`): the case reads which
+    // slot the stage draws, never the outline, and where the page stands.
+    expect(drawnSlot(stage), "the Decisions view gave way to the outline").not.toBe("the body");
 
     scrolledTo(900);
     act(() => held.navigate?.(presetPath(KEY, "plan")));
-    expect(drawnSlot(stage), "the Plan view is not drawn").toBe("the view");
+    expect(drawnSlot(stage), "the Plan view gave way to the outline").not.toBe("the body");
     expect(
       scrollTo,
       "the Plan view turned on after Decisions left the page where it stood"
@@ -415,15 +417,18 @@ test("a view turned on after another puts the scrolled page at its top, and an a
     // Decisions again, at an address that names a block, on which it lands.
     scrolledTo(900);
     act(() => held.navigate?.(`${decisions}#b-decision-1`));
-    expect(drawnSlot(stage), "the Decisions view is not drawn at a block's address").toBe(
-      "the view"
-    );
+    expect(
+      drawnSlot(stage),
+      "the Decisions view gave way to the outline at a block's address"
+    ).not.toBe("the body");
     expect(scrollTo, "an address that names a node put the page at its top").not.toHaveBeenCalled();
     expect(window.scrollY, "an address that names a node moved the page").toBe(900);
 
     // Words typed keep the Decisions view on.
     act(() => held.navigate?.(`${decisions}?q=words`));
-    expect(drawnSlot(stage), "the Decisions view is not drawn with words").toBe("the view");
+    expect(drawnSlot(stage), "the Decisions view gave way to the outline with words").not.toBe(
+      "the body"
+    );
     expect(scrollTo, "words typed put the page at its top").not.toHaveBeenCalled();
     expect(window.scrollY, "words typed moved the page").toBe(900);
     stage.unmount();

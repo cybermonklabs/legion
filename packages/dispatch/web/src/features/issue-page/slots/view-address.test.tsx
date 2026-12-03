@@ -165,18 +165,26 @@ test("a comment of the issue or a check, named on the Verification view's addres
     ["?comment=head-b", "head-b"],
     [`#b-${CHECK}`, blockNodeId(VERIFICATION_SLUG, CHECK)],
   ] as const) {
-    // The messages read, which answers last: with it every read is held, and the view has told
-    // the stage whether it draws the node.
+    // The messages read, which answers last: with it out the view draws no row, as the view row
+    // draws no control, and once it answers every read has settled and the view has told the
+    // stage whether it draws the node.
     const messagesOut = Promise.withResolvers<[]>();
     spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
     const view = drawStage(after, { issue: verifiedIssue(), preset: "verification" });
+    const drawn = () =>
+      view.container.querySelector(`[data-verification-body] [data-node-id="${row}"]`);
+    await act(() => nextFrame());
+    expect(
+      drawn(),
+      `the Verification view drew a row for ${after} with the messages out`
+    ).toBeNull();
+    await act(async () => messagesOut.resolve([]));
     await waitFor(() =>
       expect(
-        view.container.querySelector(`[data-verification-body] [data-node-id="${row}"]`),
+        drawn(),
         `the Verification view drew no row for ${after}; the stage drew ${drawnSlot(view)}`
       ).not.toBeNull()
     );
-    await act(async () => messagesOut.resolve([]));
     expect(drawnSlot(view), `the stage drew the outline in place of the view for ${after}`).toBe(
       "the view"
     );
@@ -223,26 +231,6 @@ test("a comment of the issue, named on the Plan view's address, draws the outlin
   ).toBeNull();
 });
 
-// A key pressed on the Plan view's step is an act of the following too, but the step it leaves the
-// focus on leaves the page with the view where the view then draws no node the address names.
-// The outline drawn in the view's place lands as it does where the reader pressed nothing: with
-// the comments read out the view draws the task's step with the focus, `j` is pressed there, and
-// once the comments answer, the outline lands on the comment's row.
-test("`j` on the Plan view's step, before it draws the outline in its place for a comment of the issue named on its address, leaves the focus on the comment's row", async () => {
-  answerVerificationReads();
-  const commentsOut = Promise.withResolvers<Comment[]>();
-  spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
-  const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "plan" });
-  await rowTakesFocus(view, TASK_STEP, "the Plan view with the comments out");
-  act(() => {
-    document.activeElement?.dispatchEvent(
-      new KeyboardEvent("keydown", { bubbles: true, key: "j" })
-    );
-  });
-  await act(async () => commentsOut.resolve([...TWO_THREADS]));
-  await rowTakesFocus(view, COMMENT_ROW, "the comments answering after `j`");
-});
-
 // Every entry the browser makes has the key "default", so each fragment it changes under the Plan
 // view's address is a following of its own though the key stays one. The task keeps the view;
 // the statement draws the outline in the view's place, which lands on the statement's row; and
@@ -253,10 +241,16 @@ test("fragments the browser changes under one key each land under the Plan view:
   spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
   const plan = presetPath(KEY, "plan");
   const view = drawAtBrowserEntry(`${plan}#b-${PLAN_TASK}`, verifiedIssue());
-  await rowTakesFocus(view, TASK_STEP, "the task's fragment");
-  // The comments read answers last, and with it every read is held and the view has told the
+  // With the comments out the view draws no step: its rows wait on every read of the tree.
+  await act(() => nextFrame());
+  expect(
+    view.container.querySelector(TASK_STEP),
+    "the task's fragment drew its step with the comments out"
+  ).toBeNull();
+  // The comments read answers last, and with it every read has settled and the view has told the
   // stage whether it draws the task.
   await act(async () => commentsOut.resolve([...TWO_THREADS]));
+  await rowTakesFocus(view, TASK_STEP, "the task's fragment");
   expect(drawnSlot(view), "the task's fragment drew the outline in place of the view").toBe(
     "the view"
   );
@@ -328,15 +322,20 @@ test("under the Verification view, a fragment the browser changes under one key 
   const verification = presetPath(KEY, "verification");
   const view = drawAtBrowserEntry(`${verification}#b-${CHECK}`, verifiedIssue());
   const checkRow = `[data-verification-body] [data-node-row][data-node-id="${blockNodeId(VERIFICATION_SLUG, CHECK)}"]`;
+  await act(() => nextFrame());
+  expect(
+    view.container.querySelector(checkRow),
+    "the check's fragment drew its row with the comments out"
+  ).toBeNull();
+  // The comments read answers last, and with it every read has settled and the view has told the
+  // stage whether it draws the check.
+  await act(async () => commentsOut.resolve([...TWO_THREADS]));
   await waitFor(() =>
     expect(
       view.container.querySelector(checkRow),
       `the check's fragment drew no row of it; the stage drew ${drawnSlot(view)}`
     ).not.toBeNull()
   );
-  // The comments read answers last, and with it every read is held and the view has told the
-  // stage whether it draws the check.
-  await act(async () => commentsOut.resolve([...TWO_THREADS]));
   expect(drawnSlot(view), "the check's fragment drew the outline in place of the view").toBe(
     "the view"
   );
@@ -475,22 +474,29 @@ test("the spec's blocks refused, a comment of the issue named on the Spec view's
     if (id === "artifact-spec") throw REFUSED;
     return [...(BLOCKS[id] ?? [])];
   });
-  // The messages read, which answers last: with it every read has settled, and the view has had
-  // its chance to tell the stage it draws no node.
+  // The messages read, which answers last: with it out the view draws no line and no row, and
+  // once it answers every read has settled, and the view has had its chance to tell the stage it
+  // draws no node.
   const messagesOut = Promise.withResolvers<[]>();
   spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
   const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "spec" });
-  const line = await waitFor(() => {
-    const drawn = [...view.container.querySelectorAll("[data-spec-body] [data-failed-read]")].find(
-      (each) => each.textContent?.includes(STATE_LINES.statements_unreadable)
+  const statementsLine = () =>
+    [...view.container.querySelectorAll("[data-spec-body] [data-failed-read]")].find((each) =>
+      each.textContent?.includes(STATE_LINES.statements_unreadable)
     );
+  await act(() => nextFrame());
+  expect(statementsLine(), "the Spec view drew the statements' line with the messages out").toBe(
+    undefined
+  );
+  await act(async () => messagesOut.resolve([]));
+  const line = await waitFor(() => {
+    const drawn = statementsLine();
     expect(
       drawn,
       `the Spec view drew no line "${STATE_LINES.statements_unreadable}"; the stage drew ${drawnSlot(view)}`
     ).toBeDefined();
     return drawn;
   });
-  await act(async () => messagesOut.resolve([]));
   await rowTakesFocus(
     view,
     SPEC_COMMENT_ROW,
@@ -501,12 +507,12 @@ test("the spec's blocks refused, a comment of the issue named on the Spec view's
 });
 
 // The Spec view lands on the row an address names only once every read the tree's rows come from
-// has settled (`SpecFilterBody` says why), the spec's blocks among them. The statements need no
-// blocks: the coverage read holds the statement (`tree-drafts.ts`'s `addRequirements`), whose row
-// the stage gives the focus as the view's tab stop. The comments answer after it, so with the
-// spec's blocks still out the comment's row is drawn under the statement's without the focus.
-// Once those blocks answer every read has settled, and the comment's row takes the focus.
-test("the spec's blocks out, a comment of the issue named on the Spec view's address is drawn without the focus, which it takes under the statement once they answer", async () => {
+// has settled (`SpecFilterBody` says why), the spec's blocks among them, and draws no row before
+// (`useFirstFrame`), as the view row draws no control. With the spec's blocks and the comments
+// out nothing is drawn, and the comments answering draws nothing while the blocks are out. Once
+// those blocks answer every read has settled, and the rows are drawn: the comment's row takes
+// the focus.
+test("the spec's blocks out, the Spec view draws no row, and once they answer a comment of the issue named on its address takes the focus under the statement", async () => {
   answerVerificationReads();
   const blocksOut = Promise.withResolvers<ArtifactBlock[]>();
   spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) =>
@@ -515,17 +521,17 @@ test("the spec's blocks out, a comment of the issue named on the Spec view's add
   const commentsOut = Promise.withResolvers<Comment[]>();
   spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
   const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "spec" });
-  await rowTakesFocus(view, SPEC_STATEMENT_ROW, "the Spec view with its blocks and comments out");
+  await act(() => nextFrame());
+  expect(
+    view.container.querySelector(SPEC_STATEMENT_ROW),
+    "the Spec view drew the statement's row with its blocks and comments out"
+  ).toBeNull();
   await act(async () => commentsOut.resolve([...TWO_THREADS]));
-  const comment = await waitFor(() => {
-    const row = view.container.querySelector<HTMLElement>(SPEC_COMMENT_ROW);
-    expect(
-      row,
-      `the Spec view drew no row for the comment; the stage drew ${drawnSlot(view)}`
-    ).not.toBeNull();
-    return row as HTMLElement;
-  });
-  expect(comment, "the comment's row took the focus with the spec's blocks out").not.toHaveFocus();
+  await act(() => nextFrame());
+  expect(
+    view.container.querySelector(SPEC_COMMENT_ROW),
+    "the Spec view drew the comment's row with the spec's blocks out"
+  ).toBeNull();
   await act(async () => blocksOut.resolve([typedBlock(STATEMENT, "requirement")]));
   await rowTakesFocus(view, SPEC_COMMENT_ROW, "the spec's blocks answering");
   expect(
@@ -537,9 +543,9 @@ test("the spec's blocks out, a comment of the issue named on the Spec view's add
 });
 
 // The Spec view lands on the row an address names until the reader's first act since they
-// followed the address, as the outline does. With the messages read out the stage puts the focus
-// on the statement's row, the view's tab stop, and the reader then presses a control outside the
-// stage, which takes the focus. Once the messages answer every read has settled, and the
+// followed the address, as the outline does, and draws no row before every read has settled.
+// With the messages read out the view draws nothing, and the reader presses a control outside
+// the stage, which takes the focus. Once the messages answer every read has settled, and the
 // comment's row is drawn without the focus: the control keeps it. Watched only from the landing's
 // start, the comment's row took the focus from the control.
 test("a press outside the stage before the Spec view's reads settle keeps the focus on the control pressed, off the comment's row the address names", async () => {
@@ -549,7 +555,11 @@ test("a press outside the stage before the Spec view's reads settle keeps the fo
   const control = document.body.appendChild(document.createElement("button"));
   try {
     const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "spec" });
-    await rowTakesFocus(view, SPEC_STATEMENT_ROW, "the Spec view with the messages out");
+    await act(() => nextFrame());
+    expect(
+      view.container.querySelector(SPEC_STATEMENT_ROW),
+      "the Spec view drew a row with the messages out"
+    ).toBeNull();
     act(() => {
       control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       control.focus();

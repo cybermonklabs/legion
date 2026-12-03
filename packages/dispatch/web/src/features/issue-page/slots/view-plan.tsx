@@ -17,6 +17,7 @@ import { EMPTY_STATE_LINES } from "../page-words";
 import { type PlanFailedRead, PlanFilterBody, type PlanReads } from "../plan-filter/PlanFilterBody";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
+import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -44,7 +45,14 @@ export function ViewPlanSlot({
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its tree, since
   // every reference its bars and steps draw waits on those names.
-  const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
+  const {
+    failed: refusedLines,
+    names,
+    namesHeld,
+    published,
+    readsSettled,
+    root,
+  } = useOutlineReads(issue);
   // The view waits on the reads of the two documents it draws from, and on no other: the plan's
   // blocks, which are its tasks, and the spec's, which are the statements a task serves. It is
   // these two reads and not `useIssueTree`'s `blocksHeld`, which counts the Verification and
@@ -148,31 +156,36 @@ export function ViewPlanSlot({
   // for the row to take onto its own stage: `IssuePresetPanels.tsx`'s `useOutlineEditing`, as the
   // outline's body reads it (`slots/body.tsx`).
   const { onEditing, panels } = useOutlineEditing(issue);
+  const firstFrame = useFirstFrame({ names, namesHeld, readsSettled }, address.filter);
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
       {/* The view's box: the width every view draws its content at (`pageColumn`), on a phone
           too, so Plan's column is Verification's and Decisions' there, 362 px at 390 px (design
-          part 5.1, row A26: no view keeps a width of its own). */}
+          part 5.1, row A26: no view keeps a width of its own). The body is drawn at the page's
+          first frame (`useFirstFrame`), the frame the view row draws its controls in, though it
+          draws from fewer reads than the row waits on. */}
       <div className={`${pageColumn} flex min-w-0 flex-col`}>
-        <PlanFilterBody
-          artifacts={artifacts}
-          context={view.context}
-          emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
-          focusReveal
-          // The words filter's Escape comes before the view is left.
-          holdsEscape={address.filter !== ""}
-          isClosed={isClosed}
-          namesLine={names}
-          onEditing={onEditing}
-          plan={plan}
-          published={published}
-          reads={reads}
-          {...(request === undefined ? {} : { request })}
-          reveal={reveal}
-          root={view.root}
-          rootRow={view.rootRow}
-        />
+        {firstFrame ? (
+          <PlanFilterBody
+            artifacts={artifacts}
+            context={view.context}
+            emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
+            focusReveal
+            // The words filter's Escape comes before the view is left.
+            holdsEscape={address.filter !== ""}
+            isClosed={isClosed}
+            namesLine={names}
+            onEditing={onEditing}
+            plan={plan}
+            published={published}
+            reads={reads}
+            {...(request === undefined ? {} : { request })}
+            reveal={reveal}
+            root={view.root}
+            rootRow={view.rootRow}
+          />
+        ) : null}
       </div>
       {panels}
     </NoTooltips>

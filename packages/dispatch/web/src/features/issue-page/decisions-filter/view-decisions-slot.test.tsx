@@ -4,6 +4,7 @@ import { act, cleanup, type RenderResult, render, waitFor } from "@testing-libra
 import type { ReactNode } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
+import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
@@ -14,7 +15,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import type { Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
+import type { IssueAskRow, IssueDecisions } from "../../../api/types";
 import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -124,18 +125,24 @@ test("a block no node carries, named on the Decisions view's address, draws the 
 // read is held.
 test("a comment the tree holds, named beside the Decisions view, keeps the view, with the focus on the comment's row", async () => {
   const comments = spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS]);
-  // The messages read, which answers last: with it every read is held, and the view has told the
-  // stage whether its tree draws the comment.
+  // The messages read, which answers last: with it out the view draws no row, and once it answers
+  // every read is held, the view draws its rows and has told the stage whether its tree draws the
+  // comment.
   const messagesOut = Promise.withResolvers<[]>();
   spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
   try {
     const view = drawStage("?comment=reply-b");
+    await act(() => nextFrame());
+    expect(
+      view.container.querySelector("[data-decisions-body] [data-node-row]"),
+      "the view drew a row with the messages out"
+    ).toBeNull();
+    await act(async () => messagesOut.resolve([]));
     await waitFor(() =>
       expect(focusedRow(), `the stage drew ${drawnSlot(view)}, with the focus on no row`).toBe(
         "reply-b"
       )
     );
-    await act(async () => messagesOut.resolve([]));
     expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
     expect(focusedRow(), "the focus left the comment's row").toBe("reply-b");
   } finally {
@@ -167,19 +174,25 @@ const WRITE_UP_NODE = decisionNode("writeup").id;
 test("a person's write-up of an answered question, named on the Decisions view's address, keeps the view, with the focus on the question's row", async () => {
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
-  // The messages read, which answers last: with it every read is held, and the view has told the
-  // stage whether its tree draws the write-up.
+  // The messages read, which answers last: with it out the view draws no row, and once it answers
+  // every read is held, the view draws its rows and has told the stage whether its tree draws the
+  // write-up.
   const messagesOut = Promise.withResolvers<[]>();
   spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
   try {
     const view = drawStage("#b-writeup");
+    await act(() => nextFrame());
+    expect(
+      view.container.querySelector("[data-decisions-body] [data-node-row]"),
+      "the view drew a row with the messages out"
+    ).toBeNull();
+    await act(async () => messagesOut.resolve([]));
     await waitFor(() =>
       expect(
         focusedRow(),
         `the write-up's address left the focus elsewhere; the stage drew ${drawnSlot(view)}`
       ).toBe("ask-answered")
     );
-    await act(async () => messagesOut.resolve([]));
     expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
     expect(focusedRow(), "the focus left the question's row").toBe("ask-answered");
     expect(
@@ -193,20 +206,20 @@ test("a person's write-up of an answered question, named on the Decisions view's
 });
 
 // Until the asks read answers, nothing tells the write-up from a decision of the person's own, so
-// the list draws it as one, under the reader's decisions. The address waits for the asks rather
-// than land on that row, which leaves the list once they answer and would take the focus with it.
+// the view draws no row at all: its rows wait on every read of the tree (`useFirstFrame`), the
+// asks' among them. The address waits for the asks rather than land on a row that leaves the
+// list once they answer and would take the focus with it.
 test("a write-up's address waits for the asks read, which answers after the decisions read, and lands on the question's row", async () => {
   const asksOut = Promise.withResolvers<IssueAskRow[]>();
   const asks = spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
   try {
     const view = drawStage("#b-writeup");
-    await waitFor(() =>
-      expect(
-        view.container.querySelector(`[data-node-id="${WRITE_UP_NODE}"]`),
-        "the write-up was drawn as no decision of its own while the asks read is out"
-      ).not.toBeNull()
-    );
+    await act(() => nextFrame());
+    expect(
+      view.container.querySelector(`[data-node-id="${WRITE_UP_NODE}"]`),
+      "the write-up was drawn while the asks read is out"
+    ).toBeNull();
     await act(async () => asksOut.resolve([...ASKED]));
     await waitFor(() =>
       expect(
@@ -248,9 +261,9 @@ test("a write-up's address under words its question does not hold draws the outl
 });
 
 /** The outline's row of the write-up, drawn in the Decisions view's place at the write-up's
- *  address under words its question does not hold: the decisions read is held until the view is
- *  drawn, `press` is done then where it is given, and once the outline draws the row every frame
- *  asked for till then is run (`frames`). */
+ *  address under words its question does not hold: the decisions read is held until the stage has
+ *  drawn nothing for it, `press` is done then where it is given, and once the outline draws the
+ *  row every frame asked for till then is run (`frames`). */
 async function writeUpRowAfter(
   frames: { readonly run: () => Promise<void> },
   press?: () => void
@@ -258,11 +271,12 @@ async function writeUpRowAfter(
   const decisionsOut = Promise.withResolvers<typeof WRITE_UP>();
   spyOn(api, "getIssueDecisions").mockReturnValue(decisionsOut.promise);
   const view = drawStage("?q=flag#b-writeup");
-  await waitFor(() =>
-    expect(drawnSlot(view), "the stage drew no view while the decisions read is out").toBe(
-      "the view"
-    )
-  );
+  // With the decisions read out the view draws no row (`useFirstFrame`). The case runs its frames
+  // by hand (`framesByHand`), so a microtask is what passes here.
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(drawnSlot(view), "the stage drew a slot while the decisions read is out").toBe("nothing");
   if (press !== undefined) act(press);
   await act(async () => decisionsOut.resolve(WRITE_UP));
   const row = await waitFor(() => {
@@ -281,8 +295,8 @@ async function writeUpRowAfter(
 
 // The outline lands on the address's node until the reader's first act since they followed the
 // address (`IssueTree`'s `addressActs`), which the stage watches from the following's drawing
-// whichever slot it draws. With the decisions read out the view stays drawn, and a press then on
-// a control outside the stage is an act of that following: once the read answers, the outline
+// whichever slot it draws. With the decisions read out the view draws nothing, and a press then
+// on a control outside the stage is an act of that following: once the read answers, the outline
 // drawn in the view's place leaves the focus on the control. With no act, the same address lands
 // on the outline's row of the write-up.
 test("a press while the view is drawn keeps the focus on the control pressed, where the outline drawn in the view's place lands on its row with no act", async () => {
@@ -305,40 +319,6 @@ test("a press while the view is drawn keeps the focus on the control pressed, wh
     ).toHaveFocus();
   } finally {
     frames.restore();
-  }
-});
-
-/** The Decisions view's row of the ask `id`. */
-function askRow(id: string): string {
-  return `[data-decisions-body] [data-node-row][data-node-id="${id}"]`;
-}
-
-// A key pressed on a row of the view is an act of the following too, but the row that holds the
-// focus leaves the page with the view where the view then draws no node the address names. The
-// outline drawn in the view's place lands as it does where the reader pressed nothing: with the
-// comments read out the view draws the questions, `j` is pressed on the first one's row, and once
-// the comments answer, the outline's line that the issue holds no such comment takes the focus.
-test("`j` on a row of the Decisions view, before it draws the outline's line for a comment the issue holds none of in its place, leaves the focus on that line", async () => {
-  spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
-  const commentsOut = Promise.withResolvers<Comment[]>();
-  spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
-  const read = commentGone();
-  try {
-    const view = drawStage(`?comment=${GONE_COMMENT}`);
-    await rowTakesFocus(view, askRow("ask-open"), "the Decisions view with the comments out");
-    act(() => {
-      document.activeElement?.dispatchEvent(
-        new KeyboardEvent("keydown", { bubbles: true, key: "j" })
-      );
-    });
-    expect(
-      view.container.querySelector(askRow("ask-open")),
-      `the focus left the first question's row at \`j\` for ${focusedRow() ?? document.activeElement?.tagName}`
-    ).toHaveFocus();
-    await act(async () => commentsOut.resolve([]));
-    await goneLineTakesFocus(view, "the comments answering after `j`");
-  } finally {
-    read.mockRestore();
   }
 });
 
@@ -544,12 +524,17 @@ test("under the Decisions view and words, a fragment the browser changes under o
   spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
   const decisions = `${presetPath(KEY, "decisions")}?q=flag`;
   const view = drawAtBrowserEntry(`${decisions}#b-d1`, issueDetails());
+  await act(() => nextFrame());
+  expect(
+    view.container.querySelector("[data-decisions-body] [data-node-row]"),
+    "the view drew a row with the messages out"
+  ).toBeNull();
+  await act(async () => messagesOut.resolve([]));
   await rowTakesFocus(
     view,
     `[data-decisions-body] [data-node-row][data-node-id="${decisionNode("d1").id}"]`,
     "the decision's fragment"
   );
-  await act(async () => messagesOut.resolve([]));
   expect(drawnSlot(view), "the decision's fragment drew the outline in place of the view").toBe(
     "the view"
   );

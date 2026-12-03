@@ -18,6 +18,7 @@ import {
   type VerificationRead,
   type VerificationReads,
 } from "../verification-filter/VerificationFilterBody";
+import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -39,7 +40,7 @@ export function ViewVerificationSlot({
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its tree, since
   // every reference its rows draw waits on those names.
-  const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
+  const { failed, names, namesHeld, published, readsSettled, root } = useOutlineReads(issue);
   const { checks, documentId, reads } = useVerificationReads(issue.key);
   // The address's own node is resolved against the whole tree and then kept by the view, so an
   // address that names a node the view holds no row for still draws it, as the outline resolves
@@ -79,25 +80,29 @@ export function ViewVerificationSlot({
     onAddressDrawn
   );
   const addressed = useMemo(() => ({ named, tell: onAddressDrawn }), [named, onAddressDrawn]);
+  const firstFrame = useFirstFrame({ names, namesHeld, readsSettled }, address.filter);
   return (
     <NoTooltips>
-      {/* The stage's column, which the body draws its own measure in. */}
+      {/* The stage's column, which the body draws its own measure in. The body is drawn at the
+          page's first frame (`useFirstFrame`), the frame the view row draws its controls in. */}
       <div className="flex w-full min-w-0 flex-col">
-        <VerificationFilterBody
-          // The reader's acts since the address was followed, which the stage watches and the
-          // body's landing reads: a reader who acted keeps the page as they left it.
-          {...(acts === undefined ? {} : { addressActs: acts })}
-          {...(tells ? { addressed } : {})}
-          checks={checks}
-          context={view.context}
-          namesLine={names}
-          published={published}
-          reads={reads}
-          readsSettled={readsSettled}
-          {...(revealed === undefined ? {} : { reveal: revealed })}
-          view={view.root}
-          whole={whole}
-        />
+        {firstFrame ? (
+          <VerificationFilterBody
+            // The reader's acts since the address was followed, which the stage watches and the
+            // body's landing reads: a reader who acted keeps the page as they left it.
+            {...(acts === undefined ? {} : { addressActs: acts })}
+            {...(tells ? { addressed } : {})}
+            checks={checks}
+            context={view.context}
+            namesLine={names}
+            published={published}
+            reads={reads}
+            readsSettled={readsSettled}
+            {...(revealed === undefined ? {} : { reveal: revealed })}
+            view={view.root}
+            whole={whole}
+          />
+        ) : null}
       </div>
     </NoTooltips>
   );

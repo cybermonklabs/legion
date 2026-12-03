@@ -17,6 +17,7 @@ import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
 import { nodesInOrder } from "../tree-keys";
+import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -88,34 +89,39 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   }, [onAddressDrawn, revealed, tells, view.root]);
   const request = useOutlineRequest();
   const { onEditing, panels } = useOutlineEditing(issue);
+  const firstFrame = useFirstFrame({ names, namesHeld, readsSettled }, address.filter);
   return (
     <NoTooltips>
       {/* The view's measure: the width every view draws its content at (`pageColumn`), on a
           phone too, 362 px at 390 px as Verification's, Plan's and Decisions' (design part 5.1).
           A statement draws no bullet, so it takes none of the outline's phone bleed, which keeps
-          the outline's bullets in the prototype's place (`pageOutlineColumn`). */}
+          the outline's bullets in the prototype's place (`pageOutlineColumn`). The body is drawn
+          at the page's first frame (`useFirstFrame`), the frame the view row draws its controls
+          in, though it draws from fewer reads than the row waits on. */}
       <div className={`${pageColumn} flex min-w-0 flex-col`}>
-        <SpecFilterBody
-          // The reader's acts since the address was followed, which the stage watches and the
-          // body's landing reads: a reader who acted keeps the page as they left it.
-          {...(acts === undefined ? {} : { addressActs: acts })}
-          context={view.context}
-          counts={counts}
-          emptyLine={address.filter === "" ? EMPTY_STATE_LINES.spec : EMPTY_STATE_LINES.no_match}
-          // The words filter's Escape comes before the view is left; turning the view off with
-          // Escape is a later step of the page's key table.
-          holdsEscape={address.filter !== ""}
-          issue={issue}
-          namesLine={names}
-          onEditing={onEditing}
-          published={published}
-          reader={viewer}
-          readsSettled={readsSettled}
-          {...(request === undefined ? {} : { request })}
-          {...(revealed === undefined ? {} : { reveal: revealed })}
-          root={root}
-          view={view.root}
-        />
+        {firstFrame ? (
+          <SpecFilterBody
+            // The reader's acts since the address was followed, which the stage watches and the
+            // body's landing reads: a reader who acted keeps the page as they left it.
+            {...(acts === undefined ? {} : { addressActs: acts })}
+            context={view.context}
+            counts={counts}
+            emptyLine={address.filter === "" ? EMPTY_STATE_LINES.spec : EMPTY_STATE_LINES.no_match}
+            // The words filter's Escape comes before the view is left; turning the view off with
+            // Escape is a later step of the page's key table.
+            holdsEscape={address.filter !== ""}
+            issue={issue}
+            namesLine={names}
+            onEditing={onEditing}
+            published={published}
+            reader={viewer}
+            readsSettled={readsSettled}
+            {...(request === undefined ? {} : { request })}
+            {...(revealed === undefined ? {} : { reveal: revealed })}
+            root={root}
+            view={view.root}
+          />
+        ) : null}
       </div>
       {panels}
     </NoTooltips>

@@ -1,13 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -26,6 +18,7 @@ import type { SlotProps } from "../slot-props";
 import { useWaitingCount, useWaitingSettled } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useOfferedFilter, useStateOn, useWriteState, useWriteWords } from "../view-row-tools";
+import { useFirstFrame, useOnceTrue } from "./first-frame";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -50,11 +43,13 @@ import { useOfferedFilter, useStateOn, useWriteState, useWriteWords } from "../v
  * differ. It is never drawn at 0 or while that read has not answered.
  *
  * The row hands its counts over in one frame (design part 5, "A count that comes after the first
- * paint"), once the tree's reads, the reader's login and, under `?q=`, the names have answered
- * or failed (`readsSettled`) and the row's typeface has arrived (`useTypefaceArrived`). Under
- * Conversation and the four filters, whose rows wait on those reads, the row draws its controls
- * in that frame, the frame in which the view's rows first draw, with their counts, and until
- * then its line stands empty at its height with no control at all, the Outline control, the
+ * paint"), at the page's first frame (`useFirstFrame`, `first-frame.ts`): once the tree's reads,
+ * the reader's login and, under `?q=`, the names have answered or failed and the page's typeface
+ * has arrived. Each view's own slot waits on the same gate before it draws a row (`view-spec.tsx`,
+ * `view-plan.tsx`, `view-verification.tsx`, `view-decisions.tsx`, `body.tsx`), so under
+ * Conversation and the four filters the row draws its controls, with their counts, in the frame
+ * in which the view's rows first draw, whichever reads each view's body draws from; until then
+ * its line stands empty at its height with no control at all, the Outline control, the
  * Filter control and Keys included (`IssuePresets`'s `held`). Under Dashboard and Threads the
  * controls stand at the first paint with their names alone, so the reader can leave at once, and
  * every count, Threads' too, comes in one frame once the waiting read has answered or failed as
@@ -104,16 +99,13 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
   const waitingSettled = useWaitingSettled(issue.key, issue.project);
-  const typeface = useTypefaceArrived();
   const on = address.preset;
   // Dashboard and Threads draw their controls at the first paint, names alone, since the reader
-  // leaves them at once; the other views' rows wait for the reads and draw the row in one frame.
+  // leaves them at once; the other views' rows wait for the first frame (`useFirstFrame`), the
+  // one gate the view's own rows wait on too, and draw the row in it.
   const standsAtOnce = on === "dashboard" || on === "threads";
-  const treeSettled =
-    readsSettled &&
-    login.isPending === false &&
-    (namesHeld || names.length > 0 || address.filter === "");
-  const counted = useOnceTrue(treeSettled && typeface && (!standsAtOnce || waitingSettled));
+  const firstFrame = useFirstFrame({ names, namesHeld, readsSettled }, address.filter);
+  const counted = useOnceTrue(firstFrame && (!standsAtOnce || waitingSettled));
   const pane = usePane();
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
@@ -150,39 +142,6 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
  *  the control then draws its name alone, and Threads' header line draws none either. */
 function threadsSignal(count: number | undefined): PresetSignal | undefined {
   return count === undefined || count === 0 ? undefined : { count };
-}
-
-/** The family of the page's own typeface (`styles.css`'s `@font-face`). */
-const PAGE_TYPEFACE = "Dispatch Inter";
-
-/**
- * Whether the page's typeface has arrived, or failed to: the view row draws its controls, and
- * their counts, only after it has, so the widths they are drawn at are the ones they keep (a
- * face that swaps in later changes each word's width). The face is asked for here by its family
- * (`document.fonts.load`), so a page that draws no text in it yet does not wait for ever. A
- * document that has no font set has the face already.
- */
-function useTypefaceArrived(): boolean {
-  const [arrived, setArrived] = useState(() => typeof document.fonts?.load !== "function");
-  useEffect(() => {
-    if (arrived) return;
-    let current = true;
-    const settle = () => {
-      if (current) setArrived(true);
-    };
-    document.fonts.load(`1em "${PAGE_TYPEFACE}"`).then(settle, settle);
-    return () => {
-      current = false;
-    };
-  }, [arrived]);
-  return arrived;
-}
-
-/** Whether `now` has been true in this render or an earlier one: once it is, it stays. */
-function useOnceTrue(now: boolean): boolean {
-  const [was, setWas] = useState(now);
-  if (now && !was) setWas(true);
-  return now || was;
 }
 
 /**
