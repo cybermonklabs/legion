@@ -101,7 +101,7 @@ import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";
@@ -1680,6 +1680,79 @@ describe("envoy OMP extension", () => {
       }
     });
   }
+
+  // dispatch://LINUX-2461/comment/02b9c28d-9552-4f28-9ba1-d08d159b3d6a: Dispatch accepted a person's Send
+  // while an earlier card held the host handoff, and the host left before it took the Send. The
+  // closed relay returns the frame, and the listener sends it to the session's next relay, which
+  // shows it once the host is back. The person must not also be told that the message was not
+  // sent: a Send they repeat on that word would reach the session twice.
+  test("a Send accepted before the host leaves is shown on its return and never answered as unsent", async () => {
+    const readingAsks = Promise.withResolvers<void>();
+    const releaseAsks = Promise.withResolvers<void>();
+    const accepting = Promise.withResolvers<void>();
+    let host = "ses_delivery";
+    let started = false;
+    const { agent, context, fixture, replies, sends } = await bootDirectSession(
+      "accepted-send-return",
+      {
+        accept: (count) => {
+          accepting.resolve();
+          return acceptOnce()(count);
+        },
+        dispatch: async (url) => {
+          if (url.pathname !== "/api/v1/asks/open") return undefined;
+          if (host === "ses_delivery" && !started) {
+            started = true;
+            readingAsks.resolve();
+            await releaseAsks.promise;
+          }
+          return noOpenAsks(host);
+        },
+        hostSessionID: () => host,
+        idle: () => true,
+        sideTurn: () => "PROCEEDING",
+      }
+    );
+    const send = directDispatchEnvelope("steer", "accepted-before-leaving");
+    const inbox = "_INBOX.accepted-before-leaving";
+    const answers = (subject: string) =>
+      natsState.published
+        .filter((published) => published.subject === subject)
+        .map(({ data }) => new TextDecoder().decode(data));
+    const shown = () =>
+      sends.filter(({ content }) => JSON.stringify(content).includes(DIRECT_MESSAGE_BODY)).length;
+    try {
+      agent.push(personStatusEvent("held-card"));
+      await settled("the card's Open Asks request", readingAsks.promise);
+      agent.push(send, inbox);
+      await settled("Dispatch's accept of the Send", accepting.promise);
+
+      host = "ses_elsewhere";
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+      releaseAsks.resolve();
+      await until("the closed relay to answer the accepted Send's frame", () =>
+        answers(inbox).some((answer) => answer === "nak" || answer === "done")
+      );
+
+      host = "ses_delivery";
+      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+      const resumed = natsState.controls.get("notifications.agent.ses_delivery");
+      if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
+      expect(answers(inbox)).toEqual(["received", "nak"]);
+      resumed.push(send, `${inbox}.again`);
+      await until("the returned Send to reach the session", () => shown() > 0);
+      await span(
+        250,
+        "a refusal from the closed relay is posted off its relay's queue (offWorker)"
+      );
+    } finally {
+      releaseAsks.resolve();
+    }
+    expect(shown()).toBe(1);
+    expect(
+      replies.filter(({ body }) => JSON.stringify(body).includes("The message was not sent"))
+    ).toEqual([]);
+  });
 
   test("does not POST a queued Send when the host moves during its credential trade", async () => {
     const broker = stubBroker("accept-before-first-post");
