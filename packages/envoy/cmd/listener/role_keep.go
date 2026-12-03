@@ -2354,21 +2354,30 @@ func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict
 	cfg.logger.Info(report.storedLine, report.attrs...)
 }
 
+// noticedCopyOf is the copy item, stored at stored on role's kept lane, as both of its notices
+// name it (bus.NoticedCopy, bus.KeptCopyExpiry, bus.KeptCopyForwarded): its envelope, its source
+// event id, its key, its stream sequence and when the stream stored it.
+func noticedCopyOf(role string, stored bus.StoredMessage, item contracts.Envelope) bus.NoticedCopy {
+	return bus.NoticedCopy{
+		EventID:       item.EventID,
+		SourceEventID: item.SourceEventID,
+		Role:          role,
+		DedupeKey:     item.DedupeKey,
+		Sequence:      stored.Sequence,
+		KeptAt:        stored.Time.UnixMilli(),
+	}
+}
+
 // keptCopyExpiry is the expiry notice of the copy item, stored at stored on role's kept lane and
-// dropped at dropped for drop: its event, the attempt its message id names (bus.KeptCopyAttempt),
-// its key, its stream sequence, when the stream stored it and the walk dropped it, whether the
-// copy's forward may have reached the session that held the role (keptRoleDrop.forwarded), and
-// why the walk dropped it (keptRoleDrop.expiryCause), with the delivery mode the holder does not
-// advertise for a delivery mode drop that read it.
+// dropped at dropped for drop: the copy (noticedCopyOf), the attempt its message id names
+// (bus.KeptCopyAttempt), when the walk dropped it, whether the copy's forward may have reached
+// the session that held the role (keptRoleDrop.forwarded), and why the walk dropped it
+// (keptRoleDrop.expiryCause), with the delivery mode the holder does not advertise for a delivery
+// mode drop that read it.
 func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) bus.KeptCopyExpiry {
 	notice := bus.KeptCopyExpiry{
-		EventID:            item.EventID,
-		SourceEventID:      item.SourceEventID,
-		Role:               role,
+		NoticedCopy:        noticedCopyOf(role, stored, item),
 		Attempt:            bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
-		DedupeKey:          item.DedupeKey,
-		Sequence:           stored.Sequence,
-		KeptAt:             stored.Time.UnixMilli(),
 		DroppedAt:          dropped.UnixMilli(),
 		ForwardUnconfirmed: drop.forwarded,
 		Cause:              drop.expiryCause(),
@@ -2394,12 +2403,12 @@ func (d keptRoleDrop) expiryCause() string {
 }
 
 // tellDispatchForwarded stores the forward notice of item, the copy stored at stored on role's
-// kept lane, when it is a copy of Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery)
-// that reached holder at at: forwarded to it by this walk, or taken by it already
-// (keptCopyVerdict.takenBy). Dispatch's outbox settles the delivery's attempts the copy carried as
-// delivered to holder by it (internal/dispatch/outbox, readKeptForwards), so an attempt whose
-// message asks for no reply does not stay queued after the role's session has it. The notice goes
-// on the role's forward subject under the copy's own message id
+// kept lane (noticedCopyOf), when it is a copy of Dispatch's delivery of a post
+// (bus.KeptCopyDispatchDelivery) that reached holder at at: forwarded to it by this walk, or taken
+// by it already (keptCopyVerdict.takenBy). Dispatch's outbox settles the delivery's attempts the
+// copy carried as delivered to holder by it (internal/dispatch/outbox, readKeptForwards), so an
+// attempt whose message asks for no reply does not stay queued after the role's session has it.
+// The notice goes on the role's forward subject under the copy's own message id
 // (bus.Client.PublishKeptCopyForwarded), so every walk that forwards or ends the copy stores it
 // once. Every other copy stores nothing and returns nil. A notice the stream refused or did not
 // acknowledge is returned, and the walk leaves the copy for its next walk.
@@ -2407,16 +2416,7 @@ func tellDispatchForwarded(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	if bus.ClassifyKeptCopy(item) != bus.KeptCopyDispatchDelivery {
 		return nil
 	}
-	notice := bus.KeptCopyForwarded{
-		EventID:       item.EventID,
-		SourceEventID: item.SourceEventID,
-		Role:          role,
-		Session:       holder,
-		DedupeKey:     item.DedupeKey,
-		Sequence:      stored.Sequence,
-		KeptAt:        stored.Time.UnixMilli(),
-		ForwardedAt:   at.UnixMilli(),
-	}
+	notice := bus.KeptCopyForwarded{NoticedCopy: noticedCopyOf(role, stored, item), Session: holder, ForwardedAt: at.UnixMilli()}
 	if err := cfg.client.PublishKeptCopyForwarded(ctx, notice); err != nil {
 		return fmt.Errorf("tell Dispatch role %s's kept message %s reached %s: %w", role, item.EventID, holder, err)
 	}

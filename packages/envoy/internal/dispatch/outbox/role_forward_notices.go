@@ -57,7 +57,7 @@ func (o *Outbox) readKeptForwards(ctx context.Context, hold fence) (full, failed
 //
 // A notice is passed over with one Error line, and only the cursor moves, when it names no such
 // copy: its body does not decode; its dedupe key and its source event id do not name a delivery's
-// copy (bus.KeptCopyForwarded.CopyKind); its role is no role name (roles.Valid); it names no
+// copy (bus.NoticedCopy.CopyKind); its role is no role name (roles.Valid); it names no
 // session; it was stored on another role's forward subject than the one its role names; the stream
 // holds something else than that copy at the sequence the notice names, or holds that copy under
 // another envelope than the notice names (noticedCopy); or the post it names is one the store holds
@@ -82,7 +82,7 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's forward subject", stored.Subject, notice.Role)
 	default:
 		// Read before the transaction, which holds no lock across a read of NATS.
-		reason, err := noticedCopy(ctx, deps.KeptLanes, stored, forwardedCopyRef(notice))
+		reason, err := noticedCopy(ctx, deps.KeptLanes, stored, notice.NoticedCopy)
 		if err != nil {
 			return err
 		}

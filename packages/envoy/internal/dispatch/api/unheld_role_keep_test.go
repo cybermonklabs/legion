@@ -49,7 +49,7 @@ var unheldRoleCauses = []string{
 
 // The outcomes of a role route no live session holds.
 const (
-	// toNewestSession is #6218's target for a role whose newest entry's project answers: that
+	// toNewestSession is the target for a role whose newest entry's project answers: that
 	// session, which the listener hands the send to its daemon for, and no publish.
 	toNewestSession = "sent to the newest session"
 	// keptForTheRole is the send kept on the role's topic: one publish, kept, the attempt queued

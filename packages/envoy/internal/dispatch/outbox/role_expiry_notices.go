@@ -220,7 +220,7 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // which publishes the events the record appended, if any, once it has committed, and writes
 // nothing and answers errNotTheHolder while the publisher hold is not instance's. A notice is of
 // one of the two kinds of copy Dispatch answers for, by the one rule the listener classified the
-// copy by (bus.KeptCopyExpiry.CopyKind):
+// copy by (bus.NoticedCopy.CopyKind):
 //
 //   - a copy Dispatch's outbox kept for a role (bus.KeptCopyOutbox) names the outbox's event by
 //     its decimal id: the notice is recorded in outbox_role_copy_expiries (recordExpiry), which may
@@ -275,7 +275,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
 	default:
 		// Read before the transaction, which holds no lock across a read of NATS.
-		reason, err := noticedCopy(ctx, deps.KeptLanes, stored, expiredCopyRef(notice))
+		reason, err := noticedCopy(ctx, deps.KeptLanes, stored, notice.NoticedCopy)
 		if err != nil {
 			return err
 		}
@@ -612,40 +612,18 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	return receipts, true, nil
 }
 
-// keptCopyRef is the copy on a role's kept lane a listener's notice names: the role, the stream
-// sequence the copy was stored at, the copy's envelope, its source event id and dedupe key, and
-// the kind of copy those two say it is (bus.KeptCopyExpiry.CopyKind, bus.KeptCopyForwarded.CopyKind).
-// An expiry notice (expiredCopyRef) and a forward notice (forwardedCopyRef) name a copy alike, so
-// one read judges both (noticedCopy).
-type keptCopyRef struct {
-	role, eventID, sourceEventID, dedupeKey string
-	sequence                                uint64
-	kind                                    bus.KeptCopyKind
-}
-
-// expiredCopyRef is the copy an expiry notice names.
-func expiredCopyRef(notice bus.KeptCopyExpiry) keptCopyRef {
-	return keptCopyRef{role: notice.Role, eventID: notice.EventID, sourceEventID: notice.SourceEventID,
-		dedupeKey: notice.DedupeKey, sequence: notice.Sequence, kind: notice.CopyKind()}
-}
-
-// forwardedCopyRef is the copy a forward notice names.
-func forwardedCopyRef(notice bus.KeptCopyForwarded) keptCopyRef {
-	return keptCopyRef{role: notice.Role, eventID: notice.EventID, sourceEventID: notice.SourceEventID,
-		dedupeKey: notice.DedupeKey, sequence: notice.Sequence, kind: notice.CopyKind()}
-}
-
 // noticedCopy reads the copy a notice names (named) back from reader, at the sequence it names on
 // its role's kept lane (laneCopyAt), and answers why that is not the copy a listener dropped or
 // forwarded that the notice names - the copy of its event, or of its delivery's post, under its
-// dedupe key, of the kind the notice's own key and source event id say, and whose envelope is the
-// notice's - or "" when it may be. A listener stores a copy's notice after it reads the copy,
-// names the copy's own envelope in it (EventID), and notices only a copy that decodes and that
-// bus.ClassifyKeptCopy, by which the listener's walk judges each copy it drops or forwards
-// (judgeKeptRoleCopy and tellDispatchForwarded in cmd/listener/role_keep.go), calls one Dispatch
-// answers for (bus.KeptCopyKind.IsDispatch): one Dispatch's outbox kept (bus.KeptCopyOutbox), or
-// one of Dispatch's delivery of a post that the publish route kept (bus.KeptCopyDispatchDelivery),
-// so:
+// dedupe key, of the kind the notice's own key and source event id say (bus.NoticedCopy.CopyKind),
+// and whose envelope is the notice's - or "" when it may be. An expiry notice and a forward notice
+// embed the copy they name alike (bus.NoticedCopy), so this one read judges both. A listener
+// stores a copy's notice after it reads the copy, names the copy's own envelope in it (EventID),
+// and notices only a copy that decodes and that bus.ClassifyKeptCopy, by which the listener's walk
+// judges each copy it drops or forwards (judgeKeptRoleCopy and tellDispatchForwarded in
+// cmd/listener/role_keep.go), calls one Dispatch answers for (bus.KeptCopyKind.IsDispatch): one
+// Dispatch's outbox kept (bus.KeptCopyOutbox), or one of Dispatch's delivery of a post that the
+// publish route kept (bus.KeptCopyDispatchDelivery), so:
 //
 //   - the copy's sequence is below the notice's own (stored);
 //   - a message the lane holds there is the notice's copy only when it decodes and is Dispatch's
@@ -668,27 +646,27 @@ func forwardedCopyRef(notice bus.KeptCopyForwarded) keptCopyRef {
 //     copy of the lane's ended at, and the notice is passed over.
 //
 // A failed read is returned, and the notice is read again on the next pass.
-func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, named keptCopyRef) (string, error) {
-	if named.sequence == 0 || named.sequence >= stored.Sequence {
-		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", named.sequence, stored.Sequence), nil
+func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, named bus.NoticedCopy) (string, error) {
+	if named.Sequence == 0 || named.Sequence >= stored.Sequence {
+		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", named.Sequence, stored.Sequence), nil
 	}
-	held, err := laneCopyAt(ctx, reader, named.role, named.sequence, named.kind, named.sourceEventID, named.dedupeKey)
+	held, err := laneCopyAt(ctx, reader, named.Role, named.Sequence, named.CopyKind(), named.SourceEventID, named.DedupeKey)
 	if err != nil {
 		return "", err
 	}
 	switch held.state {
 	case laneCopyOfEvent:
-		if held.item.EventID != named.eventID {
+		if held.item.EventID != named.EventID {
 			return fmt.Sprintf("role %s's kept lane holds at sequence %d event %s's copy under dedupe key %s as envelope %q, not the notice's envelope %q",
-				named.role, named.sequence, named.sourceEventID, named.dedupeKey, held.item.EventID, named.eventID), nil
+				named.Role, named.Sequence, named.SourceEventID, named.DedupeKey, held.item.EventID, named.EventID), nil
 		}
 		return "", nil
 	case laneCopyUndecodable:
 		return fmt.Sprintf("role %s's kept lane holds at sequence %d a message no read can decode, which is no copy Dispatch answers for: %v",
-			named.role, named.sequence, held.decodeErr), nil
+			named.Role, named.Sequence, held.decodeErr), nil
 	case laneCopyOther:
 		return fmt.Sprintf("role %s's kept lane holds at sequence %d another copy than event %s's under dedupe key %s (event %q, source %q, dedupe key %q)",
-			named.role, named.sequence, named.sourceEventID, named.dedupeKey, held.item.SourceEventID, held.item.Source, held.item.DedupeKey), nil
+			named.Role, named.Sequence, named.SourceEventID, named.DedupeKey, held.item.SourceEventID, held.item.Source, held.item.DedupeKey), nil
 	}
 	first, err := reader.NextStoredMessage(ctx, ">", 1)
 	switch {
@@ -696,11 +674,11 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 		return "", nil
 	case err != nil:
 		return "", fmt.Errorf("read the first message the stream holds: %w", err)
-	case named.sequence < first.Sequence:
+	case named.Sequence < first.Sequence:
 		return "", nil
 	}
 	return fmt.Sprintf("role %s's kept lane holds nothing at sequence %d, which is at or past the first message the stream holds (%d), so no copy of the lane's ended there",
-		named.role, named.sequence, first.Sequence), nil
+		named.Role, named.Sequence, first.Sequence), nil
 }
 
 type laneCopyState int

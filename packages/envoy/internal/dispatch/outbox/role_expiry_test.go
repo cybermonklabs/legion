@@ -57,10 +57,12 @@ func expiryNoticeOf(t *testing.T, role string, stored bus.StoredMessage) bus.Kep
 	t.Helper()
 	item := envelopeOf(t, stored)
 	return bus.KeptCopyExpiry{
-		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
+		NoticedCopy: bus.NoticedCopy{
+			EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
+			DedupeKey: item.DedupeKey, Sequence: stored.Sequence, KeptAt: stored.Time.UnixMilli(),
+		},
 		Attempt:   bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
-		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
-		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
+		DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
 	}
 }
 

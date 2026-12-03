@@ -236,7 +236,8 @@ const (
 	// when a cancel retells it.
 	stoppedByCancelledRelease
 	// StoppedByExit: the agent's own exit stopped the session of a tree root's architect, which
-	// the exit suspended rather than retired (supervise.SuspendedByExit). A role message, a notice
+	// the exit suspended rather than retired (supervise.SuspendedByExit). A message published to its
+	// role topic, a message to its session or on a topic it follows, a notice the daemon holds for it,
 	// or a task wakes it as a released claim is woken (listenerWakeExited).
 	StoppedByExit
 )

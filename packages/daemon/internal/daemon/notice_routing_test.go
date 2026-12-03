@@ -680,7 +680,7 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 	return createArchitectClaim(t, sup, issue, supervise.StateSuspended, source)
 }
 
-// R2 of dispatch://INFRA-6630: a notice for a tree root's architect its own exit suspended resumes
+// A notice for a tree root's architect its own exit suspended resumes
 // it, as a notice for a released one wakes it: the row's attempt resumes the claim by rule, waits
 // on its backoff, and is delivered once the woken session holds its role. A root the operator or
 // the controller suspended stays suspended, and its notice is held for it. While a project's pause

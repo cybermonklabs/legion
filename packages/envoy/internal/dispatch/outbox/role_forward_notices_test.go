@@ -25,8 +25,11 @@ func forward(t *testing.T, client *bus.Client, role, session string, stored bus.
 	t.Helper()
 	item := envelopeOf(t, stored)
 	notice := bus.KeptCopyForwarded{
-		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role, Session: session,
-		DedupeKey: item.DedupeKey, Sequence: stored.Sequence, KeptAt: stored.Time.UnixMilli(), ForwardedAt: time.Now().UnixMilli(),
+		NoticedCopy: bus.NoticedCopy{
+			EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
+			DedupeKey: item.DedupeKey, Sequence: stored.Sequence, KeptAt: stored.Time.UnixMilli(),
+		},
+		Session: session, ForwardedAt: time.Now().UnixMilli(),
 	}
 	if err := client.PublishKeptCopyForwarded(context.Background(), notice); err != nil {
 		t.Fatalf("store the forward notice of role %s's copy at %d: %v", role, stored.Sequence, err)

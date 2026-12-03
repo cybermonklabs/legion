@@ -92,7 +92,7 @@ func refusedForDispatchPost(t *testing.T, what string, response *httptest.Respon
 // claims the role first handed the copy once. The same body from any other caller cannot name the
 // post: the shared token, a session's broker token, another service's identity token, and
 // Dispatch's own token at a listener that names no Dispatch principal are each answered 403 naming
-// dispatch_post, and nothing is kept for any of them. The control is #5412's rule for everyone
+// dispatch_post, and nothing is kept for any of them. The control is the route's rule for everyone
 // else: the same publish from Dispatch's principal with no post, naming no source session, is
 // answered 404 and nothing is kept.
 func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *testing.T) {
@@ -846,8 +846,11 @@ func TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch(t *t
 			t.Fatalf("the stream holds %d forward notices for role %s, want one: %+v", len(notices), role, notices)
 		}
 		want := bus.KeptCopyForwarded{
-			EventID: held.item.EventID, SourceEventID: bus.DispatchPostEventID(deliveredPost), Role: role, Session: holder,
-			DedupeKey: held.item.DedupeKey, Sequence: held.sequence, KeptAt: held.stored.UnixMilli(), ForwardedAt: notices[0].notice.ForwardedAt,
+			NoticedCopy: bus.NoticedCopy{
+				EventID: held.item.EventID, SourceEventID: bus.DispatchPostEventID(deliveredPost), Role: role,
+				DedupeKey: held.item.DedupeKey, Sequence: held.sequence, KeptAt: held.stored.UnixMilli(),
+			},
+			Session: holder, ForwardedAt: notices[0].notice.ForwardedAt,
 		}
 		if notices[0].notice != want || want.ForwardedAt < want.KeptAt {
 			t.Fatalf("the forward notice is %+v, want %+v forwarded at or after its keep", notices[0].notice, want)

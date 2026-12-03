@@ -55,8 +55,7 @@ const (
 	idleRigRetroAfterClose = "retro-after-close"
 	idleRigClosedTree      = "closed-tree"
 	idleRigExpiredTree     = "expired-tree"
-	// The root whose architect's own exit suspends it, and a message to its role topic wakes it
-	// (dispatch://INFRA-6630 R2).
+	// The root whose architect's own exit suspends it, and a message to its role topic wakes it.
 	idleRigExitedArchitect = "exited-architect"
 	// The tree of two pods whose linger's end comes while the retro after the close of its child
 	// is open (INFRA-5602's s27): the root, and the child in its tree (idleRigChildOf).
@@ -442,7 +441,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigExpiredTreesArchitectRelaunched(t, rig)
 	})
 
-	// R2 of dispatch://INFRA-6630: a tree root's architect reports its own exit, which suspends its
+	// A tree root's architect reports its own exit, which suspends its
 	// claim. A message to its role topic, which no live session holds, is kept and its wake
 	// reported, the daemon starts the architect again in the session it kept, and the woken
 	// process gets the message once, through the real listener.
@@ -1324,7 +1323,7 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 	idleRigDeliveredOnce(t, rig, architect, finding)
 }
 
-// idleRigExitedArchitectWoken is R2 of dispatch://INFRA-6630 on the exited-architect pod: its root
+// idleRigExitedArchitectWoken is the exited-architect pod's case: its root
 // architect runs, and its process reports its own exit (POST /legion/v1/claims/exit, as pi-legion
 // reports it with the registration's secret), which suspends the claim of a tree's root rather than
 // retiring it. A message published to the root architect's role topic, which no live session holds,

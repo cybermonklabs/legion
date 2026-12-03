@@ -462,9 +462,9 @@ export const REF_PICKER_INSTRUCTION = "Type to search.";
 
 /** What a role's row says after its role where no running session holds it, in the picker's own
  *  words, in every box: the role's state, which reads the same on every page. A write that names
- *  such a role still reaches it: Dispatch publishes a comment's mention, a message and an answer
- *  on the role's topic, and the listener defers each for the role's next holder and reports the
- *  role's wake to Legion (`unheldRoleTarget` in the Go API). */
+ *  such a role still reaches it: Dispatch publishes a comment's mention and a message on the
+ *  role's topic, and the listener defers each for the role's next holder and reports the role's
+ *  wake to Legion (`unheldRoleTarget` in the Go API). */
 const REF_PICKER_STOPPED_ROLE = "not running";
 
 /**

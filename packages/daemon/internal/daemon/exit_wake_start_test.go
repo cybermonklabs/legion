@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// R2 of dispatch://INFRA-6630: a task for a tree root's architect its own exit suspended wakes it.
+// A task for a tree root's architect its own exit suspended wakes it.
 // The workflow's wake of such a claim (listenerWakeExited) queues a start row in a wake's shape,
 // and the outbox's start executor resumes the claim's kept session for it, since an exit's
 // suspension is one the daemon's rules may lift (supervise.Claim.RuleMayResume) and the executor

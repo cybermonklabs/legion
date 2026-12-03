@@ -221,7 +221,7 @@ test("a mention receipt says whether the mention reached its target", () => {
   expect(activityDescription(commentDelivery({ state: "failed" }))).toEqual([
     "could not deliver a comment mention to session:planner",
   ]);
-  // INFRA-626: the listener stores a queued mention for a session whose agent is not running,
+  // The listener stores a queued mention for a session whose agent is not running,
   // which is neither a delivery nor a refusal, and the line says so as every queued attempt does.
   expect(activityDescription(commentDelivery({ state: "queued" }))).toEqual([
     "queued a comment mention for session:planner. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.",

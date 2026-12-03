@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -130,7 +132,7 @@ func TestAKeptCopyIsOfOneKindByOneRule(t *testing.T) {
 }
 
 // The listener classifies a copy it reads from the lane (ClassifyKeptCopy) and Dispatch's outbox
-// classifies the notice of that copy (KeptCopyExpiry.CopyKind) by the one rule, so no copy is an
+// classifies the notice of that copy (NoticedCopy.CopyKind) by the one rule, so no copy is an
 // outbox copy to one and a delivery to the other. Over every pairing of the dedupe keys and
 // source event ids that matter, a copy from source dispatch with no role mark is of a kind its
 // notice names alike when it is Dispatch's, and a copy that is not Dispatch's - a key and a source
@@ -146,10 +148,7 @@ func TestACopyAndItsNoticeNeverReadAsTwoKindsOfDispatchCopy(t *testing.T) {
 			for _, session := range []string{"", "ses_a"} {
 				item := contracts.Envelope{Source: "dispatch", SourceSession: session, SourceEventID: sourceEventID, DedupeKey: key}
 				copyKind := ClassifyKeptCopy(item)
-				noticeKind := KeptCopyExpiry{SourceEventID: sourceEventID, DedupeKey: key}.CopyKind()
-				if forwardKind := (KeptCopyForwarded{SourceEventID: sourceEventID, DedupeKey: key}).CopyKind(); forwardKind != noticeKind {
-					t.Errorf("under key %q with source event id %q an expiry notice names kind %d and a forward notice kind %d", key, sourceEventID, noticeKind, forwardKind)
-				}
+				noticeKind := NoticedCopy{SourceEventID: sourceEventID, DedupeKey: key}.CopyKind()
 				answeredFor := copyKind == KeptCopyOutbox || copyKind == KeptCopyDispatchDelivery
 				if answeredFor && noticeKind != copyKind {
 					t.Errorf("a copy under key %q with source event id %q is kind %d, and its notice names kind %d", key, sourceEventID, copyKind, noticeKind)
@@ -163,8 +162,62 @@ func TestACopyAndItsNoticeNeverReadAsTwoKindsOfDispatchCopy(t *testing.T) {
 			}
 		}
 	}
-	crafted := KeptCopyExpiry{SourceEventID: postID, DedupeKey: "dispatch-42"}
+	crafted := NoticedCopy{SourceEventID: postID, DedupeKey: "dispatch-42"}
 	if kind := crafted.CopyKind(); kind == KeptCopyOutbox || kind == KeptCopyDispatchDelivery {
 		t.Errorf("a notice under the outbox's key that names a post is kind %d, want neither of Dispatch's", kind)
+	}
+}
+
+// The listener writes both notices of a kept copy and Dispatch's outbox reads them, each from a
+// release of its own, so the keys of each body are pinned here: a key under another name, or one
+// nested under the name of the copy the notice embeds (NoticedCopy), would decode as zero. Each
+// notice encodes to exactly the keys and values of its body written out below, and the body
+// decodes to the notice, though its keys stand in the order a listener of an earlier release
+// writes them, with the attempt and the session among the copy's keys: an expiry notice with every
+// key, one whose optional keys are empty and so absent, and a forward notice.
+func TestEachKeptCopyNoticeEncodesToTheKeysItsReaderDecodes(t *testing.T) {
+	t.Parallel()
+	const post = "dispatch-post:message:0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"
+	full := KeptCopyExpiry{
+		NoticedCopy: NoticedCopy{EventID: "evt_expired", SourceEventID: post, Role: "reviewer", DedupeKey: PublishDedupePrefix + "k1", Sequence: 42, KeptAt: 1700000000000},
+		Attempt:     2, DroppedAt: 1700003600000, ForwardUnconfirmed: true, Cause: listenerwire.KeptExpiryCauseDeliveryMode, Mode: "btw",
+	}
+	checkNoticeWire(t, "an expiry notice with every key", full,
+		`{"event_id":"evt_expired","source_event_id":"`+post+`","role":"reviewer","attempt":2,"dedupe_key":"publish.k1","sequence":42,"kept_at":1700000000000,"dropped_at":1700003600000,"forward_unconfirmed":true,"cause":"delivery_mode","mode":"btw"}`)
+	bare := KeptCopyExpiry{
+		NoticedCopy: NoticedCopy{EventID: "dispatch-7", SourceEventID: "7", Role: "reviewer", DedupeKey: "dispatch-7", Sequence: 3, KeptAt: 1},
+		Attempt:     1, DroppedAt: 2,
+	}
+	checkNoticeWire(t, "an expiry notice with no optional key", bare,
+		`{"event_id":"dispatch-7","source_event_id":"7","role":"reviewer","attempt":1,"dedupe_key":"dispatch-7","sequence":3,"kept_at":1,"dropped_at":2}`)
+	forwarded := KeptCopyForwarded{
+		NoticedCopy: NoticedCopy{EventID: "evt_forwarded", SourceEventID: post, Role: "reviewer", DedupeKey: PublishDedupePrefix + "k1", Sequence: 43, KeptAt: 1700000000000},
+		Session:     "ses_holder", ForwardedAt: 1700000060000,
+	}
+	checkNoticeWire(t, "a forward notice", forwarded,
+		`{"event_id":"evt_forwarded","source_event_id":"`+post+`","role":"reviewer","session":"ses_holder","dedupe_key":"publish.k1","sequence":43,"kept_at":1700000000000,"forwarded_at":1700000060000}`)
+}
+
+// checkNoticeWire fails t unless notice encodes to exactly the keys and values of body, and body
+// decodes to notice.
+func checkNoticeWire[T comparable](t *testing.T, name string, notice T, body string) {
+	t.Helper()
+	encoded, err := json.Marshal(notice)
+	if err != nil {
+		t.Fatalf("%s: encode %+v: %v", name, notice, err)
+	}
+	var got, want map[string]any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatalf("%s: decode its own encoding %s: %v", name, encoded, err)
+	}
+	if err := json.Unmarshal([]byte(body), &want); err != nil {
+		t.Fatalf("%s: decode the expected body %s: %v", name, body, err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s encodes as %s, want the keys and values of %s", name, encoded, body)
+	}
+	var decoded T
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil || decoded != notice {
+		t.Errorf("%s: %s decodes as %+v (%v), want %+v", name, body, decoded, err, notice)
 	}
 }

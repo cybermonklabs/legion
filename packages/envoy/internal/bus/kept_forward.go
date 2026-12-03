@@ -37,31 +37,17 @@ func KeptForwardedMsgID(role string, seq uint64) string {
 // KeptCopyForwarded is the body of a forward notice (KeptForwardedSubject): a copy on Role's kept
 // lane of Dispatch's delivery of a post (KeptCopyDispatchDelivery) reached the session that holds
 // the role, Session, which a listener's walk forwarded it to, or which had taken it already. It
-// names the copy's envelope by EventID, the envelope id every attempt of the post the copy carried
-// records, and the post by SourceEventID (DispatchPostEventID), with the copy's DedupeKey, the
-// stream Sequence it was stored at on the kept lane, which is where Dispatch reads the copy back,
-// and the Unix-millisecond times the stream stored it (KeptAt) and the walk forwarded it
-// (ForwardedAt). Dispatch's outbox settles each attempt of the post the copy carried that is still
-// queued for the role as delivered to Session.
+// names the copy (NoticedCopy), whose EventID is the envelope id every attempt of the post the
+// copy carried records and whose SourceEventID names the post (DispatchPostEventID), and adds the
+// Unix-millisecond time the walk forwarded it (ForwardedAt). Dispatch's outbox settles each
+// attempt of the post the copy carried that is still queued for the role as delivered to Session.
 //
 // It lives here, as KeptCopyExpiry does, because the listener writes it and Dispatch's outbox
 // reads it: a body each spelled out for itself would decode a drifted tag as zero.
 type KeptCopyForwarded struct {
-	EventID       string `json:"event_id"`
-	SourceEventID string `json:"source_event_id"`
-	Role          string `json:"role"`
-	Session       string `json:"session"`
-	DedupeKey     string `json:"dedupe_key"`
-	Sequence      uint64 `json:"sequence"`
-	KeptAt        int64  `json:"kept_at"`
-	ForwardedAt   int64  `json:"forwarded_at"`
-}
-
-// CopyKind is the kind of copy n names, by the one rule a copy and an expiry notice are judged by
-// (dispatchCopyKind): KeptCopyDispatchDelivery for a notice of a copy of Dispatch's delivery of a
-// post, the one kind a listener stores a forward notice of, and another kind for any other notice.
-func (n KeptCopyForwarded) CopyKind() KeptCopyKind {
-	return dispatchCopyKind(n.DedupeKey, n.SourceEventID)
+	NoticedCopy
+	Session     string `json:"session"`
+	ForwardedAt int64  `json:"forwarded_at"`
 }
 
 // PublishKeptCopyForwarded stores notice on its role's forward subject (KeptForwardedSubject) under

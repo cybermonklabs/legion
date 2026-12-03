@@ -27,7 +27,10 @@ func TestTheGrantRowsNameTheExpirySubjectBusWrites(t *testing.T) {
 func TestAListenersUserStoresAnExpiryNoticeDispatchReadsBack(t *testing.T) {
 	hub := startExpiryGrantHub(t)
 	ctx := testnats.Context(t)
-	notice := bus.KeptCopyExpiry{EventID: "dispatch-7", SourceEventID: "7", Role: expiryNoticeRole, Attempt: 1, DedupeKey: "dispatch-7", Sequence: 3, KeptAt: 1, DroppedAt: 2}
+	notice := bus.KeptCopyExpiry{
+		NoticedCopy: bus.NoticedCopy{EventID: "dispatch-7", SourceEventID: "7", Role: expiryNoticeRole, DedupeKey: "dispatch-7", Sequence: 3, KeptAt: 1},
+		Attempt:     1, DroppedAt: 2,
+	}
 	require.NoError(t, hub.owner.PublishKeptCopyExpiry(ctx, notice))
 	outbox, err := bus.Connect([]string{hub.uri}, bus.WithName("dispatch"), seedEnvironment(hub.dispatch))
 	require.NoError(t, err, "Dispatch's user connects")
@@ -48,8 +51,11 @@ func TestAListenersUserStoresAnExpiryNoticeDispatchReadsBack(t *testing.T) {
 func TestAListenersUserStoresAForwardNoticeDispatchReadsBack(t *testing.T) {
 	hub := startExpiryGrantHub(t)
 	ctx := testnats.Context(t)
-	notice := bus.KeptCopyForwarded{EventID: "evt_forwarded", SourceEventID: "dispatch-post:message:6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c",
-		Role: expiryNoticeRole, Session: "ses_holder", DedupeKey: bus.PublishDedupePrefix + "k1", Sequence: 3, KeptAt: 1, ForwardedAt: 2}
+	notice := bus.KeptCopyForwarded{
+		NoticedCopy: bus.NoticedCopy{EventID: "evt_forwarded", SourceEventID: "dispatch-post:message:6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c",
+			Role: expiryNoticeRole, DedupeKey: bus.PublishDedupePrefix + "k1", Sequence: 3, KeptAt: 1},
+		Session: "ses_holder", ForwardedAt: 2,
+	}
 	require.NoError(t, hub.owner.PublishKeptCopyForwarded(ctx, notice))
 	outbox, err := bus.Connect([]string{hub.uri}, bus.WithName("dispatch"), seedEnvironment(hub.dispatch))
 	require.NoError(t, err, "Dispatch's user connects")

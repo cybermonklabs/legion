@@ -1,7 +1,6 @@
 -- 20261202123931_kept_delivery_expiry_causes.up.sql
 --
--- Why each copy of Dispatch's delivery of a post that the listener deferred for a role ended
--- (dispatch://INFRA-6630, R3).
+-- Why each copy of Dispatch's delivery of a post that the listener deferred for a role ended.
 --
 --   kept_delivery_expiries.cause          the cause the listener's expiry notice named
 --                                         (bus.KeptCopyExpiry.Cause): expired, delivery_mode

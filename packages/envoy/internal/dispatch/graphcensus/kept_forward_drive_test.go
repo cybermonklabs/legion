@@ -72,8 +72,11 @@ func keptForwardDrives(t *testing.T) []StoreDrive {
 			keptAt := time.Now()
 			copied := storedAt(t, bus.KeptRoleSubject(keptForwardRole), 1, keptAt, kept)
 			lanes = forwardedLanes{copied, storedAt(t, bus.KeptForwardedSubject(keptForwardRole), 2, time.Now(), bus.KeptCopyForwarded{
-				EventID: kept.EventID, SourceEventID: kept.SourceEventID, Role: keptForwardRole, Session: keptForwardSession,
-				DedupeKey: kept.DedupeKey, Sequence: copied.Sequence, KeptAt: keptAt.UnixMilli(), ForwardedAt: time.Now().UnixMilli(),
+				NoticedCopy: bus.NoticedCopy{
+					EventID: kept.EventID, SourceEventID: kept.SourceEventID, Role: keptForwardRole,
+					DedupeKey: kept.DedupeKey, Sequence: copied.Sequence, KeptAt: keptAt.UnixMilli(),
+				},
+				Session: keptForwardSession, ForwardedAt: time.Now().UnixMilli(),
 			})}
 		},
 		Drive: func(t *testing.T) {

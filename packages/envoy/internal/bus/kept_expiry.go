@@ -78,7 +78,7 @@ func (k KeptCopyKind) IsDispatch() bool {
 
 // ClassifyKeptCopy is the kind of item, a copy on a role's kept lane, and the one rule every
 // reader of a kept copy decides it by: the listener's walk, its keep and its wake scan, and
-// Dispatch's outbox, which reads a notice's copy back (KeptCopyExpiry.CopyKind). A copy whose
+// Dispatch's outbox, which reads a notice's copy back (NoticedCopy.CopyKind). A copy whose
 // source is dispatch and that carries no role mark (contracts.Envelope.Role) is Dispatch's when
 // its dedupe key and source event id agree on which of Dispatch's copies it is
 // (dispatchCopyKind). Every other copy is the listener's: a send Dispatch's API marked with its
@@ -110,7 +110,7 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 // id, or a key of the route's beside none - name neither, and answer KeptCopyUnanswered, which is
 // none of Dispatch's (IsDispatch), so no copy is told to Dispatch as an outbox copy by one reader
 // and as a delivery by another. It is the one rule both a copy (ClassifyKeptCopy) and a notice of
-// one (KeptCopyExpiry.CopyKind) are judged by.
+// one (NoticedCopy.CopyKind) are judged by.
 func dispatchCopyKind(dedupeKey, sourceEventID string) KeptCopyKind {
 	_, delivers := ParseDispatchPostEventID(sourceEventID)
 	switch routeKey := strings.HasPrefix(dedupeKey, PublishDedupePrefix); {
@@ -222,47 +222,55 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	return attempt
 }
 
+// NoticedCopy is the copy on Role's kept lane that a listener's notice names. Both notices embed
+// it (KeptCopyExpiry, KeptCopyForwarded), so its keys are top-level keys of each notice's body. It
+// names the copy's envelope by EventID and SourceEventID, with the copy's DedupeKey, the stream
+// Sequence it was stored at on the kept lane, which is where Dispatch reads the copy back, and the
+// Unix-millisecond time the stream stored it (KeptAt).
+type NoticedCopy struct {
+	EventID       string `json:"event_id"`
+	SourceEventID string `json:"source_event_id"`
+	Role          string `json:"role"`
+	DedupeKey     string `json:"dedupe_key"`
+	Sequence      uint64 `json:"sequence"`
+	KeptAt        int64  `json:"kept_at"`
+}
+
+// CopyKind is the kind of copy c names, by the one rule ClassifyKeptCopy applies to a dispatch
+// copy (dispatchCopyKind): KeptCopyOutbox or KeptCopyDispatchDelivery when c's dedupe key and
+// source event id agree on which of Dispatch's copies it names, and KeptCopyUnanswered when they
+// do not. Every reader of a notice judges it here, so the listener and Dispatch's outbox can never
+// read one copy as two kinds. A listener stores an expiry notice of either of Dispatch's kinds,
+// and a forward notice of KeptCopyDispatchDelivery alone.
+func (c NoticedCopy) CopyKind() KeptCopyKind {
+	return dispatchCopyKind(c.DedupeKey, c.SourceEventID)
+}
+
 // KeptCopyExpiry is the body of an expiry notice (KeptExpiredSubject): a copy on Role's kept lane
 // that Dispatch answers for ended with no session taking it, and a listener's walk dropped it -
 // because its hour ended, because it met a terminal key conflict, or because the holder could
-// not take its delivery mode. It names the copy's envelope by EventID and SourceEventID. For an
-// outbox copy the outbox's own event id, which Dispatch reopens the event's delivery to the role
+// not take its delivery mode. It names the copy (NoticedCopy), whose SourceEventID is, for an
+// outbox copy, the outbox's own event id, which Dispatch reopens the event's delivery to the role
 // by, and for a delivery's copy the post it delivers (DispatchPostEventID), whose attempts that
-// copy carried Dispatch settles undelivered - the Attempt it was kept for (KeptCopyAttempt), its
-// DedupeKey, the stream Sequence it was stored at on the kept lane, which is where Dispatch reads
-// the copy back, the Unix-millisecond times the stream stored it (KeptAt) and the walk dropped it
-// (DroppedAt), ForwardUnconfirmed, whether a walk claimed the copy to forward it and no walk
-// confirmed that forward, so the copy may have reached the session that held the role then, and
-// Cause, why the walk dropped it (listenerwire.KeptExpiryCauseExpired,
-// listenerwire.KeptExpiryCauseDeliveryMode, listenerwire.KeptExpiryCauseKeyConflict), with Mode,
-// the delivery mode the role's holder does not advertise, for a delivery mode drop where the walk
-// could read it. A notice from a listener of an earlier release carries neither key, and a reader
-// takes its empty Cause as the end of the copy's hour; a reader of an earlier release ignores both
-// keys.
+// copy carried Dispatch settles undelivered. It adds the Attempt the copy was kept for
+// (KeptCopyAttempt), the Unix-millisecond time the walk dropped it (DroppedAt),
+// ForwardUnconfirmed, whether a walk claimed the copy to forward it and no walk confirmed that
+// forward, so the copy may have reached the session that held the role then, and Cause, why the
+// walk dropped it (listenerwire.KeptExpiryCauseExpired, listenerwire.KeptExpiryCauseDeliveryMode,
+// listenerwire.KeptExpiryCauseKeyConflict), with Mode, the delivery mode the role's holder does
+// not advertise, for a delivery mode drop where the walk could read it. A notice from a listener
+// of an earlier release carries neither the cause key nor the mode key, and a reader takes its
+// empty Cause as the end of the copy's hour; a reader of an earlier release ignores both keys.
 //
 // It lives here, as KeptRoleCursor does, because the listener writes it and Dispatch's outbox
 // reads it: a body each spelled out for itself would decode a drifted tag as zero.
 type KeptCopyExpiry struct {
-	EventID            string `json:"event_id"`
-	SourceEventID      string `json:"source_event_id"`
-	Role               string `json:"role"`
+	NoticedCopy
 	Attempt            int    `json:"attempt"`
-	DedupeKey          string `json:"dedupe_key"`
-	Sequence           uint64 `json:"sequence"`
-	KeptAt             int64  `json:"kept_at"`
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
 	Cause              string `json:"cause,omitempty"`
 	Mode               string `json:"mode,omitempty"`
-}
-
-// CopyKind is the kind of copy n names, by the one rule ClassifyKeptCopy applies to a dispatch
-// copy (dispatchCopyKind): KeptCopyOutbox or KeptCopyDispatchDelivery when n's dedupe key and
-// source event id agree on which of Dispatch's copies it names, and KeptCopyUnanswered when they
-// do not. Every reader of a notice judges it here, so the listener and Dispatch's outbox can never
-// read one copy as two kinds.
-func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
-	return dispatchCopyKind(n.DedupeKey, n.SourceEventID)
 }
 
 // PublishKeptCopyExpiry stores notice on its role's expiry subject (KeptExpiredSubject) under the

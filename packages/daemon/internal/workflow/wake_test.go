@@ -1116,7 +1116,7 @@ func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.Supervi
 	return starts[0]
 }
 
-// R2 of dispatch://INFRA-6630: each listener report kind that wakes a released claim wakes a tree
+// Each listener report kind that wakes a released claim wakes a tree
 // root's architect its own exit suspended, through the released claim's gate: a role message, a
 // message to its session and a message on a topic it follows each queue one start of it, whose
 // task says its own exit stopped the session, and record no pod resume. Over every suspension
