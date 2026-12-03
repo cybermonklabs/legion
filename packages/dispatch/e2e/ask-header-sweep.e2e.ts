@@ -88,10 +88,10 @@ import { asUser } from "./users";
  * - no line of the row starts or ends on a dot, and no two dots stand side by side with nothing
  *   drawn between them, each line read from what is drawn on it, clipped where a box clips it.
  *
- * Each project sweeps at its own size of control: the desktop's 32 px boxes, and the phone's
- * 44 px touch boxes, which every button is below `xl` (`web/src/styles.css`), 1280 px at the
- * browser's own 16 px default font, a tablet's width included. That is why the phone sweeps past
- * its own width, to 960 px: a header at a tablet's width has the phone's boxes.
+ * Each project sweeps at its own size of control: the desktop's 32 px boxes and the phone's
+ * 44 px touch boxes. Every button is a 44 px touch box below `xl` where a pointer is coarse,
+ * as on a phone (`web/src/styles.css`). At a 16 px default font `xl` is 1280 px, so the phone
+ * sweeps up to 960 px to cover a tablet-width header with the same touch boxes.
  *
  * One row holds the margin card at the widths the margin column draws it at alone, from its own
  * width at a 1280 px window up, for an agent asker with its role control and the widest times a
@@ -1428,18 +1428,16 @@ test("in German the margin card's header, as the reader narrows its column to 28
   }
 });
 
-/** The viewport widths on either side of the touch floor at `LARGE_FONT`: one pixel under the
- *  shell's compact width at the 16 px default (`COMPACT_VIEWPORT_WIDTH`), which is under `xl` at
- *  `LARGE_FONT` too, where every button is the 44 px touch box, and `xl`, where each control
- *  draws its own box. Of the viewport's own switches the touch floor is the one a header draws
- *  differently across (`web/src/styles.css`, unlayered, so it outranks the `md:` size a control's
- *  classes give it). */
+/** The rows run with touch on at two viewport widths: one pixel under the shell's compact
+ *  width at the 16 px default (`COMPACT_VIEWPORT_WIDTH`), which is also under `xl` at
+ *  `LARGE_FONT`, and at `xl`. With a coarse pointer (touch), the 44 px touch floor applies
+ *  under `xl` and outranks each control's own size. At `xl` each control draws its own box. */
 const XL_SIDES = [COMPACT_VIEWPORT_WIDTH - 1, XL * LARGE_FONT] as const;
 
-/** Holds a switch-width row to what it says it reads, by what the page draws: the root at
- *  `LARGE_FONT`, and `header`'s copy control the 44 px touch box under the compact width and a
- *  box of its own at `xl`. A row that read at the browser's own size, or on the other side of
- *  the touch floor, fails here rather than passing for this one. */
+/** Checks that the touch-enabled rows draw the root at `LARGE_FONT` and the copy control
+ *  at 44 px under `xl`, where the coarse pointer triggers the touch floor. At `xl` the copy
+ *  control draws its own box. A row that read at the browser's own size, or on the other side
+ *  of the touch floor, fails here rather than passing for this one. */
 async function readsAtLargeFont(header: Locator, compact: boolean): Promise<void> {
   await expectRootFont(header.page(), LARGE_FONT);
   const copy = header.locator("[data-copy-ref] button").first();
@@ -1471,7 +1469,7 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
   browser,
 }) => {
   const { answered, declined, issue, resolved, retracted, theirs, yours } = await seedAsks();
-  const { alice, page } = await alicePage(browser);
+  const { alice, page } = await alicePage(browser, { hasTouch: true });
   try {
     await setDefaultFont(page, LARGE_FONT);
     const widths = switchWidths(LARGE_FONT);
@@ -1560,7 +1558,7 @@ test("at a 20 px default font a closed issue's answered block's header holds its
 }) => {
   const { issue } = await seedAnsweredBlock();
   await patchIssue(issue.key, { status: "done" });
-  const { alice, page } = await alicePage(browser);
+  const { alice, page } = await alicePage(browser, { hasTouch: true });
   try {
     await setDefaultFont(page, LARGE_FONT);
     // The shell switches to its compact bar under `xl` at the default font in force

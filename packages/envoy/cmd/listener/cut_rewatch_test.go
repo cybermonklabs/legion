@@ -52,16 +52,19 @@ const cutRewatchTimerReplies = 3
 // is the whole cut path, every cache's replacement included, to no ERROR at all.
 func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	t.Parallel()
+	const instance = "cut-rewatch-pod"
+	// The main client is named `envoy-listener <instance>` (connectListenerBus).
+	const mainClient = "envoy-listener " + instance
 	server, uri := testnats.StartConfig(t, "", []string{"-DV", "-js"}, true)
-	listener := startListenerProcess(t, silentCutListenerBinary(t), uri, "cut-rewatch")
+	listener := startListenerProcess(t, silentCutListenerBinary(t), uri, "cut-rewatch", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 
 	// This check covers startup through the first healthy response, not a full ping cycle.
-	if line := disconnectLine(listener.Output.String(), "envoy"); line != "" {
+	if line := disconnectLine(listener.Output.String(), mainClient); line != "" {
 		t.Fatalf("the listener's main NATS client reported a disconnect before the freeze: %s", line)
 	}
 
-	thaw, output, _ := freezeUntilTheClientReportsTheCut(t, server, listener)
+	thaw, output, _ := freezeUntilTheClientReportsTheCut(t, server, listener, instance)
 	beforeThaw := len(output())
 	beforeThawTrace := len(server.Log())
 	thaw()
@@ -129,13 +132,13 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 
 	testwait.Until(t, "the hub to answer three timer PINGs on the reconnected main client", func() (int, bool) {
 		// A false cut can stop the timer before the required replies arrive.
-		if disconnectLine(output()[beforeThaw:], "envoy") != "" {
+		if disconnectLine(output()[beforeThaw:], mainClient) != "" {
 			return 0, true
 		}
-		replies := cutRewatchAnsweredTimerPings(server.Log()[beforeThawTrace:])
+		replies := cutRewatchAnsweredTimerPings(server.Log()[beforeThawTrace:], mainClient)
 		return replies, replies >= cutRewatchTimerReplies
 	})
-	if line := disconnectLine(output()[beforeThaw:], "envoy"); line != "" {
+	if line := disconnectLine(output()[beforeThaw:], mainClient); line != "" {
 		t.Fatalf("the listener's main NATS client reported a disconnect while the hub was answering: %s", line)
 	}
 
@@ -148,8 +151,8 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 }
 
 // cutRewatchAnsweredTimerPings reads the hub's -DV trace after the thaw. Count only
-// request/reply pairs on the same main-client connection.
-func cutRewatchAnsweredTimerPings(trace string) int {
+// request/reply pairs on the same connection of the main client, which CONNECTs as name.
+func cutRewatchAnsweredTimerPings(trace, name string) int {
 	var mainCID string
 	var pending, replies int
 	for line := range strings.SplitSeq(trace, "\n") {
@@ -168,7 +171,7 @@ func cutRewatchAnsweredTimerPings(trace string) int {
 			var info struct {
 				Name string `json:"name"`
 			}
-			if json.Unmarshal([]byte(strings.TrimSuffix(connect, "]")), &info) == nil && info.Name == "envoy" {
+			if json.Unmarshal([]byte(strings.TrimSuffix(connect, "]")), &info) == nil && info.Name == name {
 				mainCID, pending, replies = cid, 0, 0
 			}
 		}

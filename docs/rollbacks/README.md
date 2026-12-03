@@ -22,4 +22,6 @@ A name inside an HTML comment counts for nothing.
 
 The entries of the migrations up to the guide list's last guide entry, and their releases' rollback sections, stay in `docs/kubernetes.md`.
 
+A migration that adds an outbox kind inserts one row into `outbox_kinds`, `insert into outbox_kinds (kind) values ('<kind>') on conflict do nothing`, and rewrites no list of kinds.
+
 The tests in `packages/daemon/internal/textcheck` read the guide's list and these files as one list and hold both to the migrations the daemon embeds.
