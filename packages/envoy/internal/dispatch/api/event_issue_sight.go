@@ -412,7 +412,10 @@ func leaveOutHiddenKeys(member *payloadMember, hidden func(string) bool) (bool, 
 
 // encodeKeys is keys as a JSON list, [] for none.
 func encodeKeys(keys []string) json.RawMessage {
-	encoded, _ := json.Marshal(append([]string{}, keys...))
+	if keys == nil {
+		keys = []string{}
+	}
+	encoded, _ := json.Marshal(keys)
 	return encoded
 }
 

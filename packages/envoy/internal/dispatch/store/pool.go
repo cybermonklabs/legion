@@ -1476,10 +1476,8 @@ func (t checkedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 }
 
 func (t checkedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	for _, statement := range batch.QueuedQueries {
-		if err := checkOwnerLookups(ctx, statement.SQL); err != nil {
-			return errBatchResults{err: err}
-		}
+	if err := checkQueuedOwnerLookups(ctx, batch.QueuedQueries); err != nil {
+		return errBatchResults{err: err}
 	}
 	return t.Tx.SendBatch(ctx, batch)
 }

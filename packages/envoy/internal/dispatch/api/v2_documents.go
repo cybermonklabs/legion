@@ -711,12 +711,8 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees := wantsDisplayTrees(r)
 	content := s.artifactCommentsV2ETag(artifact.ID, basis, query, trees)
-	sight := listAnswerSight(r)
-	if answerNotModified(w, r, listAnswerETag(content, sight)) {
-		return
-	}
-	kept := listAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, content, sight)
-	if s.listAnswers.answer(w, kept) {
+	kept, answered := s.keptListAnswer(w, r, artifactCommentsV2Route, artifact.ID, content)
+	if answered {
 		return
 	}
 	listed, err := s.commentPageV2(r.Context(), everyReader, owner, "", query)

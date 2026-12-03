@@ -99,14 +99,11 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			return
 		}
 		content := s.commentListETag(owner, artifactFilter, basis, trees, page)
-		sight := listAnswerSight(r)
-		if answerNotModified(w, r, listAnswerETag(content, sight)) {
+		kept, answered := s.keptListAnswer(w, r, commentListRoute, name, content)
+		if answered {
 			return
 		}
-		key = listAnswerKeyFor(r, commentListRoute, name, content, sight)
-		if s.listAnswers.answer(w, key) {
-			return
-		}
+		key = kept
 		ownerHeld = basis.ownerHeld
 	}
 	// The answer is kept and handed to every request that names this owner and content validator

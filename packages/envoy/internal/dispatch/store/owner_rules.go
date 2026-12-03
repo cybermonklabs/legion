@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // OwnerRule names one owner operation a request may make (R1 of dispatch://INFRA-7328/spec): a
@@ -164,9 +166,12 @@ const (
 	// which refuses its add 409 SESSION_IN_GROUP before the members' primary key would; the policy
 	// hides that membership from its own request while a project is private, so without the read a
 	// session could not take itself out of a group or rename a group that holds only itself, and its
-	// add to a second group answered 500; it reads rows of the actor's own session alone, every other
-	// member is read under the request role, and the group the write answers is read under the
-	// request role.
+	// add to a second group answered 500. Those reads read rows of the actor's own session alone.
+	// delivery's refuseUnseenMembers reads, under this rule too, whether the group a rename, an edit
+	// or a delete writes holds a session the writer's request does not read, a boolean alone, so the
+	// write is refused 409 SESSION_GROUP_HOLDS_UNSEEN rather than change the membership of a session
+	// its writer may not see. Every other member is read under the request role, and the group the
+	// write answers is read under the request role.
 	OwnerGroupMembershipRead OwnerRule = "group-membership-read"
 	// OwnerActorSessionTitle is the title of the session the route's actor check accepted, where a
 	// group write's title rule decides on it (delivery's actorTitle): the rule refuses a group name
@@ -293,16 +298,6 @@ func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) contex
 	return context.WithValue(ctx, ownerRulesKey{}, &ownerRules{route: route, rules: rules})
 }
 
-// OwnerRulesFrom is the owner rules ctx carries (WithOwnerRules) and the route that named them,
-// and false where ctx carries none: the server's own work.
-func OwnerRulesFrom(ctx context.Context) (route string, rules []OwnerRule, ok bool) {
-	named, ok := ctx.Value(ownerRulesKey{}).(*ownerRules)
-	if !ok {
-		return "", nil, false
-	}
-	return named.route, named.rules, true
-}
-
 // ErrOwnerRuleNotNamed is an owner operation that the rules its request's context carries
 // (WithOwnerRules) do not name: it fails before it runs, and before any statement of it is sent.
 // The error it is wrapped in names the rule and the route.
@@ -336,18 +331,11 @@ func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	return &ownerRuleNotNamed{rule: rule, route: named.route}
 }
 
-// ownerLookupEntry is one lookup of OwnerLookups as checkOwnerLookups finds it by name: its rule,
-// and whether OwnerAsOfShadows names it too.
-type ownerLookupEntry struct {
-	rule   OwnerRule
-	shadow bool
-}
-
 // ownerLookupsByName is OwnerLookups by name, which checkOwnerLookups reads.
-var ownerLookupsByName = func() map[string]ownerLookupEntry {
-	byName := make(map[string]ownerLookupEntry, len(OwnerLookups))
+var ownerLookupsByName = func() map[string]OwnerLookup {
+	byName := make(map[string]OwnerLookup, len(OwnerLookups))
 	for _, lookup := range OwnerLookups {
-		byName[string(lookup.Rule)] = ownerLookupEntry{rule: lookup.Rule, shadow: lookup.Shadow}
+		byName[string(lookup.Rule)] = lookup
 	}
 	return byName
 }()
@@ -358,6 +346,17 @@ const ownerLookupPrefix = "dispatch_"
 // ownerLookupNameMax is the longest name checkOwnerLookups folds to look up: longer than every
 // lookup's, and kept on the stack.
 const ownerLookupNameMax = 64
+
+// checkQueuedOwnerLookups is checkOwnerLookups of each statement queued, in order, answering the
+// first refusal: a batch, or a pipeline's statements, is checked whole before any of it is sent.
+func checkQueuedOwnerLookups(ctx context.Context, queued []*pgx.QueuedQuery) error {
+	for _, statement := range queued {
+		if err := checkOwnerLookups(ctx, statement.SQL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // checkOwnerLookups answers ErrOwnerRuleNotNamed for the first call in sql of a lookup of
 // OwnerLookups that the owner rules ctx carries do not name: the lookup's own rule, or, for one of
@@ -405,10 +404,10 @@ func checkOwnerLookups(ctx context.Context, sql string) error {
 			folded[index-start] = c
 		}
 		lookup, isLookup := ownerLookupsByName[string(folded[:end-start])]
-		if !isLookup || named.names(lookup.rule) || (lookup.shadow && named.names(OwnerAsOfShadows)) {
+		if !isLookup || named.names(lookup.Rule) || (lookup.Shadow && named.names(OwnerAsOfShadows)) {
 			continue
 		}
-		return &ownerRuleNotNamed{rule: lookup.rule, route: named.route}
+		return &ownerRuleNotNamed{rule: lookup.Rule, route: named.route}
 	}
 	return nil
 }

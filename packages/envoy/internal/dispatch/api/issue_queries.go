@@ -1210,32 +1210,26 @@ func (s *server) readIssueListing(
 // viewer reads them (readIssueListing): each parent the viewer may not read null, and no row and a
 // count of 0 where parent, the listing's ?parent= filter, names an issue the viewer may not read,
 // since every row such a filter matched stands under that issue. One statement asks of every row's
-// parent and of the filter's (hiddenIssuesOf), and a viewer that reads every issue is asked
+// parent and of the filter's (leaveOutHiddenParents), and a viewer that reads every issue is asked
 // nothing.
 func (s *server) leaveOutHiddenListingParents(ctx context.Context, issues []model.IssueSummary, total int, parent string) ([]model.IssueSummary, int, error) {
 	if readerReadsEveryIssue(ctx) {
 		return issues, total, nil
 	}
-	keys := make([]string, 0, len(issues)+1)
+	var filter *string
 	if parent != "" {
-		keys = append(keys, parent)
+		filter = &parent
 	}
-	for _, issue := range issues {
-		if issue.Parent != nil {
-			keys = append(keys, *issue.Parent)
-		}
+	parents := make([]**string, 0, len(issues)+1)
+	parents = append(parents, &filter)
+	for index := range issues {
+		parents = append(parents, &issues[index].Parent)
 	}
-	hidden, err := hiddenIssuesOf(ctx, s.deps.Store.Pool, keys)
-	if err != nil {
+	if err := leaveOutHiddenParents(ctx, s.deps.Store.Pool, parents...); err != nil {
 		return nil, 0, err
 	}
-	if parent != "" && hidden[parent] {
+	if parent != "" && filter == nil {
 		return []model.IssueSummary{}, 0, nil
-	}
-	for index := range issues {
-		if issues[index].Parent != nil && hidden[*issues[index].Parent] {
-			issues[index].Parent = nil
-		}
 	}
 	return issues, total, nil
 }

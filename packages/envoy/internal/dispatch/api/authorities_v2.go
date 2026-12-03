@@ -38,7 +38,6 @@ package api
 // /me/inbox/dismiss do.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -107,22 +106,17 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern))
 			return
 		}
-		// The caller is resolved once a request, by the route's caller gate (gateCallerRule), and
-		// carried on the request (resolvedCallerKey), so each rule, the layers behind this one and
-		// the handler read it rather than look a token up again.
-		resolved := false
+		// The caller is resolved once a request, by the route's caller gate (gateCallerRule), which
+		// carries it on the request (resolvedCallerKey), so each rule reads it rather than look a
+		// token up again.
 		for _, rule := range rules {
 			if !rule.holdsFor(decoded) {
 				continue
 			}
-			actor, human, err := s.optionalActor(r)
+			actor, _, err := s.optionalActor(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return
-			}
-			if !resolved {
-				r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-				resolved = true
 			}
 			for _, scope := range rule.Scopes {
 				if !actor.Credential.Holds(scope) {

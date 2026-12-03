@@ -643,12 +643,8 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	content := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
-	sight := listAnswerSight(r)
-	if answerNotModified(w, r, listAnswerETag(content, sight)) {
-		return
-	}
-	kept := listAnswerKeyFor(r, commentListV2Route, key, content, sight)
-	if s.listAnswers.answer(w, kept) {
+	kept, answered := s.keptListAnswer(w, r, commentListV2Route, key, content)
+	if answered {
 		return
 	}
 	// The answer is kept and handed to every request that names this owner and content validator

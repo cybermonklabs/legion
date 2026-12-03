@@ -339,3 +339,18 @@ func answerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool
 	w.WriteHeader(http.StatusNotModified)
 	return true
 }
+
+// keptListAnswer answers a kept list's read from what is decided of it before its rows are read,
+// under one sight, the request's (listAnswerSight), so its ETag and its key always carry the same
+// one: a 304 to a request whose If-None-Match names the ETag of content under that sight
+// (listAnswerETag, answerNotModified), else the bytes kept under the key of route, owner and
+// content under that sight (listAnswerKeyFor, listAnswerCache.answer). It answers that key, under
+// which the read keeps the answer it makes, and whether it answered the request.
+func (s *server) keptListAnswer(w http.ResponseWriter, r *http.Request, route, owner, content string) (listAnswerKey, bool) {
+	sight := listAnswerSight(r)
+	if answerNotModified(w, r, listAnswerETag(content, sight)) {
+		return listAnswerKey{}, true
+	}
+	key := listAnswerKeyFor(r, route, owner, content, sight)
+	return key, s.listAnswers.answer(w, key)
+}

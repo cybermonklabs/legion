@@ -118,14 +118,11 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		content := s.eventFeedETag(lastSeq, createdAt, options, trees)
-		sight := listAnswerSight(r)
-		if answerNotModified(w, r, listAnswerETag(content, sight)) {
+		kept, answered := s.keptListAnswer(w, r, eventFeedRoute, r.PathValue("key"), content)
+		if answered {
 			return
 		}
-		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), content, sight)
-		if s.listAnswers.answer(w, key) {
-			return
-		}
+		key = kept
 		issueHeld = held
 	}
 	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)

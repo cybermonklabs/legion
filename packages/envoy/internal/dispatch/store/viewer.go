@@ -435,10 +435,8 @@ const (
 // owner lookups it calls (checkOwnerLookups) first: one that calls a lookup the request's owner
 // rules do not name answers ErrOwnerRuleNotNamed, and nothing is sent, no connection taken.
 func (p *Pool) sendPipeline(ctx context.Context, settings *viewerSettings, queued ...*pgx.QueuedQuery) (*statementPipeline, error) {
-	for _, statement := range queued {
-		if err := checkOwnerLookups(ctx, statement.SQL); err != nil {
-			return nil, err
-		}
+	if err := checkQueuedOwnerLookups(ctx, queued); err != nil {
+		return nil, err
 	}
 	conn, err := p.pool.Acquire(ctx)
 	if err != nil {
