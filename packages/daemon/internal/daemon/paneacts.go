@@ -320,15 +320,15 @@ func (a paneUserActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir stri
 //
 // Those roots are directories the pane user writes, so a pane may put a symlink of its own
 // where one of these stood. Under a pane user each is made with a mkdir under a descriptor of
-// the directory above it, opened following no symlink at any step (paneuser.Modes.MadeDir), so
-// a symlink at an element is refused, naming the path, and no directory of the daemon's own is
-// made where it leads: the provision fails with that error and deletes nothing. One that is
-// already there, a symlink among them, is left alone and takes neither group nor mode — an
-// operator may have widened it on purpose, and one the workspace helper made as the pane user
-// is not the daemon's to take over.
+// the directory above it, opened following no symlink at any step
+// (paneuser.Modes.MakeDirIfMissing), so a symlink at an element is refused, naming the path, and
+// no directory of the daemon's own is made where it leads: the provision fails with that error
+// and deletes nothing. One that is already there, a symlink among them, is left alone and takes
+// neither group nor mode — an operator may have widened it on purpose, and one the workspace
+// helper made as the pane user is not the daemon's to take over.
 //
-// Without a pane user they are made 0700 and nobody else's, as the daemon has always made them,
-// and neither mode nor group of one that stands is changed.
+// Without a pane user they are made by os.MkdirAll alone, 0700 less the umask and nobody else's,
+// as the daemon has always made them, and neither mode nor group of one that stands is changed.
 func ensureLayout(located workspace.Workspace, modes paneuser.Modes) error {
 	return madeLayout(modes, filepath.Dir(filepath.Dir(located.Dir)), filepath.Dir(located.Dir), filepath.Dir(located.Clone))
 }
@@ -339,11 +339,11 @@ func ensureReviewLayout(review string, modes paneuser.Modes) error {
 
 // madeLayout makes each of dirs, in the order given, giving the ones it made the mode and group
 // a directory the pane user writes in takes and leaving the ones that stand as they are
-// (paneuser.Modes.MadeDir). The order matters: a directory is made under the one above it, which
-// the row before it made.
+// (paneuser.Modes.MakeDirIfMissing). The order matters: a directory is made under the one above
+// it, which the row before it made.
 func madeLayout(modes paneuser.Modes, dirs ...string) error {
 	for _, dir := range dirs {
-		if _, err := modes.MadeDir(dir, modes.SharedDir()); err != nil {
+		if err := modes.MakeDirIfMissing(dir, modes.SharedDir()); err != nil {
 			return fmt.Errorf("make the workspace layout directory %s: %w", dir, err)
 		}
 	}

@@ -176,19 +176,21 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 // of which must exist; for a configuration with no repository, `<state_dir>/workspaces/<issue>`,
 // made here; and for the controller, which works no checkout, `<state_dir>/controller`, made here.
 // The two it makes are the pane's own working directory, so under a pane user each is 02770 of
-// that user's group (paneuser.Modes.SharedDir); the issue's workspace is the workspace helper's
-// to make as that user, and this only reads it.
+// that user's group (paneuser.Modes.SharedDir), one an earlier run left included; without one
+// each is made by os.MkdirAll alone, as it has always been, and one that stands keeps its mode
+// and its owner (paneuser.Modes.MakeDirForPaneUser). The issue's workspace is the workspace
+// helper's to make as that user, and this only reads it.
 //
 // `<state_dir>/workspaces` is one of the directories the pane user writes, so a pane may rename
 // its own working directory away and put a symlink of its own in its place. The maker of the two
 // made here opens the directory above each following no symlink and makes it under that
-// descriptor (paneuser.Modes.MakeDir), so a symlink at either name is refused, naming the path,
-// rather than a directory made or a mode given where it leads, and the launch fails with that
-// error, deleting nothing.
+// descriptor under a pane user, so a symlink at either name is refused, naming the path, rather
+// than a directory made or a mode given where it leads, and the launch fails with that error,
+// deleting nothing.
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)
-		if err := r.pane.Modes().MakeDir(dir, r.pane.Modes().SharedDir()); err != nil {
+		if err := r.pane.Modes().MakeDirForPaneUser(dir, r.pane.Modes().SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
 		}
 		return dir, nil
@@ -198,7 +200,7 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 		return "", err
 	}
 	if spec.Repository.IsZero() {
-		if err := r.pane.Modes().MakeDir(dir, r.pane.Modes().SharedDir()); err != nil {
+		if err := r.pane.Modes().MakeDirForPaneUser(dir, r.pane.Modes().SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
 		}
 		return dir, nil

@@ -186,8 +186,8 @@ type ReviewGit struct {
 // InstallReviewGit writes the reviewer's git shim at dir/bin/git and answers it. Every reviewer
 // launch of the daemon runs it, so a shim a reviewer edited is gone at the next launch. The shim
 // is written to a new temporary name and renamed over the old one, so a launch beside a running
-// reviewer never leaves that reviewer half a script, and it is written under the fork lock, so
-// no child the daemon starts meanwhile holds it open when a pane runs it
+// reviewer never leaves that reviewer half a script, and it is a program, written under the fork
+// lock, so no child the daemon starts meanwhile holds it open when a pane runs it
 // (paneuser.Modes.WriteFile).
 //
 // Under a pane user a reviewer pane runs as a user of its own, so modes gives dir, the directory
@@ -196,12 +196,14 @@ type ReviewGit struct {
 // group could not enter the directory would find no shim on its PATH and run the real git,
 // without the rule this one holds it to. The boot makes both directories too
 // (paneuser.PrepareStateDir); they are made again here for the launch that runs before a boot
-// made them, and for a deployment that names no pane user, whose shim is the 0700 it has always
-// been.
+// made them, and a directory an earlier run left is given those modes as well
+// (paneuser.Modes.MakeDirForPaneUser). For a deployment that names no pane user the shim is the
+// 0700 it has always been, and the two directories are made by os.MkdirAll alone, as they always
+// were, so one that stands keeps its mode and its owner.
 func InstallReviewGit(dir string, modes paneuser.Modes) (ReviewGit, error) {
 	git := ReviewGit{Bin: ReviewGitBin(dir)}
 	for _, made := range []string{dir, git.Bin} {
-		if err := modes.MakeDir(made, modes.Dir()); err != nil {
+		if err := modes.MakeDirForPaneUser(made, modes.Dir()); err != nil {
 			return ReviewGit{}, fmt.Errorf("make the reviewer's git directory: %w", err)
 		}
 	}

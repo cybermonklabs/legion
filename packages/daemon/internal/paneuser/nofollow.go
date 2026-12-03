@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -49,9 +50,10 @@ func applyNoFollow(path string, group int, mode fs.FileMode) error {
 // applyUnder is applyNoFollow's two changes, made through a descriptor of name opened under
 // parent, the directory the walk opened, path being name as the refusals print it. It is apart
 // from the walk for the makers of a directory under a directory the pane user writes
-// (madeDirNoFollow, makeDirNoFollow), which have that descriptor open already and must not
-// resolve the path a second time: they make the directory under the descriptor and give it its
-// group and mode here, so nothing a pane put at the name in between is opened.
+// (makeAndApplyDirNoFollow, makeDirIfMissingNoFollow, makeDirNoFollow), which have that
+// descriptor open already and must not resolve the path a second time: they make the directory
+// under the descriptor and give it its group and mode here, so nothing a pane put at the name in
+// between is opened.
 //
 // Every path changed here is a directory of the state directory's layout, or the worker stream's
 // socket, which no open takes and which is changed by its name instead (applySocketNoFollow). So
@@ -155,7 +157,8 @@ func OpenRegularNoFollow(path string) (*os.File, error) {
 // created under that descriptor, filled and given its group and mode by write through the open
 // file, and renamed over path's last name under the same descriptor. Nothing here resolves the
 // path again, so what lands is the daemon's own file under the directory the walk proved and
-// nowhere else, and a symlink at any element is refused in words naming that element.
+// nowhere else, and a symlink at any element is refused in words naming that element. held is
+// held from the temporary file's open to its close (fill).
 //
 // It follows nothing for the reason applyNoFollow changes nothing through a path: the pane user
 // writes `<state_dir>/claude`, `claude/<claim>` and `panes` (Modes.SharedDir), so it may rename
@@ -163,7 +166,7 @@ func OpenRegularNoFollow(path string) (*os.File, error) {
 // launches. The temporary file is made with O_CREAT|O_EXCL|O_NOFOLLOW, which makes a new name
 // and opens nothing a name already there leads to, and is unlinked by that name under the same
 // descriptor when any step fails, its own failure dropped as the replacement drops it.
-func replaceNoFollow(path string, write func(*os.File) error) error {
+func replaceNoFollow(path string, held sync.Locker, write func(*os.File) error) error {
 	parent, name, err := openParentNoFollow(path)
 	if err != nil {
 		return err
@@ -171,14 +174,15 @@ func replaceNoFollow(path string, write func(*os.File) error) error {
 	defer rolefile.CloseWalked(parent)
 	temporary := temporaryName(name)
 	shown := filepath.Join(filepath.Dir(path), temporary)
-	fd, err := rolefile.Openat(parent, temporary, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
-	if err != nil {
-		return &fs.PathError{Op: "open", Path: shown, Err: err}
-	}
-	file := os.NewFile(uintptr(fd), shown)
-	err = write(file)
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
+	made, err := fill(held, func() (*os.File, error) {
+		fd, err := rolefile.Openat(parent, temporary, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			return nil, &fs.PathError{Op: "open", Path: shown, Err: err}
+		}
+		return os.NewFile(uintptr(fd), shown), nil
+	}, write)
+	if !made {
+		return err
 	}
 	if err == nil {
 		err = renameNoFollow(parent, temporary, name, shown, path)
@@ -294,43 +298,58 @@ const makeDirAttempts = 8
 // racing a loop of the test's own.
 var beforeMake func(path string)
 
-// madeDirNoFollow is Modes.MakeDir's and Modes.MadeDir's one act under a pane user: path made
-// under a descriptor of the directory above it, opened following no symlink at any step of the
-// path (openParentNoFollow), and given its group and mode through a descriptor of the directory
-// itself (applyUnder). It answers whether it made the directory, which a name already there
-// (EEXIST) says it did not.
+// makeAndApplyDirNoFollow is Modes.MakeDir's one act under a pane user: path made where nothing
+// stands there (mkdirNoFollow), and given its group and mode through a descriptor of the
+// directory itself (applyUnder) whether the mkdir made it or it stood already, which is how a
+// writer brings a directory an earlier run left at another mode to the one a pane reads it by.
+func makeAndApplyDirNoFollow(path string, group int, mode fs.FileMode) error {
+	return mkdirNoFollow(path, mode, func(parent int, name string, _ bool) error {
+		return applyUnder(parent, name, path, group, mode)
+	})
+}
+
+// makeDirIfMissingNoFollow is Modes.MakeDirIfMissing's one act under a pane user: path made
+// where nothing stands there (mkdirNoFollow), and given its group and mode through a descriptor
+// of the directory itself (applyUnder) only where the mkdir made it. A directory already there is
+// left exactly as it is, taking neither its group nor its mode: the layout above a clone
+// (internal/daemon's ensureLayout), which the workspace helper makes its own directories under as
+// the pane user, is no maker's to take over.
+func makeDirIfMissingNoFollow(path string, group int, mode fs.FileMode) error {
+	return mkdirNoFollow(path, mode, func(parent int, name string, made bool) error {
+		if !made {
+			return nil
+		}
+		return applyUnder(parent, name, path, group, mode)
+	})
+}
+
+// mkdirNoFollow is the walk both makers of a directory a pane uses share under a pane user: path
+// made under a descriptor of the directory above it, opened following no symlink at any step of
+// the path (openParentNoFollow), and that descriptor, path's last name and whether the mkdir made
+// the directory, which a name already there (EEXIST) says it did not, handed to then, which
+// changes what it decides to under the descriptor. The descriptor is closed once then returns.
 //
-// Nothing resolves the path a second time, and nothing above it is made: the mkdir and the two
-// changes act on a name under the descriptor the walk opened, so a directory the daemon makes
-// in one the pane user writes — the layout above a clone, a workspace or a reviewer's own clone,
-// the claim's own Claude Code directory — lands there and nowhere a symlink that user put at an
-// element leads. The mkdir is given the mode the directory keeps, which the process umask
-// narrows and the chmod that follows restores, so a directory a pane reads is owner-only for no
-// part of its making under the umask a daemon runs with.
-//
-// keepStanding leaves a directory already there exactly as it is, taking neither its group nor
-// its mode: the caller that may not take over what another user made (internal/daemon's layout
-// above a clone, which the workspace helper makes its own directories under as the pane user)
-// passes it. Without it a directory already there takes the group and the mode of one just made,
-// which is how a writer brings a directory an earlier run left at another mode to the one a pane
-// reads it by.
-func madeDirNoFollow(path string, group int, mode fs.FileMode, keepStanding bool) (bool, error) {
+// Nothing resolves the path a second time, and nothing above it is made: the mkdir and what then
+// changes act on a name under the descriptor the walk opened, so a directory the daemon makes in
+// one the pane user writes — the layout above a clone, a workspace or a reviewer's own clone, the
+// claim's own Claude Code directory — lands there and nowhere a symlink that user put at an
+// element leads. The mkdir is given the mode the directory keeps, which the process umask narrows
+// and the chmod that follows restores, so a directory a pane reads is owner-only for no part of
+// its making under the umask a daemon runs with.
+func mkdirNoFollow(path string, mode fs.FileMode, then func(parent int, name string, made bool) error) error {
 	parent, name, err := openParentNoFollow(path)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer rolefile.CloseWalked(parent)
 	made := true
 	if err := unix.Mkdirat(parent, name, rawMode(mode)); err != nil {
 		if !errors.Is(err, unix.EEXIST) {
-			return false, &fs.PathError{Op: "mkdir", Path: path, Err: err}
+			return &fs.PathError{Op: "mkdir", Path: path, Err: err}
 		}
 		made = false
 	}
-	if !made && keepStanding {
-		return false, nil
-	}
-	return made, applyUnder(parent, name, path, group, mode)
+	return then(parent, name, made)
 }
 
 // renameAsideNoFollow renames name, under the directory descriptor parent, to

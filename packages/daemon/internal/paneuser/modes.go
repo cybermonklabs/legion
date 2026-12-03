@@ -2,11 +2,11 @@ package paneuser
 
 import (
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 )
 
@@ -25,8 +25,10 @@ import (
 // write them itself: the mode, with an explicit chmod, since the process umask clears bits of
 // the mode a mkdir and an open are given, and a replacement makes its temporary file 0600
 // whatever mode its reader needs; and the group, which changes nothing when there is no pane
-// user. The makers here apply both themselves (MakeDir, MadeDir, WriteFile), so that a writer
-// cannot leave one out.
+// user. The makers here apply both themselves (MakeDir, MakeDirForPaneUser, MakeDirIfMissing,
+// WriteFile), so that a writer cannot leave one out; without a pane user the two makers that
+// leave a directory that stands as it is are the os.MkdirAll alone their writers have always
+// called, whose mode the umask narrows.
 type Modes struct {
 	// group is the pane user's own group, and paneUser is whether there is a pane user at all:
 	// an account could have the group 0, and a Modes is read by its accessors alone, so the two
@@ -124,10 +126,10 @@ func (m Modes) Socket() fs.FileMode {
 // caller read off this value: the group first, because a chown can clear the setgid bit a chmod
 // has just set, and the mode after it, which is also the order that never widens a path before
 // it belongs to the group. The makers of a directory a pane uses apply the two themselves
-// (MakeDir, MadeDir); what is left here is the two paths neither makes — the state directory,
-// which stands where the operator's `state_dir` names and is made with the directories above it
-// (PrepareStateDir), and the worker stream's unix socket, which no open takes (internal/stream's
-// Listen).
+// (MakeDir, MakeDirForPaneUser, MakeDirIfMissing); what is left here is the two paths none of
+// them makes — the state directory, which stands where the operator's `state_dir` names and is
+// made with the directories above it (PrepareStateDir), and the worker stream's unix socket,
+// which no open takes (internal/stream's Listen).
 //
 // It changes neither through the path. It opens path itself, following no symlink at any step of
 // it, and changes the group and the mode through that descriptor (applyNoFollow); where a symlink
@@ -157,24 +159,26 @@ func (m Modes) Apply(path string, mode fs.FileMode) error {
 }
 
 // MakeDir makes the directory at path and gives it mode and the group a pane reads it by,
-// whether this call made it or an earlier run did: it is how every writer of a directory a pane
-// uses makes it — the secret files' directory and the provider keys' below it, a claim's gh
-// bundle and each owner's directory in it, the launcher directory and the reviewer's git beside
-// it, a pane's working directory and a claim's own Claude Code directory — so that none of them
-// can be left at a mode no pane can read by a writer that forgot to apply one.
+// whether this call made it or an earlier run did, under a pane user and without. It is the
+// maker of each directory that holds a secret or a program a pane reads or runs — the secret
+// files' directory and the provider keys' below it, a claim's gh bundle and each owner's
+// directory in it, the launcher directory — whose writers have always brought it back to its
+// mode at every write, so that none of them is left at another mode by a writer that forgot to
+// apply one.
 //
-// The mode is applied whether or not this call made the directory, because a deployment that
-// names a pane user after a run without one finds every one of these standing at the mode the
-// earlier run wrote, and a pane that cannot enter them reads nothing. A directory under one the
-// pane user writes, which that user may have made itself, is the one that is left as it stands
-// (MadeDir).
+// The mode is applied whether or not this call made the directory: without a pane user it
+// brings one an operator widened back to 0700, as those writers always have, and a deployment
+// that names a pane user after a run without one finds every one of these standing at the mode
+// the earlier run wrote, and a pane that cannot enter them reads nothing. Every other directory
+// a pane uses is made by a maker that leaves one that stands as it is, in a deployment with no
+// pane user (MakeDirForPaneUser) or in both (MakeDirIfMissing).
 //
 // Under a pane user the directory is made under a descriptor of the directory above it, opened
 // following no symlink at any step of the path, and takes its group and mode through a
-// descriptor of itself (madeDirNoFollow): nothing is made or changed where a symlink that user
-// put at an element leads, and the directory is never owner-only for a moment of its making, so
-// a pane reading its own files while a launch or a refresh writes them again is never refused.
-// The directories above it must stand already, as the boot's own maker leaves them
+// descriptor of itself (makeAndApplyDirNoFollow): nothing is made or changed where a symlink
+// that user put at an element leads, and the directory is never owner-only for a moment of its
+// making, so a pane reading its own files while a launch or a refresh writes them again is never
+// refused. The directories above it must stand already, as the boot's own maker leaves them
 // (PrepareStateDir).
 //
 // Without a pane user it is os.MkdirAll and the chmod every writer of these made: the
@@ -183,41 +187,52 @@ func (m Modes) Apply(path string, mode fs.FileMode) error {
 // always written.
 func (m Modes) MakeDir(path string, mode fs.FileMode) error {
 	if m.paneUser {
-		_, err := madeDirNoFollow(path, m.group, mode, false)
-		return err
+		return makeAndApplyDirNoFollow(path, m.group, mode)
 	}
-	return makeDirAll(path, mode)
-}
-
-// MadeDir makes the directory at path where nothing stands there, gives what it made mode and
-// the group a pane reads it by, and answers whether it made it. A directory already there keeps
-// its mode and its group: it is the layout above a clone, a workspace and a reviewer's own clone
-// (internal/daemon's ensureLayout), which an operator may have widened on purpose and which the
-// workspace helper makes its own directories under as the pane user — a chown of one that user
-// made would be refused, and the provision with it.
-//
-// It makes the directory the way MakeDir makes one, and under a pane user through the same walk
-// that follows no symlink at any step of the path.
-func (m Modes) MadeDir(path string, mode fs.FileMode) (bool, error) {
-	if m.paneUser {
-		return madeDirNoFollow(path, m.group, mode, true)
-	}
-	if _, err := os.Stat(path); err == nil {
-		return false, nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, fmt.Errorf("read %s: %w", path, err)
-	}
-	return true, makeDirAll(path, mode)
-}
-
-// makeDirAll is MakeDir and MadeDir without a pane user: path and every directory above it made,
-// and the mode applied, since the process umask clears bits of the mode os.MkdirAll is given and
-// a directory an earlier run left keeps the mode it has.
-func makeDirAll(path string, mode fs.FileMode) error {
 	if err := os.MkdirAll(path, mode); err != nil {
 		return err
 	}
 	return os.Chmod(path, mode)
+}
+
+// MakeDirForPaneUser makes the directory at path, and gives one that stands the mode and the
+// group a pane reads it by where the deployment names a pane user, and leaves it exactly as it
+// is where it names none: it is MakeDir under a pane user and MakeDirIfMissing without one. It is
+// the maker of each directory a pane works or keeps its own data in that the daemon makes — a
+// pane's working directory (the controller's, and an issue's where the project names no
+// repository), the `claude` directory and a claim's own Claude Code directory in it, and the
+// reviewer's git and the directory its shim stands in — each of which a deployment with no pane
+// user has always made with os.MkdirAll alone.
+//
+// Without a pane user, then, one that stands keeps its mode and its owner: a directory an
+// operator widened on purpose stays widened, and one another user owns fails no launch with a
+// chmod the kernel refuses. Under a pane user one an earlier run without a pane user left
+// owner-only is brought to the mode a pane enters it by, since a pane that cannot enter its
+// working directory, its Claude Code directory or the reviewer's git cannot run as it must.
+func (m Modes) MakeDirForPaneUser(path string, mode fs.FileMode) error {
+	if m.paneUser {
+		return m.MakeDir(path, mode)
+	}
+	return m.MakeDirIfMissing(path, mode)
+}
+
+// MakeDirIfMissing makes the directory at path where nothing stands there and gives what it made
+// mode and the group a pane reads it by; a directory that stands keeps its mode and its group,
+// under a pane user and without. It is the maker of the layout above a clone, a workspace and a
+// reviewer's own clone (internal/daemon's ensureLayout), which an operator may have widened on
+// purpose and which the workspace helper makes its own directories under as the pane user: a
+// chown of one that user made would be refused, and the provision with it.
+//
+// Under a pane user it makes the directory through the walk MakeDir makes one through, following
+// no symlink at any step of the path, and gives only what it made the group and the mode
+// (makeDirIfMissingNoFollow). Without a pane user it is the os.MkdirAll alone every provision has
+// made these with: the directories above path are made as well, and the process umask narrows
+// the mode of each one it makes.
+func (m Modes) MakeDirIfMissing(path string, mode fs.FileMode) error {
+	if m.paneUser {
+		return makeDirIfMissingNoFollow(path, m.group, mode)
+	}
+	return os.MkdirAll(path, mode)
 }
 
 // WriteFile writes content as the file at path, at mode and in the group a pane reads it by: it
@@ -231,11 +246,15 @@ func makeDirAll(path string, mode fs.FileMode) error {
 // on. The temporary file is removed when any step fails.
 //
 // The content is synced before the rename, so a file that is there after a crash holds what the
-// write put in it and not a tail of zeros, and the whole write runs under syscall.ForkLock, for
-// the reason programfile.Write holds it: a file written here can be a program a pane runs at
-// once — the launcher's wrappers, the reviewer's git shim — and Linux refuses to run a file that
-// another process holds open for writing, which every fork of this one does until its own exec.
-// The content is in memory, so no fork waits on a read of its own.
+// write put in it and not a tail of zeros. A program — a file whose mode gives any execute bit:
+// the launcher's wrappers and the reviewer's git shim — is written under syscall.ForkLock from
+// the open of its temporary file to its close, for the reason programfile.Write holds it: a pane
+// runs it the moment the rename lands, and Linux refuses to run a file that another process
+// holds open for writing, which every fork of this one does until its own exec. The content is
+// in memory, so no fork waits on a read of its own. No process runs any other file written here
+// — a secret file, the MCP configuration, a gh file, a provider key, the system prompt — so its
+// write and its sync hold no lock, and no git, jj or tmux the daemon starts waits for one to
+// reach the disk (heldWhileOpen).
 //
 // Under a pane user it writes through no symlink at any step of path (replaceNoFollow), because
 // some of those files stand in directories that user writes: `<state_dir>/claude/<claim>`, which
@@ -251,11 +270,12 @@ func makeDirAll(path string, mode fs.FileMode) error {
 // through one — keeps working exactly as it did, as it does for Apply. The group is left as it
 // is, and the mode is the owner-only one the writer asks for.
 func (m Modes) WriteFile(path string, mode fs.FileMode, content string) error {
-	syscall.ForkLock.RLock()
-	defer syscall.ForkLock.RUnlock()
-	return m.replaceFile(path, func(file *os.File) error {
+	return m.replaceFile(path, heldWhileOpen(mode), func(file *os.File) error {
 		if _, err := file.WriteString(content); err != nil {
 			return err
+		}
+		if atSync != nil {
+			atSync(path)
 		}
 		if err := file.Sync(); err != nil {
 			return err
@@ -275,22 +295,41 @@ func (m Modes) WriteFile(path string, mode fs.FileMode, content string) error {
 	})
 }
 
+// atSync is nil but in a test, which stands in a slow sync at the point WriteFile syncs the
+// content of the file at path, under whatever the write holds across its sync.
+var atSync func(path string)
+
+// heldWhileOpen is what a write of a file at mode holds from the open of its temporary file to
+// its close: syscall.ForkLock's read side where mode gives any execute bit, which makes the file
+// a program a pane may run the moment its rename lands, and nothing for any other file, so that
+// no fork waits on its write or on its sync.
+func heldWhileOpen(mode fs.FileMode) sync.Locker {
+	if mode&0o111 != 0 {
+		return syscall.ForkLock.RLocker()
+	}
+	return holdsNothing{}
+}
+
+// holdsNothing is what the write of a file no process runs holds while it is open (heldWhileOpen).
+type holdsNothing struct{}
+
+func (holdsNothing) Lock()   {}
+func (holdsNothing) Unlock() {}
+
 // replaceFile is WriteFile's temporary file and rename: write fills a temporary file of this
 // writer's own in path's directory, which is then renamed over path. write is handed the open
 // file and gives it the group and the mode its reader needs through that handle, before the
-// rename.
-func (m Modes) replaceFile(path string, write func(*os.File) error) error {
+// rename, and held is held from the file's open to its close (fill).
+func (m Modes) replaceFile(path string, held sync.Locker, write func(*os.File) error) error {
 	if m.paneUser {
-		return replaceNoFollow(path, write)
+		return replaceNoFollow(path, held, write)
 	}
 	temporary := filepath.Join(filepath.Dir(path), temporaryName(filepath.Base(path)))
-	file, err := os.OpenFile(temporary, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	made, err := fill(held, func() (*os.File, error) {
+		return os.OpenFile(temporary, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	}, write)
+	if !made {
 		return err
-	}
-	err = write(file)
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
 	}
 	if err == nil {
 		err = os.Rename(temporary, path)
@@ -305,6 +344,23 @@ func (m Modes) replaceFile(path string, write func(*os.File) error) error {
 		return err
 	}
 	return nil
+}
+
+// fill opens a temporary file with open, hands it to write and closes it, holding held from the
+// open to the close, and answers whether open made the file: its caller removes the file where
+// any step after the open fails, and leaves alone a name it never made.
+func fill(held sync.Locker, open func() (*os.File, error), write func(*os.File) error) (bool, error) {
+	held.Lock()
+	defer held.Unlock()
+	file, err := open()
+	if err != nil {
+		return false, err
+	}
+	err = write(file)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return true, err
 }
 
 // temporaryName is what a replacement of the file name calls the file it writes before the

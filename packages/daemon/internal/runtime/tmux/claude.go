@@ -106,17 +106,18 @@ func (claudeLauncher) SessionsDir(spec runtime.SpawnSpec, host Host, _ map[strin
 //
 // Under a pane user the claim's directory and the `claude` directory above it are the pane
 // user's to write — Claude Code keeps its transcripts and its phase-stall record there as that
-// user — so both are 02770 of that user's group (paneuser.Modes.SharedDir), and each is made
-// under a descriptor of the directory above it opened following no symlink
-// (paneuser.Modes.MakeDir). Because the pane user writes `<state_dir>/claude`, a pane may put a
-// symlink of its own where an earlier launch made `claude/<claim>`: the maker refuses the path,
-// naming it, rather than make a directory or give what the symlink names to that user's group,
-// and the launch fails with that error, deleting nothing. Without a pane user both are the 0700
-// every launch has made them.
+// user — so both are 02770 of that user's group (paneuser.Modes.SharedDir), each is made under a
+// descriptor of the directory above it opened following no symlink, and one an earlier run
+// left is given that mode and group too (paneuser.Modes.MakeDirForPaneUser). Because the pane
+// user writes `<state_dir>/claude`, a pane may put a symlink of its own where an earlier launch
+// made `claude/<claim>`: the maker refuses the path, naming it, rather than make a directory or
+// give what the symlink names to that user's group, and the launch fails with that error,
+// deleting nothing. Without a pane user both are made 0700 by os.MkdirAll alone, as every launch
+// has made them, and one that stands keeps its mode and its owner.
 func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (inner string, pairs []string, err error) {
 	configDir := ClaudeConfigDir(host.StateDir, spec.Claim)
 	for _, dir := range []string{filepath.Dir(configDir), configDir} {
-		if err := host.Modes.MakeDir(dir, host.Modes.SharedDir()); err != nil {
+		if err := host.Modes.MakeDirForPaneUser(dir, host.Modes.SharedDir()); err != nil {
 			return "", nil, fmt.Errorf("spawn %s: the Claude Code directory: %w", spec.Claim, err)
 		}
 	}
