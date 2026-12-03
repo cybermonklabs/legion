@@ -18,7 +18,7 @@ import (
 type fakeServer struct {
 	pid, port int
 	mu        sync.Mutex
-	exit      string // Set once it has exited.
+	exit      string
 	refusing  bool
 	hanging   bool
 	stopped   bool
