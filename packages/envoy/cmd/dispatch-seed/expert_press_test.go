@@ -1,0 +1,114 @@
+package main
+
+import (
+	"bytes"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestExpertPressSeedProfile(t *testing.T) {
+	const scale = 0.001
+	ctx := t.Context()
+	database := storetest.Open(t)
+	var stdout, stderr bytes.Buffer
+	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database),
+		"--profile", "expert-press", "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("expert-press seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
+	}
+
+	r := seedRun{database: database, sizes: newExpertPressSizes(scale)}
+	counts, err := r.rowCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for table, want := range map[string]int{
+		"issues": 16, "artifacts": 110, "asks": 12, "comments": 211, "messages": 35,
+		"refs": 992, "block_refs": 1303, "events": 1671,
+		"document_blocks": 4460, "artifact_versions": 602,
+	} {
+		if got := counts[table]; got != want {
+			t.Errorf("%s: got %d rows, want %d", table, got, want)
+		}
+	}
+	if counts["document_block_texts"] <= 2*counts["document_blocks"] ||
+		counts["graph_nodes"] <= counts["document_blocks"] || counts["graph_tuples"] <= counts["graph_nodes"] {
+		t.Errorf("incomplete projections: blocks=%d texts=%d nodes=%d tuples=%d", counts["document_blocks"],
+			counts["document_block_texts"], counts["graph_nodes"], counts["graph_tuples"])
+	}
+
+	var docRefs, askRefs, commentRefs, messageRefs, repeats int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) filter (where from_kind = 'artifact'), count(*) filter (where from_kind = 'ask'),
+		       count(*) filter (where from_kind = 'comment'), count(*) filter (where from_kind = 'message'),
+		       (select count(*) - count(distinct (artifact_id, to_kind, to_id)) from block_refs)
+		from refs`).Scan(&docRefs, &askRefs, &commentRefs, &messageRefs, &repeats); err != nil {
+		t.Fatal(err)
+	}
+	if docRefs != 900 || askRefs != 10 || commentRefs != 65 || messageRefs != 17 || repeats != 403 {
+		t.Errorf("stored refs: document=%d ask=%d comment=%d message=%d repeat=%d; want 900, 10, 65, 17, 403",
+			docRefs, askRefs, commentRefs, messageRefs, repeats)
+	}
+
+	rows, err := database.Pool.Query(ctx, `select distinct to_kind, to_id from refs order by 1, 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, err := pgx.CollectRows(rows, pgx.RowToStructByPos[refs.Target])
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := refs.TargetNames(ctx, database.Pool, model.ServerReader, targets, seedOrigins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		if _, found := names[target]; !found {
+			t.Errorf("stored reference does not resolve: %v", target)
+		}
+	}
+
+	var longThread, anchors bool
+	var wrongOwners, privateTargets int
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (
+		    select 1 from asks a join comments c on c.ask_id = a.id
+		    join issues i on i.key = a.issue_key
+		    where a.state = 'open' and a.block_artifact_id is null and i.closed_at is null
+		    group by a.id having count(*) >= 16 and count(c.reply_to) > 0),
+		  (select count(distinct anchor->>'block_id') >= 2 from comments where anchor is not null),
+		  (select count(*) from comments c join asks a on a.id = c.ask_id
+		   where (c.issue_key, c.artifact_id) is distinct from (a.issue_key, a.artifact_id)) +
+		  (select count(*) from comments c
+		   join comments p on p.id = c.reply_to or c.replies_to_block = 'comment/' || p.id::text || '#b1'
+		   where (c.issue_key, c.artifact_id, c.ask_id) is distinct from (p.issue_key, p.artifact_id, p.ask_id)),
+		  (select count(*) from refs r join artifacts d on d.id::text = r.from_id
+		   join issues i on i.key = r.to_id join projects p on p.key = i.project_key
+		   where d.ref_key = 'SEED1-1/spec' and r.from_kind = 'artifact' and r.to_kind = 'issue'
+		   and p.visibility = 'private')`).Scan(&longThread, &anchors, &wrongOwners, &privateTargets); err != nil {
+		t.Fatal(err)
+	}
+	if !longThread || !anchors || wrongOwners != 0 || privateTargets != 2 {
+		t.Errorf("stored subjects: long open thread=%t both anchor kinds=%t wrong owners=%d private targets=%d",
+			longThread, anchors, wrongOwners, privateTargets)
+	}
+	viewer, err := access.RecordedViewer(ctx, database.Pool, model.Actor{Kind: "user", ID: expertPressReader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !viewer.Restricted || !slices.Contains(viewer.Sees, "SEED1") ||
+		!slices.Contains(viewer.Sees, "SEED9") || slices.Contains(viewer.Sees, "SEED10") {
+		t.Errorf("visibility subject sees %v (restricted=%t), want access to SEED1 and SEED9 but not SEED10",
+			viewer.Sees, viewer.Restricted)
+	}
+
+	assertEveryAskHasItsOpeningEvent(t, database)
+	assertEventCountersMatch(t, database)
+	assertNoOwedWork(t, database)
+}

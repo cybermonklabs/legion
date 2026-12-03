@@ -43,7 +43,7 @@ func seedAtOnce(t *testing.T, databases ...*store.Store) []*seedRun {
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, testScale, io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(testScale), io.Discard)
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), testScale,
 				time.Since(started).Round(time.Millisecond))
 		})
