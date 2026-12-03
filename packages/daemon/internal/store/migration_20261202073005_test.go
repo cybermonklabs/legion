@@ -16,7 +16,7 @@ const releasedAgentMessagesVersion = 20261202073005
 // write is still refused. The negative control is the woken question written before the
 // migration, which the state check refuses. The rows before it are written with SQL that names
 // the columns of the schema the migration finds. The outbox kind agent_message is
-// 20261202074000's (migration_20261202074000_test.go).
+// 20261203093000's (migration_20261203093000_test.go).
 func TestMigrationReleasedAgentMessages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

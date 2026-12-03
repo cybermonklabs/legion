@@ -12,29 +12,31 @@ import (
 
 // agentMessageKindVersion is the version of the migration this file tests, so the test can
 // migrate through everything before it whatever lands beside it.
-const agentMessageKindVersion = 20261202074000
+const agentMessageKindVersion = 20261203093000
 
 // agentMessageKindRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const agentMessageKindRelease = "the release that adds the outbox kind agent_message"
 
-// 20261202074000 writes the outbox's kind check again with agent_message added to the list of
-// 20261202072600, so the check admits exactly the kinds of the outbox lanes and the close wait.
-// The negative controls are an agent_message row before the migration and a retired kind after
-// it; the check refuses both.
-func TestMigrationOutboxKindsWithTheAgentMessage(t *testing.T) {
+// 20261203093000 inserts agent_message into outbox_kinds, so the table admits every kind of the
+// outbox lanes and the close wait, and the foreign key outbox_kind_fkey holds outbox.kind to it.
+// The negative controls are an agent_message row before the migration and a retired kind after it;
+// the foreign key refuses both (SQLSTATE 23503).
+func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	migrateThrough(t, store, agentMessageKindVersion-1)
-	if err := queueRowOfKind(store, "agent_message"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("an agent_message row queued before the migration: %v; want the kind check to refuse it", err)
+	if err := queueRowOfKind(store, "agent_message"); !refusedForItsKind(err) {
+		t.Fatalf("an agent_message row queued before the migration: %v; want outbox_kind_fkey to refuse it (23503)", err)
 	}
-	before := admittedOutboxKinds(t, store)
+	before := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
 
 	migrateThrough(t, store, agentMessageKindVersion)
 
-	if got, want := admittedOutboxKinds(t, store), append(slices.Clone(before), "agent_message"); !slices.Equal(got, want) {
-		t.Errorf("the kind check after the migration admits %v, want %v: the list before it with agent_message added", got, want)
+	want := append(slices.Clone(before), "agent_message")
+	slices.Sort(want)
+	if got := rowsAsText(t, store, `select kind from outbox_kinds order by kind`); !slices.Equal(got, want) {
+		t.Errorf("outbox_kinds after the migration holds %v, want %v: the table before it with agent_message added", got, want)
 	}
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
@@ -45,38 +47,40 @@ func TestMigrationOutboxKindsWithTheAgentMessage(t *testing.T) {
 	for _, kind := range verifyingOutboxKinds {
 		lanes = append(lanes, string(kind))
 	}
-	if got, want := slices.Sorted(slices.Values(admittedOutboxKinds(t, store))), slices.Compact(slices.Sorted(slices.Values(lanes))); !slices.Equal(got, want) {
-		t.Errorf("the kind check after the migration admits %v, want the lane and close-wait kinds, %v", got, want)
+	if got, wantLanes := rowsAsText(t, store, `select kind from outbox_kinds order by kind`), slices.Compact(slices.Sorted(slices.Values(lanes))); !slices.Equal(got, wantLanes) {
+		t.Errorf("outbox_kinds after the migration holds %v, want the lane and close-wait kinds, %v", got, wantLanes)
 	}
 	if err := queueRowOfKind(store, "agent_message"); err != nil {
 		t.Errorf("an agent_message row after the migration: %v; want it queued", err)
 	}
-	if err := queueRowOfKind(store, "merge_queue_publish"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Errorf("a merge_queue_publish row after the migration: %v; want the kind check to refuse a kind no lane holds", err)
+	if err := queueRowOfKind(store, "merge_queue_publish"); !refusedForItsKind(err) {
+		t.Errorf("a merge_queue_publish row after the migration: %v; want outbox_kind_fkey to refuse a kind no lane holds (23503)", err)
 	}
 }
 
 // A rollback past 20261126164240_run_retros starts with the agent-message way back, which removes
-// queued agent_message rows and restores the task copies' list. The task copies, merged-new-work
-// and done-by-checks ways back remove their own queued kinds, then the controller publication
-// cleanup removes the queued publication, its partial unique index and its version row. The
-// merge-holds and run-retros ways back can then restore their older checks.
+// queued agent_message rows and deletes agent_message from outbox_kinds, before the outbox kinds'
+// way back puts back outbox_kind_check from the remaining rows. The merged-into-issue-base, branch
+// refusals, pull-requests-by-task, task copies, merged-new-work and done-by-checks ways back run
+// next, then the controller publication cleanup removes the queued publication, its partial unique
+// index and its version row. The merge-holds and run-retros ways back can then restore their older
+// checks.
 //
-// Roll-forward runs all seven migrations again. The final check admits each seeded kind and still
-// refuses merge_holds_changed. Only the rows removed by the rollback are gone.
+// Roll-forward runs every rolled-back migration again. outbox_kinds holds every seeded kind and
+// still refuses merge_holds_changed. Only the rows removed by the rollback are gone.
 func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
-	seeded := admittedOutboxKinds(t, store)
+	seeded := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
 	for _, kind := range []string{"agent_message", "task_branch", "retro_bound", "project_controller_publish", "close_read", "close_wait_publish", "merge_read"} {
 		if !slices.Contains(seeded, kind) {
-			t.Fatalf("the newest kind check admits %v, want %s among them", seeded, kind)
+			t.Fatalf("outbox_kinds holds %v, want %s among them", seeded, kind)
 		}
 	}
 	for _, kind := range seeded {
 		if err := queueRowOfKind(store, kind); err != nil {
-			t.Fatalf("queue the %s row the newest kind check admits: %v", kind, err)
+			t.Fatalf("queue the %s row outbox_kinds admits: %v", kind, err)
 		}
 	}
 
@@ -86,11 +90,18 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 			t.Fatalf("%s: %v", block, err)
 		}
 	}
-	exec(wayBackOf(t, agentMessageKindVersion, agentMessageKindRelease))
+	wayBack := wayBackOf(t, agentMessageKindVersion, agentMessageKindRelease)
+	exec(wayBack)
+	// The way back is idempotent: running it a second time succeeds with no error.
+	exec(wayBack)
+
 	ref := emptyStore(t)
-	migrateThrough(t, ref, migrations.TaskCopies)
-	if got, want := admittedOutboxKinds(t, store), admittedOutboxKinds(t, ref); !slices.Equal(got, want) {
-		t.Errorf("the kind check right after %d's way back admits %v, want %d's list, %v", agentMessageKindVersion, got, migrations.TaskCopies, want)
+	migrateThrough(t, ref, migrations.OutboxKinds)
+	if got, want := rowsAsText(t, store, `select kind from outbox_kinds order by kind`), rowsAsText(t, ref, `select kind from outbox_kinds order by kind`); !slices.Equal(got, want) {
+		t.Errorf("outbox_kinds right after %d's way back holds %v, want %d's rows, %v", agentMessageKindVersion, got, migrations.OutboxKinds, want)
+	}
+	if err := queueRowOfKind(store, "agent_message"); !refusedForItsKind(err) {
+		t.Errorf("queueing agent_message right after %d's way back: %v; want outbox_kind_fkey to refuse it", agentMessageKindVersion, err)
 	}
 	if got := rowsAsText(t, store, `select issue from outbox where kind = 'project_controller_publish'`); !slices.Equal(got, []string{"LEGION"}) {
 		t.Errorf("publications right after %d's way back = %v, want the queued LEGION publication kept", agentMessageKindVersion, got)
@@ -98,6 +109,10 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 	if got := rowsAsText(t, store, `select issue from outbox where kind = 'task_branch'`); !slices.Equal(got, []string{"LEGION-208"}) {
 		t.Errorf("task branches right after %d's way back = %v, want the queued LEGION-208 task branch kept", agentMessageKindVersion, got)
 	}
+	exec(wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease))
+	exec(wayBackOf(t, mergedIntoIssueBaseVersion, "the release that records stacked merges"))
+	exec(wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease))
+	exec(wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease))
 	exec(wayBackOf(t, migrations.TaskCopies, taskCopiesRelease))
 	exec(wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease))
 	blockA, blockB := doneByChecksWayBack(t)
@@ -118,7 +133,12 @@ commit;`)
 	if err != nil {
 		t.Fatalf("roll forward after the rollback: %v", err)
 	}
-	reapplied := []int{runRetrosVersion, dropMergeHoldsVersion, projectControllerPublishVersion, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, agentMessageKindVersion}
+	reapplied := []int{
+		runRetrosVersion, dropMergeHoldsVersion, projectControllerPublishVersion,
+		doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies,
+		pullRequestsByTaskVersion, branchRefusalsVersion, mergedIntoIssueBaseVersion,
+		migrations.OutboxKinds, agentMessageKindVersion,
+	}
 	if applied != len(reapplied) {
 		t.Errorf("the roll forward applied %d migrations, want %d: %v", applied, len(reapplied), reapplied)
 	}
@@ -137,7 +157,7 @@ commit;`)
 			t.Errorf("queue a %s row after the roll forward: %v", kind, err)
 		}
 	}
-	if err := queueRowOfKind(store, "merge_holds_changed"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Errorf("queue a merge_holds_changed row after the roll forward: %v; want the kind check to refuse it", err)
+	if err := queueRowOfKind(store, "merge_holds_changed"); !refusedForItsKind(err) {
+		t.Errorf("queue a merge_holds_changed row after the roll forward: %v; want outbox_kind_fkey to refuse it (23503)", err)
 	}
 }

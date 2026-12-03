@@ -32,10 +32,9 @@
 -- The check is one list, so this migration names every kind, as 20261201223438_merged_new_work
 -- did: its forty kinds, in its order, close_read, close_wait_publish and merge_read among them,
 -- and then task_branch, forty-one in all. Its version stands above 20261201223438, the newest
--- migration before it that writes the list, and 20261202074000 extends it with agent_message.
--- Migrate applies every unrecorded migration in version order: at a lower version the list
--- of 20261201223438, which does not name task_branch, would be applied after this one and
--- refuse the kind. A list here
+-- migration before it that writes the list, so on any database this list is the last word: Migrate
+-- applies every unrecorded migration in version order, and at a lower version that list, which
+-- does not name task_branch, would be applied after this one and refuse the kind. A list here
 -- that left out one of 20261201223438's kinds would refuse every row of that kind the daemon
 -- queues, and fail the upgrade of a database that holds one pending. No start of a role waits for
 -- a task_branch row (record's outboxInOrder waits for issue_branch alone).
@@ -48,7 +47,6 @@
 -- release decodes no such row and the check written again without the kind refuses it. It then
 -- writes the check again as 20261201223438 wrote it, which keeps every other kind admitted, drops
 -- the two columns where plan_tasks still stands and the table, and deletes this migration's row.
--- If the database recorded 20261202074000, run its way back before this one.
 -- A rollback past 20261201223438_merged_new_work or 20261201223437_done_by_checks runs this
 -- transaction before the way back of either: the ways back of a rollback run newest first, and
 -- each of theirs writes the check again without task_branch.
