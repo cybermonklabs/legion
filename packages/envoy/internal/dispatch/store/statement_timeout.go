@@ -151,6 +151,19 @@ func (b *WriteBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
 	return queueAround(queue, StatementTimeoutConfig(d))
 }
 
+// QueueLockWait queues on b, as Queue does, sql with args, a statement whose only work is to take
+// a lock, with the session's default statement_timeout lifted for that statement alone
+// (ExecLockWait): the statements b queues after it run under the bound in force before it. what
+// names the statement in its failure, which an empty what leaves as Postgres answered it. It
+// answers the lock's Queued.
+func (b *WriteBatch) QueueLockWait(what, sql string, args ...any) Queued {
+	queue := func(sql string) { b.Queue("lift a lock wait's default statement_timeout", sql) }
+	restore := queueAround(queue, LiftDefaultStatementTimeout)
+	lock := b.Queue(what, sql, args...)
+	restore()
+	return lock
+}
+
 // queueAround queues SaveStatementTimeout and set through queue, and answers the function that
 // queues RestoreStatementTimeout.
 func queueAround(queue func(sql string), set string) (restore func()) {

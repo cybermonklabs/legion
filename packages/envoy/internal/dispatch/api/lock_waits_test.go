@@ -10,19 +10,34 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Each lock a request writer of this package takes waits for its holder past the role's default
 // statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait,
-// and the owner lock's own, lockIssueOwners through store.LockOwnersAndRead): the write ahead
-// holds it through its whole transaction (storetest.RequireLockWaitsPastTheRolesDefault). A
-// shared wait waits behind an exclusive hold.
+// store.WriteBatch.QueueLockWait, and the owner lock's own, lockIssueOwners through
+// store.LockOwnersAndRead): the write ahead holds it through its whole transaction
+// (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
+// The row locks take the rows of one message of a conversation and the caller's Inbox rows of its
+// thread, which the test writes first.
 func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
+	ctx := context.Background()
 	database := storetest.Open(t)
 	const login = "marks@example.test"
+	message := seedConversationMessage(t, database, model.Actor{Kind: "user", ID: login}, "Held.", "session:ses_lock_waits")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into user_threads (login, thread_id, kind, project_key, read_through) values ($1, $2::uuid, 'message', 'WAIT', now())
+	`, login, message); err != nil {
+		t.Fatalf("write the caller's Inbox row of the message's thread: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ($1, $2::uuid, now())
+	`, login, message); err != nil {
+		t.Fatalf("write the caller's dismissal of the message's thread: %v", err)
+	}
 	marks := func(mode personMarksLock) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return lockPersonMarks(ctx, tx, login, mode) }
 	}
@@ -30,6 +45,13 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	projectDependencies := func(ctx context.Context, tx pgx.Tx) error { return lockProjectIssueDependencies(ctx, tx, "WAIT") }
 	rankAllocation := func(ctx context.Context, tx pgx.Tx) error { return lockProjectRankAllocation(ctx, tx, "WAIT") }
 	specTerms := func(ctx context.Context, tx pgx.Tx) error { return lockSpecTerms(ctx, tx, "WAIT-1") }
+	delivered := func(ctx context.Context, tx pgx.Tx) error { return lockDeliveredMessage(ctx, tx, message) }
+	replyParent := func(ctx context.Context, tx pgx.Tx) error { return lockReplyParentMessage(ctx, tx, message) }
+	agentRoots := func(ctx context.Context, tx pgx.Tx) error { return lockInboxAgentRoots(ctx, tx, []string{message}) }
+	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
+		return lockInboxAgentThreads(ctx, tx, login, []string{message})
+	}
+	threads := func(ctx context.Context, tx pgx.Tx) error { return lockInboxThreads(ctx, tx, login, []string{message}) }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
@@ -38,6 +60,11 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksAlone)},
 		{Name: "a person's marks, shared beside the Inbox (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksBesideTheInbox)},
+		{Name: "a delivered message's row (lockDeliveredMessage)", Hold: delivered, Wait: delivered},
+		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
+		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
+		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
+		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
 		{
 			Name: "an issue's owner and the issues a PATCH names (lockIssueOwners)",
 			Hold: func(ctx context.Context, tx pgx.Tx) error {

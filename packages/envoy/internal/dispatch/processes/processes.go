@@ -359,13 +359,20 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := lockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
 		return refusal, err
 	}
 	return nil, tx.Commit(ctx)
+}
+
+// lockRegistry takes registryLock in tx, a wait that lifts the session's default
+// statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
+// admission or the renewal of another process ahead holds it through its whole transaction.
+func lockRegistry(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock)
 }
 
 // admit is the registry's admission check, made in tx under registryLock, which its caller holds:
@@ -511,7 +518,7 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := lockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
 	var live bool

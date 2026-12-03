@@ -159,6 +159,17 @@ const inboxReadLockThreads = `
 	order by thread_id
 	for no key update`
 
+// lockInboxThreads takes login's user_threads rows of threads in tx (inboxReadLockThreads), a wait
+// that lifts only the session's default statement_timeout and so keeps the Inbox transaction's
+// own bound (boundInboxStatements, store.ExecLockWait): another mark of the caller's, or a write
+// whose trigger moves the row, ahead holds it through its whole transaction.
+func lockInboxThreads(ctx context.Context, tx pgx.Tx, login string, threads []string) error {
+	if err := store.ExecLockWait(ctx, tx, inboxReadLockThreads, login, threads); err != nil {
+		return fmt.Errorf("lock the caller's threads: %w", err)
+	}
+	return nil
+}
+
 // inboxReadMarkThreads moves the caller's mark on every Reply thread it was given, and answers
 // the project of each row it moved. Every row it reaches is one inboxReadLockThreads has just
 // taken, so the order its own plan scans them in decides nothing. read_through is cast by
@@ -799,8 +810,8 @@ func writeInboxThreadMarks(
 	moved := inboxReadMarked{}
 	// Step 3 of that order: the update below locks what its plan reaches in the order it
 	// reaches it, which is not one order across two presses (markInboxReadThreads).
-	if _, err := tx.Exec(ctx, inboxReadLockThreads, login, threads); err != nil {
-		return moved, fmt.Errorf("lock the caller's threads: %w", err)
+	if err := lockInboxThreads(ctx, tx, login, threads); err != nil {
+		return moved, err
 	}
 	rows, err := tx.Query(ctx, query, inboxMarkArgs(login, mark, threads, seen...)...)
 	if err != nil {
