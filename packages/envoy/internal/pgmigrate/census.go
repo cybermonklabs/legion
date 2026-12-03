@@ -111,9 +111,10 @@ type CensusOptions struct {
 	// CensusStatementTimeout whatever this is, so a test that shortens it to time out a read it
 	// holds puts none of them under its shorter bound.
 	TableReadTimeout time.Duration
-	// Held are the relations that the release a deployment replaces reads without a gap, and the
-	// migrations exempt from the list by name (HeldRelations): Census refuses every other pending
-	// migration that takes ACCESS EXCLUSIVE on one of them that the database holds
+	// Held are the relations that the release a deployment replaces reads with so few gaps that
+	// every attempt of the runner's retry budget meets a holder with a chance of 1 % or more, and
+	// the migrations exempt from the list by name (HeldRelations): Census refuses every other
+	// pending migration that takes ACCESS EXCLUSIVE on one of them that the database holds
 	// (exclusiveReader), whatever its version.
 	Held HeldRelations
 	// reviewedTriggers are the enabled triggers boundedWrites admits a table above the limit
@@ -250,11 +251,14 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //   - a statement of a migration not named in Held.Exempt that takes ACCESS EXCLUSIVE on a
 //     relation of Held that the database holds, as exclusiveReader reads the statements, once a
 //     relation, naming the kinds of statement, the measurement that put the relation on the list,
-//     the form to write instead and when the relation comes off the list (heldRefusal); and, of
+//     the form to write instead and when the relation comes off the list (heldRefusal); and, for
 //     such a migration that the census cannot read every such lock of (one that does not parse, a
-//     do block, a drop with cascade), each such relation it locks above ACCESS SHARE
-//     (CensusTables). A relation an earlier pending migration creates is not in the database the
-//     census reads, so it refuses none;
+//     do block, a call, an extension statement, a drop with cascade, a statement of a kind it does
+//     not know, a statement that calls a function outside pg_catalog now, or a write that fires a
+//     trigger that a pending migration creates, replaces or enables), one refusal wherever the
+//     database holds any relation of Held, failing closed and naming the unread kinds and every
+//     held relation present. A relation an earlier pending migration creates is not in the
+//     database the census reads, so it refuses none;
 //   - a database that records no version but holds tables, which the runner would apply every
 //     migration over, on the first pending migration.
 //

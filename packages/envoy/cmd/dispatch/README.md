@@ -2739,7 +2739,7 @@ The longer wait blocks no read or write: while it waits, a concurrent build or d
 Its cost is that the build holds `SHARE UPDATE EXCLUSIVE` longer, which holds up an autovacuum, an `ANALYZE`, another index build or DDL on that table.
 It also delays the boot, and each wait is bounded, not the attempt: a build waits more than once (for the table's writers, then for older snapshots), and an attempt that follows a timed-out one first drops its leftover.
 A build that gives up on its first wait spends more than the runner's three-minute budget (below) in that one wait, so that attempt is the start's last.
-The run's deadline (three minutes after the run began, below) does not cancel a build's wait on a `virtualxid`, which holds only `SHARE UPDATE EXCLUSIVE` and no reader: that wait keeps its own five-minute bound, so a start can outlast the deadline by that bound, and Dispatch's 600 s progress deadline still fails a build that runs longer.
+The run's deadline (three minutes after the run began, below) does not cancel a build's wait on a `virtualxid`, which holds only `SHARE UPDATE EXCLUSIVE` and no reader: after the deadline a build that the deadline does not cancel still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes), and Dispatch's 600 s progress deadline still fails a build that runs longer.
 The pre-deploy census judges a non-transactional migration's lock holders against the same five minutes ("Pre-deploy census" below).
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
 The runner then rolls the transaction back or closes the owned connection and releases its advisory key, diagnoses the holders once that cleanup has ended (`pgmigrate.DiagnoseLockTimeout`), holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
@@ -2762,7 +2762,7 @@ From `D` on, the lock watch reads on its own short interval, `min(watchInterval,
 
 Every other wait keeps its own bound: its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build.
 That covers a concurrent build's wait for older snapshots (a `virtualxid`) and a backfill's wait on a row lock while it holds no `ACCESS EXCLUSIVE` on a committed relation, a migration that creates a table and then waits on a row lock among them: such a wait holds no reader, so a cancel gains nothing, and it can stop the migration from ever applying.
-A start with such a wait past `D` can outlast `D` by that wait's own bound: for a concurrent build, `IndexBuildLockTimeout` (five minutes, which the census already judges a build's holders against).
+After `D`, a concurrent build that `D` does not cancel still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes, which the census already judges a build's holders against).
 Dispatch's 600 s progress deadline still fails a build that runs longer.
 The watch never cancels another session.
 Postgres ends the cancelled statement with SQLSTATE `57014`, which `watchExec` reports as a `*pgmigrate.LockTimeoutError` marked `RunDeadline`, naming the lock, the holders and their diagnoses, and saying the next start tries again; the budget is spent, so `RetryLockTimeouts` gives up at once.
@@ -4682,7 +4682,7 @@ It refuses:
 
 - a census that fails or answers anything but one integer in one row;
 
-- a migration that takes ACCESS EXCLUSIVE on a table the release that serves reads without a gap ("Relations read without a gap" below);
+- a migration that takes ACCESS EXCLUSIVE on a relation the release that serves reads with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1% or more ("Relations read without a gap" below);
 
 - a database that records no version yet holds tables, on its first migration: the runner would apply every migration from `0001` over them.
 
@@ -4748,9 +4748,9 @@ An argument `envoy-dispatch` does not know is refused with exit 2, never served,
 #### Relations read without a gap
 
 The census refuses a pending migration that takes ACCESS EXCLUSIVE on a relation of the list in `internal/dispatch/store/held_tables.go` that the database holds (`pgmigrate.CensusOptions.Held`).
-The release that serves holds an `AccessShareLock` on each of these relations often enough that a migration's retry budget is likely to miss a free moment (the longest holds, searches and backlink closures among them, run for 10 to 30 s, and even shorter reads leave too few gaps).
+The release that serves holds an `AccessShareLock` on each of these relations with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1% or more, by the sample's measurement (the longest holds, searches and backlink closures among them, run for 10 to 30 s, and even shorter reads leave too few gaps).
 A migration that takes ACCESS EXCLUSIVE on such a relation waits behind every read, and every read after it waits behind the migration.
-So each attempt of the runner times out at its `lock_timeout`, and the runner's retry budget (`pgmigrate.LockTimeoutRetryBudget`, "Database migrations" above) helps only where the reads leave a gap.
+So each attempt waits up to its `lock_timeout`, and the runner's retry budget (`pgmigrate.LockTimeoutRetryBudget`, "Database migrations" above) helps only where the reads leave a gap.
 The rule covers every migration except the 424 files `main` held at `20f7ea15e3`, which the census exempts by name (`internal/dispatch/store/held_exempt.txt`).
 Every one of those 424 has applied in production, so a database that is behind, a test's database at version 52 among them, still catches up through them, while a migration added later with an old version is held to the list.
 The broker's census passes no list.
@@ -4774,17 +4774,17 @@ These take ACCESS EXCLUSIVE:
 
 A lock on an index is its table's: the planner locks every index of a table it plans a read of, so a read waits behind `drop index`, `reindex` or `alter index … set tablespace`.
 On PostgreSQL 18.7 a read of a table timed out behind an `alter index … set tablespace` of one of its indexes.
-`create index` with or without `concurrently`, `create trigger`, `create or replace function`, `create view`, `comment`, and an `insert`, `update`, `delete`, `merge` or `select` that calls no function outside `pg_catalog` and fires no trigger that a pending migration creates or replaces, take none.
+`create index` with or without `concurrently`, `create trigger`, `create or replace function`, `create view`, `comment`, and an `insert`, `update`, `delete`, `merge` or `select` that calls no function outside `pg_catalog` and fires no trigger that a pending migration creates, replaces or enables, take none.
 The census cannot read which relations a `do` block, a `call`, a statement of an extension, a drop with `cascade`, a statement of a kind it does not know or a migration that does not parse take ACCESS EXCLUSIVE on.
 Nor can it read the body of a function or of a trigger, so it treats these the same way:
 
 - a statement that calls a function outside `pg_catalog` where it runs, as `call f()` does: `select f()`, a function in a `from` list, a function in the expressions of an `insert`, `update`, `delete`, `merge` or `values`, and where DDL evaluates an expression now, a function in the default of an `add column`, in a generated expression, in an index expression, in a check constraint being validated, and in a `using` expression of `alter column … type`;
 
-- a statement that runs a function, or fires a trigger, that a pending migration creates or replaces: this migration, or an earlier pending one.
+- a statement that runs a function, or fires a trigger, that a pending migration creates, replaces or enables: this migration, or an earlier pending one.
 
 A schema-qualified function name is exact; an unqualified name resolves through the search path as Postgres resolves it, `pg_catalog` first unless the path names it, and the runner pins its search path.
 The census reads the catalog in its transaction to find whether the name resolves only to `pg_catalog` functions, and where it cannot tell it refuses.
-A statement that only defines code (`create function`, `create view`, `create trigger`), an index expression or a default that calls only `pg_catalog` functions, and a write that fires a trigger that already exists stay admitted: the serving release fires those same triggers with each of its writes, so a strong lock in one would already stall production.
+A statement that only defines code (`create function`, `create view`, `create trigger`), an index expression or a default that calls only `pg_catalog` functions, and a write that fires an existing enabled trigger stay admitted: the serving release fires those same triggers with each of its writes, so a strong lock in one would already stall production (a disabled trigger it does not fire, so `alter table … enable trigger` puts the trigger under the rule above).
 Because such a migration can take ACCESS EXCLUSIVE on any relation, the census fails closed: wherever the database holds any relation of the list, it refuses the migration once, naming the unread kinds and every listed relation the database holds, saying it cannot tell which of them the migration locks, asking for statements the census reads (written inline, not in a function, a trigger or a `do` block) and (in place of a drop with `cascade`) dropping each dependent object by name before dropping without `cascade`, and pointing to this section for the measurements.
 Where the database holds no relation of the list, it refuses nothing.
 A relation that an earlier pending migration creates is not in the database the census reads, and the census does not refuse it.
@@ -4805,7 +4805,7 @@ The census follows a pending function no further than a direct call and the trig
 
 - A pending migration that replaces a helper function that an existing trigger's function calls is admitted unread: the trigger and its function stay as they are, but the next write runs the new helper, and Postgres records no dependency for a call found only inside a function body's string, so the census cannot see that the trigger now reaches pending code.
 
-Such a placement of a lock-taking statement is not a pattern migrations use: the census reads the forms a migration author writes, which are a direct call of a function outside `pg_catalog`, a write that fires a trigger that a pending migration creates or replaces, a `call` and a `do` block.
+Such a placement of a lock-taking statement is not a pattern migrations use: the census reads the forms a migration author writes, which are a direct call of a function outside `pg_catalog`, a write that fires a trigger that a pending migration creates, replaces or enables, a `call` and a `do` block.
 
 The refusal names the statement's kind, the relation, the measurement that put the relation on the list, and the form to write instead:
 
@@ -4815,7 +4815,7 @@ The refusal names the statement's kind, the relation, the measurement that put t
 
 - otherwise, a form that takes no ACCESS EXCLUSIVE on the relation.
 
-A relation comes off the list only in the pull request that makes its reads short, with the sample taken again and the new numbers written into `internal/dispatch/store/held_tables.go`.
+A relation comes off the list only in the pull request that makes its reads short, with the sample taken again and the new numbers written into `internal/dispatch/store/held_tables.go` and into the table and figures below.
 
 The list is derived in code from one sample of `pg_locks` and the runner's own constants:
 

@@ -17,8 +17,10 @@ import (
 )
 
 // heldFixtureSQL is the database the census's held-relation tests judge their migrations against:
-// asks, a table a list can hold, with an index, asks_open, a view over it, f, a function outside
-// pg_catalog, and asks_existing_t, a trigger of asks that already exists, with its function.
+// asks, a table a list can hold, with an index and a pre-existing NOT VALID check constraint,
+// asks_open, a view over it, f, a function outside pg_catalog, asks_existing_t, an enabled trigger
+// of asks, asks_disabled_t, a disabled trigger of asks, asks_parent, an existing partitioned table,
+// and asks_ref, a referencing table for truncate … cascade.
 const heldFixtureSQL = `
 create table schema_migrations (version bigint primary key);
 insert into schema_migrations (version) values (1);
@@ -26,8 +28,14 @@ create table asks (id int primary key, kind text);
 create index asks_kind on asks (kind);
 create view asks_open as select id from asks;
 create function f() returns int language sql as 'select 1';
+alter table asks add constraint asks_existing_c check (id < f() + 10) not valid;
 create function asks_existing_f() returns trigger language plpgsql as $$ begin return new; end $$;
 create trigger asks_existing_t before insert or update on asks for each row execute function asks_existing_f();
+create trigger asks_disabled_t after delete on asks for each row execute function asks_existing_f();
+alter table asks disable trigger asks_disabled_t;
+create table asks_parent (id int) partition by range (id);
+create table asks_base (id int primary key);
+create table asks_ref (id int primary key, base_id int references asks_base (id));
 `
 
 // heldAsks is a list that holds asks, with a measurement a refusal must quote.
@@ -72,7 +80,7 @@ func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.
 		t.Fatalf("refusals %q, want one", refusals)
 	}
 	for _, want := range []string{
-		"alter table … add column takes ACCESS EXCLUSIVE on asks, which the release that serves reads without a gap",
+		"alter table … add column takes ACCESS EXCLUSIVE on asks, which the release that serves reads with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 % or more",
 		"(" + heldAsks.Measurement + ")",
 		"put the new column in a table of its own instead",
 		"asks comes off the census's list of such relations only in the pull request that makes its reads short, with the measurement run again (" + section + ")",
@@ -180,10 +188,14 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 		{name: "an index expression that calls only pg_catalog functions is admitted", migrations: []string{"create index asks_lower on asks (lower(kind))"}},
 		{name: "a check constraint checked now that calls a function outside pg_catalog", migrations: []string{"create table side (id int)", "alter table side add constraint side_c check (f() > 0)"},
 			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
-		{name: "a not valid check constraint that calls a function outside pg_catalog is admitted until it is validated", migrations: []string{"create table side (id int)", "alter table side add constraint side_c check (f() > 0) not valid"}},
+		{name: "a named not valid check constraint that calls a function outside pg_catalog is admitted until it is validated", migrations: []string{"create table side (id int)", "alter table side add constraint side_c check (f() > 0) not valid"}},
+		{name: "an unnamed not valid check constraint that calls a function outside pg_catalog is refused where it is added", migrations: []string{"create table side (id int)", "alter table side add check (f() > 0) not valid"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
 		{name: "the validation of a check constraint that calls a function outside pg_catalog", migrations: []string{"create table side (id int)", "alter table side add constraint side_c check (f() > 0) not valid", "alter table side validate constraint side_c"},
 			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
-		{name: "the validation of a check constraint the database holds that calls a function outside pg_catalog", migrations: []string{"alter table asks add constraint asks_c check (id < f() + 10) not valid", "alter table asks validate constraint asks_c"},
+		{name: "the validation of a check constraint added under public-qualified name and validated unqualified", migrations: []string{"create table side (id int)", "alter table public.side add constraint side_c check (f() > 0) not valid", "alter table side validate constraint side_c"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "the validation of a check constraint the database holds that calls a function outside pg_catalog", migrations: []string{"alter table asks validate constraint asks_existing_c"},
 			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
 		{name: "an alter column type with a using expression that calls a function outside pg_catalog", migrations: []string{"create table side (id int)", "alter table side alter column id type bigint using f()"},
 			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
@@ -223,10 +235,30 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 			"create table side (id int); create function side_f() returns trigger language plpgsql as $$ begin return null; end $$; create trigger side_t after truncate on side for each statement execute function side_f()",
 			"truncate side",
 		}, says: unreadRefusal("a write that fires a trigger on side that a pending migration creates or replaces, whose body the census does not read,")},
+		{name: "a truncate cascade that fires a pending truncate trigger on a referencing table", migrations: []string{
+			"create function ref_f() returns trigger language plpgsql as $$ begin return null; end $$; create trigger ref_t after truncate on asks_ref for each statement execute function ref_f()",
+			"truncate asks_base cascade",
+		}, says: unreadRefusal("a write that fires a trigger on asks_ref that a pending migration creates or replaces, whose body the census does not read,")},
 		{name: "an insert that fires a trigger whose function an earlier pending migration replaced", migrations: []string{
 			"create or replace function asks_existing_f() returns trigger language plpgsql as $$ begin return new; end $$",
 			"insert into asks (id) values (7)",
 		}, says: unreadRefusal("a write that fires a trigger on asks that a pending migration creates or replaces, whose body the census does not read,")},
+		{name: "a delete that fires a disabled trigger a pending migration enabled by name", migrations: []string{
+			"alter table asks enable trigger asks_disabled_t",
+			"delete from asks where id = 7",
+		}, says: unreadRefusal("a write that fires a trigger on asks that a pending migration enables, whose body the census does not read,")},
+		{name: "a delete that fires a disabled trigger a pending migration enabled with enable trigger all", migrations: []string{
+			"alter table asks enable trigger all",
+			"delete from asks where id = 7",
+		}, says: unreadRefusal("a write that fires a trigger on asks that a pending migration enables, whose body the census does not read,")},
+		{name: "an insert into an existing parent when a pending migration put a trigger on a new partition", migrations: []string{
+			"create table asks_p1 partition of asks_parent for values from (0) to (100); create function part_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger part_t after insert on asks_p1 for each row execute function part_f()",
+			"insert into asks_parent (id) values (1)",
+		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		{name: "an insert into a new partition when a pending migration put a row trigger on its existing parent", migrations: []string{
+			"create table asks_p1 partition of asks_parent for values from (0) to (100); create function part_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger part_t after insert on asks_parent for each row execute function part_f()",
+			"insert into asks_p1 (id) values (1)",
+		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
 		{name: "an insert that fires a trigger of asks that already exists is admitted", migrations: []string{"insert into asks (id) values (7)"}},
 		{name: "an update that fires a trigger of asks that already exists is admitted", migrations: []string{"update asks set kind = 'x' where id = 7"}},
 		{name: "a write to a table no pending trigger is on is admitted", migrations: []string{
@@ -690,9 +722,9 @@ func takenAlone(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string, r
 }
 
 // A refresh materialized view whose parse node the census cannot unmarshal is a statement it cannot
-// read every lock of, as every other kind with such a node is: it answers no lock and says so, where
-// it once answered neither, and so admitted the statement. libpg_query always writes concurrent as
-// a boolean, so no SQL text builds such a node; the test hands the reader the node itself.
+// read every lock of, as every other kind with such a node is: it answers no lock and says so.
+// libpg_query always writes concurrent as a boolean, so no SQL text builds such a node; the test
+// hands the reader the node itself.
 func TestARefreshMaterializedViewTheCensusCannotReadIsUnread(t *testing.T) {
 	t.Parallel()
 	reader := &exclusiveReader{indexes: map[string]rangeVar{}}

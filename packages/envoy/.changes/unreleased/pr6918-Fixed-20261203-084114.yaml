@@ -1,8 +1,10 @@
 kind: Fixed
 body: |-
-  Dispatch's and the broker's migration runners no longer give up on a migration, or on their step
-  on the version table, after three attempts whose lock waits timed out, with no attempt floor.
-  One migration run shares one three-minute retry budget from the start of
+  Dispatch's migration runner no longer gives up on a migration after three attempts whose lock
+  waits timed out, and neither Dispatch's nor the broker's runner gives up on its step on the
+  version table after three (the broker runs its migrations once, in one transaction, and retries
+  only its version-table step). One migration run shares one three-minute retry budget from the
+  start of
   its first step (`pgmigrate.LockTimeoutRetryBudget`, `pgmigrate.Locking.ForRun`): every step runs
   its first attempt, and the runner tries a step again only while its next attempt would start
   within three minutes of when the run began, with pauses doubling from 2 s up to 10 s; once the
@@ -17,9 +19,11 @@ body: |-
   plus, for a concurrent build, `diagnosisCleanupTimeout` and the close of its connection, plus
   the rollback (and, in Dispatch, the advisory key's release), while the watch can read. Every other
   wait keeps its own bound (`lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build, whose
-  wait for older snapshots is not cancelled), so a start can outlast the deadline by a concurrent
-  build's own five minutes, which the census already judges a build's holders against, and
-  Dispatch's 600 s progress deadline still fails a build that runs longer. A cancel whose answer
+  wait for older snapshots is not cancelled): after the deadline a build that the deadline does not
+  cancel still makes each of its remaining waits (for writers, for older snapshots, and the drop of
+  a leftover), each up to `IndexBuildLockTimeout` (five minutes, which the census already judges a
+  build's holders against), and Dispatch's 600 s progress deadline still fails a build that runs
+  longer. A cancel whose answer
   the watch could not read still comes back as the deadline's `LockTimeoutError`, naming the last
   wait the watch read. Lock-holder diagnosis now runs after the failed attempt's transaction has
   rolled back and its session lock has been released (`pgmigrate.DiagnoseLockTimeout`), so

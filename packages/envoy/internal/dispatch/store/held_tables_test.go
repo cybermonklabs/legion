@@ -2,6 +2,7 @@ package store
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -12,15 +13,12 @@ import (
 // behind from catching up through it.
 func TestHeldExemptNamesAreUniqueEmbeddedMigrations(t *testing.T) {
 	t.Parallel()
-	shipped, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("load embedded migrations: %v", err)
-	}
+	shipped := shippedMigrations(t)
 	known := make(map[string]struct{}, len(shipped))
 	for _, m := range shipped {
 		known[m.Name] = struct{}{}
 	}
-	names := heldExemptNames(heldExemptFile)
+	names := strings.Fields(heldExemptFile)
 	if len(names) == 0 {
 		t.Fatal("held_exempt.txt holds no migration names")
 	}

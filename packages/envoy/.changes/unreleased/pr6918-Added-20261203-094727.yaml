@@ -14,9 +14,9 @@ body: |-
   takes. Statements the census cannot read (`do`, `call`, extension statements, drops with
   `cascade`, unknown statement kinds, a migration that does not parse, a statement that calls a
   function outside `pg_catalog` now, or one that runs a function or fires a trigger that a pending
-  migration creates or replaces) fail closed wherever the database holds any listed relation,
+  migration creates, replaces or enables) fail closed wherever the database holds any listed relation,
   refused once naming the unread kinds and every held relation present, and asking for the
-  statements written inline. A write that fires a trigger that already exists stays admitted, and
+  statements written inline. A write that fires an already-enabled trigger stays admitted, and
   so does a pending function reached only through an operator, a cast, a view or rule, a default,
   a check, a policy, an expression index or a helper that an existing trigger's function calls:
   no migration is written that way, and the census reads the forms a migration author writes.

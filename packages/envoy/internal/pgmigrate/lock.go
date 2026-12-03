@@ -77,12 +77,11 @@ const FirstLockTimeout = 2 * time.Second
 // a timed-out one first drops its leftover. A build that gives up on its first wait spends more
 // than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the next
 // start tries again (RetryLockTimeouts). The run's deadline (ForRun) cancels only a wait that
-// holds readers (an ACCESS EXCLUSIVE wait on a relation, or any lock wait while holding a granted
-// ACCESS EXCLUSIVE on a relation), so a concurrent build's wait for older snapshots (a ShareLock
-// on a virtualxid, while holding only SHARE UPDATE EXCLUSIVE) is not cancelled at the deadline:
-// a start can outlast the deadline by the build's own bound (IndexBuildLockTimeout, which the
-// census already judges a build's holders against), and Dispatch's 600 s progress deadline still
-// fails a build that runs longer.
+// holds readers (cancelWaitQuery), so a concurrent build's wait for older snapshots is not
+// cancelled at the deadline: after the deadline a build still makes each of its remaining waits
+// (for writers, for older snapshots, and the drop of a leftover), each up to
+// IndexBuildLockTimeout (which the census already judges a build's holders against), and
+// Dispatch's 600 s progress deadline still fails a build that runs longer.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // diagnosisCleanupTimeout bounds the rollback and the close that end a diagnosis's connection,
@@ -402,26 +401,19 @@ const (
 // run began, whatever the attempt's number. Every step makes its first attempt; once the budget is
 // spent, a step's first lock timeout ends the start, and the next start, or the next roll, tries
 // again. So no attempt after a step's first starts more than 3 min after the run began, and from
-// the deadline on, while the watch can read, the lock watch cancels a wait of the runner's backend
-// that holds readers: a wait for ACCESS EXCLUSIVE on a relation, or a wait for any lock while the
-// backend holds a granted ACCESS EXCLUSIVE on a relation (watch, cancelWaitQuery). Such a wait
-// running at the deadline fails the start by the budget + deadlineInterval + deadlineCleanup, plus
-// diagnosisCleanupTimeout and the close of its connection for a build, plus the rollback (and, in
-// Dispatch, the advisory key's release), while the watch can read. Every other wait keeps its own
-// bound (lock_timeout, or IndexBuildLockTimeout for a concurrent build): a start can outlast the
-// deadline by a concurrent build's own bound (IndexBuildLockTimeout, which the census already
-// judges a build's holders against), and Dispatch's 600 s progress deadline still fails a build
-// that runs longer. Each lock wait is bounded by its lock_timeout, not the attempt: a read of a
-// table that an earlier statement in the transaction locked waits through the later statements'
-// lock waits, their execution and the commit or rollback too; and the runner applies its
-// migrations before the server listens, so meanwhile the pod is not Ready and the release before
-// it serves every request. What the runner waits for is a lull in the holders: reads that follow
-// one another with no gap time out each of the migration's short waits, and minutes of attempts
-// outlast such a run of reads. A deadline cut's bound (3 min + 100 ms + 8 s plus the rollback) is
-// well under the 600 s progress deadline that the deploy's Pulumi apply waits on for the
-// Deployment's roll (Kubernetes's default progressDeadlineSeconds, which Dispatch's Deployment in
-// packages/envoy/infra/gcp/dispatch_kube.go keeps), so holders that outlive the budget fail the
-// start, and are reported, before the apply gives up on the roll.
+// the deadline on, while the watch can read, the lock watch cancels only a wait of the runner's
+// backend that holds readers (cancelWaitQuery states the rule and its bound, and the build case
+// that keeps its own waits up to IndexBuildLockTimeout). Each lock wait is bounded by its
+// lock_timeout, not the attempt: a read of a table that an earlier statement in the transaction
+// locked waits through the later statements' lock waits, their execution and the commit or
+// rollback too; and the runner applies its migrations before the server listens, so meanwhile the
+// pod is not Ready and the release before it serves every request. What the runner waits for is a
+// lull in the holders: reads that follow one another with no gap time out each of the migration's
+// short waits, and minutes of attempts outlast such a run of reads. A deadline cut's bound
+// (cancelWaitQuery) is well under the 600 s progress deadline that the deploy's Pulumi apply waits
+// on for the Deployment's roll (Kubernetes's default progressDeadlineSeconds, which Dispatch's
+// Deployment in packages/envoy/infra/gcp/dispatch_kube.go keeps), so holders that outlive the
+// budget fail the start, and are reported, before the apply gives up on the roll.
 const LockTimeoutRetryBudget = 3 * time.Minute
 
 // deadlineCancelTimeout bounds each of the lock watch's readings from the run's deadline on
@@ -465,17 +457,11 @@ func (l Locking) retryBudget() time.Duration { return cmp.Or(l.RetryBudget, Lock
 // its first step and calls each step's retry, Exec and ExecNonTransactional on the copy. So a run
 // whose steps meet holders shares one budget across them all: no attempt after a step's first
 // starts past the deadline, and once it has passed, a step's first lock timeout ends the start.
-// From the deadline on, while the watch can read, the lock watch of an Exec or ExecNonTransactional
-// on the copy cancels a wait of the runner's backend that holds readers — a wait for ACCESS
-// EXCLUSIVE on a relation, or a wait for any lock while the backend holds a granted ACCESS
-// EXCLUSIVE on a relation (watch, cancelWaitQuery) — and the attempt fails with a *LockTimeoutError
-// whose RunDeadline is true, failing the start by the budget + deadlineInterval + deadlineCleanup,
-// plus diagnosisCleanupTimeout and the close of its connection for a build, plus the rollback.
-// Every other wait keeps its own bound (lock_timeout, or IndexBuildLockTimeout for a concurrent
-// build), so a start can outlast the deadline by a concurrent build's own bound
-// (IndexBuildLockTimeout, which the census already judges a build's holders against), and
-// Dispatch's 600 s progress deadline still fails a build that runs longer. A Locking without ForRun
-// starts its budget on each retry call, and no deadline cuts its lock waits.
+// From the deadline on, while the watch can read, the lock watch of an Exec or
+// ExecNonTransactional on the copy cancels only a wait of the runner's backend that holds readers
+// (cancelWaitQuery states the rule, its bound, and the build case), and the attempt fails with a
+// *LockTimeoutError whose RunDeadline is true. A Locking without ForRun starts its budget on each
+// retry call, and no deadline cuts its lock waits.
 func (l Locking) ForRun() Locking {
 	l.runBegan = l.clock().Now()
 	l.hasRunStart = true
@@ -909,8 +895,11 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		return nil
 	}
 	var pgErr *pgconn.PgError
-	deadlineCut := cancelled && errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !isStatementTimeout(pgErr)
-	if !errors.As(err, &pgErr) || pgErr.Code != lockNotAvailable && !deadlineCut {
+	if !errors.As(err, &pgErr) {
+		return fmt.Errorf("migration %s: %w", bound.Migration, err)
+	}
+	deadlineCut := cancelled && pgErr.Code == queryCanceled && !isStatementTimeout(pgErr)
+	if pgErr.Code != lockNotAvailable && !deadlineCut {
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
 	}
 	timedOut := &bound
@@ -1198,7 +1187,7 @@ const (
 				'state', a.state, 'xact_age', (extract(epoch from now() - a.xact_start) * 1000000000)::bigint)
 				order by a.xact_start)
 			from pg_stat_activity a
-			where a.pid = any(pg_blocking_pids(w.pid))
+			where a.pid = any((select pg_blocking_pids(w.pid))::int[])
 		), '[]')`
 	lockWaitRows = `
 	from pg_locks w
@@ -1215,10 +1204,14 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // deadline on (watch). It still reads and names every wait and its holders, and calls
 // pg_cancel_backend only when at the moment of the read either the ungranted lock is
 // AccessExclusiveLock on a relation, or pg_locks shows a granted AccessExclusiveLock of the same
-// pid on a committed relation. Every other wait — a concurrent
-// index build waiting on a virtualxid for older snapshots, or a backfill waiting on a row lock
-// while it holds no ACCESS EXCLUSIVE on a committed relation — keeps its own bound (lock_timeout,
-// or IndexBuildLockTimeout). The read and the cancel are one statement, so the cancel goes only to
+// pid on a committed relation. Every other wait — a concurrent index build waiting on a
+// virtualxid for older snapshots, or a backfill waiting on a row lock while it holds no ACCESS
+// EXCLUSIVE on a committed relation — keeps its own bound (lock_timeout, or
+// IndexBuildLockTimeout): after the deadline a build that the deadline does not cancel still makes
+// each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each
+// up to IndexBuildLockTimeout (which the census already judges a build's holders against), and
+// Dispatch's 600 s progress deadline still fails a build that runs longer. The read and the cancel
+// are one statement, so the cancel goes only to
 // a backend that pg_locks shows in one of those two states as the statement reads it, never to one
 // whose wait has already ended, and only to the runner's own backend, never to another session.
 // The watch signs in as the migration's connection does, so its role may signal that backend.
@@ -1236,10 +1229,11 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // moment the cancel takes effect. The cancel then interrupts the statement's own work, rolling a
 // transactional attempt back so the next start runs the migration again. The guarantee holds while
 // the watch can read: each reader-holding lock wait the watch sees from the deadline on is
-// cancelled, and no such wait outlasts the deadline by more than one of the watch's readings from
-// then on (deadlineInterval) and deadlineCleanup (plus the rollback); where the watch cannot read
-// at all after the deadline (the dial or the query fails), nothing cancels the wait. It is not a
-// promise that no work of the migration is ever interrupted.
+// cancelled, failing the start by the budget + deadlineInterval + deadlineCleanup, plus
+// diagnosisCleanupTimeout and the close of its connection for a build, plus the rollback (and, in
+// Dispatch, the advisory key's release); where the watch cannot read at all after the deadline
+// (the dial or the query fails), nothing cancels the wait. It is not a promise that no work of the
+// migration is ever interrupted.
 const cancelWaitQuery = lockWaitColumns + `,
 		case when (w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (
@@ -1271,11 +1265,10 @@ const watchCloseTimeout = 1 * time.Second
 // not at the next tick, since a tick of a concurrent build's watch can be 12 s away. Each reading
 // before the deadline, its dial included, runs on a context bounded by that deadline on the same
 // Clock so a reading in flight at the deadline does not hold the watch back. From the deadline on,
-// while the watch can read, each reading also cancels a wait that holds readers (cancelWaitQuery):
-// one at once, and then one every min(watchInterval, deadlineInterval), so a reader-holding wait
-// that begins after the deadline is cancelled too. Each such reading, its dial included where the
-// watch has no connection, is bounded by deadlineCancelTimeout. Where the watch cannot read at all
-// after the deadline (the dial or the query fails), nothing cancels the wait.
+// while the watch can read, each reading runs cancelWaitQuery (which states the cut's rule and its
+// bound): one at once, and then one every min(watchInterval, deadlineInterval), so a
+// reader-holding wait that begins after the deadline is cancelled too. Each such reading, its dial
+// included where the watch has no connection, is bounded by deadlineCancelTimeout.
 type watch struct {
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -1292,7 +1285,7 @@ type watch struct {
 }
 
 // startWatch starts a watch of backend pid, reading every interval on c, which from deadline on
-// cancels the waits it sees where cuts is true.
+// cancels each reader-holding wait it sees (cancelWaitQuery) where cuts is true.
 func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, error), pid uint32, deadline time.Time, cuts bool) *watch {
 	ctx, cancel := context.WithCancel(ctx)
 	w := &watch{cancel: cancel, done: make(chan struct{})}
@@ -1326,7 +1319,7 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 		if conn == nil {
 			dialed, err := dial(dialCtx)
 			if err != nil {
-				if ctx.Err() == nil {
+				if ctx.Err() == nil && (cancels || dialCtx.Err() == nil) {
 					w.err = err
 				}
 				return
@@ -1354,18 +1347,20 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 			w.cancelled = w.cancelled || signalled
 		case errors.Is(err, pgx.ErrNoRows):
 			w.observe(nil)
-		default:
-			if cancels {
-				w.cancelled = true
-				w.err = err
-				closeConn()
-			} else if ctx.Err() == nil {
-				// A failed read says nothing about the wait, so it is not observed at all: it neither
-				// holds a reading back nor ends a run of empty ones. Do not call observe here, even with
-				// nil: [named, empty, failed read, empty] would then name a holder that has left.
-				w.err = err
-				closeConn()
-			}
+		case cancels:
+			w.cancelled = true
+			w.err = err
+			closeConn()
+		case queryCtx.Err() != nil:
+			// The watch stopped or the pre-deadline reading's own D bound ended the read: drop
+			// the broken connection without recording a watch failure.
+			closeConn()
+		case ctx.Err() == nil:
+			// A failed read says nothing about the wait, so it is not observed at all: it neither
+			// holds a reading back nor ends a run of empty ones. Do not call observe here, even with
+			// nil: [named, empty, failed read, empty] would then name a holder that has left.
+			w.err = err
+			closeConn()
 		}
 	}
 	ticks := clock.NewTicker(c, interval, false)

@@ -20,28 +20,18 @@ import (
 //go:embed held_exempt.txt
 var heldExemptFile string
 
-// heldExemptNames reads the migration file names from heldExemptFile, one per non-empty line.
-func heldExemptNames(text string) []string {
-	var names []string
-	for line := range strings.Lines(text) {
-		if name := strings.TrimSpace(line); name != "" {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-// heldTables are the relations that the release a deploy replaces reads with too few gaps for a
-// migration's lock, so that the pre-deploy census refuses every pending migration not named in
-// heldExemptFile that takes ACCESS EXCLUSIVE on one of them (pgmigrate.CensusOptions.Held). That
-// release keeps serving while the new release migrates at boot, so such a migration either times
-// out at every attempt of the runner's retry budget or holds off every read of the relation until
-// it ends. The list is the relations of lockSample whose free share is below heldCut
-// (heldBySample), so it follows the runner's constants: cmd/dispatch/README.md ("Relations read
-// without a gap") gives the rule, the list and the read to take the sample again. A relation comes
-// off only in the pull request that makes its reads short, with the sample taken again.
+// heldTables are the relations that the release a deploy replaces reads with so few gaps that
+// every attempt of the runner's retry budget meets a holder with a chance of 1 % or more, so that
+// the pre-deploy census refuses every pending migration not named in heldExemptFile that takes
+// ACCESS EXCLUSIVE on one of them (pgmigrate.CensusOptions.Held). That release keeps serving while
+// the new release migrates at boot, so a migration taking ACCESS EXCLUSIVE waits behind every read
+// and holds off every read after it until it ends. The list is the relations of lockSample whose
+// free share is below heldCut (heldBySample), so it follows the runner's constants:
+// cmd/dispatch/README.md ("Relations read without a gap") gives the rule, the list and the read to
+// take the sample again. A relation comes off only in the pull request that makes its reads short,
+// with the sample taken again.
 var heldTables = pgmigrate.HeldRelations{
-	Exempt:    heldExemptNames(heldExemptFile),
+	Exempt:    strings.Fields(heldExemptFile),
 	Section:   `cmd/dispatch/README.md, "Relations read without a gap"`,
 	Relations: heldBySample(lockSample),
 }

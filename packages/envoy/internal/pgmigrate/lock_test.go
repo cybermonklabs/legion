@@ -2128,11 +2128,8 @@ func TestARunsDeadlineCancelsALockWait(t *testing.T) {
 		migration := Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "alter table t add column c int"}
 		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
 		began := time.Now()
-		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-			return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
-				return run.Exec(ctx, tx, migration, nil)
-			})
-		})
+		done, _ := retryExec(ctx, run, runner, migration)
+		err = <-done
 		elapsed := time.Since(began)
 		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
 		var timedOut *LockTimeoutError
@@ -2199,11 +2196,8 @@ func TestARunsDeadlineCancelsALockWait(t *testing.T) {
 		}
 		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
 		began := time.Now()
-		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-			return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
-				return run.Exec(ctx, tx, migration, nil)
-			})
-		})
+		done, _ := retryExec(ctx, run, runner, migration)
+		err = <-done
 		elapsed := time.Since(began)
 		t.Logf("failed after %s (sleep %s, bound %s): %v", elapsed.Round(time.Millisecond), lateSleep, bound, err)
 		var timedOut *LockTimeoutError
@@ -2413,11 +2407,8 @@ create table asks (id int primary key)`); err != nil {
 		}
 		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
 		began := time.Now()
-		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-			return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
-				return run.Exec(ctx, tx, migration, nil)
-			})
-		})
+		done, _ := retryExec(ctx, run, runner, migration)
+		err = <-done
 		elapsed := time.Since(began)
 		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
 		var timedOut *LockTimeoutError
@@ -2619,47 +2610,131 @@ func TestADeadlineCutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 // watch's switch to cutting readings.
 func TestAPreDeadlineReadingIsBoundedByTheDeadline(t *testing.T) {
 	t.Parallel()
-	start := time.Unix(0, 0).UTC()
-	fake := clocktest.New(start)
-	const (
-		interval = 200 * time.Millisecond
-		budget   = 1 * time.Second
-	)
-	deadline := start.Add(budget)
-	dialStarted := make(chan struct{}, 1)
-	dialCancelled := make(chan error, 1)
-	secondDial := make(chan struct{}, 1)
-	var dialCount atomic.Int32
-	dial := func(ctx context.Context) (*pgx.Conn, error) {
-		if dialCount.Add(1) == 1 {
-			dialStarted <- struct{}{}
-			<-ctx.Done()
-			dialCancelled <- ctx.Err()
-			return nil, ctx.Err()
+	t.Run("dial cut at D does not record watchErr and starts cutting reading at D", func(t *testing.T) {
+		t.Parallel()
+		start := time.Unix(0, 0).UTC()
+		fake := clocktest.New(start)
+		const (
+			interval = 200 * time.Millisecond
+			budget   = 1 * time.Second
+		)
+		deadline := start.Add(budget)
+		dialStarted := make(chan struct{}, 1)
+		dialCancelled := make(chan error, 1)
+		secondDial := make(chan struct{}, 1)
+		var dialCount atomic.Int32
+		dial := func(ctx context.Context) (*pgx.Conn, error) {
+			if dialCount.Add(1) == 1 {
+				dialStarted <- struct{}{}
+				<-ctx.Done()
+				dialCancelled <- ctx.Err()
+				return nil, ctx.Err()
+			}
+			select {
+			case secondDial <- struct{}{}:
+			default:
+			}
+			// Return after proving the cutting reading started at D, leaving the watch with no
+			// wait and no recorded error from the pre-D cut.
+			return nil, context.Canceled
 		}
-		select {
-		case secondDial <- struct{}{}:
-		default:
+		w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
+		defer w.stop()
+		// Arm the first pre-D tick at 200ms and advance to it.
+		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
+		fake.Advance(interval)
+		testwait.Receive(t, "the pre-D dial to start", dialStarted)
+		// Both the watch's deadline timer and the pre-D reading's deadline must be armed at D.
+		fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)
+		// Advance to D: the pre-D dial must be cancelled by its D deadline, and the watch must
+		// immediately start its cutting reading at D.
+		fake.Advance(budget - interval)
+		if err := testwait.Receive(t, "the pre-D dial to be cancelled at D", dialCancelled); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("pre-D dial cancelled with %v, want context.DeadlineExceeded", err)
 		}
-		return nil, errors.New("stop after proving post-D dial started")
-	}
-	w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
-	defer w.stop()
-	// Arm the first pre-D tick at 200ms and advance to it.
-	fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
-	fake.Advance(interval)
-	testwait.Receive(t, "the pre-D dial to start", dialStarted)
-	// The pre-D reading must have armed a deadline at D on the fake clock.
-	if !slices.ContainsFunc(fake.Armed(), func(at time.Time) bool { return at.Equal(deadline) }) {
-		t.Fatalf("fake.Armed() = %v, want deadline %v armed for the pre-D reading", fake.Armed(), deadline)
-	}
-	// Advance to D: the pre-D dial must be cancelled by its D deadline, and the watch must
-	// immediately start its cutting reading at D.
-	fake.Advance(budget - interval)
-	if err := testwait.Receive(t, "the pre-D dial to be cancelled at D", dialCancelled); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("pre-D dial cancelled with %v, want context.DeadlineExceeded", err)
-	}
-	testwait.Receive(t, "the cutting reading to start immediately at D", secondDial)
+		testwait.Receive(t, "the cutting reading to start immediately at D", secondDial)
+	})
+
+	t.Run("pre-D reading cut by D leaves no watch failure in LockTimeoutError", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		url := testpg.URL(t)
+		forwarder := startForwarder(t, url)
+		config, err := pgx.ParseConfig(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		directHost, directPort, directTLS, directFallbacks := config.Host, config.Port, config.TLSConfig, config.Fallbacks
+		preDStalled := make(chan struct{}, 1)
+		postDDone := make(chan struct{}, 1)
+		var dials atomic.Int32
+		dial := func(ctx context.Context) (*pgx.Conn, error) {
+			cfg := config.Copy()
+			if dials.Add(1) == 1 {
+				cfg.Host, cfg.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
+				cfg.TLSConfig, cfg.Fallbacks = nil, nil
+				cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
+				cfg.Tracer = &watchQueryTracer{
+					onStart: func(sql string) {
+						if !strings.Contains(sql, "pg_cancel_backend") {
+							forwarder.stallResponses()
+							select {
+							case preDStalled <- struct{}{}:
+							default:
+							}
+						}
+					},
+				}
+				return pgx.ConnectConfig(ctx, cfg)
+			}
+			cfg.Host, cfg.Port, cfg.TLSConfig, cfg.Fallbacks = directHost, directPort, directTLS, directFallbacks
+			cfg.Tracer = &watchQueryTracer{
+				onEnd: func(sql string) {
+					if strings.Contains(sql, "pg_cancel_backend") {
+						select {
+						case postDDone <- struct{}{}:
+						default:
+						}
+					}
+				},
+			}
+			return pgx.ConnectConfig(ctx, cfg)
+		}
+		start := time.Unix(0, 0).UTC()
+		fake := clocktest.New(start)
+		const (
+			interval = 200 * time.Millisecond
+			budget   = 1 * time.Second
+		)
+		deadline := start.Add(budget)
+		w := startWatch(ctx, fake, interval, dial, 1, deadline, true)
+		defer w.stop()
+		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
+		fake.Advance(interval)
+		testwait.Receive(t, "the pre-D reading to stall", preDStalled)
+		fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)
+		// Advance to D: the stalled pre-D query is cut by D's context, then the post-D reading
+		// succeeds with no rows on a fresh connection.
+		fake.Advance(budget - interval)
+		testwait.Receive(t, "the post-D reading to finish", postDDone)
+		wait, _, watchErr := w.stop()
+		if wait != nil {
+			t.Fatalf("wait = %+v, want nil (pid 1 is not waiting)", wait)
+		}
+		if watchErr != nil {
+			t.Fatalf("watchErr = %v, want nil (pre-D reading cut at D must not record a watch failure)", watchErr)
+		}
+		errText := (&LockTimeoutError{
+			Migration: "0001_test.up.sql",
+			Timeout:   LockTimeout,
+			Wait:      wait,
+			WatchErr:  watchErr,
+			Err:       &pgconn.PgError{Code: lockNotAvailable},
+		}).Error()
+		if strings.Contains(errText, "context deadline exceeded") || strings.Contains(errText, "the lock watch did not see which lock (") {
+			t.Errorf("LockTimeoutError printed a watch failure:\n%s", errText)
+		}
+	})
 }
 
 // A stop that arrives while a cutting reading is in flight does not lose the cancel. When
