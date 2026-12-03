@@ -126,8 +126,7 @@ func setInClusterNats(a *gcp.DispatchArgs) {
 	a.NatsUrl = pulumi.String(inClusterNatsURL)
 }
 
-// setNatsNumbers sets natsReplicas and streamMaxBytes, the two settings both NATS clients carry
-// in either mode.
+// setNatsNumbers sets the shared replica count and the listener's stream byte limit.
 func setNatsNumbers(a *gcp.DispatchArgs) {
 	a.NatsReplicas = pulumi.IntRef(dispatchNatsReplicas)
 	a.StreamMaxBytes = pulumi.IntRef(dispatchStreamMaxBytes)
@@ -2013,12 +2012,11 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 	}
 }
 
-// dispatchNatsSettings are the NATS settings one container's environment holds: of the five keys
-// the two clients share, the ones that are there, an absent key left out rather than read as an
-// empty value, so a key one side does not render never matches the other side's empty one.
+// dispatchNatsSettings selects the settings shared by both containers, leaving absent keys out
+// so a key one container omits never matches the other's empty value.
 func dispatchNatsSettings(env map[string]any) map[string]any {
 	settings := map[string]any{}
-	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES"} {
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS"} {
 		if value, ok := env[key]; ok {
 			settings[key] = value
 		}
@@ -2028,8 +2026,8 @@ func dispatchNatsSettings(env map[string]any) map[string]any {
 
 // With natsInCluster both NATS clients dial natsUrl themselves, so neither names the front door's
 // proxy at all: the key is absent, not empty, since ENVOY_NATS_SOCKS5_PROXY="" is a setting the
-// binaries would read as a proxy to use. The two JetStream numbers are independent of the mode and
-// reach both containers here.
+// binaries would read as a proxy to use. Both containers carry the replica count; only the
+// listener carries the stream byte limit.
 func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	args := dispatchArgs()
 	setInClusterNats(args)
@@ -2037,17 +2035,19 @@ func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
-	for container, env := range dispatchNatsEnvs(t, m) {
+	envs := dispatchNatsEnvs(t, m)
+	for container, env := range envs {
 		require.Equal(t, inClusterNatsURL, env["NATS_URLS"], container)
 		require.Equal(t, "1", env["ENVOY_ALLOW_REMOTE_NATS"], container)
 		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
-		require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), env["ENVOY_STREAM_MAX_BYTES"], container)
 		require.NotContains(t, env, "ENVOY_NATS_SOCKS5_PROXY", "%s dials the hub itself", container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
-// natsInCluster alone renders neither number: unset, each binary keeps one copy and sets no byte
-// limit (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes), which the variable's absence gives.
+// natsInCluster alone renders neither number: both binaries default to one copy and the
+// listener sets no byte limit (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
 func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 	args := dispatchArgs()
 	setInClusterNats(args)
@@ -2056,37 +2056,38 @@ func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 
 	for container, env := range dispatchNatsEnvs(t, m) {
 		require.NotContains(t, env, "ENVOY_NATS_REPLICAS", "%s keeps one copy", container)
-		require.NotContains(t, env, "ENVOY_STREAM_MAX_BYTES", "%s sets no byte limit", container)
+		require.NotContains(t, env, "ENVOY_STREAM_MAX_BYTES", container)
 	}
 }
 
-// The two numbers are inputs of their own: with natsInCluster unset they reach both containers
-// beside ENVOY_NATS_SOCKS5_PROXY, the hub still being dialled through the front door's Service.
+// With natsInCluster unset, both containers carry the proxy and replica count, but the stream
+// byte limit still reaches only the listener.
 func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 	args := dispatchArgs()
 	setNatsNumbers(args)
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
-	for container, env := range dispatchNatsEnvs(t, m) {
+	envs := dispatchNatsEnvs(t, m)
+	for container, env := range envs {
 		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
-		require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), env["ENVOY_STREAM_MAX_BYTES"], container)
 		require.Equal(t, dispatchSocks5Proxy, env["ENVOY_NATS_SOCKS5_PROXY"], container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
-// The app's NATS settings are a list written out by hand in appEnv and the listener's come out of
-// core.ListenerConfig.Env: two renderings of one deployment's bus, which this is what keeps from
-// drifting apart. Each mode is compared as the settings present with their values, so a key one
-// container leaves out never passes for the other's empty value.
+// The app's shared NATS settings are written out in appEnv and the listener's come from
+// core.ListenerConfig.Env. Compare the settings present in each mode so a key one container
+// omits never matches the other's empty value.
 func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		edit     func(*gcp.DispatchArgs)
 		settings int
 	}{
-		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 5},
-		{"dialling the hub in the cluster", setInClusterNats, 4},
+		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 4},
+		{"dialling the hub in the cluster", setInClusterNats, 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -2097,9 +2098,9 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 
 			envs := dispatchNatsEnvs(t, m)
 			app := dispatchNatsSettings(envs["envoy-dispatch"])
-			require.Len(t, app, row.settings, "the app carries every NATS setting this mode renders")
+			require.Len(t, app, row.settings, "the app carries every shared NATS setting this mode renders")
 			require.Equal(t, app, dispatchNatsSettings(envs["envoy-listener"]),
-				"the two NATS clients of one deployment carry the same settings")
+				"the two NATS clients of one deployment agree on the shared settings")
 		})
 	}
 }

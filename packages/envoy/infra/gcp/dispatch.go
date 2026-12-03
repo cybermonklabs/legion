@@ -587,16 +587,16 @@ type DispatchArgs struct {
 	// Unset, the SOCKS5 path renders as it does today, for a deployment whose NATS hub is outside
 	// this cluster.
 	NatsInCluster *bool `pulumi:"natsInCluster,optional"`
-	// NatsReplicas is the number of copies JetStream keeps of every stream and bucket, from 1 to
-	// bus.MaxReplicas: ENVOY_NATS_REPLICAS on the app's and the listener's containers, which every
-	// Envoy program of a deployment carries alike. It is not replicas, the app Deployment's pod
-	// count above: more than one copy needs a clustered NATS, which no pod count gives. Unset
-	// renders nothing and both binaries keep one copy (bus.ParseNATSReplicas).
+	// NatsReplicas is the number of copies JetStream keeps, from 1 to bus.MaxReplicas:
+	// ENVOY_NATS_REPLICAS on the listener's container for the streams and buckets it owns and on
+	// the app's container for the webhook redelivery bucket. It is not replicas, the app
+	// Deployment's pod count above: more than one copy needs a clustered NATS, which no pod count
+	// gives. Unset renders nothing and both binaries default to one copy (bus.ParseNATSReplicas).
 	NatsReplicas *int `pulumi:"natsReplicas,optional"`
-	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the same two
-	// containers. A deployed limit is never lowered, so programs carrying different limits leave
-	// the largest. Unset renders nothing and both binaries set no limit, so a deployed stream keeps
-	// the one it has (bus.ParseStreamMaxBytes).
+	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the
+	// dispatch-listener's container alone, since Dispatch's server no longer owns the stream.
+	// The listener never lowers a deployed limit, so listeners with different limits leave the
+	// largest. Unset renders nothing and the listener leaves a deployed stream's limit as it is.
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
 	// SenderMessagesPerMinute and SenderMessageBurst limit the messages each agent session sends
 	// through the listener: ENVOY_SENDER_MESSAGES_PER_MINUTE, from 1 to 60000, and
@@ -2479,9 +2479,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.natsInCluster = args.NatsInCluster != nil && *args.NatsInCluster
-	// The two deployment settings both NATS clients carry, each unset (0) rendering nothing: the
-	// binaries then keep one copy and set no byte limit (bus.ParseNATSReplicas,
-	// bus.ParseStreamMaxBytes).
+	// Both containers take the replica count; only the listener takes the stream's byte limit.
+	// Each unset input stays 0 here and renders no environment variable.
 	if args.NatsReplicas != nil {
 		replicas := *args.NatsReplicas
 		switch {

@@ -869,21 +869,16 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
-	// The proxy renders only in the SOCKS5 mode, and each JetStream number only when it is set,
-	// in the proxy's place in the list, so a deployment that sets neither renders byte for byte
-	// what it always rendered, which gcp/testdata/dispatch-*.golden hold. The listener's own copies
-	// of the two numbers come from core's Env (dispatchListenerEnv).
+	// The proxy renders only in the SOCKS5 mode. The replica count follows it, only when set.
+	// The stream's byte limit renders in the listener's environment alone (dispatchListenerEnv).
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}
 	if s.natsReplicas > 0 {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_REPLICAS", strconv.Itoa(s.natsReplicas)))
 	}
-	if s.streamMaxBytes > 0 {
-		appEnv = append(appEnv, valueEnv("ENVOY_STREAM_MAX_BYTES", strconv.Itoa(s.streamMaxBytes)))
-	}
-	// The consumer-name setting, after the JetStream numbers and only when it is set, for the same
-	// reason; the listener's copy comes from core's Env (dispatchListenerEnv).
+	// The consumer-name setting follows the replica count, only when it is set.
+	// The listener's copy comes from core's Env (dispatchListenerEnv).
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))
 	}
