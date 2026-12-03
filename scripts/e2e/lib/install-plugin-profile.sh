@@ -5,7 +5,7 @@
 # untouched. A Legion pane needs both: the daemon's boot gate refuses pi-legion without pi-envoy, so
 # every stage installs each in turn, into a --dest of its own.
 #
-#   scripts/e2e/lib/install-plugin-profile.sh --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--omp <mise tool spec>]
+#   scripts/e2e/lib/install-plugin-profile.sh --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--omp <mise tool spec> | --omp-path <binary>]
 #
 # --home is the HOME Oh My Pi runs under for the profile, made by make_omp_home (lib/omp-home.sh): the
 # profile is <home>/.omp/profiles/<name>, and the caller's own HOME is refused.
@@ -22,7 +22,10 @@
 # names: a stage proof passes the one build its daemon and panes run, so the profile is never
 # opened by another (under LEGION_E2E_MODEL_ROUTE=box-login the profile's agent.db is the
 # operator's own login database, which only a build with the refresh-race fix may open;
-# lib/install-box-login-route.sh).
+# lib/install-box-login-route.sh). --omp-path names a binary instead, an absolute path to an
+# executable file, which runs directly, with no mise at all, as the daemon runs LEGION_OMP_PATH
+# (ResolveInvocation, packages/daemon/internal/omplaunch): a Legion issue pod's own Oh My Pi, where
+# mise has no build of the pin and installing one downloads it.
 # Each source is cited by what it runs, never by line number: the lines move with every edit
 # above them. The tarball is written under this run's temp directory, so an interrupted run strands
 # no .tgz in the checkout (the release's `rm -f ./*.tgz` guards the same stale-glob case).
@@ -44,6 +47,7 @@ have_profile=
 have_home=
 have_dest=
 omp_spec=
+omp_path=
 while [ $# -gt 0 ]; do
   case "$1" in
   --package)
@@ -71,6 +75,11 @@ while [ $# -gt 0 ]; do
     omp_spec=$2
     shift 2
     ;;
+  --omp-path)
+    [ $# -ge 2 ] && [ -n "$2" ] || refuse "--omp-path needs a value: the absolute path of the Oh My Pi binary to run"
+    omp_path=$2
+    shift 2
+    ;;
   *) refuse "unknown argument: $1" ;;
   esac
 done
@@ -82,6 +91,14 @@ esac
 [ -n "$have_profile" ] || refuse "--profile is required: the OMP profile to install into"
 [ -n "$have_home" ] || refuse "--home is required: the HOME Oh My Pi runs under for the profile"
 [ -n "$have_dest" ] || refuse "--dest is required: the directory the plugin is unpacked into"
+if [ -n "$omp_path" ]; then
+  [ -z "$omp_spec" ] || refuse "--omp and --omp-path both name the Oh My Pi to run; give one"
+  case "$omp_path" in
+  /*) ;;
+  *) refuse "--omp-path $omp_path is not an absolute path" ;;
+  esac
+  [ -f "$omp_path" ] && [ -x "$omp_path" ] || refuse "--omp-path $omp_path is not an executable file"
+fi
 
 # OMP trims the profile name and reads an empty one or "default" as its default profile
 # (normalizeProfileName, @oh-my-pi/pi-utils dirs.ts), the one every plain `omp` uses. Any other
@@ -112,20 +129,29 @@ if [ -e "$dest" ] && { [ ! -d "$dest" ] || [ -n "$(ls -A -- "$dest")" ]; }; then
   refuse "--dest $dest exists and is not an empty directory"
 fi
 
-# The Oh My Pi the daemon runs (--omp, else .omp-pin), under the run's home and the operator's mise
-# tool store, from the unpacked plugin's directory, where no mise config is. It runs as the daemon
-# runs it (packages/daemon/internal/omplaunch): `mise x <pin> --` for the tool's environment, and
-# the install's own bin/omp by its absolute path, never an `omp` looked up on PATH, where an
-# operator's wrapper could answer instead (and a wrapper's own setup could rewrite the profile,
-# whose agent.db is the operator's login database under the box-login route).
-pin=${omp_spec:-$(<"$root/.omp-pin")}
-mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
-omp=$(realpath -e -- "$(mise where "$pin")/bin/omp" 2>/dev/null) && [ -x "$omp" ] || {
-  echo "$me: mise has no executable bin/omp for $pin" >&2
-  exit 1
-}
-mise_data=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
-run_omp() { (cd "$dest" && HOME=$home MISE_DATA_DIR=$mise_data OMP_PROFILE=$profile mise x "$pin" -- "$omp" "$@"); }
+# The Oh My Pi the daemon runs, under the run's home, from the unpacked plugin's directory, where no
+# mise config is. With --omp-path it is that binary, run directly by its real path, as the daemon
+# runs LEGION_OMP_PATH. Otherwise it is --omp's build, else .omp-pin's, under the operator's mise
+# tool store, run as the daemon runs it (packages/daemon/internal/omplaunch): `mise x <pin> --` for
+# the tool's environment, and the install's own bin/omp by its absolute path, never an `omp` looked
+# up on PATH, where an operator's wrapper could answer instead (and a wrapper's own setup could
+# rewrite the profile, whose agent.db is the operator's login database under the box-login route).
+# omp_named is how a refusal below names the Oh My Pi that ran.
+if [ -n "$omp_path" ]; then
+  omp=$(realpath -e -- "$omp_path")
+  omp_named=$omp
+  run_omp() { (cd "$dest" && HOME=$home OMP_PROFILE=$profile "$omp" "$@"); }
+else
+  pin=${omp_spec:-$(<"$root/.omp-pin")}
+  mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
+  omp=$(realpath -e -- "$(mise where "$pin")/bin/omp" 2>/dev/null) && [ -x "$omp" ] || {
+    echo "$me: mise has no executable bin/omp for $pin" >&2
+    exit 1
+  }
+  omp_named="omp $pin"
+  mise_data=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+  run_omp() { (cd "$dest" && HOME=$home MISE_DATA_DIR=$mise_data OMP_PROFILE=$profile mise x "$pin" -- "$omp" "$@"); }
+fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -147,7 +173,7 @@ listing=$(run_omp plugin list --json)
 plugin=$(jq -c --arg name "$name" '[.npm[]? | select(.name == $name)]' <<<"$listing")
 if ! jq -e --arg v "$version" 'length == 1 and .[0].version == $v and .[0].enabled == true' \
   <<<"$plugin" >/dev/null; then
-  echo "$me: omp $pin plugin list under HOME=$home OMP_PROFILE=$profile does not show $name@$version enabled: $plugin" >&2
+  echo "$me: $omp_named plugin list under HOME=$home OMP_PROFILE=$profile does not show $name@$version enabled: $plugin" >&2
   exit 1
 fi
 installed=$(jq -r '.[0].path' <<<"$plugin")
