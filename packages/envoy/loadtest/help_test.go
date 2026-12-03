@@ -59,7 +59,12 @@ func checkCommandHelp(t *testing.T, fs *flag.FlagSet, stdout string) {
 	fs.PrintDefaults()
 	header := strings.TrimSuffix(stdout, defaults.String())
 	synopsis, rest, _ := strings.Cut(header, "\n")
-	if !strings.HasPrefix(synopsis, "usage: loadgen "+fs.Name()+" ") || strings.TrimSpace(rest) == "" {
+	usage := "usage: loadgen " + fs.Name()
+	validSynopsis := strings.HasPrefix(synopsis, usage+" ")
+	if name := fs.Name(); name == "trigger-sql" || name == "box-busy" {
+		validSynopsis = synopsis == usage
+	}
+	if !validSynopsis || strings.TrimSpace(rest) == "" {
 		t.Errorf("loadgen %s has no descriptive usage header: %q", fs.Name(), header)
 	}
 

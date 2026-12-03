@@ -125,12 +125,17 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 }
 
 // newCommandFlagSet installs usage from the synopsis and description in help.
+// A leading newline means the command takes no arguments.
 // Commands that format their own usage pass an empty string and set fs.Usage.
 func newCommandFlagSet(name, help string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	if help != "" {
 		fs.Usage = func() {
-			fmt.Fprintf(fs.Output(), "usage: loadgen %s %s\n", name, help)
+			sep := " "
+			if help[0] == '\n' {
+				sep = ""
+			}
+			fmt.Fprintf(fs.Output(), "usage: loadgen %s%s%s\n", name, sep, help)
 			fs.PrintDefaults()
 		}
 	}
@@ -222,7 +227,7 @@ func runSeriesSessions(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: loadgen series-sessions <factor>")
+		return errors.New("name one factor")
 	}
 	f, err := strconv.ParseFloat(fs.Arg(0), 64)
 	if err != nil || !finite(f) || f <= 0 {
@@ -233,24 +238,24 @@ func runSeriesSessions(args []string) error {
 }
 
 func runTriggerSQL(args []string) error {
-	fs := newCommandFlagSet("trigger-sql", "[-h]\n\nPrints the SQL that installs the commit-time trigger used by loadgen run.")
+	fs := newCommandFlagSet("trigger-sql", "\n\nPrints the SQL that installs the commit-time trigger used by loadgen run.")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("trigger-sql takes no positional arguments")
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	fmt.Print(commitTriggerSQL)
 	return nil
 }
 
 func runBoxBusy(args []string) error {
-	fs := newCommandFlagSet("box-busy", "[-h]\n\nReads /proc/stat for five seconds and prints the box's busy fraction (0 to 1).")
+	fs := newCommandFlagSet("box-busy", "\n\nReads /proc/stat for five seconds and prints the box's busy fraction (0 to 1).")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("box-busy takes no positional arguments")
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	busy, ok := boxBusy(context.Background(), boxBusyBeforeWindow)
 	if !ok {

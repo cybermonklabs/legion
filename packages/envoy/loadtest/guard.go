@@ -272,8 +272,8 @@ type commandLineForm interface {
 // The flag package stops at the first argument that is not a flag, and at "--", so the arguments
 // it left are read for those flags too, as it would have read them (flagIn): a removed flag there
 // is refused, and a -pg there is judged with the value after its = or in the next argument. A
-// parse error is the flag package's own, and an ExitOnError set exits there; it holds nothing of
-// a value of these flags, since their Set never fails.
+// parse error is the flag package's own, and parseCommandFlags (main.go) keeps it off stderr.
+// It holds nothing of a value of these flags, since their Set never fails.
 func parseArgs(fs *flag.FlagSet, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err

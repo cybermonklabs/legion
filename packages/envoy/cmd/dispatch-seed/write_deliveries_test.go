@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestDeliveryEventPayloadJSON compares each delivery's JSON with the model value it used to marshal directly.
+// TestDeliveryEventPayloadJSON holds each delivery payload's JSON to the JSON of the model value it selects.
 func TestDeliveryEventPayloadJSON(t *testing.T) {
 	t.Parallel()
 	comment := model.CommentEventPayload{Comment: model.Comment{ID: "comment-1", Body: "<comment>"}}
@@ -26,8 +26,8 @@ func TestDeliveryEventPayloadJSON(t *testing.T) {
 	}{
 		{"comment.created", deliveryEventPayload{comment: &comment}, comment},
 		{"message.created", deliveryEventPayload{message: &message}, message},
-		{"ask.answered", deliveryEventPayload{ask: &askTransitionPayload{answered: &answered}}, answered},
-		{"ask.resolved", deliveryEventPayload{ask: &askTransitionPayload{declined: &declined}}, declined},
+		{"ask.answered", deliveryEventPayload{answered: &answered}, answered},
+		{"ask.resolved", deliveryEventPayload{declined: &declined}, declined},
 	} {
 		t.Run(test.kind, func(t *testing.T) {
 			t.Parallel()

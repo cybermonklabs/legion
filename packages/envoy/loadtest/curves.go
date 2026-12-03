@@ -112,11 +112,11 @@ var passCriteria = []struct{ id, csv, text, when string }{
 	{"a", "pass_a_commits", "committed events/s ≥ 0.95 × offered", "n/a when offered is 0; FAIL when the commit rows were not read"},
 	{"b", "pass_b_requests", "requests 2xx ≥ 0.99 × sent, and sent/s ≥ 0.95 × target", "n/a when the target is 0"},
 	{"c", "pass_c_delivery", "delivery p99 from arrival ≤ 1,000 ms", "n/a with no events; FAIL when it was not measured"},
-	{"d", "pass_d_cpu_limit", "no container's cores mean ≥ 0.9 × its CPU limit, from cgroup.json, Dispatch's own container among them", "n/a without cgroup.json, which fails (f); FAIL when cgroup.json holds no dispatch role"},
+	{"d", "pass_d_cpu_limit", "no container's cores mean ≥ " + fmtFloat(cpuLimitShare) + " × its CPU limit, from cgroup.json, Dispatch's own container among them", "n/a without cgroup.json, which fails (f); FAIL when cgroup.json holds no dispatch role"},
 	{"e", "pass_e_pool", "Dispatch's pool acquire waiters p50 = 0", "FAIL when the sampler measured none"},
 	{"f", "pass_f_no_failure", "no failed row: no step-failed.json, and cgroup.json present, not failed and holding the dispatch role", ""},
 	{"g", "pass_g_lost", "no notification a loop session was owed is lost: every class of events.by_class lost 0", "n/a for a step with no loop session class; a write on the boundary of a session's life is no loss"},
-	{"h", "pass_h_cloudsql_cpu", "the Cloud SQL instance's cores mean < 0.9 × its vCPUs, from cloudsql-cpu.json", "n/a without cloudsql-cpu.json, which a step on a database that is not Cloud SQL has none of"},
+	{"h", "pass_h_cloudsql_cpu", "the Cloud SQL instance's cores mean < " + fmtFloat(cpuLimitShare) + " × its vCPUs, from cloudsql-cpu.json", "n/a without cloudsql-cpu.json, which a step on a database that is not Cloud SQL has none of"},
 }
 
 // cpuLimitShare is the share of a CPU limit that a cores mean at or above it fails: criterion (d)
@@ -975,27 +975,39 @@ func fmtFloat(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 // --- the command ----------------------------------------------------------------------------
 
 func runCurves(args []string) error {
-	fs := newCommandFlagSet("curves", "-out <dir> [-series "+strings.ReplaceAll(curveSeriesNames(), " or ", "|")+`] <step dir>...
-
+	fs := newCommandFlagSet("curves", "")
+	fs.Usage = func() {
+		w := fs.Output()
+		fmt.Fprintf(w, "usage: loadgen curves -out <dir> [-series %s] <step dir>...\n", strings.ReplaceAll(curveSeriesNames(), " or ", "|"))
+		fmt.Fprint(w, `
 Reads the step directories and writes CURVES.md and curves.csv (measurements and pass
 results), KNEES.md (where the series stops passing), and refine.txt (one next factor
 per line). With an hour step it also writes TREND.md (measurements over time).
 
-Pass rule: commit at least 95% of offered writes, send at least 95% of target requests
-with at least 99% 2xx, and deliver with p99 from arrival at most 1,000 ms. Container
-mean CPU must be below 90% of its limit. Dispatch's median pool acquire waiters must
-be zero. The step must not have failed, and cgroup.json must record Dispatch.
-The loop series also requires no lost loop-session notifications and, on Cloud SQL,
-mean instance CPU below 90% of its vCPUs. A loop step with generator CPU at least
-70% of capacity or missing generator measurements is void. Neither a void nor a
-set-aside step counts as a pass or a failure.
+Pass rule: a step passes when no criterion for its series is FAIL.
+The cluster series uses (a) through (f); the loop series uses all criteria.
+`)
+		for _, c := range passCriteria {
+			if c.when == "" {
+				fmt.Fprintf(w, "  (%s) %s\n", c.id, c.text)
+			} else {
+				fmt.Fprintf(w, "  (%s) %s (%s)\n", c.id, c.text, c.when)
+			}
+		}
+		fmt.Fprintf(w, `
+A loop step with generator CPU at least %s of capacity or missing generator
+measurements is void. Neither a void nor a set-aside step counts as a pass
+or a failure.
 
 Knee rule: in factor order, a judged failure after a pass is a knee. So is a
 failure at the first judged factor. Control, hour, small-Postgres and failed runs
 do not enter the knee series. For each pass/fail bracket wider than 1x (cluster)
 or 0.5x (loop), refine.txt proposes an untried factor near the midpoint in 0.5x
 increments, with at most two refinements per grid bracket.
-`)
+
+`, percent(generatorStarved))
+		fs.PrintDefaults()
+	}
 	out := fs.String("out", "", "the directory that receives CURVES.md, curves.csv, KNEES.md, refine.txt and, with an hour step, TREND.md (required)")
 	seriesName := fs.String("series", clusterSeries.name, "the series rule these steps are judged by, "+curveSeriesNames()+": its grid, how narrow a knee's bracket is refined to, the criteria of its Pass table, and whether a starved generator voids a step")
 	if err := parseCommandFlags(fs, args); err != nil {

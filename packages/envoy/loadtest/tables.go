@@ -29,7 +29,10 @@ type stepData struct {
 }
 
 func runTables(args []string) error {
-	fs := newCommandFlagSet("tables", `[-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...
+	fs := newCommandFlagSet("tables", "")
+	fs.Usage = func() {
+		w := fs.Output()
+		fmt.Fprint(w, `usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...
 
 Writes TABLES.md and prints it. The tables cover events, delivery, requests
 (including by route), pacing and accept backlog, write latency, and resources.
@@ -39,16 +42,27 @@ rooms, and recovery. A two-population step adds a breakdown by population.
 A replay adds a Replay table.
 
 Marks:
-  (below 95%)           The step sent less than 95% of its target request rate.
-  (dispatch exited)    Dispatch exited during the step. Other process names can appear here.
-  (commit rows not read)  The commit-time query failed. Commit-derived cells show -.
-  (<n> failed reads)    The sampler or probe missed n readings. Unmeasured cells show -, not zero.
-  (set aside)           The generator did not keep or record its schedule. No pass or failure.
-
+`)
+		for _, item := range [...]struct{ mark, text string }{
+			{"(below 95%)", "The step sent less than 95% of its target request rate."},
+			{"(dispatch exited)", "Dispatch exited during the step. Other process names can appear here."},
+			{commitsUnreadMark, "The commit-time query failed. Commit-derived cells show -."},
+			{"(1 failed read)", "The sampler or probe missed one reading. Unmeasured cells show -, not zero."},
+			{"(<n> failed reads)", "The sampler or probe missed n readings. Unmeasured cells show -, not zero."},
+			{setAsideMark, "The generator did not keep or record its schedule. No pass or failure."},
+			{failedMark(nil), "The step failed. step-failed.json reports no reason kinds."},
+			{failedMark([]string{"<kinds>"}), "The step failed. The mark gives reason kinds or says step-failed.json was unreadable."},
+		} {
+			fmt.Fprintf(w, "  %-24s %s\n", item.mark, item.text)
+		}
+		fmt.Fprint(w, `
 Unless -tops=false, also writes cpu.top.txt (own time), cpu.cum.txt (cumulative
 time), heap.top.txt (in-use bytes), and goroutines.summary.txt beside the
 corresponding profiles and dump. -bin defaults to $LOADTEST_ROOT/bin/envoy-dispatch.
+
 `)
+		fs.PrintDefaults()
+	}
 	out := fs.String("out", "", "TABLES.md path (default: <dir>/TABLES.md for one step directory, ./TABLES.md for several)")
 	bin := fs.String("bin", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch"), "Dispatch binary the profiles came from (omitted when absent)")
 	tops := fs.Bool("tops", true, "write each step directory's pprof tops and goroutines.summary.txt")
