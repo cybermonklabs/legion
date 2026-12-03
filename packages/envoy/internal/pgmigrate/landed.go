@@ -83,8 +83,8 @@ func lineCounter(sql string) func(offset int) int {
 // directive only as a whole line, as nonTransactionalHeader reads line 1, and a marked file's
 // line 1 is a directive line that directiveLines records whole, so two files with the same
 // directive lines, byte for byte on the same lines, are read alike. The space between tokens and
-// every comment, off a directive line, a replaces line among them, are prose, which the rule
-// leaves to the chain of replaces lines.
+// every comment, where every directive line stays as it is on the same line, a replaces line among
+// them, are prose, which the rule leaves to the chain of replaces lines.
 func landedDifference(base, head Migration) (string, bool) {
 	baseTokens, headTokens := landedTokens(base.SQL), landedTokens(head.SQL)
 	if i := firstDifference(baseTokens, headTokens, func(a, b landedToken) bool {

@@ -19,9 +19,10 @@ const (
 	// StatementRule holds the statements and the directive lines of a landed migration as the base
 	// has them, then the chain: a database that applied the base's text keeps what that text made,
 	// while a fresh database applies the head's, so a head that changes a statement, or a directive
-	// line compared byte for byte, makes the two differ, which no replaces line mends. An edit of a
-	// comment or of the space between tokens, off a directive line, passes with its replaces lines.
-	// Dispatch's store takes it.
+	// line compared byte for byte, can make the two differ, which no replaces line mends. The rule
+	// holds the exact text, so no one has to judge whether an edit changes what a database does. An
+	// edit of a comment or of the space between tokens that leaves every directive line as it is,
+	// on the same line, passes with its replaces lines. Dispatch's store takes it.
 	StatementRule
 )
 

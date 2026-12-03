@@ -13,9 +13,9 @@
 // directive lines, compared whole and byte for byte, or the line it stands on, whatever replaces
 // lines it holds: a database that applied the base's text keeps what that text made, while a
 // fresh database applies this tree's, so such a change is written as a new migration. An edit of
-// a comment or of the space between tokens, off a directive line, passes with its replaces lines.
-// The broker's takes the replaces rule, which refuses what the replaces lines above refuse and
-// nothing more.
+// a comment or of the space between tokens that leaves every directive line as it is, on the same
+// line, passes with its replaces lines. The broker's takes the replaces rule, which refuses what
+// the replaces lines above refuse and nothing more.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
 //
