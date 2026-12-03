@@ -280,15 +280,15 @@ type overrides struct {
 	// proof over localRuntime, through its daemonOverrides) names the legion it built
 	// (buildProofLegion).
 	paneLegion string
-	// paneUser is the pane user this boot's panes run as, in place of the one readTmux builds from
-	// runtime.tmux.pane_user (tmuxReads.pane); readTmux takes it for that one (readBoot's pane),
-	// so its refusal of what the pane user does not own reads it. nil, in production, is that one.
-	// A test host has one user, and paneuser.Lookup refuses the daemon's own and every name it has
-	// no account for, so a test whose boot must write what it writes under a pane user builds the
-	// whole value production builds (paneuser.NewDeployment) over an account of its own, whose
-	// group is the test process's — a process may give a file away only to a group it is itself
-	// in — and a switch standing in for the helper.
-	paneUser *paneuser.Deployment
+	// paneUser stands in for the steps readTmux asks this host about the pane user through
+	// (paneUserHost); nil, in production, is thisHost. A test host has one user, and
+	// paneuser.Lookup refuses the daemon's own and every name it has no account for, so a test
+	// whose boot must write what it writes under a pane user names an account of its own in
+	// runtime.tmux.pane_user, as an operator names one, and stands in here for that account's
+	// lookup, the sudo, the daemon's membership of its group — the account's group is the test
+	// process's, since a process may give a file away only to a group it is itself in — and the
+	// build of the pane user whole, with a switch standing in for the helper.
+	paneUser *paneUserHost
 	// streamListen takes the worker stream's listener for the address the stream binds
 	// (stream.Options.Listen); nil, in production, binds it. A test whose two daemons must listen
 	// on one worker_stream_port hands over a socket it holds across both, so the port is never free
@@ -1665,9 +1665,9 @@ type plan struct {
 	paneModes paneuser.Modes
 	// paneActs is how the daemon makes every act on a workspace of its own host: in its own
 	// process without a pane user, and in that user's helper with one (newPaneActs). The outbox
-	// and the boot's clone credential fix-up are its callers. The zero value, which a Kubernetes
-	// daemon carries, makes every act in this process over no tools, as a daemon that provisions
-	// no workspace of its own does.
+	// and the boot's clone credential fix-up are its callers. A Kubernetes daemon carries the acts
+	// of its own process over no tools (ownActs), as a daemon that provisions no workspace of its
+	// own does.
 	paneActs paneActs
 	// projectHold is the daemon's hold on its project, which run takes before it builds
 	// supervision: the daemon's stop stops its check first (supervision.halt). nil in a supervision
@@ -1797,7 +1797,11 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	// A test that replaced the runtime runs no host Oh My Pi, so boot resolves no OMP invocation.
 	hostOMP := o.runtime == nil
-	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, o.paneUser, log)
+	host := thisHost()
+	if o.paneUser != nil {
+		host = *o.paneUser
+	}
+	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, log)
 	if err != nil {
 		return plan{}, err
 	}
@@ -1863,6 +1867,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		totalsClock: totalsClock, paneModes: paneModes,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
+		p.paneActs = ownActs{}
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
 	} else {
 		err = prepareTmux(cfg, log, o, reads.dispatchToken, reads.tmux, &p)

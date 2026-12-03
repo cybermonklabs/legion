@@ -14,7 +14,8 @@ func (noOps) Host(context.Context, string, any, func([]byte) error) error { retu
 
 // A Deployment is the whole of a pane user or nothing. NewDeployment refuses a value missing a
 // part, so no reader meets an account with no switch or a switch with no account. A nil one
-// answers the daemon's own user from every accessor.
+// answers the daemon's own user from every accessor. Whole holds a Deployment to NewDeployment's
+// rule: one it made is whole, and neither a bare &Deployment{} nor nil is.
 func TestADeploymentIsThePaneUserWholeOrNone(t *testing.T) {
 	t.Parallel()
 	account := Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
@@ -45,10 +46,19 @@ func TestADeploymentIsThePaneUserWholeOrNone(t *testing.T) {
 	if d.Account() != account || d.Switch() == nil || d.Sudo() != "/usr/bin/sudo" || d.Modes() != ModesFor(account) {
 		t.Errorf("the pane user answers %+v, %v, %q, %+v; want %+v, its switch, /usr/bin/sudo and its modes", d.Account(), d.Switch(), d.Sudo(), d.Modes(), account)
 	}
+	if !d.Whole() {
+		t.Error("a pane user NewDeployment made is not whole")
+	}
+	if (&Deployment{}).Whole() {
+		t.Error("a bare Deployment, with no account and no switch, is whole")
+	}
 
 	var none *Deployment
 	if none.Account() != (Account{}) || none.Switch() != nil || none.Sudo() != "" || none.Modes() != (Modes{}) {
 		t.Errorf("no pane user answers %+v, %v, %q, %+v; want the daemon's own user: the zero Account, no switch, no sudo, the zero Modes",
 			none.Account(), none.Switch(), none.Sudo(), none.Modes())
+	}
+	if none.Whole() {
+		t.Error("no pane user at all is a whole pane user")
 	}
 }

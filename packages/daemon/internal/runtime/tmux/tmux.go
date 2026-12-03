@@ -175,7 +175,7 @@ type Options struct {
 	// reads its own secrets, its gh bundle and the scripts its PATH leads with while no other
 	// user on the host does. Nil is a deployment that names no pane user, whose panes run as the
 	// daemon's own user with no sudo part in their command, and whose every such act stays in
-	// this process. New refuses a non-nil one that NewDeployment did not build.
+	// this process. New refuses a non-nil one that is not whole (paneuser.Deployment.Whole).
 	PaneUser *paneuser.Deployment
 	// TmuxPath is the tmux every command of this runtime runs and every pane's marker command
 	// names (shimShellCommand), as boot resolved it: LEGION_TMUX_PATH, else the first tmux on
@@ -338,8 +338,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the controller's own credential, which answers by default owner (ControllerCredential)")
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
-	case opts.PaneUser != nil && (opts.PaneUser.Account() == (paneuser.Account{}) || opts.PaneUser.Switch() == nil):
-		return nil, errors.New("tmux runtime: a pane user with no account and no switch: paneuser.NewDeployment builds the pane user whole, and a deployment that names none has no pane user at all")
+	case opts.PaneUser != nil && !opts.PaneUser.Whole():
+		return nil, errors.New("tmux runtime: a pane user that is not whole: paneuser.NewDeployment builds the pane user whole, and a deployment that names none has no pane user at all")
 	}
 	takeOver := ""
 	if opts.TakeOver == TakeOverKubernetes {

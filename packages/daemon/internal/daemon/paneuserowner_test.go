@@ -68,9 +68,10 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			// provisioned: another uid than the one that owns what is on the volume, which here is
 			// the test process's own.
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
-			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-			o.paneUser = paneUserOf(t, account, &paneUserSwitch{})
-			_, err = prepare(cfg, quietLogger(), o)
+			paneCfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
+			o := bootEnviron(paneCfg, fakeRuntime(fake.NewRuntime(), &built{}))
+			o.paneUser = panes
+			_, err = prepare(paneCfg, quietLogger(), o)
 			if err == nil {
 				t.Fatal("the boot took a state directory whose clones, workspaces and review clones belong to another user than the pane user")
 			}
@@ -135,7 +136,7 @@ func TestABootAfterTheRemedyKeepsEveryRowAndTheTreeBelowIt(t *testing.T) {
 
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-	o.paneUser = paneUserOf(t, account, &paneUserSwitch{})
+	cfg, o.paneUser = standInPaneUser(cfg, account, &paneUserSwitch{})
 	if _, err := prepare(cfg, quietLogger(), o); err != nil {
 		t.Fatalf("the boot after the remedy, which left every row the daemon's own: %v", err)
 	}
@@ -205,9 +206,9 @@ func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 			clone := tc.clone(located, review)
 			makeDir(t, filepath.Join(clone, tc.held))
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
-			pane := paneUserOf(t, account, &paneUserSwitch{})
+			cfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
 
-			_, _, checked := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), pane)
+			_, _, checked := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
 
 			if checked == nil {
 				t.Fatalf("legion config check took a state directory whose %s belongs to the daemon's own user", clone)
@@ -221,7 +222,7 @@ func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 				t.Errorf("the check made the panes' own state directory, or could not read it: %v", err)
 			}
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-			o.paneUser = pane
+			o.paneUser = panes
 			if _, booted := prepare(cfg, quietLogger(), o); booted == nil || booted.Error() != checked.Error() {
 				t.Errorf("the boot's refusal is %v, want the check's own %q", booted, checked)
 			}
@@ -365,17 +366,17 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 				t.Fatal(err)
 			}
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
-			pane := paneUserOf(t, account, &paneUserSwitch{})
+			cfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-			o.paneUser = pane
+			o.paneUser = panes
 			// The first boot under the pane user makes the rows the pane writes in.
 			if _, err := prepare(cfg, quietLogger(), o); err != nil {
 				t.Fatalf("the first boot under the pane user: %v", err)
 			}
-			left, kept := tc.leave(t, cfg.StateDir, located, review, pane.Modes())
+			left, kept := tc.leave(t, cfg.StateDir, located, review, paneuser.ModesFor(account))
 			leftBefore, keptBefore := standing(t, left), standing(t, kept)
 
-			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), pane); err != nil {
+			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {
 				t.Errorf("legion config check refused what was left at %s: %v", left, err)
 			}
 			var logged syncBuffer

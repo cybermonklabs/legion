@@ -11,9 +11,9 @@ import (
 // (NewSwitch), and the sudo a pane's own command switches to that user through. It is the one
 // answer to whether a deployment has a pane user. A deployment that names none has no Deployment
 // at all, and every accessor of a nil one answers the daemon's own user: the zero Account, the
-// zero Modes, no switch and no sudo. A non-nil one is made only by NewDeployment, which refuses
-// a part of it missing, so no reader meets an account with no switch beside it, or a switch with
-// no account.
+// zero Modes, no switch and no sudo. A non-nil one is made by NewDeployment, which refuses a
+// part of it missing, so no reader meets an account with no switch beside it, or a switch with
+// no account; a reader handed one it did not build asks Whole.
 type Deployment struct {
 	account Account
 	host    Switch
@@ -30,15 +30,34 @@ type Deployment struct {
 // resolves a sudo wherever it reads a pane user. It is what a test asks for when it stands its
 // own account in for the pane user, as NewSwitch's empty sudo is.
 func NewDeployment(account Account, host Switch, sudo string) (*Deployment, error) {
-	switch {
-	case account == (Account{}):
-		return nil, errors.New("a pane user needs its account")
-	case host == nil:
-		return nil, fmt.Errorf("the pane user %s needs the switch every act runs through as that user", account.Name)
-	case sudo != "" && !filepath.IsAbs(sudo):
-		return nil, fmt.Errorf("the sudo a pane's command switches to %s through is %q, which is no absolute path", account.Name, sudo)
+	d := &Deployment{account: account, host: host, sudo: sudo}
+	if err := d.refusal(); err != nil {
+		return nil, err
 	}
-	return &Deployment{account: account, host: host, sudo: sudo}, nil
+	return d, nil
+}
+
+// Whole is whether d is a pane user NewDeployment would have made: false for nil, which is no
+// pane user at all, and for a Deployment built any other way, such as a bare &Deployment{}, whose
+// accessors would answer a pane user with no account or no switch. It holds d to NewDeployment's
+// own refusals, so a reader handed a Deployment it did not build holds it to the one rule boot
+// builds by.
+func (d *Deployment) Whole() bool {
+	return d != nil && d.refusal() == nil
+}
+
+// refusal is NewDeployment's rule over d's parts: the zero Account, a nil switch and a sudo that
+// is no absolute path are each refused, and nil is the answer for a whole pane user.
+func (d *Deployment) refusal() error {
+	switch {
+	case d.account == (Account{}):
+		return errors.New("a pane user needs its account")
+	case d.host == nil:
+		return fmt.Errorf("the pane user %s needs the switch every act runs through as that user", d.account.Name)
+	case d.sudo != "" && !filepath.IsAbs(d.sudo):
+		return fmt.Errorf("the sudo a pane's command switches to %s through is %q, which is no absolute path", d.account.Name, d.sudo)
+	}
+	return nil
 }
 
 // Account is the Unix user the panes run as, and the zero Account without a pane user.

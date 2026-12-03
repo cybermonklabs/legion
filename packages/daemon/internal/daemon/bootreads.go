@@ -87,15 +87,16 @@ type rolePrompt struct {
 // transition token's file where the configuration names one, and the runtime's own reads
 // (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
-// runtime, and pane the pane user a test stands in for the one runtime.tmux.pane_user names
-// (overrides.paneUser, readTmux), nil everywhere else. prepare runs it first; CheckStart is it
+// runtime, and host the steps readTmux asks this host about the pane user through
+// (paneUserHost): thisHost everywhere but a boot's test, which stands in for them
+// (overrides.paneUser). prepare runs it first; CheckStart is it
 // for `legion config check`, so the check refuses whatever boot refuses before its first write,
 // with one exception: under dispatch_token_broker, the identity variables boot trades with and
 // its first trade at the secrets broker are boot's alone (dispatchCredential), so a check reads
 // the file and needs no identity (dispatch://INFRA-4425 R1). What boot does after it is not a
 // check's to do: create the state directory, write the instructions copies and the Dispatch
 // token file, read provider keys from secretsd, and run the plugin gate or the image probe.
-func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, pane *paneuser.Deployment, log *slog.Logger) (bootReads, error) {
+func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error
 	lookup := environLookup(environ)
@@ -214,7 +215,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":
-		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, pane, log)
+		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, log)
 	case "kubernetes":
 		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
 	default:
@@ -327,8 +328,13 @@ type tmuxReads struct {
 // operator's sudo rule works and once to prove the daemon's own keys are unreadable and the
 // panes' overlays readable (paneUserProbe). Under a pane user that second run replaces
 // checkRoleConfigFiles, whose read is the daemon user's own and so answers for the wrong user.
-// pane, where a test hands one (overrides.paneUser), stands in for that whole build and its
-// probe, which need a second Unix user and the operator's sudo rule.
+//
+// Whether there is a pane user is runtime.tmux.pane_user's alone: every step here that reads one,
+// the account the name rule runs with and the skip of checkRoleConfigFiles among them, reads it
+// from that setting. The four that ask this host about that user — its account, its sudo, the
+// daemon's membership of its group, and the pane user whole with its probe — go through host
+// (paneUserHost), which a boot's test stands in for, since they need a second Unix user and the
+// operator's sudo rule.
 //
 // The state directory comes last, under that pane user: a shared clone, an issue's workspace or
 // a reviewer's own clone an earlier daemon made as its own user is refused, naming the `chown -R`
@@ -336,7 +342,7 @@ type tmuxReads struct {
 // too, and it passes what a pane could have left there, logging on log each symlink, file or
 // directory of another user's it meets, which for the check is a logger that drops every line
 // (CheckStart).
-func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, pane *paneuser.Deployment, log *slog.Logger) (tmuxReads, error) {
+func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (tmuxReads, error) {
 	r := tmuxReads{environ: environ}
 	var err error
 	lookup := environLookup(environ)
@@ -357,13 +363,13 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	var account paneuser.Account
 	var sudo string
 	if paneUser != "" {
-		if account, err = paneuser.Lookup(paneUser); err != nil {
+		if account, err = host.account(paneUser); err != nil {
 			return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user: %w", err)
 		}
-		if sudo, err = resolveSudo(lookup, cfg.StateDir, account.Name); err != nil {
+		if sudo, err = host.sudo(lookup, cfg.StateDir, account.Name); err != nil {
 			return tmuxReads{}, err
 		}
-		if err := refuseOutsideThePaneUsersGroup(account); err != nil {
+		if err := host.inGroup(account); err != nil {
 			return tmuxReads{}, err
 		}
 	}
@@ -390,16 +396,36 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 			return tmuxReads{}, err
 		}
 	}
-	if paneUser != "" && pane == nil {
-		if pane, err = readPaneUser(cfg, environ, lookup, account, sudo); err != nil {
+	if paneUser != "" {
+		if r.pane, err = host.deployment(cfg, environ, lookup, account, sudo); err != nil {
 			return tmuxReads{}, err
 		}
 	}
-	r.pane = pane
 	if err := refuseWhatThePaneUserDoesNotOwn(cfg.StateDir, r.pane, log); err != nil {
 		return tmuxReads{}, err
 	}
 	return r, nil
+}
+
+// paneUserHost is the four steps readTmux asks this host about the pane user through, each of
+// which needs what a test's host cannot give: that user's account (paneuser.Lookup), which must be
+// a second Unix user's; the sudo its helpers run through (resolveSudo); this daemon's membership
+// of that user's group (refuseOutsideThePaneUsersGroup); and the pane user whole, whose switch
+// runs through the operator's sudo rule and whose probe runs through that switch
+// (readPaneUser). Every boot and every `legion config check` runs thisHost's. A boot's test
+// stands in for all four (overrides.paneUser) and names its stand-in account in
+// runtime.tmux.pane_user as an operator names one, so every other step of readTmux reads the
+// pane user as it does in production.
+type paneUserHost struct {
+	account    func(name string) (paneuser.Account, error)
+	sudo       func(lookupEnv func(string) (string, bool), stateDir, paneUser string) (string, error)
+	inGroup    func(account paneuser.Account) error
+	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (*paneuser.Deployment, error)
+}
+
+// thisHost is the four steps of paneUserHost as the host this daemon runs on answers them.
+func thisHost() paneUserHost {
+	return paneUserHost{account: paneuser.Lookup, sudo: resolveSudo, inGroup: refuseOutsideThePaneUsersGroup, deployment: readPaneUser}
 }
 
 // readPaneUser is the pane user whole as readTmux builds it for runtime.tmux.pane_user, over the
@@ -803,15 +829,15 @@ type CheckedNATS struct {
 // keyword DSN's password among it, which pgx masks only when written `password=<value>`); any
 // other refusal names the DSN's address and the driver's detail, never the DSN's password.
 func CheckStart(cfg config.Config, environ []string) (CheckedNATS, []string, error) {
-	return checkStartWith(cfg, environ, os.Getenv, nil)
+	return checkStartWith(cfg, environ, os.Getenv, thisHost())
 }
 
 // checkStartWith is CheckStart over getenv, the environment Oh My Pi is resolved from (readBoot),
-// and pane, the pane user a test stands in for the one runtime.tmux.pane_user names (readTmux),
-// as a boot's test hands one (overrides.paneUser). CheckStart passes os.Getenv and nil, which
-// read the process's own and that one.
-func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, pane *paneuser.Deployment) (CheckedNATS, []string, error) {
-	r, err := readBoot(cfg, environ, getenv, true, pane, slog.New(slog.DiscardHandler))
+// and host, the steps readTmux asks this host about the pane user through (paneUserHost), which a
+// boot's test stands in for (overrides.paneUser). CheckStart passes os.Getenv and thisHost, which
+// read the process's own and this host's.
+func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, host paneUserHost) (CheckedNATS, []string, error) {
+	r, err := readBoot(cfg, environ, getenv, true, host, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return CheckedNATS{}, nil, err
 	}

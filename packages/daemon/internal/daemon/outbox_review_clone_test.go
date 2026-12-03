@@ -116,7 +116,7 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 		// The review clone is removed as a daemon with no pane user removes it, in this process.
 		acts: outboxActs{
 			remove:       func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
-			removeReview: paneActs{}.RemoveReview,
+			removeReview: ownActs{}.RemoveReview,
 		},
 	}
 	review, err := workspace.ReviewLocation(runner.stateDir, ghrepo.MustParse(issue.Repo), issue.Key)

@@ -348,7 +348,7 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 			}
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			if tc.paneUser != (paneuser.Account{}) {
-				o.paneUser = paneUserOf(t, tc.paneUser, &paneUserSwitch{})
+				cfg, o.paneUser = standInPaneUser(cfg, tc.paneUser, &paneUserSwitch{})
 			}
 			var logged syncBuffer
 			if _, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o); err != nil {

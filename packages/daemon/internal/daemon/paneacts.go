@@ -32,7 +32,7 @@ type workspaceActs interface {
 // reviewOrigin is the way to GitHub a review clone's act is handed for the fetch of a head the
 // shared clone lacks: URL is the repository that head is fetched from, and Token mints the token
 // the fetch presents, called when the fetch runs and not before. The act writes that token to a
-// one-shot credential under the directory it makes a provision's in (paneActs.credentialDir).
+// one-shot credential under the directory it makes a provision's in (credentialDir).
 // The zero reviewOrigin names no way to origin, and a head the shared clone lacks is then refused
 // rather than fetched.
 type reviewOrigin struct {
@@ -41,40 +41,41 @@ type reviewOrigin struct {
 }
 
 // paneActs is every act this daemon makes on a workspace of its own host: the outbox's
-// (workspaceActs) and the clone credential fix-up of each boot.
-//
-// Where the deployment names no pane user, each runs in the daemon's own process, exactly as it
-// always has. Where it names one, the clones and the workspaces belong to that user and the
-// daemon may not write them, so each act runs in `legion worker-shim host` as that user and the
-// daemon answers the helper's questions while it runs: the repository's store lock, the place it
-// bounds checkouts by and the GitHub App token stay the daemon's, and the token travels on the
-// one pipe between them, never in the helper's argv or its environment. The directories above a
-// clone, a workspace and a reviewer's own clone stay the daemon's to make, which each provision
-// makes before the helper runs (ensureLayout).
-type paneActs struct {
-	// pane is the Unix user the panes run as, whose switch every act runs through, and nil
-	// without a pane user, which is every act in this process.
-	pane *paneuser.Deployment
-	// tools is the git and jj boot resolved, each by its absolute path: what an act runs here,
-	// and what the helper is told to run there, since the PATH a pane gets leads with the
-	// launcher directory, whose git and jj are the agents' wrappers.
-	tools map[string]string
-	// path is the PATH boot read for this daemon, which an act made in this process runs its
-	// tools on. A helper is told the pane's own PATH by the switch (paneuser.Request.Path).
-	path string
+// (workspaceActs) and the clone credential fix-up of each boot. It has two implementations, and
+// boot chooses one of them once (newPaneActs): ownActs, which makes each act in the daemon's own
+// process, and paneUserActs, which makes each in the pane user's own helper.
+type paneActs interface {
+	workspaceActs
+	ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string)) error
 }
 
-// newPaneActs is the acts of a daemon whose panes run as the Unix user pane, or of one with no
-// pane user at all (a nil pane), which makes every act in its own process.
+// newPaneActs is the acts of a daemon whose panes run as the Unix user pane (paneUserActs), or of
+// one with no pane user at all (a nil pane), which makes every act in its own process (ownActs).
+// tools is the git and jj boot resolved, and path the PATH boot read for this daemon, which only
+// an act made in this process runs its tools on: a helper is told the pane's own PATH by the
+// switch (paneuser.Request.Path).
 func newPaneActs(pane *paneuser.Deployment, tools map[string]string, path string) paneActs {
-	return paneActs{pane: pane, tools: tools, path: path}
+	if pane == nil {
+		return ownActs{tools: tools, path: path}
+	}
+	return paneUserActs{pane: pane, tools: tools}
+}
+
+// ownActs is the acts of a deployment that names no pane user: each runs in the daemon's own
+// process, exactly as it always has. Its zero value makes each over no tools, on this process's
+// own PATH, as a daemon that provisions no workspace of its own does.
+type ownActs struct {
+	// tools is the git and jj boot resolved, each by its absolute path, which an act runs here.
+	tools map[string]string
+	// path is the PATH boot read for this daemon, which an act runs its tools on.
+	path string
 }
 
 // runner is how an act made in this process runs git and jj: the tools boot resolved, on the PATH
 // boot read, so that a program one of them starts for itself — git's own git-remote-https — is
 // found where boot looked and not wherever this process's PATH points at the moment. Acts that
 // name no PATH, as the acts a test builds with newPaneActs may, run them on this process's own.
-func (a paneActs) runner() workspace.Runner {
+func (a ownActs) runner() workspace.Runner {
 	if a.path == "" {
 		return workspace.NewRunner(workspace.CommandTimeout, a.tools)
 	}
@@ -82,14 +83,9 @@ func (a paneActs) runner() workspace.Runner {
 }
 
 // credentialDir is where a provision's one-shot GitHub credential is made under stateDir: the
-// pane user's own `<state_dir>/panes/credentials`, where the helper makes a 0700 directory of its
-// own per provision, and the state directory itself where there is no pane user, which is where
-// the daemon has always made it.
-func (a paneActs) credentialDir(stateDir string) string {
-	if a.pane == nil {
-		return stateDir
-	}
-	return paneuser.CredentialsDir(stateDir)
+// state directory itself, which is where the daemon has always made it.
+func (ownActs) credentialDir(stateDir string) string {
+	return stateDir
 }
 
 // Provision makes or brings up to date the workspace request names (workspace.Provision), once
@@ -97,24 +93,113 @@ func (a paneActs) credentialDir(stateDir string) string {
 // GitHub App token the provision presents to GitHub, called when the provision opens GitHub,
 // under the store lock, and not before; the act writes it to a one-shot credential under the
 // directory it decides (credentialDir), so request's Source is the act's to make, a source over
-// the two (workspace.FromGitHub). Under a pane user the helper runs the provision, told that
-// directory, and asks for the store lock, a checkout place and the token as it needs them.
+// the two (workspace.FromGitHub).
+func (a ownActs) Provision(ctx context.Context, request workspace.Request, token func() (string, error)) (workspace.Workspace, error) {
+	located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+	if err := ensureLayout(located, paneuser.Modes{}); err != nil {
+		return workspace.Workspace{}, err
+	}
+	request.Source = workspace.FromGitHub(token, a.credentialDir(request.StateDir))
+	return workspace.Provision(ctx, a.runner(), request)
+}
+
+// ProvisionReview makes the reviewer's own clone request names, or brings the one there to the
+// head under review (workspace.ProvisionReviewClone), once it has made the directories above it
+// (ensureReviewLayout). A head the shared clone lacks is fetched by way of origin, its token
+// written to a one-shot credential under the directory a provision under stateDir makes its own
+// in (credentialDir), so request's Origin is the act's to make, an origin over the two
+// (workspace.OriginWithToken).
+func (a ownActs) ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin) error {
+	if err := ensureReviewLayout(request.Dir, paneuser.Modes{}); err != nil {
+		return err
+	}
+	if origin.URL != "" {
+		request.Origin = workspace.OriginWithToken(origin.URL, origin.Token, a.credentialDir(stateDir))
+	}
+	return workspace.ProvisionReviewClone(ctx, a.runner(), request)
+}
+
+// Remove takes the workspace off this host (workspace.Remove), holding store for every step on
+// the shared clone.
+func (a ownActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
+	return workspace.Remove(ctx, a.runner(), working, store)
+}
+
+// RemoveReview takes the reviewer's own clone at dir off this host
+// (workspace.RemoveReviewClone), which the removal of its issue's workspace does with the
+// workspace. It holds nothing of the daemon's: the clone's only writer is its reviewer, which is
+// not running when its issue's linger has expired. A directory that is not there is nothing to
+// remove.
+func (ownActs) RemoveReview(_ context.Context, dir string) error {
+	return workspace.RemoveReviewClone(dir)
+}
+
+// Unprovisioned is why the workspace needs a provision before a launch works in it, or "" where
+// it needs none (workspace.Unprovisioned).
+func (a ownActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
+	return workspace.Unprovisioned(ctx, a.runner(), working)
+}
+
+// ConfigureCloneCredential brings every shared clone under stateDir to the credential helper every
+// clone gets now (ConfigureCloneCredentials), and hands each clone it rewrote to wrote.
+func (a ownActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string)) error {
+	return ConfigureCloneCredentials(ctx, a.runner(), stateDir, wrote)
+}
+
+// WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
+// returns at once, so no launch waits on an index build: a goroutine of this process
+// (workspace.WarmCodegraphIndexInBackground), which the daemon outlives. It reads neither ctx,
+// since it asks no helper and so has no ask to bound, nor stateDir, under which only a helper
+// keeps a build's log (paneUserActs.WarmCodegraphIndex).
+func (ownActs) WarmCodegraphIndex(_ context.Context, _, dir string) error {
+	workspace.WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
+	return nil
+}
+
+// paneUserActs is the acts of a deployment that names a pane user. The clones and the workspaces
+// belong to that user and the daemon may not write them, so each act runs in `legion worker-shim
+// host` as that user and the daemon answers the helper's questions while it runs: the
+// repository's store lock, the place it bounds checkouts by and the GitHub App token stay the
+// daemon's, and the token travels on the one pipe between them, never in the helper's argv or
+// its environment. The directories above a clone, a workspace and a reviewer's own clone stay
+// the daemon's to make, which each provision makes before the helper runs (ensureLayout).
+type paneUserActs struct {
+	// pane is the Unix user the panes run as, whose switch every act runs through.
+	pane *paneuser.Deployment
+	// tools is the git and jj boot resolved, each by its absolute path: what the helper is told to
+	// run, since the PATH a pane gets leads with the launcher directory, whose git and jj are the
+	// agents' wrappers.
+	tools map[string]string
+}
+
+// credentialDir is where a provision's one-shot GitHub credential is made under stateDir: the
+// pane user's own `<state_dir>/panes/credentials`, where the helper makes a 0700 directory of its
+// own per provision.
+func (paneUserActs) credentialDir(stateDir string) string {
+	return paneuser.CredentialsDir(stateDir)
+}
+
+// Provision makes or brings up to date the workspace request names, once it has made the
+// directories above its clone and its workspace (ensureLayout), in the helper, which runs
+// workspace.Provision as the pane user. The helper is told the directory the provision's
+// one-shot credential is made under (credentialDir), and asks for the store lock, a checkout
+// place and the token as it needs them: token mints the GitHub App token the provision presents
+// to GitHub, called when the provision opens GitHub, under the store lock, and not before.
 //
 // The workspace a provision makes stands where the request's own state directory, repository and
 // issue put it (workspace.Location), which the daemon locates here and the helper locates there:
 // the act answers that workspace or it is refused, so the directory the daemon hands its caller,
 // and starts panes in, is one it named itself and never one a helper chose.
-func (a paneActs) Provision(ctx context.Context, request workspace.Request, token func() (string, error)) (workspace.Workspace, error) {
+func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, token func() (string, error)) (workspace.Workspace, error) {
 	located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
 	if err != nil {
 		return workspace.Workspace{}, err
 	}
 	if err := ensureLayout(located, a.pane.Modes()); err != nil {
 		return workspace.Workspace{}, err
-	}
-	if a.pane == nil {
-		request.Source = workspace.FromGitHub(token, a.credentialDir(request.StateDir))
-		return workspace.Provision(ctx, a.runner(), request)
 	}
 	located.DefaultBranch = request.DefaultBranch
 	asked := paneuser.WorkspaceRequest{
@@ -134,22 +219,14 @@ func (a paneActs) Provision(ctx context.Context, request workspace.Request, toke
 }
 
 // ProvisionReview makes the reviewer's own clone request names, or brings the one there to the
-// head under review (workspace.ProvisionReviewClone), once it has made the directories above it
-// (ensureReviewLayout). A head the shared clone lacks is fetched by way of origin, its token
-// written to a one-shot credential under the directory a provision under stateDir makes its own
-// in (credentialDir), so request's Origin is the act's to make, an origin over the two
-// (workspace.OriginWithToken). Under a pane user the shared clone it is made from and the clone
-// it makes are that user's, so the helper runs it and asks for the store lock, a checkout place
-// and — for the fetch of a head only origin holds — the token, as a provision does.
-func (a paneActs) ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin) error {
+// head under review, once it has made the directories above it (ensureReviewLayout). The shared
+// clone it is made from and the clone it makes are the pane user's, so the helper runs it
+// (workspace.ProvisionReviewClone) and asks for the store lock, a checkout place and — for the
+// fetch of a head only origin holds — the token, as a provision does, written to a one-shot
+// credential under the directory a provision under stateDir makes its own in (credentialDir).
+func (a paneUserActs) ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin) error {
 	if err := ensureReviewLayout(request.Dir, a.pane.Modes()); err != nil {
 		return err
-	}
-	if a.pane == nil {
-		if origin.URL != "" {
-			request.Origin = workspace.OriginWithToken(origin.URL, origin.Token, a.credentialDir(stateDir))
-		}
-		return workspace.ProvisionReviewClone(ctx, a.runner(), request)
 	}
 	asked := paneuser.WorkspaceRequest{
 		Act: paneuser.ActReview, Tools: a.tools,
@@ -162,6 +239,66 @@ func (a paneActs) ProvisionReview(ctx context.Context, stateDir string, request 
 		asked.OriginURL, asked.CredentialDir, answers.Token = origin.URL, a.credentialDir(stateDir), origin.Token
 	}
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
+	return err
+}
+
+// Remove takes the workspace off this host in the helper (workspace.Remove), holding store for
+// every step on the shared clone: the helper takes and lets go of that same lock over the pipe,
+// since it is the daemon's.
+func (a paneUserActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
+		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
+		PaneAnswers{Store: store})
+	return err
+}
+
+// RemoveReview takes the reviewer's own clone at dir off this host
+// (workspace.RemoveReviewClone), which the removal of its issue's workspace does with the
+// workspace. It holds nothing of the daemon's: the clone's only writer is its reviewer, which is
+// not running when its issue's linger has expired. The clone and every file below it are the
+// pane user's, which the daemon may not delete, so the helper removes it; a directory that is not
+// there is nothing to remove, there as in the daemon's own process (ownActs.RemoveReview).
+func (a paneUserActs) RemoveReview(ctx context.Context, dir string) error {
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
+		paneuser.WorkspaceRequest{Act: paneuser.ActRemoveReview, Tools: a.tools, Review: dir},
+		PaneAnswers{})
+	return err
+}
+
+// Unprovisioned is why the workspace needs a provision before a launch works in it, or "" where
+// it needs none (workspace.Unprovisioned). It is one act, and so one helper, because its three
+// reads are one question and every one of them belongs to whoever owns the workspace.
+func (a paneUserActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
+	line, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
+		paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: a.tools, Workspace: WorkspaceAt(working)},
+		PaneAnswers{})
+	return line.Reason, err
+}
+
+// ConfigureCloneCredential brings every shared clone under stateDir to the credential helper every
+// clone gets now (ConfigureCloneCredentials), and hands each clone it rewrote to wrote. The whole
+// of it runs in the helper: the clones are the pane user's, and a clone the daemon cannot enter
+// answers no configuration key.
+func (a paneUserActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string)) error {
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpConfigureCredential,
+		paneuser.ConfigureCredentialRequest{StateDir: stateDir, Tools: a.tools},
+		PaneAnswers{Wrote: wrote, CloneRoot: workspace.CloneRoot(stateDir)})
+	return err
+}
+
+// WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
+// returns at once, so no launch waits on an index build: a process of the pane user's own,
+// started by the helper in a session of its own, which outlives both that helper and this act
+// (paneuser.OpWarmCodegraph). ctx is the provision's and bounds no build: it bounds the ask alone.
+//
+// stateDir is the daemon's state directory, under which `panes` — the pane user's own — holds
+// the detached build's log file. A warm-up that could not be started is the caller's to log and
+// fails no provision: an agent whose workspace has no index reads the source instead, as it does
+// where the host has no codegraph at all.
+func (a paneUserActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error {
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWarmCodegraph,
+		paneuser.WarmCodegraphRequest{Dir: dir, LogDir: paneuser.PaneStateDir(stateDir)},
+		PaneAnswers{})
 	return err
 }
 
@@ -185,8 +322,8 @@ func (a paneActs) ProvisionReview(ctx context.Context, stateDir string, request 
 // operator may have widened it on purpose, and one the workspace helper made as the pane user
 // is not the daemon's to take over.
 //
-// Without a pane user they are made as every provision before this release made them, 0700 and
-// nobody else's, and neither mode nor group of one that stands is changed.
+// Without a pane user they are made 0700 and nobody else's, as the daemon has always made them,
+// and neither mode nor group of one that stands is changed.
 func ensureLayout(located workspace.Workspace, modes paneuser.Modes) error {
 	return madeLayout(modes, filepath.Dir(filepath.Dir(located.Dir)), filepath.Dir(located.Dir), filepath.Dir(located.Clone))
 }
@@ -206,84 +343,6 @@ func madeLayout(modes paneuser.Modes, dirs ...string) error {
 		}
 	}
 	return nil
-}
-
-// Remove takes the workspace off this host (workspace.Remove), holding store for every step on
-// the shared clone: under a pane user the helper takes and lets go of that same lock over the
-// pipe, since it is the daemon's.
-func (a paneActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
-	if a.pane == nil {
-		return workspace.Remove(ctx, a.runner(), working, store)
-	}
-	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
-		PaneAnswers{Store: store})
-	return err
-}
-
-// RemoveReview takes the reviewer's own clone at dir off this host
-// (workspace.RemoveReviewClone), which the removal of its issue's workspace does with the
-// workspace. It holds nothing of the daemon's: the clone's only writer is its reviewer, which is
-// not running when its issue's linger has expired. Under a pane user the clone and every file
-// below it are that user's, which the daemon may not delete, so the helper removes it; a
-// directory that is not there is nothing to remove, here and there.
-func (a paneActs) RemoveReview(ctx context.Context, dir string) error {
-	if a.pane == nil {
-		return workspace.RemoveReviewClone(dir)
-	}
-	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActRemoveReview, Tools: a.tools, Review: dir},
-		PaneAnswers{})
-	return err
-}
-
-// Unprovisioned is why the workspace needs a provision before a launch works in it, or "" where
-// it needs none (workspace.Unprovisioned). It is one act, and so one helper, because its three
-// reads are one question and every one of them belongs to whoever owns the workspace.
-func (a paneActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
-	if a.pane == nil {
-		return workspace.Unprovisioned(ctx, a.runner(), working)
-	}
-	line, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: a.tools, Workspace: WorkspaceAt(working)},
-		PaneAnswers{})
-	return line.Reason, err
-}
-
-// ConfigureCloneCredential brings every shared clone under stateDir to the credential helper every
-// clone gets now (ConfigureCloneCredentials), and hands each clone it rewrote to wrote. Under a
-// pane user the whole of it runs in the helper: the clones are that user's, and a clone the daemon
-// cannot enter answers no configuration key.
-func (a paneActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string)) error {
-	if a.pane == nil {
-		return ConfigureCloneCredentials(ctx, a.runner(), stateDir, wrote)
-	}
-	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpConfigureCredential,
-		paneuser.ConfigureCredentialRequest{StateDir: stateDir, Tools: a.tools},
-		PaneAnswers{Wrote: wrote, CloneRoot: workspace.CloneRoot(stateDir)})
-	return err
-}
-
-// WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
-// returns at once, so no launch waits on an index build. Where the deployment names no pane user
-// it is a goroutine of this process (workspace.WarmCodegraphIndexInBackground), which the daemon
-// outlives; under one it is a process of the pane user's own, started by the helper in a session
-// of its own, which outlives both that helper and this act (paneuser.OpWarmCodegraph). ctx is
-// the provision's and bounds neither build: it bounds the ask alone.
-//
-// stateDir is the daemon's state directory, under which `panes` — the pane user's own — holds
-// the detached build's log file. A warm-up that could not be started is the caller's to log and
-// fails no provision: an agent whose workspace has no index reads the source instead, as it does
-// where the host has no codegraph at all.
-func (a paneActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error {
-	if a.pane == nil {
-		workspace.WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
-		return nil
-	}
-	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWarmCodegraph,
-		paneuser.WarmCodegraphRequest{Dir: dir, LogDir: paneuser.PaneStateDir(stateDir)},
-		PaneAnswers{})
-	return err
 }
 
 // WorkspaceAt is a workspace as the request to a helper names it. The repository travels as
@@ -313,7 +372,7 @@ type PaneAnswers struct {
 	Store sync.Locker
 	Slot  func(ctx context.Context) (release func(), err error)
 	// Token mints the GitHub App token the act presents to GitHub, read when the act asks for it
-	// and not before (paneActs.Provision's token, a reviewOrigin's Token).
+	// and not before (paneUserActs.Provision's token, a reviewOrigin's Token).
 	Token func() (string, error)
 	// Log takes each line the act logged and Step the name of each step it began, which the
 	// daemon hands to the request's own Log and Steps.
@@ -339,7 +398,7 @@ type PaneAnswers struct {
 // order, or one carrying what the act may not name (readable), ends the act, naming the op and
 // the line's kind and never a token or anything else the line carried.
 //
-// Its callers in the daemon are this package's own acts: paneActs, and the boot gate
+// Its callers in the daemon are this package's own acts: paneUserActs, and the boot gate
 // (pluginGate.verifyAsThePaneUser). It is exported because the round trip of this protocol
 // against a real helper is cmd/legion's test, which drives this end of it
 // (TestTheRealSwitchRoundTripsEachOpWithTheHost).
@@ -563,8 +622,8 @@ func (a *paneActRun) letGo() {
 // nothing to do: provisioning writes the helper into a clone it makes.
 //
 // It is exported for `legion worker-shim host configure-credential`, which runs it as the pane
-// user, those clones' owner (paneActs.ConfigureCloneCredential); a daemon with no pane user runs
-// it in its own process from the same call.
+// user, those clones' owner (paneUserActs.ConfigureCloneCredential); a daemon with no pane user
+// runs it in its own process (ownActs.ConfigureCloneCredential).
 func ConfigureCloneCredentials(ctx context.Context, run workspace.Runner, stateDir string, wrote func(clone string)) error {
 	clones, err := sharedClones(stateDir)
 	if err != nil {

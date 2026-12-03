@@ -56,16 +56,15 @@ func paneUserOf(t *testing.T, account paneuser.Account, host paneuser.Switch, su
 // quietLog is a logger that keeps nothing, for a row that reads no line of it.
 func quietLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// New takes the pane user whole or not at all: a Deployment that paneuser.NewDeployment did
-// not build has no account and no switch, and a runtime built over it would read its panes as
-// running as a pane user while every act stayed in this process. A nil one is the daemon's own
-// user.
+// New takes the pane user whole or not at all (paneuser.Deployment.Whole): a Deployment that
+// paneuser.NewDeployment did not build has no account and no switch, and a runtime built over it
+// would read its panes as running as a pane user while every act stayed in this process. A nil
+// one is the daemon's own user.
 func TestNewRefusesAPaneUserItWasNotHandedWhole(t *testing.T) {
 	opts := tmuxPathOptions(t.TempDir(), "/usr/bin/tmux")
 	opts.PaneUser = &paneuser.Deployment{}
-	const want = "tmux runtime: a pane user with no account and no switch: paneuser.NewDeployment builds the pane user whole, and a deployment that names none has no pane user at all"
-	if _, err := New(opts); err == nil || err.Error() != want {
-		t.Errorf("New over a pane user built in part = %v, want %q", err, want)
+	if _, err := New(opts); err == nil {
+		t.Error("New took a pane user paneuser.NewDeployment did not build, which has no account and no switch")
 	}
 	opts.PaneUser = nil
 	if _, err := New(opts); err != nil {
