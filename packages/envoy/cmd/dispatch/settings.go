@@ -330,10 +330,19 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	return values
 }
 
-// processSettings reads the table from the process environment. It is the one place Dispatch's own
-// code reads its environment.
+// processSettings reads the values of the rows in the settings table.
 func processSettings() settingValues {
 	return readSettings(os.LookupEnv)
+}
+
+// processEnvironNames reads variable names only, so config check can report names outside the table.
+func processEnvironNames() []string {
+	names := os.Environ()
+	for i, entry := range names {
+		name, _, _ := strings.Cut(entry, "=")
+		names[i] = name
+	}
+	return names
 }
 
 // lookup answers as os.LookupEnv does, for a variable the table lists or a removed setting. Any
@@ -357,20 +366,26 @@ func (values settingValues) get(name string) string {
 // ahead of name's own trimmed value. A set but unreadable or blank file is an error naming both
 // variables and why (fileerr.Class), never the path, which can be a credential pasted where it
 // goes, and never a silent fallback to the bare variable.
-func fileSetting(env settingValues, name string) (string, error) {
+func fileSetting(env settingValues, name string) (string, *settingFileError) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, fileerr.Class(err), name)
+			class := fileerr.Class(err)
+			return "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
 		}
 		value := strings.TrimSpace(string(data))
 		if value == "" {
-			return "", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)
+			return "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
 		}
 		return value, nil
 	}
 	return strings.TrimSpace(env.get(name)), nil
+}
+
+type settingFileError struct {
+	name, class string
+	error
 }
 
 // settingEntry is a row as `envoy-dispatch settings` prints it. Default and File are null when the

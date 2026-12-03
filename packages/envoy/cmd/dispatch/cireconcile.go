@@ -30,7 +30,7 @@ import (
 // leading zeros, which the listener rejects. A malformed current value refuses
 // startup. A malformed former value warns and matches no App, so deployments
 // with that value can still start during an upgrade.
-func verdictAppID(env settingValues) (string, error) {
+func verdictAppID(env settingValues, logger *slog.Logger) (string, error) {
 	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
@@ -40,7 +40,7 @@ func verdictAppID(env settingValues) (string, error) {
 		return strconv.FormatUint(id, 10), nil
 	}
 	if name == "DISPATCH_REVIEWER_APP_ID" {
-		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number; CI reconcile trusts no tester or architect runs and keeps every completed suite; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID", "value", raw)
+		logger.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number; CI reconcile trusts no tester or architect runs and keeps every completed suite; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID", "value", raw)
 		return raw, nil
 	}
 	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)

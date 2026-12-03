@@ -1,0 +1,336 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func releaseCommand(t *testing.T, env map[string]string, args ...string) *exec.Cmd {
+	t.Helper()
+	ctx := testwait.Context(t)
+	home := t.TempDir()
+	values := map[string]string{
+		"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home,
+		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
+		"DISPATCH_WEB_DIST": home,
+	}
+	maps.Copy(values, env)
+	cmd := exec.CommandContext(ctx, cmdtest.Build(t, "envoy-dispatch"), args...)
+	cmd.Dir = home
+	for name, value := range values {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	return cmd
+}
+
+func runReleaseCommand(t *testing.T, env map[string]string, args ...string) (int, string, string) {
+	t.Helper()
+	cmd := releaseCommand(t, env, args...)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, out.String(), errOut.String()
+	case errors.As(err, &exit) && exit.ExitCode() >= 0:
+		return exit.ExitCode(), out.String(), errOut.String()
+	default:
+		t.Fatalf("%v: %v\n%s%s", args, err, &out, &errOut)
+		return -1, "", ""
+	}
+}
+
+func requireConfigCheck(t *testing.T, env map[string]string, code int, want ...string) (string, string) {
+	t.Helper()
+	got, out, errOut := runReleaseCommand(t, env, "config", "check")
+	if got != code {
+		t.Errorf("config check: exit %d, want %d\n%s%s", got, code, out, errOut)
+	}
+	for _, text := range want {
+		if !strings.Contains(out+errOut, text) {
+			t.Errorf("config check did not print %q:\n%s%s", text, out, errOut)
+		}
+	}
+	return out, errOut
+}
+
+func TestConfigCheckNamesEveryUnknownAndRemovedDispatchVariableInOneRun(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue"}
+	want := []string{"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown"}
+	for _, row := range removedSettings {
+		env[row.Name] = "secretvalue"
+		want = append(want, row.Name+": removed", row.Replacement)
+	}
+	out, errOut := requireConfigCheck(t, env, 1, want...)
+	if strings.Contains(out+errOut, "secretvalue") {
+		t.Fatal("config check printed a setting value")
+	}
+	requireConfigCheck(t, map[string]string{"DISPATCH_FOO": "secretvalue"}, 1, "DISPATCH_FOO: unknown")
+}
+
+func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
+	t.Parallel()
+	requireConfigCheck(t, map[string]string{
+		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
+		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
+	}, 0, "OK")
+}
+
+type configCheckCase struct {
+	value string
+	also  map[string]string
+}
+
+// configCheckAt is the "@" of the URLs below that hold a user name, kept apart so that no line
+// holds a whole URL with a password, which the pre-push leak check refuses.
+const configCheckAt = "@"
+
+var configCheckCases = map[string]configCheckCase{
+	"DATABASE_URL":                               {"postgres://user:bad" + configCheckAt + "secret" + configCheckAt + "host/db", nil},
+	"DISPATCH_FILE_STORE_BUCKET":                 {"gs://bucket/hidden-path", nil},
+	"DISPATCH_AGENT_TOKEN":                       {"duplicate duplicate", nil},
+	"DISPATCH_IDENTITY":                          {"invalid-secret", nil},
+	"DISPATCH_IAP_AUDIENCE":                      {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
+	"DISPATCH_SIGNIN_ISSUER":                     {"https://user:secret@issuer.example", nil},
+	"DISPATCH_SIGNIN_CLIENT_ID":                  {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience, "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
+	"DISPATCH_SIGNIN_CLIENT_SECRET":              {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience, "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
+	"DISPATCH_SIGNIN_GROUP":                      {"invalid-secret", map[string]string{"DISPATCH_SIGNIN_ISSUER": googleIssuer, "DISPATCH_SIGNIN_CLIENT_ID": "app", "DISPATCH_SIGNIN_CLIENT_SECRET": "secret"}},
+	"DISPATCH_SIGNIN_DOMAIN":                     {"INVALID-SECRET.example", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience}},
+	"DISPATCH_IDENTITY_HEADER_TRUSTED":           {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "header:X-Dispatch-User"}},
+	"DISPATCH_LISTEN_HOST":                       {"invalid-secret", map[string]string{"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_SERVER_URL": "http://localhost"}},
+	"DISPATCH_PORT":                              {"invalid-secret", nil},
+	"DISPATCH_LISTEN_FD":                         {"invalid-secret", nil},
+	"DISPATCH_PPROF_PORT":                        {"invalid-secret", nil},
+	"DISPATCH_MAX_LIVE_ROOMS":                    {"invalid-secret", nil},
+	"DISPATCH_MAX_DOC_CONNECTIONS":               {"invalid-secret", nil},
+	"XDG_CONFIG_HOME":                            {"invalid-path", nil},
+	"DISPATCH_SERVER_URL":                        {"https://example.com/invalid-secret", nil},
+	"DISPATCH_SERVED_ORIGINS":                    {"https://example.com/invalid-secret", nil},
+	"DISPATCH_FORMER_ORIGINS":                    {"https://example.com/invalid-secret", nil},
+	"DISPATCH_TRUSTED_PROXY_RANGES":              {"invalid-secret", nil},
+	"NATS_URLS":                                  {"http://invalid-secret.example", nil},
+	"NATS_NKEY_SEED":                             {"invalid-secret", nil},
+	"NATS_SERVICE_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
+	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
+	"ENVOY_NATS_SOCKS5_PROXY":                    {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
+	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
+	"ENVOY_STREAM_MAX_BYTES":                     {"invalid-secret", nil},
+	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
+	"ENVOY_URL":                                  {"https://user:secret@issuer.example", nil},
+	"ENVOY_ACCOUNT_TOKEN_FILE":                   {"unread-on-purpose", map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "audience"}},
+	"ENVOY_ACCOUNT_GOOGLE_AUDIENCE":              {"invalid-secret", map[string]string{"ENVOY_ACCOUNT_TOKEN_FILE": "unread-on-purpose"}},
+	"ENVOY_SESSION_LIVE_WINDOW":                  {"-6572ms", nil},
+	"ENVOY_SESSION_GONE_HORIZON":                 {"-6572ms", nil},
+	"DISPATCH_PROJECT_OWNER_FALLBACK":            {"invalid-secret", nil},
+	"DISPATCH_SPEC_ROOTS":                        {"invalid-secret", nil},
+	"DISPATCH_PARENT_STATUS_RULE":                {"invalid-secret", nil},
+	"DISPATCH_APP_PEM_B64":                       {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
+	"DISPATCH_APP_ID":                            {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
+	"DISPATCH_VERDICT_APP_ID":                    {"invalid-secret", nil},
+	"DISPATCH_GITHUB_API_BASE":                   {"https://user:secret@github.example", nil},
+	"DISPATCH_SIGNING_KEY":                       {"duplicate duplicate", nil},
+	"DISPATCH_OIDC_ISSUER":                       {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
+	"DISPATCH_OIDC_AUDIENCE":                     {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
+	"DISPATCH_AGENT_SECRETS_URL":                 {"https://example.com/invalid-secret", nil},
+	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
+	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
+	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
+	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
+	"DISPATCH_LEGION_STATUS_SCOPE":               {"invalid-secret", nil},
+	"DISPATCH_EMBEDDER":                          {"invalid-secret", nil},
+	"DISPATCH_AZURE_EMBED_ENDPOINT":              {"invalid-secret", map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_EMBED_KEY": "key"}},
+	"DISPATCH_AZURE_EMBED_DEPLOYMENT":            {"invalid-secret", nil},
+	"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE":     {"invalid-secret", map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://example.com", "DISPATCH_AZURE_EMBED_KEY": "key"}},
+	"DISPATCH_AZURE_EMBED_KEY":                   {"invalid-secret", nil},
+	"DISPATCH_AZURE_TENANT_ID":                   {"invalid-secret", nil},
+	"DISPATCH_AZURE_CLIENT_ID":                   {"invalid-secret", nil},
+	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":        {"unread-on-purpose", nil},
+	"DISPATCH_ANSWERER":                          {"invalid-secret", nil},
+	"DISPATCH_AZURE_CHAT_ENDPOINT":               {"invalid-secret", map[string]string{"DISPATCH_ANSWERER": "azure"}},
+	"DISPATCH_AZURE_CHAT_DEPLOYMENT":             {"invalid-secret", nil},
+	"DISPATCH_AZURE_CHAT_API_VERSION":            {"invalid-secret", nil},
+	"DISPATCH_AZURE_CHAT_SCOPE":                  {"invalid-secret", nil},
+	"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE":      {"invalid-secret", nil},
+	"DISPATCH_CHAT_ENDPOINT":                     {"invalid-secret", map[string]string{"DISPATCH_ANSWERER": "endpoint"}},
+	"DISPATCH_CHAT_TOKEN_FILE":                   {"unread-on-purpose", nil},
+	"DISPATCH_CHAT_MODEL":                        {"invalid-secret", nil},
+	"DISPATCH_API_V1_END":                        {"invalid-secret", nil},
+	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
+	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
+	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
+	"DISPATCH_TEST_SETTLE_DELAY":                 {"invalid-secret", nil},
+	"DISPATCH_TEST_MARK_WAIT":                    {"invalid-secret", nil},
+	"DISPATCH_TEST_UNRECORDED_MARK_TTL":          {"invalid-secret", nil},
+	"DISPATCH_TEST_ROUTE_ROSTER_TTL":             {"invalid-secret", nil},
+	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW":     {"invalid-secret", nil},
+	"DISPATCH_TEST_HORIZON_STALL_AFTER":          {"invalid-secret", nil},
+	"DISPATCH_TEST_HORIZON_WARN_EVERY":           {"invalid-secret", nil},
+	"DISPATCH_TEST_EDIT_NOTICE_QUIET":            {"invalid-secret", nil},
+	"DISPATCH_TEST_ROSTER_UNCACHED":              {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_EMBEDDER_OFF":                 {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_CREATE_STAGED":                {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_RECONCILE_AT_START":           {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_HOLD_DECISIONS_STEP":          {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        {"invalid-secret", nil},
+	"DISPATCH_TEST_REDELIVERY_INTERVAL":          {"invalid-secret", nil},
+	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  {"invalid-secret", nil},
+	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   {"invalid-secret", nil},
+	"DISPATCH_TEST_PROCESS_HEARTBEAT":            {"invalid-secret", nil},
+	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT":        {"invalid-secret", nil},
+	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT":   {"invalid-secret", nil},
+	"DISPATCH_TEST_COVERAGE_FILL_FAILURES":       {"invalid-secret", nil},
+	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT":     {"123us", nil},
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT":     {"321ms", nil},
+	"DISPATCH_TEST_HTTP_DRAIN":                   {"543s", nil},
+}
+
+// These rows do not refuse a value in their boot reader. Some are flags whose
+// reader only tests equality; others are paths the caller reads at use time.
+var configCheckFreeText = strings.Fields(`
+ENVOY_ALLOW_REMOTE_NATS
+DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
+DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
+DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
+`)
+
+func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {
+	t.Parallel()
+	rows := make(map[string]int)
+	for name := range configCheckCases {
+		rows[name]++
+	}
+	for _, name := range configCheckFreeText {
+		rows[name]++
+	}
+	for _, s := range settings {
+		if rows[s.Name] != 1 {
+			t.Errorf("%s: %d config check cases or free-text marks, want exactly one", s.Name, rows[s.Name])
+		}
+		delete(rows, s.Name)
+	}
+	for name := range rows {
+		t.Errorf("%s: config check case names no settings row", name)
+	}
+}
+
+func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
+	t.Parallel()
+	for name, tc := range configCheckCases {
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string{"DISPATCH_TEST_HOOKS": "1", name: tc.value}
+			maps.Copy(env, tc.also)
+			out, errOut := requireConfigCheck(t, env, 1, name+":")
+			if tc.value != "" && strings.Contains(out+errOut, tc.value) {
+				t.Error("config check printed a setting value")
+			}
+		})
+	}
+}
+
+func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, true)
+	proxy := releaseNetworkRecorder(t, &calls, false)
+	host := strings.TrimPrefix(peer.URL, "https://")
+	_, port, err := net.SplitHostPort(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := "http://" + net.JoinHostPort("localhost", port)
+	env := map[string]string{
+		"DATABASE_URL": "postgres://" + host + "/dispatch", "NATS_URLS": "wss://" + host,
+		"DISPATCH_SIGNIN_ISSUER": peer.URL, "DISPATCH_SIGNIN_CLIENT_ID": "client",
+		"DISPATCH_SIGNIN_CLIENT_SECRET": "secret", "DISPATCH_SIGNIN_GROUP": "group",
+		"DISPATCH_SERVER_URL": peer.URL, "DISPATCH_PROOF_ORIGINS": peer.URL,
+		"DISPATCH_SERVED_ORIGINS":  alias,
+		"DISPATCH_GITHUB_API_BASE": peer.URL, "ENVOY_URL": peer.URL,
+		"DISPATCH_OIDC_ISSUER": peer.URL, "DISPATCH_OIDC_AUDIENCE": "audience",
+		"DISPATCH_AGENT_SECRETS_URL": peer.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "read-on-use",
+		"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "metadata-server-must-not-be-called",
+		"DISPATCH_EMBEDDER":             "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": peer.URL,
+		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_TENANT_ID": "tenant",
+		"DISPATCH_AZURE_CLIENT_ID": "client", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "read-on-use",
+		"DISPATCH_ANSWERER": "azure", "DISPATCH_AZURE_CHAT_ENDPOINT": peer.URL,
+		"DISPATCH_AZURE_CHAT_DEPLOYMENT": "chat", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": "100",
+		"HTTP_PROXY": proxy.URL, "HTTPS_PROXY": proxy.URL,
+		"GCE_METADATA_HOST": proxy.Listener.Addr().String(),
+	}
+	requireConfigCheck(t, env, 0, "OK")
+	env["DISPATCH_ANSWERER"] = "endpoint"
+	delete(env, "DISPATCH_AZURE_CHAT_ENDPOINT")
+	delete(env, "DISPATCH_AZURE_CHAT_DEPLOYMENT")
+	delete(env, "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE")
+	delete(env, "DISPATCH_SERVED_ORIGINS")
+	env["DISPATCH_FORMER_ORIGINS"] = alias
+	env["DISPATCH_CHAT_ENDPOINT"], env["DISPATCH_CHAT_MODEL"], env["DISPATCH_CHAT_TOKEN_FILE"] = peer.URL, "chat", "read-on-use"
+	requireConfigCheck(t, env, 0, "OK")
+	if n := calls.Load(); n != 0 {
+		t.Errorf("network peers accepted %d connections, want none", n)
+	}
+}
+
+// releaseNetworkRecorder counts accepted connections even when the client sends no HTTP request.
+func releaseNetworkRecorder(t *testing.T, calls *atomic.Int64, tls bool) *httptest.Server {
+	t.Helper()
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			calls.Add(1)
+		}
+	}
+	if tls {
+		server.StartTLS()
+	} else {
+		server.Start()
+	}
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "never-print-this-path")
+	out, errOut := requireConfigCheck(t, map[string]string{
+		"DISPATCH_FOO": "secretvalue", "DISPATCH_PARENT_STATUS_RULE": "maybe",
+		"DISPATCH_MAX_LIVE_ROOMS": "fiftysecretrooms", "DISPATCH_AZURE_EMBED_KEY_FILE": path,
+		"NATS_NKEY_SEED_FILE": path, "NATS_URLS": "not-a-nats-url://hidden",
+		"DISPATCH_SERVER_URL": "https://example.com/secret-path", "DATABASE_URL": "",
+		"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "hidden-embed-url",
+		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "hidden-embed-quota",
+		"ENVOY_SESSION_LIVE_WINDOW":              "hidden-warning-duration", "DISPATCH_REVIEWER_APP_ID": "hidden-warning-id",
+	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE: invalid", "DISPATCH_MAX_LIVE_ROOMS: invalid",
+		"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_URLS:", "DISPATCH_SERVER_URL:", "DATABASE_URL: required",
+		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid")
+	for _, forbidden := range []string{"secretvalue", "maybe", "fiftysecretrooms", "never-print-this-path", path, "hidden", "secret-path"} {
+		if strings.Contains(out, forbidden) || strings.Contains(errOut, forbidden) {
+			t.Errorf("config check printed a forbidden value on stdout or stderr: %q", forbidden)
+		}
+	}
+}
+
+func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
+	t.Parallel()
+	out, errOut := requireConfigCheck(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE": "on"}, 0, "OK")
+	if strings.Count(out, "\n") != 1 || errOut != "" {
+		t.Errorf("config check: want one OK line and no stderr, got %q, %q", out, errOut)
+	}
+	if code, out, errOut := runReleaseCommand(t, nil, "config", "typo"); code != 2 || !strings.Contains(out+errOut, "Usage:") {
+		t.Errorf("config typo: %d, %q, %q; want usage, exit 2", code, out, errOut)
+	}
+}

@@ -1,0 +1,171 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const migrateUsage = "Usage: envoy-dispatch migrate [--help] | migrate wait [--timeout <duration>]"
+
+func migrateCommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	wait := len(args) > 0 && args[0] == "wait"
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprintln(stdout, migrateUsage)
+		return 0
+	}
+	timeout := 30 * time.Minute
+	if wait {
+		flags := flag.NewFlagSet("migrate wait", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		flags.DurationVar(&timeout, "timeout", timeout, "how long to wait for the release prerequisites")
+		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || timeout <= 0 {
+			fmt.Fprintln(stderr, migrateUsage)
+			return 2
+		}
+	} else if len(args) != 0 {
+		fmt.Fprintln(stderr, migrateUsage)
+		return 2
+	}
+	if env == nil {
+		env = processSettings()
+	}
+	if wait {
+		return migrateWait(ctx, env, timeout, stderr)
+	}
+	boot, cfg, problems := collectConfig(env, processEnvironNames())
+	if !printConfigCheck(problems, stdout, stderr) {
+		return 1
+	}
+	serverURL := ""
+	if cfg.Dispatch != nil {
+		serverURL = cfg.Dispatch.ServerURL
+	}
+	if err := migrateRelease(ctx, boot, serverURL, stdout); err != nil {
+		fmt.Fprintf(stderr, "migrate: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// migrateRelease runs release work without starting any part of the serving process.
+func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
+	database, err := store.Open(ctx, boot.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer database.Pool.Close()
+	if err := database.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
+	}
+	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
+		return fmt.Errorf("install the block schema from the store: %w", err)
+	}
+	build, err := releaseBuild()
+	if err != nil {
+		return err
+	}
+	env := releasePassEnv{
+		Database: database, Build: build,
+		HoldDecisionsStep: boot.HoldDecisionsStep, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
+		ParentStatusRule: boot.ParentStatusRule, ProjectOwnerFallback: boot.ProjectOwnerFallback,
+		DashboardTimeout: dashboardPublishTimeout, FailOnPruneError: true,
+	}
+	if boot.ParentStatusRule {
+		callers, err := database.Pool.Leases()
+		if err != nil {
+			return fmt.Errorf("%s: open the lease pool: %w", readiness.PassParentStatusFix, err)
+		}
+		env.ParentStatusLeases, err = callers.For("parent status fix")
+		if err != nil {
+			return fmt.Errorf("%s: reserve a lease connection: %w", readiness.PassParentStatusFix, err)
+		}
+		broker := events.NewBroker()
+		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
+			Store: database, Events: broker, BuildCommit: buildCommit,
+		})
+		defer func() { _ = documents.Shutdown(context.Background()) }()
+		if _, err := api.NewSpecForm(boot.SpecRoots, origins, documents); err != nil {
+			return fmt.Errorf("%s: read the roots of The Spec: %w", readiness.PassParentStatusFix, err)
+		}
+		env.ParentStatusDeps = api.Deps{Store: database, Docs: documents, Events: broker}
+	}
+	for _, pass := range releasePasses {
+		if pass.Name == readiness.PassDashboardAssets {
+			outside, err := database.AsksOutsideAnchorArtifactIndex(ctx)
+			if err != nil {
+				return fmt.Errorf("AsksOutsideAnchorArtifactIndex: %w", err)
+			}
+			fmt.Fprintf(stdout, "migrate: AsksOutsideAnchorArtifactIndex count=%d\n", outside)
+			env.WebDistDir, err = defaultWebDistDir(boot.WebDist)
+			if err != nil {
+				return fmt.Errorf("%s: resolve dashboard directory: %w", pass.Name, err)
+			}
+		}
+		if err := pass.Run(ctx, env); err != nil {
+			return fmt.Errorf("%s: %w", pass.Name, err)
+		}
+	}
+	fmt.Fprintf(stdout, "migrate: completed release build %s\n", build)
+	return nil
+}
+
+func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, stderr io.Writer) int {
+	boot, err := resolveBootConfig(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "migrate wait: resolve boot config: %v\n", err)
+		return 1
+	}
+	build, err := readinessBuild(boot)
+	if err != nil {
+		fmt.Fprintf(stderr, "migrate wait: %v\n", err)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var database *store.Store
+	defer func() {
+		if database != nil {
+			database.Pool.Close()
+		}
+	}()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	databaseMissing := []string{"database"}
+	missing := databaseMissing
+	for ctx.Err() == nil {
+		if database == nil {
+			database, err = store.Open(ctx, boot.DatabaseURL)
+		}
+		var report readiness.Report
+		if database != nil {
+			report, err = readiness.Check(ctx, database.Pool, build)
+		}
+		if err == nil {
+			if report.Ready() {
+				return 0
+			}
+			missing = report.Missing
+		} else if ctx.Err() == nil {
+			// A read cancelled by the wait's deadline is not a new readiness report.
+			missing = databaseMissing
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	for _, name := range missing {
+		fmt.Fprintf(stderr, "migrate wait: missing %s\n", name)
+	}
+	return 1
+}

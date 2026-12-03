@@ -145,17 +145,16 @@ func writeFile(t *testing.T, name, contents string) string {
 	return path
 }
 
-// Dispatch reads its environment in one place: processSettings, over the settings table. Any
-// other reference to the process environment under cmd/dispatch or internal/dispatch is a reader
-// the table, `envoy-dispatch settings` and the generated configuration reference do not list.
+// Dispatch reads its settings in processSettings, over the table. processEnvironNames reads
+// variable names, not their values, so config check can report names absent from the table.
 func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	t.Parallel()
 	reads, storetestImporters, err := environmentReads(filepath.Join("..", "..", "cmd", "dispatch"), filepath.Join("..", "dispatch"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"../../cmd/dispatch/settings.go os.LookupEnv"}; !slices.Equal(reads, want) {
-		t.Errorf("environment reads outside the settings table: %q, want only %q (processSettings). Add the variable as a row of the settings table (cmd/dispatch/settings.go) and hand its reader the value", reads, want)
+	if want := []string{"../../cmd/dispatch/settings.go os.LookupEnv", "../../cmd/dispatch/settings.go os.Environ"}; !slices.Equal(reads, want) {
+		t.Errorf("environment reads outside the settings table: %q, want only %q. Add the variable as a row of the settings table (cmd/dispatch/settings.go) and hand its reader the value", reads, want)
 	}
 	if len(storetestImporters) > 0 {
 		t.Errorf("non-test files import %s, which reads DISPATCH_TEST_DATABASE_URL outside the settings table: %q", storetestImport, storetestImporters)

@@ -1,0 +1,574 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
+)
+
+func migrateEnv(t *testing.T, dsn string) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"DATABASE_URL": dsn, "DISPATCH_WEB_DIST": migrateDashboard(t),
+		"DISPATCH_PARENT_STATUS_RULE": "on", "DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com",
+	}
+}
+
+func migrateDashboard(t *testing.T) string {
+	t.Helper()
+	dist := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dist, "assets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"index.html":     `<script type="module" src="/assets/main.js"></script>`,
+		"assets/main.js": "console.log('release');", "assets/style.css": "body {margin: 0}",
+	} {
+		if err := os.WriteFile(filepath.Join(dist, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dist
+}
+
+func releaseResult(t *testing.T, env map[string]string, code int, want string, args ...string) string {
+	t.Helper()
+	got, out, errOut := runReleaseCommand(t, env, args...)
+	if got != code || !strings.Contains(out+errOut, want) {
+		t.Fatalf("%v: exit %d, want %d and output containing %q:\n%s%s", args, got, code, want, out, errOut)
+	}
+	return out + errOut
+}
+
+func migrateSQL(t *testing.T, db *store.Store, sql string, args ...any) {
+	t.Helper()
+	if _, err := db.Pool.Exec(testwait.Context(t), sql, args...); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func migrateRead[T any](t *testing.T, db *store.Store, sql string, args ...any) T {
+	t.Helper()
+	var value T
+	if err := db.Pool.QueryRow(testwait.Context(t), sql, args...).Scan(&value); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return value
+}
+
+func openReleaseDB(t *testing.T, dsn string) *store.Store {
+	t.Helper()
+	db, err := store.Open(testwait.Context(t), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Pool.Close)
+	return db
+}
+
+func releaseDSN(t *testing.T, dsn, parameter, value string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := u.Query()
+	query.Set(parameter, value)
+	u.RawQuery = query.Encode()
+	return u.String()
+}
+
+func requireNoReleaseDDL(t *testing.T, db *store.Store) {
+	t.Helper()
+	if migrateRead[bool](t, db, `select to_regclass('public.schema_migrations') is not null`) {
+		t.Fatal("migrate wrote schema_migrations")
+	}
+}
+
+func TestMigrateHelpExitsZeroAndOpensNoDatabase(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	dsn := storetest.Empty(t)
+	db := openReleaseDB(t, dsn)
+	env := map[string]string{"DATABASE_URL": dsn, "DISPATCH_PARENT_STATUS_RULE": "invalid-secret"}
+	for _, flag := range []string{"--help", "-h"} {
+		releaseResult(t, env, 0, "Usage:", "migrate", flag)
+	}
+	releaseResult(t, env, 2, "Usage:", "migrate", "wait", "--timeout", "bad")
+	if migrateRead[int](t, db, `select sessions::int from pg_stat_database where datname = current_database()`) > 1 {
+		t.Error("migrate help opened a database session")
+	}
+	requireNoReleaseDDL(t, db)
+}
+
+func TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	dsn := storetest.Empty(t)
+	env := map[string]string{"DATABASE_URL": dsn, "DISPATCH_PARENT_STATUS_RULE": "invalid-secret"}
+	releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE: invalid", "migrate")
+	requireNoReleaseDDL(t, openReleaseDB(t, dsn))
+}
+
+func migrateEmbeddedVersions(t *testing.T, db *store.Store) {
+	t.Helper()
+	versions, err := store.EmbeddedVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := migrateRead[[]int](t, db, `select array_agg(version order by version) from schema_migrations`)
+	want := make([]int, len(versions))
+	for i, version := range versions {
+		want[i] = version.Version
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("schema_migrations = %v, want %v", got, want)
+	}
+}
+
+func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	dsn := storetest.Empty(t)
+	env := migrateEnv(t, dsn)
+	id, err := resolveReleaseBuild("", cmdtest.Build(t, "envoy-dispatch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseResult(t, env, 0, id, "migrate")
+	migrateEmbeddedVersions(t, openReleaseDB(t, dsn))
+	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", "2s")
+}
+
+func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	db := storetest.Open(t)
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	env["ENVOY_URL"], env["NATS_URLS"] = peer.URL, "ws://"+strings.TrimPrefix(peer.URL, "http://")
+	migrateRefuseWrite(t, db, "server_processes", "insert")
+	releaseResult(t, env, 0, "", "migrate")
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
+		t.Errorf("server_processes holds %d rows, want zero", n)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("migrate connected to the NATS or Envoy recorder %d times, want zero", n)
+	}
+}
+
+// Allow a readiness snapshot to finish even when the test database shares a busy runner.
+const releaseTestTimeout = "1500ms"
+
+const migrateProject = `
+	insert into people (email, member_kind) values ('operator@example.com', 'full');
+	insert into projects (key, name, default_assignee) values ('REL', 'Release', 'operator@example.com');
+	insert into issues (key, project_key, number, title, created_by, rank)
+	values ('REL-1', 'REL', 1, 'An issue', '{"kind":"session","id":"old"}', 'U');`
+
+const migrateOwnerless = `
+	alter table projects disable trigger projects_owner_from_default;
+	insert into projects (key, name, default_assignee) values ('STRAY', 'Stray', 'missing@example.com');
+	alter table projects enable trigger projects_owner_from_default;`
+
+func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	for _, count := range []int{0, 2} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			db := storetest.Open(t)
+			env := migrateEnv(t, db.Pool.Config().ConnString())
+			env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+			if count > 0 {
+				migrateSQL(t, db, migrateProject+`
+					insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+					values ('REL-1', 'REL', 'body', 'body.md', 'doc', true, '{"kind":"session","id":"old"}');
+					insert into asks (issue_key, author, question, anchor, block_artifact_id)
+					select 'REL-1', '{"kind":"session","id":"old"}', 'Outside?',
+					jsonb_build_object('artifact_id', 'old-id-' || i, 'mark_id', 'old'), id
+					from artifacts cross join generate_series(1, 2) i where issue_key = 'REL-1';`)
+			}
+			releaseResult(t, env, 0, fmt.Sprintf("AsksOutsideAnchorArtifactIndex count=%d", count), "migrate")
+		})
+	}
+}
+
+func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	db := storetest.Open(t)
+	dsn := releaseDSN(t, db.Pool.Config().ConnString(), "lock_timeout", "750ms")
+	env := migrateEnv(t, dsn)
+	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+	ctx := testwait.Context(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `lock table asks in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	releaseResult(t, env, 1, "AsksOutsideAnchorArtifactIndex:", "migrate")
+}
+
+// These are the durable conditions readiness reads, with a write each pass must make to restore it.
+var undoneReleasePass = map[string]struct{ change, table, verb, missing string }{
+	readiness.PassDocumentSearchFill: {`update document_search_backfill set done = false`, "document_search_backfill", "update", "pass document-search-fill"},
+	readiness.PassSessionTitlesFill:  {`insert into session_titles_backfill default values`, "session_titles_backfill", "delete", "pass session-titles-fill"},
+	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts`, "release_pass_receipts", "insert", "pass decisions-phase-1"},
+	readiness.PassParentStatusFix:    {`delete from parent_status_fix`, "parent_status_fix", "insert", "pass parent-status-fix"},
+	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "pass project-owners"},
+	readiness.PassDashboardAssets:    {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "assets"},
+}
+
+func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb string) {
+	t.Helper()
+	migrateSQL(t, db, `create or replace function refuse_migrate_write() returns trigger language plpgsql as $$
+		begin raise exception 'test refused the write'; end $$;`+
+		fmt.Sprintf(`create trigger refuse_migrate_write before %s on %s for each row execute function refuse_migrate_write()`, verb, table))
+}
+
+func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	for _, pass := range releasePasses {
+		t.Run(pass.Name, func(t *testing.T) {
+			row, ok := undoneReleasePass[pass.Name]
+			if !ok {
+				t.Fatal("no failing write staged for this pass")
+			}
+			db := storetest.Open(t)
+			migrateSQL(t, db, migrateProject)
+			env := migrateEnv(t, db.Pool.Config().ConnString())
+			releaseResult(t, env, 0, "", "migrate")
+			migrateSQL(t, db, row.change)
+			migrateRefuseWrite(t, db, row.table, row.verb)
+			text := releaseResult(t, env, 1, pass.Name, "migrate")
+			if !strings.Contains(text, "test refused the write") {
+				t.Fatalf("the pass failed before the staged trigger: %s", text)
+			}
+			releaseResult(t, env, 1, row.missing, "migrate", "wait", "--timeout", releaseTestTimeout)
+		})
+	}
+}
+
+func TestMigrateExitsNonZeroWhenThePublishFails(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	migrateRefuseWrite(t, db, "dashboard_builds", "insert")
+	releaseResult(t, env, 1, "dashboard-assets", "migrate")
+	releaseResult(t, env, 1, "assets", "migrate", "wait", "--timeout", releaseTestTimeout)
+}
+
+func seedOldReleaseAssets(t *testing.T, db *store.Store) {
+	t.Helper()
+	migrateSQL(t, db, `insert into dashboard_builds (build, entry, last_started_at)
+		select 'old-' || i, 'assets/old-' || i || '.js', now() - i * interval '1 day' from generate_series(1, $1::int) i`, dashboard.KeepNewest+2)
+	migrateSQL(t, db, `insert into dashboard_assets (path, content, size, sha256)
+		select entry, ''::bytea, 0, sha256(''::bytea) from dashboard_builds;
+		insert into dashboard_build_assets (build, path) select build, entry from dashboard_builds;`)
+}
+
+func requireReleasedAssets(t *testing.T, db *store.Store, dist string) {
+	t.Helper()
+	build, _, err := dashboard.BuildID(dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := dashboard.ListAssets(dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := migrateRead[[]string](t, db, `select array_agg(path order by path) from dashboard_build_assets where build = $1`, build)
+	if !slices.Equal(got, want) {
+		t.Errorf("published asset links = %v, want %v", got, want)
+	}
+	assets := dashboard.NewStore(db.Pool)
+	for _, path := range want {
+		content, err := os.ReadFile(filepath.Join(dist, filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, stored, err := assets.GetAsset(testwait.Context(t), []string{path}); err != nil || !bytes.Equal(stored, content) {
+			t.Errorf("published asset %s has %q, %v; want %q", path, stored, err, content)
+		}
+	}
+}
+
+func TestMigratePublishesThisBuildsAssetsAndPrunesBeyondTheNewest(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	seedOldReleaseAssets(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
+	if n := migrateRead[int](t, db, `select count(*) from dashboard_builds`); n != dashboard.KeepNewest {
+		t.Errorf("prune left %d builds, want %d", n, dashboard.KeepNewest)
+	}
+	if n := migrateRead[int](t, db, `select count(*) from dashboard_builds
+		where build in (select 'old-' || i from generate_series(1, $1::int) i)`, dashboard.KeepNewest-1); n != dashboard.KeepNewest-1 {
+		t.Errorf("prune kept only %d of the newest %d older builds", n, dashboard.KeepNewest-1)
+	}
+	if n := migrateRead[int](t, db, `select count(*) from dashboard_assets where path like 'assets/old-%'`); n != dashboard.KeepNewest-1 {
+		t.Errorf("prune left %d older build assets, want %d", n, dashboard.KeepNewest-1)
+	}
+}
+
+func TestMigrateExitsNonZeroWhenThePruneFails(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	seedOldReleaseAssets(t, db)
+	migrateRefuseWrite(t, db, "dashboard_builds", "delete")
+	releaseResult(t, env, 1, "prune dashboard builds", "migrate")
+	requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
+	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", "2s")
+	migrateSQL(t, db, `drop trigger refuse_migrate_write on dashboard_builds`)
+	releaseResult(t, env, 0, "", "migrate")
+	if n := migrateRead[int](t, db, `select count(*) from dashboard_builds`); n != dashboard.KeepNewest {
+		t.Errorf("second migrate left %d builds, want %d", n, dashboard.KeepNewest)
+	}
+}
+
+func startReleaseCommand(t *testing.T, env map[string]string, args ...string) *cmdtest.Process {
+	t.Helper()
+	return cmdtest.Start(t, strings.Join(args, " "), releaseCommand(t, env, args...))
+}
+
+func releaseProcessExit(t *testing.T, p *cmdtest.Process, want int) {
+	t.Helper()
+	p.WaitExit(t, "its command")
+	if got := p.Cmd.ProcessState.ExitCode(); got != want {
+		t.Fatalf("%v: exit %d, want %d:\n%s", p.Cmd.Args, got, want, p.Output.String())
+	}
+}
+
+func seedReleaseFill(t *testing.T, db *store.Store, documents int) {
+	t.Helper()
+	migrateSQL(t, db, migrateProject)
+	migrateSQL(t, db, `with seeded as (
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
+			'REL-1', 'REL', 'doc-' || n, 'doc-' || n || '.md', 'doc', false, '{"kind":"session","id":"old"}'
+			from generate_series(1, $1::int) n returning id
+		)
+		insert into artifact_versions (artifact_id, number, created_at, markdown)
+		select id, 1, '2026-10-01 UTC', 'The document' from seeded`, documents)
+	migrateSQL(t, db, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'REL-1', n, 'comment.created', jsonb_build_object('kind','session','id','ses_' || n,
+			'origin', jsonb_build_object('session_title','Title ' || n)), '{}', false, '2026-10-01 UTC'
+		from generate_series(1, 2) n;
+		delete from session_titles;
+		delete from session_titles_backfill;
+		insert into session_titles_backfill default values;
+		update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false;`)
+}
+
+func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
+	// Not parallel: two processes use one database and the shared connection budget.
+	for _, seeded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("seeded=%t", seeded), func(t *testing.T) {
+			var db *store.Store
+			var dsn string
+			if seeded {
+				db = storetest.Open(t)
+				dsn = db.Pool.Config().ConnString()
+				seedReleaseFill(t, db, 2)
+				migrateSQL(t, db, migrateOwnerless+`delete from document_search;`)
+			} else {
+				dsn = storetest.Empty(t)
+				db = openReleaseDB(t, dsn)
+			}
+			env := migrateEnv(t, dsn)
+			unlock := holdReleaseAssetLock(t, db)
+			first := startReleaseCommand(t, env, "migrate")
+			second := startReleaseCommand(t, env, "migrate")
+			waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock_shared%", 2, first, second)
+			unlock()
+			releaseProcessExit(t, first, 0)
+			releaseProcessExit(t, second, 0)
+			migrateEmbeddedVersions(t, db)
+			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
+			for sql, want := range map[string]bool{
+				`select count(*) = 1 from release_pass_receipts`:                true,
+				`select count(*) = 1 from parent_status_fix`:                    true,
+				`select count(*) = 2 from document_search`:                      seeded,
+				`select count(*) = 2 from session_titles`:                       seeded,
+				`select not exists(select 1 from projects where owner is null)`: true,
+			} {
+				if got := migrateRead[bool](t, db, sql); got != want {
+					t.Errorf("%s = %t, want %t", sql, got, want)
+				}
+			}
+		})
+	}
+}
+
+func waitForReleaseLock(t *testing.T, db *store.Store, kind, query string, count int, processes ...*cmdtest.Process) {
+	t.Helper()
+	testwait.Eventually(t, "migrate backends waiting on "+query, func() bool {
+		for _, p := range processes {
+			select {
+			case <-p.Exited:
+				t.Fatalf("%v exited before it queued on the lock:\n%s", p.Cmd.Args, p.Output.String())
+			default:
+			}
+		}
+		return migrateRead[int](t, db, `select count(*) from pg_stat_activity where datname = current_database()
+			and `+lockwaittest.WaitingOn(kind)+` and query like $1`, query) == count
+	})
+}
+
+func holdReleaseAssetLock(t *testing.T, db *store.Store) func() {
+	t.Helper()
+	ctx := testwait.Context(t)
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Release)
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext('dispatch-dashboard-assets'))`); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := conn.Exec(ctx, `select pg_advisory_unlock(hashtext('dispatch-dashboard-assets'))`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	const documents = store.DocumentSearchFillBatch + 2
+	resumed := storetest.Open(t)
+	seedReleaseFill(t, resumed, documents)
+	// Retain just the last search row. The fill's upsert waits on that row's lock, which
+	// cannot affect the first batch (the artifact IDs are in order).
+	migrateSQL(t, resumed, `delete from document_search where artifact_id < (select max(artifact_id::text)::uuid from document_search)`)
+	ctx := testwait.Context(t)
+	tx, err := resumed.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select artifact_id from document_search for update`); err != nil {
+		t.Fatal(err)
+	}
+	env := migrateEnv(t, resumed.Pool.Config().ConnString())
+	p := startReleaseCommand(t, env, "migrate")
+	waitForReleaseLock(t, resumed, "transactionid", "%insert into document_search%", 1, p)
+	if got := migrateRead[string](t, resumed, `select artifact_id::text from document_search_backfill where not done`); got != "00000000-0000-0000-0000-000000001000" {
+		t.Fatalf("first committed fill cursor = %s", got)
+	}
+	if err := p.Cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	releaseProcessExit(t, p, -1)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	releaseResult(t, env, 0, "", "migrate")
+	whole := storetest.Open(t)
+	seedReleaseFill(t, whole, documents)
+	migrateSQL(t, whole, `delete from document_search where artifact_id < (select max(artifact_id::text)::uuid from document_search)`)
+	env["DATABASE_URL"] = whole.Pool.Config().ConnString()
+	releaseResult(t, env, 0, "", "migrate")
+	for _, sql := range []string{
+		`select md5(string_agg(d::text, ',' order by artifact_id)) from document_search d`,
+		`select md5(string_agg(d::text, ',' order by artifact_id)) from document_search_backfill d`,
+		`select md5(string_agg(s::text, ',' order by session_id)) from session_titles s`,
+		`select md5(string_agg(version::text, ',' order by version)) from schema_migrations`,
+		`select md5(string_agg(pass || build, ',' order by pass, build)) from release_pass_receipts`,
+		`select md5(string_agg(build || path, ',' order by build, path)) from dashboard_build_assets`,
+	} {
+		if got, want := migrateRead[string](t, resumed, sql), migrateRead[string](t, whole, sql); got != want {
+			t.Errorf("%s: restarted digest %s differs from uninterrupted digest %s", sql, got, want)
+		}
+	}
+}
+
+func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
+	// Not parallel: two processes use one database and the shared connection budget.
+	dsn := storetest.Empty(t)
+	db := openReleaseDB(t, dsn)
+	env := migrateEnv(t, dsn)
+	unlock := holdReleaseAssetLock(t, db)
+	migrate := startReleaseCommand(t, env, "migrate")
+	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock_shared%", 1, migrate)
+	migrateEmbeddedVersions(t, db)
+	// A timeout while the lock is held is a negative control: DDL (and all other passes)
+	// have completed, but a command that only checks DDL would exit zero here.
+	releaseResult(t, env, 1, "assets", "migrate", "wait", "--timeout", releaseTestTimeout)
+	env["DATABASE_URL"] = releaseDSN(t, dsn, "application_name", "release-wait")
+	wait := startReleaseCommand(t, env, "migrate", "wait", "--timeout", "30s")
+	testwait.Eventually(t, "migrate wait to read assets before release", func() bool {
+		select {
+		case <-wait.Exited:
+			t.Fatalf("migrate wait exited before publication: %s", wait.Output.String())
+		default:
+		}
+		return migrateRead[bool](t, db, `select exists(select 1 from pg_stat_activity
+			where datname=current_database() and application_name='release-wait' and query = 'rollback')`)
+	})
+	unlock()
+	releaseProcessExit(t, migrate, 0)
+	releaseProcessExit(t, wait, 0)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
+		t.Errorf("server_processes = %d, want zero", n)
+	}
+}
+
+func TestMigrateWaitTimesOutNamingEveryMissingPrerequisite(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	t.Run("database unreachable", func(t *testing.T) {
+		dsn := "postgres://dispatch@" + testport.Refused(t) + "/dispatch?sslmode=disable"
+		releaseResult(t, migrateEnv(t, dsn), 1, "missing database", "migrate", "wait", "--timeout", "250ms")
+	})
+	versions, err := store.EmbeddedVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	middle := versions[len(versions)/2]
+	missingMigration := "migration " + strings.TrimSuffix(middle.Name, ".up.sql")
+	rows := []struct{ sql, missing string }{{fmt.Sprintf(`delete from schema_migrations where version = %d`, middle.Version), missingMigration}}
+	for _, pass := range releasePasses {
+		row := undoneReleasePass[pass.Name]
+		rows = append(rows, struct{ sql, missing string }{row.change, row.missing})
+	}
+	for i := range len(rows) + 1 {
+		all := i == len(rows)
+		name := "all"
+		if !all {
+			name = rows[i].missing
+		}
+		t.Run(name, func(t *testing.T) {
+			db := storetest.Open(t)
+			env := migrateEnv(t, db.Pool.Config().ConnString())
+			releaseResult(t, env, 0, "", "migrate")
+			for j, row := range rows {
+				if all || i == j {
+					migrateSQL(t, db, row.sql)
+				}
+			}
+			text := releaseResult(t, env, 1, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+			for j, row := range rows {
+				if got, want := strings.Contains(text, row.missing), all || i == j; got != want {
+					t.Errorf("output names %q = %t, want %t:\n%s", row.missing, got, want, text)
+				}
+			}
+		})
+	}
+}

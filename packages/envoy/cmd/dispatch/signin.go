@@ -75,10 +75,11 @@ func signInSettingNames() string {
 // whose tokens carry no `hd`; a domain that is not a lowercase DNS name; a group under Google's
 // issuer, whose tokens carry no `cognito:groups`. A deployment with the issuer, client ID, client
 // secret and group of a Cognito pool reaches none of them.
-func checkSignInSettings(boot bootConfig, identityMode string) error {
-	if err := oidc.IssuerRefusal("DISPATCH_SIGNIN_ISSUER", boot.SignInIssuer); err != nil {
-		return err
-	}
+func checkSignInSettings(boot bootConfig, identityMode string, problems *settingProblems) {
+	const issuer = "DISPATCH_SIGNIN_ISSUER"
+	const group = "DISPATCH_SIGNIN_GROUP"
+	const domain = "DISPATCH_SIGNIN_DOMAIN"
+	problems.invalid(issuer, oidc.IssuerRefusal(issuer, boot.SignInIssuer))
 	var set []string
 	for _, setting := range signInSettings(boot) {
 		if setting.value != "" {
@@ -86,13 +87,15 @@ func checkSignInSettings(boot bootConfig, identityMode string) error {
 		}
 	}
 	if strings.HasPrefix(identityMode, "header:") && len(set) > 0 {
-		return fmt.Errorf("%s must be unset because header identity and Google sign-in cannot share a deployment: header identity is only for tests and local harnesses", strings.Join(set, ", "))
+		problems.group("conflict", fmt.Errorf("%s must be unset because header identity and Google sign-in cannot share a deployment: header identity is only for tests and local harnesses", strings.Join(set, ", ")), set...)
+		return
 	}
 	if identityMode == "iap" {
-		return checkIAPSignInSettings(boot)
+		checkIAPSignInSettings(boot, problems)
+		return
 	}
 	if boot.SignInGroup != "" && boot.SignInDomain != "" {
-		return errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain")
+		problems.group("conflict", errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain"), group, domain)
 	}
 	if len(set) > 0 {
 		var missing []string
@@ -101,35 +104,37 @@ func checkSignInSettings(boot bootConfig, identityMode string) error {
 				missing = append(missing, setting.name)
 			}
 		}
-		if boot.SignInGroup == "" && boot.SignInDomain == "" {
-			if len(missing) == 0 {
-				return fmt.Errorf("Google sign-in needs %s: %s set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing", signInSettingNames(), strings.Join(set, ", "))
-			}
-			missing = append(missing, signInRuleChoice)
+		ruleMissing := boot.SignInGroup == "" && boot.SignInDomain == ""
+		var err error
+		switch {
+		case ruleMissing && len(missing) == 0:
+			err = fmt.Errorf("Google sign-in needs %s: %s set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing", signInSettingNames(), strings.Join(set, ", "))
+		case ruleMissing:
+			err = fmt.Errorf("Google sign-in needs %s: %s set, %s, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "), signInRuleChoice)
+		case len(missing) > 0:
+			err = fmt.Errorf("Google sign-in needs %s: %s set, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "))
 		}
-		if len(missing) > 0 {
-			return fmt.Errorf("Google sign-in needs %s: %s set, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "))
+		problems.group("required", err, missing...)
+		if ruleMissing {
+			problems.group("required", err, group, domain)
 		}
 	}
 	if boot.SignInDomain != "" {
-		if boot.SignInIssuer != googleIssuer {
-			return fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer))
+		if !problems.has(issuer) && boot.SignInIssuer != googleIssuer {
+			problems.add(domain, "conflict", fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer)))
 		}
-		if err := checkDomainShape(boot.SignInDomain); err != nil {
-			return err
-		}
+		problems.invalid(domain, checkDomainShape(boot.SignInDomain))
 	}
 	if boot.SignInGroup != "" && boot.SignInIssuer == googleIssuer {
-		return fmt.Errorf("DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from %s carries none; set DISPATCH_SIGNIN_DOMAIN instead", googleIssuer)
+		problems.add(group, "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from %s carries none; set DISPATCH_SIGNIN_DOMAIN instead", googleIssuer))
 	}
-	return nil
 }
 
 // checkIAPSignInSettings refuses the sign-in settings IAP identity cannot take. Identity-Aware
 // Proxy signs people in, so Dispatch runs no sign-in of its own: the issuer, client ID, client
 // secret and group are refused, each by name. DISPATCH_SIGNIN_DOMAIN is required, a lowercase DNS
 // name, since it is who may use Dispatch: an account whose assertion's hd is that domain.
-func checkIAPSignInSettings(boot bootConfig) error {
+func checkIAPSignInSettings(boot bootConfig, problems *settingProblems) {
 	var refused []string
 	for _, setting := range append(signInClientSettings(boot), struct{ name, value string }{"DISPATCH_SIGNIN_GROUP", boot.SignInGroup}) {
 		if setting.value != "" {
@@ -137,12 +142,13 @@ func checkIAPSignInSettings(boot bootConfig) error {
 		}
 	}
 	if len(refused) > 0 {
-		return fmt.Errorf("%s must be unset under DISPATCH_IDENTITY=iap: Identity-Aware Proxy signs people in, so Dispatch runs no sign-in of its own and admits the people of DISPATCH_SIGNIN_DOMAIN", strings.Join(refused, ", "))
+		problems.group("conflict", fmt.Errorf("%s must be unset under DISPATCH_IDENTITY=iap: Identity-Aware Proxy signs people in, so Dispatch runs no sign-in of its own and admits the people of DISPATCH_SIGNIN_DOMAIN", strings.Join(refused, ", ")), refused...)
 	}
 	if boot.SignInDomain == "" {
-		return errors.New("DISPATCH_IDENTITY=iap needs DISPATCH_SIGNIN_DOMAIN: the Google Workspace domain whose accounts may use Dispatch, which each assertion's hd must name")
+		problems.add("DISPATCH_SIGNIN_DOMAIN", "required", errors.New("DISPATCH_IDENTITY=iap needs DISPATCH_SIGNIN_DOMAIN: the Google Workspace domain whose accounts may use Dispatch, which each assertion's hd must name"))
+	} else {
+		problems.invalid("DISPATCH_SIGNIN_DOMAIN", checkDomainShape(boot.SignInDomain))
 	}
-	return checkDomainShape(boot.SignInDomain)
 }
 
 // checkDomainShape refuses a DISPATCH_SIGNIN_DOMAIN that is not a lowercase DNS name
@@ -214,6 +220,12 @@ func parseAddressLists(env settingValues) (served, former []string, err error) {
 // Main checks it once the canonical origin resolves, and rebuild-refs before it opens the database
 // (rebuildRefsOrigins). Two empty lists pass.
 func checkServedOrigins(boot bootConfig, serverURL string) error {
+	var problems settingProblems
+	collectServedOrigins(boot, serverURL, &problems)
+	return problems.first()
+}
+
+func collectServedOrigins(boot bootConfig, serverURL string, problems *settingProblems) {
 	lists := []struct {
 		name    string
 		entries []string
@@ -225,14 +237,21 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 		}
 	}
 	if len(set) == 0 {
-		return nil
+		return
 	}
-	if boot.DevSignIn {
-		return fmt.Errorf("%s must be unset with DISPATCH_DEV_SIGNIN=1, which answers every Host but DISPATCH_SERVER_URL's 421 HOST_MISMATCH, so Dispatch could serve no other address", strings.Join(set, " and "))
+	if boot.DevSignIn && !problems.has("DISPATCH_DEV_SIGNIN") {
+		problems.group("conflict", fmt.Errorf("%s must be unset with DISPATCH_DEV_SIGNIN=1, which answers every Host but DISPATCH_SERVER_URL's 421 HOST_MISMATCH, so Dispatch could serve no other address", strings.Join(set, " and ")), set...)
+		return
+	}
+	if problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
+		return
 	}
 	canonical, err := url.Parse(serverURL)
 	if err != nil || canonical.Hostname() == "" {
-		return fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", set[0])
+		for _, name := range set {
+			problems.add(name, "conflict", fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", name))
+		}
+		return
 	}
 	// taken is an origin whose host no later address may have: whose names it in a refusal, and
 	// why says why.
@@ -260,13 +279,13 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 			}
 			for _, other := range others {
 				if weborigin.SameHostName(origin, other.origin) {
-					return fmt.Errorf("%s entry %d of %d: its host name %s is %s; %s", list.name, index+1, len(list.entries), origin.Hostname(), other.whose, other.why)
+					problems.add(list.name, "conflict", fmt.Errorf("%s entry %d of %d: its host name %s is %s; %s", list.name, index+1, len(list.entries), origin.Hostname(), other.whose, other.why))
+					break
 				}
 			}
 			held = append(held, taken{origin, fmt.Sprintf("%s entry %d's", list.name, index+1), ownHost})
 		}
 	}
-	return nil
 }
 
 // signInRule is who boot's sign-in admits: the members of a Cognito pool's group, or the people of

@@ -51,12 +51,13 @@ type answererConfig struct {
 // and the answerer share that sign-in: a deployment may embed on Bedrock and answer on Azure, and
 // then the answerer is what reads the three. It calls nothing and reads no file, so a model
 // service that is down, or a token file that is not written yet, never refuses boot.
-func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, error) {
+func resolveAnswerer(env settingValues, embedderPlace string, problems *settingProblems) answererConfig {
 	place := strings.TrimSpace(env.get("DISPATCH_ANSWERER"))
 	switch place {
 	case "", placeAnswererAzure, placeAnswererEndpoint:
 	default:
-		return answererConfig{}, fmt.Errorf("DISPATCH_ANSWERER=%q (expected azure or endpoint)", place)
+		problems.invalid("DISPATCH_ANSWERER", fmt.Errorf("DISPATCH_ANSWERER=%q (expected azure or endpoint)", place))
+		return answererConfig{}
 	}
 	chosen := "DISPATCH_ANSWERER is unset"
 	if place != "" {
@@ -64,26 +65,26 @@ func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, e
 	}
 	if place != placeAnswererAzure {
 		if set := settingsSet(env, azureChatSettingPrefix); len(set) > 0 {
-			return answererConfig{}, fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_CHAT_* settings are read only with DISPATCH_ANSWERER=azure", strings.Join(set, ", "), chosen)
+			problems.group("conflict", fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_CHAT_* settings are read only with DISPATCH_ANSWERER=azure", strings.Join(set, ", "), chosen), set...)
 		}
-		if embedderPlace != embed.PlaceAzure {
+		if embedderPlace != "" && embedderPlace != embed.PlaceAzure {
 			if set := readAzureSignIn(env).set; len(set) > 0 {
-				return answererConfig{}, fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure", strings.Join(set, ", "))
+				problems.group("conflict", fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure", strings.Join(set, ", ")), set...)
 			}
 		}
 	}
 	if place != placeAnswererEndpoint {
 		if set := settingsSet(env, chatSettingPrefix); len(set) > 0 {
-			return answererConfig{}, fmt.Errorf("%s set, but %s: the DISPATCH_CHAT_* settings are read only with DISPATCH_ANSWERER=endpoint", strings.Join(set, ", "), chosen)
+			problems.group("conflict", fmt.Errorf("%s set, but %s: the DISPATCH_CHAT_* settings are read only with DISPATCH_ANSWERER=endpoint", strings.Join(set, ", "), chosen), set...)
 		}
 	}
 	switch place {
 	case placeAnswererAzure:
-		return resolveAzureAnswerer(env)
+		return resolveAzureAnswerer(env, problems)
 	case placeAnswererEndpoint:
-		return resolveEndpointAnswerer(env)
+		return resolveEndpointAnswerer(env, problems)
 	}
-	return answererConfig{}, nil
+	return answererConfig{}
 }
 
 // chatEndpoint is the base URL /chat/completions is appended to, as the row name names it: it is
@@ -106,56 +107,58 @@ func chatEndpoint(env settingValues, name, place string) (string, error) {
 
 // resolveAzureAnswerer is resolveAnswerer for DISPATCH_ANSWERER=azure. The Azure chat form takes
 // one credential, the federated sign-in: there is no chat API key.
-func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
+func resolveAzureAnswerer(env settingValues, problems *settingProblems) answererConfig {
 	cfg := answererConfig{Place: placeAnswererAzure}
-	endpoint, err := chatEndpoint(env, "DISPATCH_AZURE_CHAT_ENDPOINT", placeAnswererAzure)
-	if err != nil {
-		return answererConfig{}, err
-	}
-	cfg.Endpoint = endpoint
+	cfg.Endpoint = resolveChatEndpoint(env, "DISPATCH_AZURE_CHAT_ENDPOINT", placeAnswererAzure, problems)
 	cfg.Model = strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_DEPLOYMENT"))
 	if cfg.Model == "" {
-		return answererConfig{}, errors.New("DISPATCH_AZURE_CHAT_DEPLOYMENT is required when DISPATCH_ANSWERER is azure: the chat deployment's name, which each request sends as its model")
+		problems.add("DISPATCH_AZURE_CHAT_DEPLOYMENT", "required", errors.New("DISPATCH_AZURE_CHAT_DEPLOYMENT is required when DISPATCH_ANSWERER is azure: the chat deployment's name, which each request sends as its model"))
 	}
 	cfg.APIVersion = strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_API_VERSION"))
 	cfg.Scope = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_SCOPE")), embed.DefaultEntraScope)
 	quota := strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE"))
 	if quota == "" {
-		return answererConfig{}, errors.New("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is azure: the deployment's tokens-per-minute quota")
-	}
-	cfg.TokensPerMinute, err = strconv.Atoi(quota)
-	if err != nil || cfg.TokensPerMinute <= 0 {
-		return answererConfig{}, fmt.Errorf("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=%q (expected a positive integer, the deployment's tokens-per-minute quota)", quota)
+		problems.add("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", "required", errors.New("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is azure: the deployment's tokens-per-minute quota"))
+	} else if n, err := strconv.Atoi(quota); err != nil || n <= 0 {
+		problems.invalid("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", fmt.Errorf("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=%q (expected a positive integer, the deployment's tokens-per-minute quota)", quota))
+	} else {
+		cfg.TokensPerMinute = n
 	}
 	signIn := readAzureSignIn(env)
 	cfg.TenantID, cfg.ClientID, cfg.FederatedToken = signIn.TenantID, signIn.ClientID, signIn.TokenFile
 	switch {
 	case len(signIn.set) == 0:
-		return answererConfig{}, fmt.Errorf("DISPATCH_ANSWERER=azure needs the keyless Azure sign-in (%s): the chat form takes no API key", azureKeylessNames)
+		problems.group("required", fmt.Errorf("DISPATCH_ANSWERER=azure needs the keyless Azure sign-in (%s): the chat form takes no API key", azureKeylessNames), signIn.missing...)
 	case len(signIn.missing) > 0:
-		return answererConfig{}, signIn.refusePartial()
+		problems.group("required", signIn.refusePartial(), signIn.missing...)
 	}
-	return cfg, nil
+	return cfg
 }
 
 // resolveEndpointAnswerer is resolveAnswerer for DISPATCH_ANSWERER=endpoint. The token file's
 // path is handed on unread, because the endpoint's bearer is read on every call.
-func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
+func resolveEndpointAnswerer(env settingValues, problems *settingProblems) answererConfig {
 	cfg := answererConfig{Place: placeAnswererEndpoint}
-	endpoint, err := chatEndpoint(env, "DISPATCH_CHAT_ENDPOINT", placeAnswererEndpoint)
-	if err != nil {
-		return answererConfig{}, err
-	}
-	cfg.Endpoint = endpoint
+	cfg.Endpoint = resolveChatEndpoint(env, "DISPATCH_CHAT_ENDPOINT", placeAnswererEndpoint, problems)
 	cfg.TokenFile = strings.TrimSpace(env.get("DISPATCH_CHAT_TOKEN_FILE"))
 	if cfg.TokenFile == "" {
-		return answererConfig{}, errors.New("DISPATCH_CHAT_TOKEN_FILE is required when DISPATCH_ANSWERER is endpoint: the file holding the bearer token every call presents")
+		problems.add("DISPATCH_CHAT_TOKEN_FILE", "required", errors.New("DISPATCH_CHAT_TOKEN_FILE is required when DISPATCH_ANSWERER is endpoint: the file holding the bearer token every call presents"))
 	}
 	cfg.Model = strings.TrimSpace(env.get("DISPATCH_CHAT_MODEL"))
 	if cfg.Model == "" {
-		return answererConfig{}, errors.New("DISPATCH_CHAT_MODEL is required when DISPATCH_ANSWERER is endpoint: the model each request names")
+		problems.add("DISPATCH_CHAT_MODEL", "required", errors.New("DISPATCH_CHAT_MODEL is required when DISPATCH_ANSWERER is endpoint: the model each request names"))
 	}
-	return cfg, nil
+	return cfg
+}
+
+func resolveChatEndpoint(env settingValues, name, place string, problems *settingProblems) string {
+	endpoint, err := chatEndpoint(env, name, place)
+	class := "invalid"
+	if strings.TrimSpace(env.get(name)) == "" {
+		class = "required"
+	}
+	problems.add(name, class, err)
+	return endpoint
 }
 
 // newAnswerer builds the answerer cfg names, or nil when the deployment configured no model
