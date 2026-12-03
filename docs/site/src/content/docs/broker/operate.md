@@ -1087,6 +1087,13 @@ box she has finished with.
 A sign-in belongs to the machine it was made on: the same box key presented with another
 machine's identity token is refused `invalid_grant` naming `agent-secrets login`, since the
 machine login it holds is keyed by the person, the machine and the key together.
+
+When the person runs `agent-secrets login --approve`, the broker records the sign-in with `person` alone and opens an `approve` request.
+The command prints Dispatch's `/credentials/machine` page, a code and the short thumbprint of the box key.
+Only the person as Dispatch's human caller can confirm the request.
+They enter the code and confirm `approve` only if the box key on the page matches the terminal.
+After confirmation, the sign-in trades for a `person approve` token, and Dispatch's **Settings → Sign-ins** marks it `approve`.
+
 The broker refuses an exchange whose token is for another audience or does not verify, whose email
 Google does not hold verified, whose account no entry lists, or whose Compute Engine project or
 instance name the entry's pins do not allow, each `400 invalid_request` naming what did not match.
@@ -1803,15 +1810,29 @@ gets one until the broker is rolled forward again.
   anyone. It cannot decide a secret request. List Dispatch's own account under that name and
   nothing else, never one an agent's pod runs as. An account listed as `listener` reads tokens
   back and decides nothing, which is the whole of what that name carries.
-- A Dispatch access token the token exchange mints never holds Dispatch's OAuth scope `approve`,
-  whatever its project scope: Dispatch gives a token that acts as its person the scope `person`
-  alone, and every other token none. So in Dispatch no token the exchange mints, a person's
-  sign-in on a box and a machine login included, can call a route whose `x-oauth-scopes` name
-  `approve` in Dispatch's OpenAPI document, such as a machine login's decision, a revoke of a
-  grant, a machine login or a sign-in, or a personal token's mint, or answer an approval request:
-  Dispatch answers `403 OAUTH_SCOPE_REQUIRED`, or `403 READ_ONLY_TOKEN` to a read-only token. The
-  person does those in a browser signed in to Dispatch, or with a personal token they gave
-  `approve`. A copy of a machine's file (`AGENT_SECRETS_MACHINE_FILE`) still reaches this broker's
+- On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
+  No process grants itself `approve`: only the person, as Dispatch's human caller, decides.
+
+  On a broker that serves the approve capability, every person's box sign-in can approve, whatever its `approve` column holds.
+  A sign-in whose person confirmed `approve` sends its reviews and answers straight to Dispatch.
+  Every other sign-in approves through Cipher's proxy (`grantApprove`), as before.
+  A broker serves the capability when its profiles file holds a `dpop` block named `DISPATCH_APPROVE_TOKEN` (`approveCapabilityOf` in `packages/envoy/cmd/cipherd/approve.go`).
+
+  A process that copies a sign-in's file holds that sign-in's `approve` where the person granted it.
+  With it, the process reviews documents, answers approval asks, settles decision blocks, and keeps blocks.
+  It also revokes the person's credential grants, machine logins, sign-ins and personal tokens.
+  On a broker that serves no approve capability, such a process creates or approves no credential, since such a credential would outlive the sign-in's revoke.
+
+  The exception: on a broker that serves the approve capability, `grantApprove`'s approve-only token reaches the machine-login and `dispatch login` decision routes, as before.
+  There, such a process can approve a machine login or a `dispatch login` sign-in.
+
+  Under `DISPATCH_IDENTITY=iap`, Identity-Aware Proxy admits a request as the person if the request carries a Google ID token for an OAuth client in its programmatic-access list.
+  See [Google: programmatic authentication](https://docs.cloud.google.com/iap/docs/authentication-howto).
+  A box keeps the Google refresh token of the OAuth client of `agent-secrets login` (`cipherclient.DeviceFlow`).
+  If the list includes that client, a process on the box can act as Dispatch's human caller and decide its own box-approve request.
+  A deployment that runs Dispatch under IAP lists no OAuth client whose tokens a box keeps.
+
+  A copy of a machine's file (`AGENT_SECRETS_MACHINE_FILE`) still reaches this broker's
   own operator routes, which take a launcher proof signed with that file's key: it can revoke the
   person's grants (`POST /v1/operator/grants/{id}/revoke`) and end their other machine logins
   (`POST /v1/operator/machines/{id}/revoke`). Those take access away and grant none.

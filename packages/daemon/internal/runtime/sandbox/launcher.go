@@ -97,6 +97,8 @@ type launcherSession struct {
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
 	// its connection on that frame, so the daemon asks only one that said so (workspaceReader).
 	readsWorkspace bool
+	// credentialWait is whether the hello said this launcher can wait for projected gh files.
+	credentialWait bool
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -127,7 +129,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -888,43 +890,58 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 	return nil
 }
 
-// launcherBound reports whether pod is one whose launchers this runtime bound: the Secret of every
-// role of l's pod, its launcher roles, exists, is the Sandbox's, binds pod by uid, and records its
+// The two reasons launcherBound gives a pod it does not hold bound, which a launch whose pod an
+// update round covers tells the daemon as what its replacement took (relaunch's took).
+const (
+	unboundLaunchers = "the pod's launchers are not bound to it"
+	unboundTemplate  = "the pod's stored template names no role's launcher, so the launch cannot tell what the pod carries"
+)
+
+// launcherBound is "" where pod is one whose launchers this runtime bound: the Secret of every
+// role the pod was built with (templateRoles: a pod is judged by its own roles, never by a role the
+// deployment defined after it) exists, is the Sandbox's, binds pod by uid, and records its
 // gh bundle's default owner (GitHubDefaultKey, empty for a controller whose project has no GitHub
 // owner), which every role of one pod shares and l takes as its gitHubDefault, every agent's
-// GH_CONFIG_DIR. A running pod an older runtime made (one worker container, no launchers, or one
-// gh directory where a bundle now stands) or one whose binding never landed is replaced rather than
-// trusted. A pod the Agent Sandbox controller recreated outside a launch is bound once one of its
-// launchers says hello with its role's current token (bindAtHello), so a launch after that hello
-// keeps it. Any other failure to read a Secret, such as the client's timeout, or a throttled request
-// or a server error the launch's deadline for it outlasted (resend), proves nothing about the pod:
-// it is returned, so only the launch that read it fails, and the caller stops that role's previous
-// process (runtime.Runtime's Spawn and Resume); the pod and every other role running in it are left
-// as they are. Each Secret it finds bound to pod, holding a launcher token, is held as its role's
-// credential (cacheLauncherCredential), so the launcher a kept pod's launch waits for is not
-// refused for a read of its own that failed earlier (credentialRetry).
-func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (bool, error) {
-	for _, role := range l.roles {
+// GH_CONFIG_DIR. Otherwise it is why not: unboundTemplate where the stored template names no role
+// (a template no launcher of this layout wrote, which no role's Secret can be read for), and
+// unboundLaunchers for any other pod. A running pod an older runtime made (one worker container,
+// no launchers, or one gh directory where a bundle now stands) or one whose binding never landed
+// is replaced rather than trusted. A pod the Agent Sandbox controller recreated outside a launch is
+// bound once one of its launchers says hello with its role's current token (bindAtHello), so a
+// launch after that hello keeps it. Any other failure to read a Secret, such as the client's
+// timeout, or a throttled request or a server error the launch's deadline for it outlasted
+// (resend), proves nothing about the pod: it is returned, so only the launch that read it fails,
+// and the caller stops that role's previous process (runtime.Runtime's Spawn and Resume); the pod
+// and every other role running in it are left as they are. Each Secret it finds bound to pod,
+// holding a launcher token, is held as its role's credential (cacheLauncherCredential), so the
+// launcher a kept pod's launch waits for is not refused for a read of its own that failed earlier
+// (credentialRetry).
+func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (string, error) {
+	roles := templateRoles(s)
+	if len(roles) == 0 {
+		return unboundTemplate, nil
+	}
+	for _, role := range roles {
 		name := roleSecretName(s.Name, role)
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case apierrors.IsNotFound(err):
-			return false, nil
+			return unboundLaunchers, nil
 		case err != nil:
-			return false, fmt.Errorf("read launcher secret %s: %w", name, err)
+			return "", fmt.Errorf("read launcher secret %s: %w", name, err)
 		case !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != string(pod.UID):
-			return false, nil
+			return unboundLaunchers, nil
 		}
 		recorded, ok := secret.Data[GitHubDefaultKey]
 		if !ok {
-			return false, nil
+			return unboundLaunchers, nil
 		}
 		l.gitHubDefault = string(recorded)
 		if len(secret.Data[LauncherTokenFile]) > 0 {
 			r.cacheLauncherCredential(s, secret)
 		}
 	}
-	return true, nil
+	return "", nil
 }
 
 // launcherCommand is the start command a role's launcher receives for one generation: the shim's
@@ -1010,18 +1027,19 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
-	claudeDir := ""
+	slot := l.slot()
+	claudeDir, stateHome := "", roleStateHome(slot)
 	if l.runsClaude() {
-		claudeDir = claudeConfigDir(l.spec.Role)
+		claudeDir = claudeConfigDir(slot)
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	agentArgv := startArgv(roleStateHome(l.spec.Role), l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
+	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
-		ResumeFile: l.spec.ResumeSessionFile,
+		ResumeFile: l.spec.ResumeSessionFile, GitHubCredential: l.gitHubCredential,
 	}
 	if !l.spec.ResumeByAgent {
 		command.ResumeSession = l.spec.ResumeSession

@@ -6,7 +6,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A slotPool serves its takers first come, first served (processSlots.reserve rests on it): a taker
@@ -31,22 +32,14 @@ func TestASlotPoolServesItsTakersInTurn(t *testing.T) {
 	default:
 	}
 	pool.give(1)
-	select {
-	case <-tookTwo:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the taker of two did not get its slots once both were free")
-	}
+	testwait.Receive(t, "the taker of two to get its slots once both were free", tookTwo)
 	select {
 	case <-tookOne:
 		t.Fatal("the taker of one got a slot while the taker of two held both")
 	default:
 	}
 	pool.give(2)
-	select {
-	case <-tookOne:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the taker of one did not get its slot once the taker of two gave both back")
-	}
+	testwait.Receive(t, "the taker of one to get its slot once the taker of two gave both back", tookOne)
 }
 
 // A slot held across a pause at t.Parallel comes back only after the serial tests, so the pool
@@ -61,17 +54,12 @@ func TestASlotPoolRefusesAWaitOnASlotHeldAcrossAPause(t *testing.T) {
 	if err := pool.pause(1); err != nil {
 		t.Fatalf("a pause holding one of two slots with nothing queued: %v", err)
 	}
-	// On a goroutine of its own and waited on for a bounded time, so a take let wait fails this
-	// test by name instead of hanging it until -timeout.
-	refused := make(chan error, 1)
-	go func() { refused <- pool.take(2) }()
-	select {
-	case err := <-refused:
-		if err == nil {
-			t.Error("a take of both slots while one is held across a pause got them, want it refused")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("a take of both slots while one is held across a pause was let wait, want it refused at once")
+	// Run through testwait.Returns, so a take let wait fails this test by name where every shared
+	// wait gives up, instead of hanging it until -timeout.
+	var err error
+	testwait.Returns(t, "a take of both slots while one is held across a pause to answer (want it refused at once; a take let wait never answers)", func() { err = pool.take(2) })
+	if err == nil {
+		t.Error("a take of both slots while one is held across a pause got them, want it refused")
 	}
 	if err := pool.take(1); err != nil {
 		t.Errorf("a take of the slot no paused test holds: %v", err)
@@ -137,11 +125,7 @@ func slotsWithATakeOfTwoQueued(t *testing.T, reserve bool) *processSlots {
 	// Registered first, so it runs last, once the cleanups registered below have given t's slots
 	// back: the queued take waits for slots a running test gives back, and gets them.
 	t.Cleanup(func() {
-		select {
-		case <-queued:
-		case <-time.After(10 * time.Second):
-			t.Error("the queued take of two never got its slots once the test's own were back")
-		}
+		testwait.Receive(t, "the queued take of two to get its slots once the test's own were back", queued)
 	})
 	if err := slots.pool.take(2); err != nil {
 		t.Fatal(err)
@@ -164,24 +148,14 @@ func slotsWithATakeOfTwoQueued(t *testing.T, reserve bool) *processSlots {
 
 // startOnItsOwnGoroutine starts t's next process on slots from a goroutine of its own, under a
 // testing.TB whose Fatalf stops that goroutine as a test's does, and answers why the start was
-// stopped, empty when it took a slot (whose release t's cleanup runs). It waits a bounded time, so
-// a start that waits for a slot fails the test by name, saying it waited with state, instead of
-// hanging it.
+// stopped, empty when it took a slot (whose release t's cleanup runs). It waits through the shared
+// wait, so a start that waits for a slot fails the test by name, saying it waited with state,
+// where every shared wait gives up, instead of hanging the test binary.
 func startOnItsOwnGoroutine(t testing.TB, slots *processSlots, state string) (stopped string) {
 	t.Helper()
-	answered := make(chan string, 1)
-	go func() {
-		stopping := &stoppingTB{TB: t}
-		defer func() { answered <- stopping.stop() }()
-		slots.take(stopping)
-	}()
-	select {
-	case stopped = <-answered:
-		return stopped
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the start waited for a slot, with %s", state)
-		return ""
-	}
+	stopping := &stoppingTB{TB: t}
+	testwait.Returns(t, "the start, with "+state+", to take a slot or be refused (a start that waits for a slot never answers)", func() { slots.take(stopping) })
+	return stopping.stop()
 }
 
 // namedTB is a test as processSlots sees it under another name: everything but Name is the
@@ -241,20 +215,16 @@ func TestASubtestHoldsTheSlotsOfTheTestsAboveIt(t *testing.T) {
 	})
 }
 
-// waitQueued waits a bounded time until pool has n takers queued.
+// waitQueued waits until pool has n takers queued; a pool that never queues them fails the test by
+// name, with the count it last read, where every shared wait gives up, instead of hanging the test
+// binary.
 func waitQueued(t *testing.T, pool *slotPool, n int) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+	testwait.Until(t, fmt.Sprintf("the pool to queue %d takers (the takers queued last read)", n), func() (int, bool) {
 		pool.mu.Lock()
-		got := len(pool.queue)
-		pool.mu.Unlock()
-		if got == n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the pool queued %d takers, want %d", got, n)
-		}
-	}
+		defer pool.mu.Unlock()
+		return len(pool.queue), len(pool.queue) == n
+	})
 }
 
 // stoppingTB is a testing.TB whose Fatal, Fatalf and FailNow record why and stop the goroutine that

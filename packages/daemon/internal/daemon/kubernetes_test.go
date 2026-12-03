@@ -681,9 +681,11 @@ func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
 }
 
 // runtime.kubernetes.sandbox reaches sandbox.Options member for member: the type, the canary list
-// and the microvm block with its ComputeClass, its storage class (the one the loader settled,
-// runtime.kubernetes.storage_class where the file names none), its keep_volume and its metadata
-// endpoint, while leaving the block out runs every pod in gVisor.
+// and the microvm block with its ComputeClass, its RuntimeClass, its guest memory, its storage
+// class (the one the loader settled, runtime.kubernetes.storage_class where the file names none),
+// its keep_volume and its metadata endpoint, while leaving the block out runs every pod in gVisor.
+// The block's runtime class and guest memory are values no default gives, so neither a member
+// dropped on the way nor one put back to its default passes here.
 func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
@@ -693,10 +695,13 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	}
 	k.Sandbox = config.SandboxConfig{
 		Type: config.SandboxMicroVM, CanaryIssues: []string{"TEST-7"},
-		MicroVM: &config.MicroVMConfig{ComputeClass: "example-microvm", StorageClass: "gp2", KeepVolume: true, Metadata: &config.MetadataConfig{
-			WorkloadPool:     "example-project.svc.id.goog",
-			IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
-		}},
+		MicroVM: &config.MicroVMConfig{
+			ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp2", KeepVolume: true,
+			Metadata: &config.MetadataConfig{
+				WorkloadPool:     "example-project.svc.id.goog",
+				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
+			},
+		},
 	}
 	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
@@ -704,10 +709,13 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	}
 	want := sandbox.SandboxConfig{
 		Type: sandbox.SandboxMicroVM, CanaryIssues: []string{"TEST-7"},
-		MicroVM: &sandbox.MicroVM{ComputeClass: "example-microvm", StorageClass: "gp2", KeepVolume: true, Metadata: &sandbox.MetadataEndpoint{
-			WorkloadPool:     "example-project.svc.id.goog",
-			IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
-		}},
+		MicroVM: &sandbox.MicroVM{
+			ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp2", KeepVolume: true,
+			Metadata: &sandbox.MetadataEndpoint{
+				WorkloadPool:     "example-project.svc.id.goog",
+				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
+			},
+		},
 	}
 	if !reflect.DeepEqual(opts.Sandbox, want) {
 		t.Errorf("Options.Sandbox = %+v, want %+v", opts.Sandbox, want)

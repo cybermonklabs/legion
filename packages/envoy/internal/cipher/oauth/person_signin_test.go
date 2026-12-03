@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -128,21 +133,21 @@ func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config)
 
 // record is oauth.ExchangeConfig.PersonSignIns over the fixture: it keeps what the exchange
 // handed it and refuses a box key the test has revoked.
-func (f *signInFixture) record(_ context.Context, in oauth.PersonSignIn) error {
+func (f *signInFixture) record(_ context.Context, in oauth.PersonSignIn) (oauth.SignInState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
 	case f.replaced[in.Subject]:
-		return fmt.Errorf("%w: another account holds the address", oauth.ErrSignInSubjectReplaced)
+		return oauth.SignInState{}, fmt.Errorf("%w: another account holds the address", oauth.ErrSignInSubjectReplaced)
 	case f.revoked[in.Thumbprint]:
-		return fmt.Errorf("%w: the person revoked it", oauth.ErrSignInRevoked)
+		return oauth.SignInState{}, fmt.Errorf("%w: the person revoked it", oauth.ErrSignInRevoked)
 	case f.moved[in.Thumbprint]:
-		return fmt.Errorf("%w: it was made on another machine", oauth.ErrSignInMachineChanged)
+		return oauth.SignInState{}, fmt.Errorf("%w: it was made on another machine", oauth.ErrSignInMachineChanged)
 	case f.otherAccount[in.Thumbprint]:
-		return fmt.Errorf("%w: another account made it", oauth.ErrSignInSubjectChanged)
+		return oauth.SignInState{}, fmt.Errorf("%w: another account made it", oauth.ErrSignInSubjectChanged)
 	}
 	f.recorded = append(f.recorded, in)
-	return nil
+	return oauth.SignInState{}, nil
 }
 
 // signIns is every sign-in the exchange asked to record so far.
@@ -576,6 +581,389 @@ func recordCredential(ctx context.Context, cred oauth.MachineCredential) (string
 // trade commits.
 var realSignIns = enroll.PersonSignIns(true)
 
+const approveBoxSession = "box-approve"
+
+func newApproveSignInFixture(t *testing.T) *signInFixture {
+	t.Helper()
+	return newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
+}
+
+func (f *signInFixture) approveTrade(t *testing.T, box *ecdsa.PrivateKey, ask bool) (int, map[string]any) {
+	t.Helper()
+	form := f.personTrade(t, approveBoxSession)
+	if ask {
+		form.Set(oauthwire.FormApprove, "true")
+	}
+	return f.exchange(t, form, box)
+}
+
+func approveRequestOf(t *testing.T, body map[string]any, state string) map[string]any {
+	t.Helper()
+	request, ok := body[oauthwire.ExtraApproveRequest].(map[string]any)
+	if !ok || request["state"] != state {
+		t.Fatalf("approve_request = %v, want state %q", body[oauthwire.ExtraApproveRequest], state)
+	}
+	return request
+}
+
+func stateOnly(t *testing.T, body map[string]any, state string) {
+	t.Helper()
+	if request := approveRequestOf(t, body, state); len(request) != 1 {
+		t.Fatalf("later approve_request = %v, want only state %q", request, state)
+	}
+}
+
+func assertSignInScopes(t *testing.T, f *signInFixture, token, projectScope, scope string) oauthwire.Introspection {
+	t.Helper()
+	answer := f.introspected(t, token)
+	if !answer.Active || answer.Person != person || answer.ProjectScope != projectScope ||
+		(answer.Scope != scope && !(scope == "person approve" && answer.Scope == "approve person")) {
+		t.Fatalf("introspection = %+v, want active for %s, project scope %q and scope %q", answer, person, projectScope, scope)
+	}
+	return answer
+}
+
+func assertPersonAlone(t *testing.T, f *signInFixture, status int, body map[string]any) {
+	t.Helper()
+	token := accessTokenOf(t, status, body)
+	if scope := body["scope"]; scope != nil && scope != "" {
+		t.Errorf("token response scope = %v, want no OAuth scope", scope)
+	}
+	assertSignInScopes(t, f, token, oauthwire.ProjectScopePerson, "")
+}
+
+func assertApproveRequestCount(t *testing.T, f *signInFixture, want int) {
+	t.Helper()
+	if got := f.count(t, "person_signin_approve_requests"); got != want {
+		t.Errorf("approve request rows = %d, want %d", got, want)
+	}
+}
+
+func (f *signInFixture) decideApproveRequest(t *testing.T, box *ecdsa.PrivateKey, approve bool) {
+	t.Helper()
+	status, body := f.approveTrade(t, box, true)
+	accessTokenOf(t, status, body)
+	opening := approveRequestOf(t, body, oauthwire.ApproveRequestPending)
+	code, ok := opening["code"].(string)
+	if !ok || code == "" {
+		t.Fatalf("opening approve_request has no code: %v", opening)
+	}
+	ctx := t.Context()
+	request, err := f.enrollments().Store.LookupSignInApprove(ctx, code)
+	if err != nil {
+		t.Fatalf("LookupSignInApprove: %v", err)
+	}
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	want := oauthwire.ApproveRequestRefused
+	if approve {
+		want = oauthwire.ApproveRequestApproved
+	}
+	if state, err := store.DecideSignInApproveTx(ctx, tx, request.ID, person, code, approve, nil); err != nil || state != want {
+		t.Fatalf("DecideSignInApproveTx = %q, %v, want %q", state, err, want)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnApproveSignInsFirstTradeOpensOneRequestAndMintsPersonAlone(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	started := time.Now().Truncate(time.Second)
+	status, body := f.approveTrade(t, box, true)
+	finished := time.Now()
+	assertPersonAlone(t, f, status, body)
+	opening := approveRequestOf(t, body, oauthwire.ApproveRequestPending)
+	if scope, present := body["scope"]; present {
+		t.Errorf("opening token response scope = %v, want no scope member", scope)
+	}
+	code, _ := opening["code"].(string)
+	if !regexp.MustCompile(`^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$`).MatchString(code) {
+		t.Errorf("opening code = %q, want XXXX-XXXX in the user code alphabet", code)
+	}
+	expiry, _ := opening["expires_at"].(string)
+	expiresAt, err := time.Parse(time.RFC3339, expiry)
+	if err != nil || expiresAt.Before(started.Add(time.Hour)) || expiresAt.After(finished.Add(time.Hour)) {
+		t.Errorf("expires_at = %q, want RFC 3339 one hour after the trade", expiry)
+	}
+	if len(opening) != 4 || opening["verification_uri"] != f.provider.VerificationURL() {
+		t.Errorf("opening approve_request = %v, want state, code, expiry and the broker's verification URI %q", opening, f.provider.VerificationURL())
+	}
+	assertApproveRequestCount(t, f, 1)
+	request, err := f.enrollments().Store.LookupSignInApprove(t.Context(), code)
+	if err != nil {
+		t.Fatalf("LookupSignInApprove: %v", err)
+	}
+	if request.Person != person || request.Thumbprint != thumbprint(t, box) || request.MachineAccount != signInMachine ||
+		request.State != oauthwire.ApproveRequestPending || request.ExpiresAt.Sub(request.CreatedAt) != time.Hour ||
+		!expiresAt.Equal(request.ExpiresAt.Truncate(time.Second)) {
+		t.Errorf("stored request = %+v, want pending for the person, box key and machine, with the opening answer's expiry", request)
+	}
+}
+
+func TestALaterTradeOfAPendingRequestAnswersItsStateAndNoCode(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	status, body := f.approveTrade(t, box, true)
+	accessTokenOf(t, status, body)
+	status, body = f.approveTrade(t, box, false)
+	assertPersonAlone(t, f, status, body)
+	stateOnly(t, body, oauthwire.ApproveRequestPending)
+	assertApproveRequestCount(t, f, 1)
+}
+
+func TestATradeWithoutTheFlagOpensNoRequestAndAnswersNone(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	status, body := f.approveTrade(t, newKey(t), false)
+	assertPersonAlone(t, f, status, body)
+	if _, present := body[oauthwire.ExtraApproveRequest]; present {
+		t.Fatalf("unflagged first trade answered approve_request = %v, want no member", body[oauthwire.ExtraApproveRequest])
+	}
+	assertApproveRequestCount(t, f, 0)
+}
+
+func TestAConfirmedSignInMintsPersonApproveWithOrWithoutTheFlag(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	f.decideApproveRequest(t, box, true)
+	for _, row := range []struct {
+		name string
+		ask  bool
+	}{{"without flag", false}, {"with flag", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			status, body := f.approveTrade(t, box, row.ask)
+			token := accessTokenOf(t, status, body)
+			if body["scope"] != "person approve" {
+				t.Errorf("token response scope = %v, want person approve", body["scope"])
+			}
+			assertSignInScopes(t, f, token, oauthwire.ProjectScopePerson, "person approve")
+			stateOnly(t, body, oauthwire.ApproveRequestApproved)
+			assertApproveRequestCount(t, f, 1)
+		})
+	}
+}
+
+func TestAReadTradeOfAConfirmedSignInHoldsReadPersonAndNoApprove(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	box, holder := newKey(t), newKey(t)
+	f.decideApproveRequest(t, box, true)
+	trade := narrowingTrade{form: f.personTrade(t, approveBoxSession), key: box, holder: holder}
+	status, body := f.send(t, trade, oauthwire.ScopeRead, "")
+	token := accessTokenOf(t, status, body)
+	if body["scope"] != "read person" {
+		t.Errorf("token response scope = %v, want read person", body["scope"])
+	}
+	answer := assertSignInScopes(t, f, token, oauthwire.ProjectScopeReadPerson, "read person")
+	if answer.Thumbprint != thumbprint(t, holder) {
+		t.Errorf("read token key = %q, want the holder's key", answer.Thumbprint)
+	}
+	stateOnly(t, body, oauthwire.ApproveRequestApproved)
+}
+
+func TestASignInWhoseRequestWasRefusedOrExpiredMintsPersonAlone(t *testing.T) {
+	for _, state := range []string{oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired} {
+		t.Run(state, func(t *testing.T) {
+			f := newApproveSignInFixture(t)
+			box := newKey(t)
+			if state == oauthwire.ApproveRequestRefused {
+				f.decideApproveRequest(t, box, false)
+			} else {
+				status, body := f.approveTrade(t, box, false)
+				accessTokenOf(t, status, body)
+				// Seed a past deadline at insert. The database keeps a request's times fixed.
+				if _, err := f.pool.Exec(t.Context(), `insert into person_signin_approve_requests
+					(id, person, thumbprint, code, created_at, expires_at)
+					values (repeat('a', 64), $1, $2, 'ABCD-EFGH', now() - interval '2 hours', now() - interval '1 hour')`,
+					person, thumbprint(t, box)); err != nil {
+					t.Fatalf("seed an expired request: %v", err)
+				}
+			}
+			for _, row := range []struct {
+				name string
+				ask  bool
+			}{{"without flag", false}, {"with flag", true}} {
+				t.Run(row.name, func(t *testing.T) {
+					status, body := f.approveTrade(t, box, row.ask)
+					assertPersonAlone(t, f, status, body)
+					stateOnly(t, body, state)
+					assertApproveRequestCount(t, f, 1)
+				})
+			}
+		})
+	}
+}
+
+func TestTheFlagOnAPendingRequestWritesNoSecondOneAndMintsPersonAlone(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	status, body := f.approveTrade(t, box, true)
+	accessTokenOf(t, status, body)
+	status, body = f.approveTrade(t, box, true)
+	assertPersonAlone(t, f, status, body)
+	stateOnly(t, body, oauthwire.ApproveRequestPending)
+	assertApproveRequestCount(t, f, 1)
+}
+
+func TestTheFlagOnASignInMadeWithoutItIsRefused(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	status, body := f.approveTrade(t, box, false)
+	accessTokenOf(t, status, body)
+	before := f.tokenRows(t)
+	status, body = f.approveTrade(t, box, true)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_grant", "without --approve")
+	description, _ := body["error_description"].(string)
+	if !strings.Contains(description, "agent-secrets login --approve") || !strings.Contains(description, "new box key") {
+		t.Errorf("error description = %q, want the command and why it needs a new box key", description)
+	}
+	if got := f.tokenRows(t); got != before {
+		t.Errorf("access tokens after refused trade = %d, want %d", got, before)
+	}
+	assertApproveRequestCount(t, f, 0)
+}
+
+func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
+	f := newNarrowingFixture(t, func(c *oauth.Config) {
+		c.Exchange.PersonSignIns = realSignIns
+		c.Approve = approveSettings()
+	})
+	for _, row := range []struct {
+		name, kind, scope, flag, code, hint string
+		placeholder                         bool
+		repeated                            bool
+	}{
+		{name: "Kubernetes", kind: "pod-entry", flag: "true", hint: "person"},
+		{name: "GitHub", kind: "workflow-entry", flag: "true", hint: "person"},
+		{name: "Google machine", kind: "google-identity-no-person", flag: "true", hint: "person"},
+		{name: "access token", kind: "machine-login", flag: "true", hint: "person"},
+		{name: "read", kind: "person-sign-in", flag: "true", scope: oauthwire.ScopeRead, hint: "read"},
+		{name: "placeholder", flag: "true", placeholder: true, hint: "placeholder"},
+		{name: "false value", flag: "false", hint: "approve=true"},
+		{name: "empty value", hint: "approve=true"},
+		{name: "conflicting values", flag: "true", repeated: true, hint: "approve=true"},
+		{name: "OAuth scope instead", scope: oauthwire.ScopeApprove, code: "invalid_scope", hint: oauthwire.ScopeApprove},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var trade narrowingTrade
+			if row.kind != "" {
+				trade = narrowingRows[row.kind].trade(t, f)
+			} else {
+				trade = narrowingTrade{form: f.personTrade(t, approveBoxSession), key: newKey(t)}
+			}
+			code := row.code
+			if code == "" {
+				code = "invalid_request"
+				trade.form.Set(oauthwire.FormApprove, row.flag)
+				if row.repeated {
+					trade.form.Add(oauthwire.FormApprove, "false")
+				}
+			}
+			if row.placeholder {
+				trade.form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
+			}
+			before, signIns := f.tokenRows(t), f.count(t, "person_signins")
+			grants := f.count(t, "approve_grants")
+			status, body := f.send(t, trade, row.scope, "")
+			refusedSaying(t, status, body, http.StatusBadRequest, code, row.hint)
+			if got := f.tokenRows(t); got != before {
+				t.Errorf("access tokens after refused trade = %d, want %d", got, before)
+			}
+			if got := f.count(t, "person_signins"); got != signIns {
+				t.Errorf("sign-ins after refused trade = %d, want %d", got, signIns)
+			}
+			if got := f.count(t, "approve_grants"); got != grants {
+				t.Errorf("approve grants after refused trade = %d, want %d", got, grants)
+			}
+			assertApproveRequestCount(t, f, 0)
+		})
+	}
+}
+
+func TestABrokerWithNoDeviceGrantRefusesTheFlag(t *testing.T) {
+	f := newSignInFixtureWith(t, func(c *oauth.Config) {
+		c.Exchange.PersonSignIns = realSignIns
+		c.VerificationURL = ""
+	})
+	status, body := f.approveTrade(t, newKey(t), true)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "device grant")
+	if tokens, signIns := f.tokenRows(t), f.count(t, "person_signins"); tokens != 0 || signIns != 0 {
+		t.Errorf("refused trade wrote %d access tokens and %d sign-ins, want none", tokens, signIns)
+	}
+	assertApproveRequestCount(t, f, 0)
+}
+
+func TestAPendingSignInRevokedRefusesItsNextTradeNamingTheSignInCommand(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	status, body := f.approveTrade(t, box, true)
+	accessTokenOf(t, status, body)
+	approveRequestOf(t, body, oauthwire.ApproveRequestPending)
+	f.revokeSignIn(t, box)
+	before := f.tokenRows(t)
+	status, body = f.approveTrade(t, box, false)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_grant", "agent-secrets login")
+	if got := f.tokenRows(t); got != before {
+		t.Errorf("access tokens after refused trade = %d, want %d", got, before)
+	}
+}
+
+func TestRevokingAConfirmedSignInEndsItsApproveTokens(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	f.decideApproveRequest(t, box, true)
+	status, body := f.approveTrade(t, box, false)
+	token := accessTokenOf(t, status, body)
+	assertSignInScopes(t, f, token, oauthwire.ProjectScopePerson, "person approve")
+	f.revokeSignIn(t, box)
+	if answer := f.introspected(t, token); answer.Active {
+		t.Errorf("the revoked sign-in's approve token introspects live: %+v", answer)
+	}
+	before := f.tokenRows(t)
+	status, body = f.approveTrade(t, box, false)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_grant", "revoked")
+	if got := f.tokenRows(t); got != before {
+		t.Errorf("access tokens after refused trade = %d, want %d", got, before)
+	}
+}
+
+func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	f.decideApproveRequest(t, box, true)
+	status, body := f.approveTrade(t, box, false)
+	token := accessTokenOf(t, status, body)
+	answer := assertSignInScopes(t, f, token, oauthwire.ProjectScopePerson, "person approve")
+	caller, err := ciphertoken.SessionCaller(answer)
+	if err != nil || caller.Person != person || !caller.Approve || caller.ApproveOnly {
+		t.Errorf("SessionCaller = %+v, %v, want a caller for %s with Approve true and ApproveOnly false", caller, err, person)
+	}
+
+	broker := ciphertokentest.NewStubBroker(t)
+	broker.Says(token, answer)
+	accountToken := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(accountToken, []byte("example-account-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: broker.Server.URL,
+		Account:   ciphertoken.NewAccountToken("TEST_ACCOUNT_TOKEN_FILE", accountToken),
+		Origins:   []string{"https://dispatch.example"},
+		Replay:    unusedProofs{},
+		Address:   func(r *http.Request) string { return r.RemoteAddr },
+	})
+	if err != nil {
+		t.Fatalf("ciphertoken.New: %v", err)
+	}
+	caller = liveCaller(t, verifier, token)
+	if caller.Person != person || !caller.Approve || caller.ApproveOnly {
+		t.Errorf("Verifier.Live = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
+	}
+}
+
 // enrollments is the enrollment service over f's database, which ends a sign-in and a credential
 // as the broker's routes do.
 func (f *fixture) enrollments() *enroll.Service {
@@ -933,7 +1321,7 @@ func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.Exc
 	cfg := oauth.ExchangeConfig{
 		Registry:           registry,
 		MachineCredentials: func(context.Context, oauth.MachineCredential) (string, error) { return "", nil },
-		PersonSignIns:      func(context.Context, oauth.PersonSignIn) error { return nil },
+		PersonSignIns:      func(context.Context, oauth.PersonSignIn) (oauth.SignInState, error) { return oauth.SignInState{}, nil },
 	}
 	adjust(&cfg)
 	_, err = oauth.New(oauth.Config{

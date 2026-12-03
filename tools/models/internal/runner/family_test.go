@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +54,7 @@ printf 'module approved_%s { invariant mutex = true }\n' "$1" > "shards/approved
 	trees := map[string]bool{}
 	var generatorDeadline time.Time
 	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		if c.Args[0] != "/quint" {
+		if c.Args[0] != "/quint" && !isTLC(c) {
 			if c.Args[1] != "3" || c.Args[0] != filepath.Join(c.Dir, "generators/fake") {
 				t.Fatal(c)
 			}
@@ -69,24 +68,33 @@ printf 'module approved_%s { invariant mutex = true }\n' "$1" > "shards/approved
 		if calls >= len(expected) {
 			t.Fatal(c)
 		}
-		path := filepath.Join(c.Dir, expected[calls])
-		if trees[c.Dir] || c.Args[1] != "verify" || !slices.Contains(c.Args, path) || !slices.Contains(c.Args, "--invariants") || c.Args[len(c.Args)-1] != "mutex" || slices.Contains(c.Args, "--main") || !manifest.RegularFile(path) {
-			t.Fatal(c)
+		// One deadline bounds the generator, the transpile and the TLC run of a shard.
+		if deadline, ok := ctx.Deadline(); !ok || calls == 0 && !deadline.Equal(generatorDeadline) {
+			t.Fatalf("%s deadline: %v (set=%t), generator deadline: %v", c.Args[1], deadline, ok, generatorDeadline)
+		}
+		if isTranspile(c) {
+			// Each shard is its own tree, so each is transpiled on its own, as the module it declares.
+			path := filepath.Join(c.Dir, expected[calls])
+			module := strings.TrimSuffix(filepath.Base(path), ".qnt")
+			if trees[c.Dir] || c.Args[len(c.Args)-1] != path || describe(t, c) != "compile "+module || !manifest.RegularFile(path) {
+				t.Fatal(c)
+			}
+			trees[c.Dir] = true
+			return checker.Output{Text: "---- MODULE " + module + " ----\n====\n"}
+		}
+		if got, want := tlcCheckOf(t, c), "q_inv == mutex"; got != want {
+			t.Fatalf("checked %q, want %q", got, want)
 		}
 		if want := []time.Duration{75 * time.Minute, 10 * time.Second}[calls]; c.Timeout != want {
 			t.Fatalf("timeout: %v want %v", c.Timeout, want)
 		}
-		if deadline, ok := ctx.Deadline(); !ok || calls == 0 && !deadline.Equal(generatorDeadline) {
-			t.Fatalf("TLC deadline: %v (set=%t), generator deadline: %v", deadline, ok, generatorDeadline)
-		}
-		trees[c.Dir] = true
 		calls++
 		return checker.Output{Text: tlcOK, Elapsed: new(time.Second)}
 	}
 	if err := s.families(t.Context(), selected, nil); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 2 || len(s.results.Rows) != 2 || s.results.ExitCode() != 0 || !strings.HasPrefix(s.results.Rows[0].Line(), "PASS fixture family approved shard 3/16 exhaustive:") {
+	if calls != 2 || len(trees) != 2 || len(s.results.Rows) != 2 || s.results.ExitCode() != 0 || !strings.HasPrefix(s.results.Rows[0].Line(), "PASS fixture family approved shard 3/16 exhaustive:") {
 		t.Fatal(s.results.Rows)
 	}
 	if text := s.results.Summary(); !strings.Contains(text, "- `fixture` / family `approved` shard 3/16 (exhaustive): **PASS**") || !strings.Contains(text, "family `other` shard 3/4 (exhaustive): **PASS**") {
@@ -235,7 +243,7 @@ func TestFamilyReportsModelDeadlineInsteadOfFamilyTimeout(t *testing.T) {
 	called := false
 	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 		called = true
-		if c.Args[1] != "verify" {
+		if !isTranspile(c) && !isTLC(c) {
 			t.Fatalf("unexpected checker: %v", c.Args)
 		}
 		if _, ok := ctx.Deadline(); !ok {
@@ -259,11 +267,17 @@ func TestFamilyReportsModelDeadlineInsteadOfFamilyTimeout(t *testing.T) {
 
 func TestFamilyDoesNotRunOrInstallJavaWithoutSelectedHold(t *testing.T) {
 	t.Setenv("MODELS_JAVA", "1")
-	for _, p := range []manifest.Property{
-		{Name: "reached", Kind: "witness"},
-		{Name: "eventually", Kind: "hold", Temporal: true},
-		{Name: "agrees", Kind: "hold", GoTest: "comparison"},
+	for _, tc := range []struct {
+		property manifest.Property
+		exit     int
+	}{
+		{manifest.Property{Name: "reached", Kind: "witness"}, 1},
+		// A depth with no exhaustive bounds runs no check of a temporal property, so it reports
+		// NOTRUN, not a selected check that produced no result.
+		{manifest.Property{Name: "eventually", Kind: "hold", Temporal: true}, 3},
+		{manifest.Property{Name: "agrees", Kind: "hold", GoTest: "comparison"}, 1},
 	} {
+		p := tc.property
 		t.Run(p.Name, func(t *testing.T) {
 			s, m := searchFixture(t)
 			m.Inputs = []manifest.Input{{Family: "approved", Path: "shards/shard_{shard}.qnt", Shards: 2, Depth: "deep", Use: "tlc-main", Timeout: "1m"}}
@@ -282,7 +296,7 @@ func TestFamilyDoesNotRunOrInstallJavaWithoutSelectedHold(t *testing.T) {
 				t.Errorf("started checker for an unselected family: %v", c.Args)
 				return checker.Output{Code: 1}
 			}
-			run(t, s.Runner, models, Options{Depth: "deep"}, 1)
+			run(t, s.Runner, models, Options{Depth: "deep"}, tc.exit)
 			if out := s.Stdout.(fmt.Stringer).String(); strings.Contains(out, "family approved") || strings.Contains(out, "family `approved`") {
 				t.Fatal(out)
 			}
