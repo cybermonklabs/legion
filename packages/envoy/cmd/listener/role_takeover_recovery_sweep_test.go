@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -117,6 +120,18 @@ func TestTakeoverRecoverySubjectScanReadsStableHeadersOnThreeServers(t *testing.
 	}
 }
 
+func TestTakeoverRecoveryCrashRigUsesThreeReplicas(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	stream, err := rig.harness.client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the recovery stream: %v", err)
+	}
+	if stream.Config.Replicas != 3 {
+		t.Fatalf("the recovery stream has %d replicas, want the production shape of 3", stream.Config.Replicas)
+	}
+}
+
 func TestTakeoverClaimDrainUsesClaimTimeInsteadOfRecordRefresh(t *testing.T) {
 	claimedAt := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	now := claimedAt.Add(roleKeepWindow + time.Nanosecond)
@@ -140,6 +155,37 @@ func TestTakeoverClaimDrainUsesClaimTimeInsteadOfRecordRefresh(t *testing.T) {
 		t.Fatalf("the claim drain records after the first hour are %+v, want the under-hour record alone", got)
 	}
 }
+
+func TestTakeoverRecoveryClaimDrainLeavesPostHourTraversalToTheSweep(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	const previous, role = "ses_recovery_claim_drain_previous", "recovery-claim-drain"
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	rig.storeToSession(previous, 1)
+	stored := rig.stored(contracts.LegacyAgentSubject(previous))
+	if len(stored) != 1 {
+		t.Fatalf("the post-hour former holder has %d frames, want one", len(stored))
+	}
+	next := stored[0].seq
+	record := bus.TakeoverRecord{
+		Role:      role,
+		Previous:  previous,
+		ClaimedAt: rig.clock.Now().Add(-roleKeepWindow - time.Minute).UnixMilli(),
+		Next:      next,
+		Bound:     true,
+	}
+	if err := rig.harness.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, "post-hour"), record); err != nil {
+		t.Fatalf("write the post-hour takeover record: %v", err)
+	}
+	wire := watchTakeoverWire(t, cluster.Servers[0].URL())
+	runTakenRoleDrain(rig.cfg(), role)
+	reads := wire.count(rig.harness.client)
+	if reads.previous != 0 {
+		t.Fatalf("the claim-triggered drain read %d former-holder messages after the hour, want the scheduled sweep alone to traverse them", reads.previous)
+	}
+}
+
 func TestTakeoverRecoveryPassUsesTheClaimHourAfterTheRecordRefreshes(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
@@ -194,6 +240,26 @@ func TestTakeoverRecoveryPassUsesTheClaimHourAfterTheRecordRefreshes(t *testing.
 	}
 	if records[0].Record.Finished {
 		t.Fatal("the post-hour recovery ran more than one bounded pass and reached the end")
+	}
+	firstNext := records[0].Record.Next
+	if advanced := firstNext - first; advanced != takeoverRecoveryFormerHolderLimit {
+		t.Fatalf("the first scheduled pass advanced Next by %d messages, want the %d-message former-holder limit", advanced, takeoverRecoveryFormerHolderLimit)
+	}
+	secondWork := &takeoverRecoverySweepWork{
+		budget:  newTakeoverRecoveryRequestBudget(),
+		present: map[string]struct{}{contracts.LegacyAgentSubject(previous): {}},
+	}
+	cfg.takeoverRecoverySweep = secondWork
+	runTakeoverPasses(t.Context(), cfg, records)
+	records, err = rig.harness.client.TakeoverRecords(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read the record after its later scheduled pass: %v", err)
+	}
+	if records[0].Record.Next <= firstNext {
+		t.Fatalf("the later scheduled pass did not resume from Next %d: %+v", firstNext, records[0].Record)
+	}
+	if got := secondWork.budget.used(); got > takeoverRecoveryRequestLimit {
+		t.Fatalf("the later scheduled pass charged %d requests, want at most %d", got, takeoverRecoveryRequestLimit)
 	}
 }
 
@@ -297,6 +363,110 @@ func TestTakeoverRecoveryScanReportsCapacityAndMetadataFailures(t *testing.T) {
 			t.Fatal("the scan accepted a consumer from another recovery attempt")
 		}
 	})
+}
+
+func TestTakeoverRecoveryLostCreateReplyAndOverlappingProcessesKeepTwoServerConsumers(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	if err != nil {
+		t.Fatalf("connect the three-server recovery stream: %v", err)
+	}
+	t.Cleanup(client.Close)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	cfg := harness.config
+	cfg.machineID = "gke"
+	names := takeoverRecoveryScanNames(cfg.machineID, false)
+	if len(names) != 2 {
+		t.Fatalf("the gke recovery scan names are %v, want two reserved names", names)
+	}
+	lostSubject := contracts.LegacyAgentSubject("ses_recovery_lost_create_reply")
+	if _, err := client.JS().AddConsumer(bus.Stream, &nats.ConsumerConfig{
+		Name:               names[0],
+		Durable:            names[0],
+		DeliverPolicy:      nats.DeliverLastPerSubjectPolicy,
+		AckPolicy:          nats.AckNonePolicy,
+		FilterSubjects:     []string{lostSubject},
+		HeadersOnly:        true,
+		InactiveThreshold:  takeoverRecoveryScanInactive,
+		MaxRequestBatch:    takeoverRecoveryScanReplies,
+		MaxRequestMaxBytes: takeoverRecoveryScanBytes,
+		MaxRequestExpires:  takeoverRecoveryScanWait,
+		Metadata:           map[string]string{"takeover_recovery_attempt": "attempt-whose-create-reply-was-lost"},
+	}); err != nil {
+		t.Fatalf("create the first reserved consumer before losing its reply: %v", err)
+	}
+	lost, err := scanTakeoverRecoverySubjects(t.Context(), cfg, newTakeoverRecoveryRequestBudget(), names[0], "later-attempt", []string{lostSubject})
+	if err == nil || lost.complete {
+		t.Fatalf("the scan after a lost create reply returned complete=%t err=%v, want an unproved pending batch", lost.complete, err)
+	}
+	otherSubject := contracts.LegacyAgentSubject("ses_recovery_overlapping_process")
+	second, err := scanTakeoverRecoverySubjects(t.Context(), cfg, newTakeoverRecoveryRequestBudget(), names[1], "other-process", []string{otherSubject})
+	if err != nil || !second.complete {
+		t.Fatalf("the other process's reserved scan returned complete=%t err=%v, want a complete empty scan", second.complete, err)
+	}
+	var resident []string
+	for name := range client.JS().ConsumerNames(bus.Stream) {
+		if slices.Contains(names, name) {
+			resident = append(resident, name)
+		}
+	}
+	slices.Sort(resident)
+	if !slices.Equal(resident, names) {
+		t.Fatalf("the server holds recovery scan consumers %v, want the two reserved names %v", resident, names)
+	}
+	t.Logf("R17 lost-create and overlapping-process control: server-resident recovery scan consumers=%d names=%v", len(resident), resident)
+}
+
+func TestTakeoverRecoveryScanDoesNotCertifyAbsenceAcrossAChangedStream(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	if err != nil {
+		t.Fatalf("connect the three-server recovery stream: %v", err)
+	}
+	t.Cleanup(client.Close)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	cfg := harness.config
+	cfg.machineID = "gke"
+	name := takeoverRecoveryScanNames(cfg.machineID, false)[0]
+	mutator := testnats.Connect(t, cluster.Servers[1].URL())
+	t.Cleanup(mutator.Close)
+	mutatorJS, err := mutator.JetStream()
+	if err != nil {
+		t.Fatalf("open the stream-changing JetStream client: %v", err)
+	}
+	changed := make(chan error, 1)
+	subscription, err := mutator.Subscribe("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name, func(*nats.Msg) {
+		stream, err := mutatorJS.StreamInfo(bus.Stream)
+		if err == nil {
+			stream.Config.Metadata = maps.Clone(stream.Config.Metadata)
+			stream.Config.Metadata[bus.StreamIDMetadataKey] = "r17-stream-changed-during-scan"
+			_, err = mutatorJS.UpdateStream(&stream.Config)
+		}
+		changed <- err
+	})
+	if err != nil {
+		t.Fatalf("watch the recovery scan's consumer create: %v", err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	if err := mutator.Flush(); err != nil {
+		t.Fatalf("flush the stream-change watcher: %v", err)
+	}
+	scan, scanErr := scanTakeoverRecoverySubjects(t.Context(), cfg, newTakeoverRecoveryRequestBudget(), name, "changed-stream",
+		[]string{contracts.LegacyAgentSubject("ses_recovery_changed_stream")})
+	select {
+	case err := <-changed:
+		if err != nil {
+			t.Fatalf("change the stream while the recovery scan runs: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the recovery scan did not create its consumer, so the changed-stream control did not run")
+	}
+	if scanErr != nil {
+		t.Fatalf("scan a stream that changed during the pull: %v", scanErr)
+	}
+	if scan.complete {
+		t.Fatal("the recovery scan certified absence after the stream identity changed")
+	}
 }
 
 func TestTakeoverRecoveryCapacityRefusalWarnsOncePerSweep(t *testing.T) {
@@ -450,4 +620,230 @@ func TestTakeoverRecoverySharesFormerHolderRecordsAcrossSweeps(t *testing.T) {
 	if got := state.nextRecord("agent.ses_recovery_share", records); got.Subject != records[1].Subject {
 		t.Fatalf("the second recovery share is %s, want %s", got.Subject, records[1].Subject)
 	}
+}
+
+type recoveryCohortPass struct {
+	total, records, subjects, consumers int
+	errors                              []uint64
+	leader, version                     string
+	leaderCPU                           float64
+}
+
+func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{name: "61 minutes", age: 61 * time.Minute},
+		{name: "two hours", age: 2 * time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cohort := runTakeoverRecoveryCohort(t, row.age, 600)
+			control := runTakeoverRecoveryCohort(t, row.age, 0)
+			if len(cohort) != 3 || len(control) != 3 {
+				t.Fatalf("the cohort and zero-record control ran %d and %d sweeps, want three each", len(cohort), len(control))
+			}
+			for sweep := range cohort {
+				got, want := cohort[sweep], control[sweep]
+				if got.records != 600 {
+					t.Fatalf("sweep %d examined %d recovery records, want 600", sweep+1, got.records)
+				}
+				if got.total < want.total {
+					t.Fatalf("sweep %d sent %d requests for the cohort and %d for the zero-record control", sweep+1, got.total, want.total)
+				}
+				postHour := got.total - want.total
+				if postHour > takeoverRecoveryRequestLimit {
+					t.Fatalf("sweep %d sent %d post-hour recovery requests, want at most %d", sweep+1, postHour, takeoverRecoveryRequestLimit)
+				}
+				if !slices.Equal(got.errors, want.errors) || !slices.Equal(got.errors, make([]uint64, len(got.errors))) {
+					t.Fatalf("sweep %d /jsz api.errors deltas are cohort=%v zero-record=%v, want matching zero deltas", sweep+1, got.errors, want.errors)
+				}
+				t.Logf("R17 cohort age=%s sweep=%d records=%d subjects=%d consumers=%d wire_total=%d post_hour_recovery=%d jsz_error_deltas=%v leader=%s nats=%s leader_cpu_percent=%.6f",
+					row.age, sweep+1, got.records, got.subjects, got.consumers, got.total, postHour, got.errors, got.leader, got.version, got.leaderCPU)
+			}
+		})
+	}
+}
+
+func TestTakeoverRecoveryPlantedPastNextAddsOneAPIErrors(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	before := recoveryClusterAPIErrors(t, cluster)
+	response, err := rig.lane.Request("$JS.API.STREAM.MSG.GET."+bus.Stream,
+		[]byte(`{"seq":1,"next_by_subj":"notifications.agent.r17-planted-empty"}`), 5*time.Second)
+	if err != nil {
+		t.Fatalf("plant a read past Next on the empty subject: %v", err)
+	}
+	var answer struct {
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(response.Data, &answer); err != nil || answer.Error == nil || answer.Error.Code != http.StatusNotFound {
+		t.Fatalf("the planted empty-subject read answered %s (decode %v), want one API 404", response.Data, err)
+	}
+	after := recoveryClusterAPIErrors(t, cluster)
+	deltas := recoveryErrorDeltas(t, before, after)
+	total := uint64(0)
+	for _, delta := range deltas {
+		total += delta
+	}
+	if total != 1 {
+		t.Fatalf("the planted read changed the servers' /jsz api.errors by %v, want one error", deltas)
+	}
+	t.Logf("R17 planted empty-subject read /jsz api.errors deltas=%v", deltas)
+}
+
+func TestTakeoverRecoveryReadFormsReportLeaderCPU(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	if err != nil {
+		t.Fatalf("connect the three-server recovery stream: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	subject := contracts.LegacyAgentSubject("ses_r17_read_forms")
+	item := contracts.Envelope{EventID: "evt_r17_read_forms", Topic: subject, DedupeKey: "r17-read-forms"}
+	ack, err := client.PublishStoredAck(ctx, subject, item, "r17-read-forms")
+	if err != nil {
+		t.Fatalf("store the read-form fixture: %v", err)
+	}
+	cfg := listenerDeliveryHandlerConfig{client: client, machineID: "gke"}
+	for _, row := range []struct {
+		name string
+		run  func() error
+	}{
+		{
+			name: "per-record next_by_subj",
+			run: func() error {
+				_, err := client.NextStoredMessage(ctx, subject, ack.Sequence)
+				return err
+			},
+		},
+		{
+			name: "filtered stream info",
+			run: func() error {
+				_, err := client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+				return err
+			},
+		},
+		{
+			name: "headers-only scan consumer",
+			run: func() error {
+				_, err := scanTakeoverRecoverySubjects(ctx, cfg, newTakeoverRecoveryRequestBudget(),
+					takeoverRecoveryScanNames("gke", false)[0], "r17-read-forms", []string{subject})
+				return err
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := row.run(); err != nil {
+				t.Fatalf("run the %s read form: %v", row.name, err)
+			}
+			leader, version, cpu := recoveryLeaderCPU(t, cluster, client)
+			t.Logf("R17 read form=%q leader=%s nats=%s leader_cpu_percent=%.6f", row.name, leader, version, cpu)
+		})
+	}
+}
+
+func runTakeoverRecoveryCohort(t *testing.T, age time.Duration, records int) []recoveryCohortPass {
+	t.Helper()
+	cluster := testnats.StartCluster(t, 3)
+	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	claimedAt := rig.clock.Now().Add(-age).UnixMilli()
+	for i := range records {
+		role := fmt.Sprintf("r17-cohort-%03d", i)
+		previous := fmt.Sprintf("ses_r17_cohort_%03d", i)
+		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: claimedAt, Next: 1, Bound: true}
+		if err := rig.harness.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, fmt.Sprintf("%03d", i)), record); err != nil {
+			t.Fatalf("write cohort takeover record %d: %v", i, err)
+		}
+	}
+	wire := watchTakeoverWire(t, cluster.Servers[0].URL())
+	cfg, sweep := rig.cfg(), newKeptRoleSweep()
+	result := make([]recoveryCohortPass, 0, 3)
+	for pass := range 3 {
+		before := recoveryClusterAPIErrors(t, cluster)
+		sweepPassEnded(ctx, cfg, sweep)
+		reads := wire.count(cfg.client)
+		if records != 0 && (reads.claims != 0 || reads.previous != 0) {
+			t.Fatalf("empty-subject recovery sweep %d read claims=%d former-holders=%d, want the scan finish to require neither", pass+1, reads.claims, reads.previous)
+		}
+		after := recoveryClusterAPIErrors(t, cluster)
+		stream, err := cfg.client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: bus.TakeoverSubjectPrefix + ">"})
+		if err != nil {
+			t.Fatalf("read the stream after cohort sweep %d: %v", pass+1, err)
+		}
+		leader, version, cpu := recoveryLeaderCPU(t, cluster, cfg.client)
+		result = append(result, recoveryCohortPass{
+			total:     reads.all,
+			records:   records,
+			subjects:  len(stream.State.Subjects),
+			consumers: stream.State.Consumers,
+			errors:    recoveryErrorDeltas(t, before, after),
+			leader:    leader,
+			version:   version,
+			leaderCPU: cpu,
+		})
+	}
+	return result
+}
+
+func recoveryClusterAPIErrors(t *testing.T, cluster *testnats.Cluster) []uint64 {
+	t.Helper()
+	errors := make([]uint64, len(cluster.Servers))
+	for i, server := range cluster.Servers {
+		errors[i] = takeoverAPIErrors(t, server)
+	}
+	return errors
+}
+
+func recoveryErrorDeltas(t *testing.T, before, after []uint64) []uint64 {
+	t.Helper()
+	if len(before) != len(after) {
+		t.Fatalf("the /jsz reads covered %d and %d servers", len(before), len(after))
+	}
+	deltas := make([]uint64, len(before))
+	for i := range before {
+		if after[i] < before[i] {
+			t.Fatalf("server %d /jsz api.errors moved backward from %d to %d", i, before[i], after[i])
+		}
+		deltas[i] = after[i] - before[i]
+	}
+	return deltas
+}
+
+func recoveryLeaderCPU(t *testing.T, cluster *testnats.Cluster, client *bus.Client) (leader, version string, cpu float64) {
+	t.Helper()
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream leader: %v", err)
+	}
+	if stream.Cluster == nil || stream.Cluster.Leader == "" {
+		t.Fatalf("the recovery stream has cluster state %+v, want a leader", stream.Cluster)
+	}
+	member := cluster.Member(stream.Cluster.Leader)
+	if member < 0 {
+		t.Fatalf("the recovery stream leader %q is not one of the three test servers", stream.Cluster.Leader)
+	}
+	response, err := (&http.Client{Timeout: 5 * time.Second}).Get(cluster.Servers[member].MonitorURL() + "/varz")
+	if err != nil {
+		t.Fatalf("read the recovery leader's /varz: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("the recovery leader's /varz returned %d", response.StatusCode)
+	}
+	var status struct {
+		CPU     *float64 `json:"cpu"`
+		Version string   `json:"version"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+		t.Fatalf("decode the recovery leader's /varz: %v", err)
+	}
+	if status.CPU == nil || status.Version == "" {
+		t.Fatalf("the recovery leader's /varz has cpu=%v version=%q", status.CPU, status.Version)
+	}
+	return stream.Cluster.Leader, status.Version, *status.CPU
 }

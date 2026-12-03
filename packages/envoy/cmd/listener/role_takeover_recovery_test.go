@@ -700,3 +700,52 @@ func recoveryDeadlineAfterLostClaimReply(t *testing.T) {
 	}
 	crashRequireOneEach(t, "the next holder's deliveries", got, []string{late})
 }
+
+func TestTakeoverRecoveryRolloutAndRollbackKeepOneIsolatedStream(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	if err != nil {
+		t.Fatalf("connect the isolated three-replica recovery stream: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const role = "recovery-rollout-rollback"
+	item := contracts.Envelope{
+		EventID:       "evt_recovery_rollout_rollback",
+		Topic:         contracts.RoleTopicPrefix + role,
+		DedupeKey:     "recovery-rollout-rollback",
+		SourceSession: "ses_recovery_rollout_sender",
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	oldWriter, err := client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, "old-writer-copy")
+	if err != nil {
+		t.Fatalf("the writes-disabled writer stores its ordinary copy: %v", err)
+	}
+	oldCopy, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), oldWriter.Sequence)
+	if err != nil {
+		t.Fatalf("read the writes-disabled copy: %v", err)
+	}
+	if !oldCopy.RecoveryDeadline.IsZero() {
+		t.Fatalf("the writes-disabled copy has recovery deadline %s, want no new metadata", oldCopy.RecoveryDeadline)
+	}
+	deadline := time.Now().Add(-time.Second)
+	newWriter, err := client.PublishRecoveryCopy(ctx, bus.KeptRoleSubject(role), item, "new-writer-copy", deadline)
+	if err != nil {
+		t.Fatalf("the enabled writer stores its bounded copy: %v", err)
+	}
+	bounded, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), newWriter.Sequence)
+	if err != nil {
+		t.Fatalf("read the enabled writer's copy: %v", err)
+	}
+	if !bounded.RecoveryDeadline.Equal(deadline.Truncate(time.Millisecond)) {
+		t.Fatalf("the enabled copy deadline is %s, want %s", bounded.RecoveryDeadline, deadline.Truncate(time.Millisecond))
+	}
+	rollbackReader := listenerDeliveryHandlerConfig{takeoverRecovery: false}
+	verdict := judgeKeptRoleCopy(rollbackReader, role, "ses_recovery_rollout_holder",
+		session.SessionEntry{Capabilities: []string{"btw"}}, bounded, keptCopyClaim{},
+		time.Now, func(string, string) bool { return false })
+	if verdict.step != keptCopyDeadLetter {
+		t.Fatalf("the writes-disabled compatible reader gives the bounded copy verdict %+v, want expiry without forwarding", verdict)
+	}
+	t.Logf("R17 rollout/rollback: old writer deadline=%s, new writer deadline=%s, rollback reader step=%d", oldCopy.RecoveryDeadline, bounded.RecoveryDeadline, verdict.step)
+}

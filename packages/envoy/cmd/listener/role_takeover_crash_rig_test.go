@@ -83,7 +83,8 @@ func newCrashRig(t *testing.T) *crashRig {
 
 func newRecoveryCrashRig(t *testing.T) *crashRig {
 	t.Helper()
-	url := testnats.URL(t)
+	cluster := testnats.StartCluster(t, 3)
+	url := cluster.Servers[0].URL()
 	return newCrashRigAs(t, url, url, crashRigOptions{takeoverRecovery: true})
 }
 
@@ -93,13 +94,19 @@ func newCrashRigOn(t *testing.T, url string) *crashRig {
 	return newCrashRigAs(t, url, url)
 }
 
-// newCrashRigAs is newCrashRig over one server as two of its users: the listener's connections as
-// the user listenerURL carries, and the row's own - its sessions' stand-ins, its session's
-// connection and its view of the session consumers - as the user sessionsURL carries, so a row can
-// hold the listener to a grant its sessions and its reads do not share.
+// newCrashRigAs is newCrashRig over one NATS endpoint as two of its users: the listener's
+// connections as the user listenerURL carries, and the row's own - its sessions' stand-ins, its
+// session's connection and its view of the session consumers - as the user sessionsURL carries,
+// so a row can hold the listener to a grant its sessions and its reads do not share. Recovery
+// scenarios create their stream with the three replicas the deployed stream has.
 func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...crashRigOptions) *crashRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(1))
+	recovery := len(options) != 0 && options[0].takeoverRecovery
+	replicas := 1
+	if recovery {
+		replicas = 3
+	}
+	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(replicas))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -108,7 +115,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
-	cfg.takeoverRecovery = len(options) != 0 && options[0].takeoverRecovery
+	cfg.takeoverRecovery = recovery
 	if cfg.takeoverRecovery {
 		cfg.machineID = "gke"
 	}
