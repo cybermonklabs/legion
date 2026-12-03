@@ -71,7 +71,6 @@ dynamic func server.loadDocumentReferences sites=1 writes=
 dynamic func server.loadIssueWithProgress sites=1 writes=
 dynamic func server.loadIssues sites=1 writes=
 dynamic func server.loadMessage sites=1 writes=
-dynamic func server.loadReplyChain sites=1 writes=
 dynamic func server.markInboxReadThreads sites=1 writes=
 dynamic func server.messageDeliveryRoute sites=1 writes=
 dynamic func server.nextArtifactSlug sites=1 writes=
@@ -99,6 +98,7 @@ dynamic func server.readOwnerEventsV2 sites=1 writes=
 dynamic func server.readPersonNodes sites=2 writes=
 dynamic func server.readPostMarks sites=1 writes=
 dynamic func server.readPriorities sites=2 writes=
+dynamic func server.readReplyChain sites=1 writes=
 dynamic func server.recordPendingMessageDelivery sites=2 writes=
 dynamic func server.refreshMentionClaims sites=1 writes=
 dynamic func server.relatedOtherProjects sites=1 writes=
@@ -269,6 +269,7 @@ place decl duplicateKeyLexemesQuery sites=1 writes=
 place decl eventSelect sites=1 writes=
 place decl everySuggestion sites=1 writes=
 place decl everySuggestionRules sites=1 writes=
+place decl focusedReplyChainQuery sites=1 writes=
 place decl goingAppendEvent sites=1 writes=going_events
 place decl goingEndEvent sites=1 writes=going_events
 place decl goingEventsAfter sites=1 writes=
@@ -654,7 +655,6 @@ place func server.loadMessage sites=2 writes=
 place func server.loadMessageDeliveries sites=1 writes=
 place func server.loadMessageReplyChains sites=1 writes=
 place func server.loadProject sites=1 writes=
-place func server.loadReplyChain sites=1 writes=
 place func server.loadReviews sites=1 writes=
 place func server.loadUserAgentStates sites=1 writes=
 place func server.loadVersion sites=1 writes=
@@ -705,6 +705,7 @@ place func server.readAskForTransition sites=2 writes=
 place func server.readBroadcast sites=1 writes=
 place func server.readCommentListBasis sites=3 writes=
 place func server.readCommentRoutes sites=1 writes=
+place func server.readCommentThread sites=1 writes=
 place func server.readCommentThreadPage sites=1 writes=
 place func server.readDeclinedAsks sites=1 writes=
 place func server.readDuplicateCandidates sites=3 writes=
@@ -734,6 +735,7 @@ place func server.readPostMarks sites=1 writes=
 place func server.readPriorities sites=2 writes=
 place func server.readProjectsV2 sites=1 writes=
 place func server.readReferences sites=1 writes=
+place func server.readReplyChain sites=1 writes=
 place func server.readSearchRecordItems sites=1 writes=
 place func server.readableThreadAs sites=1 writes=
 place func server.recordCommentDeliveryResolution sites=1 writes=comment_deliveries
