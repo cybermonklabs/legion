@@ -136,14 +136,22 @@ check-ci-filters.sh (rule 29) fails on such a read that no `//ci:reads`, `//ci:r
 `//ci:builds` line of the file names: a line taken out would drop the file from that job's
 filter in silence, and a change to it would then start no job that runs the test.
 
-The changes job's generate mode does not run the check of rule 28 or rule 29
-(ci_filter_coverage.check_declared_reads): both judge only the `//ci:` lines and the Go files the
-tests read, and change no filter, so the mode that computes the filters leaves them to the
-ci-filters job, whose filter selects every Go file (`**/*.go` and `**/*_test.go`) and so runs them
-on every change that can fail them. The generate mode still runs rule 9's check_dead_patterns,
-since a file a `//ci:reads` line or a gate read names may be deleted outside that filter, where
-only the generate mode's own run, computing the filters from the whole tree, sees the pattern go
-dead.
+The changes job's generate mode runs the check of rule 28 and rule 29
+(ci_filter_coverage.check_declared_reads) only when the change creates a file the ci-filters job's
+own filter does not match (ci_filter_coverage.generate_runs_read_check). Both checks judge only the
+`//ci:` lines and the Go files the tests read, and change no filter, so the mode that computes the
+filters normally leaves them to the ci-filters job, whose filter selects every Go file (`**/*.go`
+and `**/*_test.go`) and so runs them on every change that can fail them. But a created file outside
+that filter is one no run of the ci-filters job the pull request starts would judge: an added file
+at a path an unchanged test already reads with no `//ci:` line goes unheld until a later pull
+request starts that job and fails on it. So when the change creates such a file the generate mode
+runs the check itself and falls open on its problem, as it did before this mode skipped it. The
+created files are the ones ci-filters-generate.sh diffs its base for (CI_FILTERS_BASE, the same base
+the filter comparison reads) and hands over through CI_FILTERS_CREATED; with no base, a base it
+cannot read, or a diff that fails, the mode falls open and runs the check. It prints one line saying
+whether the check ran and why. The generate mode always runs rule 9's check_dead_patterns, since a
+file a `//ci:reads` line or a gate read names may be deleted outside that filter, where only the
+generate mode's own run, computing the filters from the whole tree, sees the pattern go dead.
 
 The files become patterns in three forms (ci_filter_coverage.compressed): `<dir>/**` for a
 directory whose every file but its Go test files is read, `<dir>/*` for such a directory's own
@@ -4744,10 +4752,11 @@ It also holds every step a filter gates that names a declared script to a Run th
 4's script half in .github/scripts/check-ci-filters.sh's header says how a step names a script.
 
 It runs the full check, rule 28's and rule 29's among them (ci_filter_coverage.check_declared_reads),
-which the changes job's generate mode skips: that mode computes the filters and leaves the two
-read checks, which judge only the `//ci:` lines and change no filter, to this job, whose filter
-selects every Go file. The generate mode keeps rule 9's check_dead_patterns, which this job runs
-too.
+on every change, its filter selecting every Go file. The changes job's generate mode runs those two
+read checks only when the change creates a file this job's filter does not match, where no run of
+this job the pull request starts would judge it; otherwise it leaves them to this job, since they
+judge only the `//ci:` lines and change no filter. The generate mode keeps rule 9's
+check_dead_patterns, which this job runs too.
 
 ## What the proof editor's offline proof shows
 

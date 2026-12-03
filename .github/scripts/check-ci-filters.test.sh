@@ -2342,29 +2342,117 @@ check "so the check fails once the line is taken out" "$(is "$status" 1)"
 check "naming the test file and the path it reads" \
   "$(contains "$out" '::error file=mod/lib/assets_test.go::mod/lib/assets_test.go reads mod/assets/data.json')"
 
-# The changes job's generate mode, which computes the filters, does not run rule 29's read check
-# (ci_filter_coverage.check_declared_reads): it judges only the //ci: lines and changes no filter,
-# and the ci-filters job runs it in check mode, its filter selecting every Go file. So a test that
-# reads a path outside its module with no //ci: line fails the check mode and lets the generate
-# mode write its filters all the same; an engine that runs the check in the generate mode too
-# falls back to failing the case.
-echo "case: the generate mode skips rule 29's read check that the ci-filters job runs in check mode"
-root=$(fixture declared-read-generate-skips)
-replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
-run_check "$root"
-check "the check mode fails on the read no //ci: line names" "$(is "$status" 1)"
-check "naming the test file and the path" \
+# The changes job's generate mode runs rule 28's and rule 29's read check
+# (ci_filter_coverage.check_declared_reads) only when the change creates a file the ci-filters
+# job's own filter does not match, where no run of that job this pull request starts would judge
+# it: an added file at a path an unchanged test already reads with no //ci: line goes unheld until
+# a later pull request starts the ci-filters job and fails on it. Otherwise it leaves the check to
+# the ci-filters job, since it judges only the //ci: lines and changes no filter. The created
+# files are the ones ci-filters-generate.sh diffs its base for (CI_FILTERS_BASE) and hands over
+# through CI_FILTERS_CREATED; with no base, an unreadable base, or a failed diff the mode falls
+# open and runs the check. The real ci-filters job's filter is ci_filters; these cases give the
+# fixture's app job that filter name.
+# with_ci_filters <root>: rename the app job's filter to ci_filters, the filter the ci-filters job
+# carries, keeping its output and its if: in step.
+with_ci_filters() {
+  replace "$1/.github/ci-gates/app.py" 'GATE = gate("app", "app"' 'GATE = gate("ci_filters", "app"'
+  replace "$1/.github/workflows/ci.yaml" "$(every_job_output app)" "$(every_job_output ci_filters)"
+  replace "$1/.github/workflows/ci.yaml" "needs.changes.outputs.app == 'true'" "needs.changes.outputs.ci_filters == 'true'"
+}
+# reads_undeclared <root>: a lib test that reads fixtures/data.json through .. with no //ci: line.
+reads_undeclared() {
+  cat > "$1/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"testing"
+)
+
+func TestData(t *testing.T) {
+	if _, err := os.ReadFile("../../fixtures/data.json"); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+}
+
+echo "case: the generate mode runs the read check when a created file outside the ci-filters filter is read undeclared"
+root=$(fixture declared-read-generate-runs)
+with_ci_filters "$root"
+# base: a lib test that reads nothing outside its package, and no fixtures/data.json yet.
+cat > "$root/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import "testing"
+
+func TestData(t *testing.T) {}
+GO
+rm "$root/fixtures/data.json"
+base_commit=$(commit_all "$root" base)
+# head: the test reads a created file through .. with no //ci: line.
+reads_undeclared "$root"
+echo '{}' > "$root/fixtures/data.json"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode falls open on the undeclared read" \
+  "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+check "says the read check ran because the created file is outside the filter" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: fixtures/data.json is created outside the ci_filters filter$')"
+check "naming the test file and the path it reads" \
   "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through "../../fixtures/data.json", outside its module mod, and no //ci:reads')"
-run_generate "$root"
-check "the generate mode writes its filters all the same" "$(is "$status" 0)"
-check "and the filter holds the job's read set" "$(contains "$(filter_of app)" '^mod/lib/\*\*$')"
-# Control: an engine that runs the read check in the generate mode too fails the case.
+# Control: the engine of cfb3f323, which always skips the read check in the generate mode.
 rm "$root/.github/scripts/ci_filter_coverage.py"
 cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
-replace "$root/.github/scripts/ci_filter_coverage.py" 'if mode != "generate":' 'if mode != "generate-off":'
-run_generate "$root"
-check "with the skip reverted the generate mode falls open on the read" \
-  "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'if mode != "generate" or generate_runs_read_check(filters, quantifier):' 'if mode != "generate":'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "with the read check always skipped the generate mode writes its filters all the same" "$(is "$status" 0)"
+check "and the filter holds the job's read set" "$(contains "$(filter_of ci_filters)" '^mod/lib/\*\*$')"
+
+echo "case: the generate mode leaves the read check to the ci-filters job when every created file is under its filter"
+root=$(fixture declared-read-generate-left)
+with_ci_filters "$root"
+base_commit=$(commit_all "$root" base)
+# head: create a Go source file under the module, which the ci_filters filter selects.
+printf 'package lib\n\nfunc Added() {}\n' > "$root/mod/lib/added.go"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode exits 0" "$(is "$status" 0)"
+check "leaves the read check to the ci-filters job" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job: the 1 created file(s) are all under its filter$')"
+check "and does not run it" "$(is "$(contains "$out" 'the read check of rules 28 and 29 ran')" false)"
+left=$(cat "$root.generated.yaml")
+# Control: an engine that always runs the read check in the generate mode; the line shows it ran,
+# and the filters it writes are byte for byte the same, since the check changes no filter.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'if not matcher.covers(p)' 'if True'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the control runs the read check, the line showing it ran" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: ')"
+check "and writes the filters byte for byte the same as the skip" "$(is "$(cat "$root.generated.yaml")" "$left")"
+
+echo "case: the generate mode runs the read check when the base cannot be read"
+root=$(fixture declared-read-generate-unreadable-base)
+with_ci_filters "$root"
+# head reads a created file undeclared, so running the check falls open.
+reads_undeclared "$root"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE=0000000000000000000000000000000000000000
+check "the generate mode falls open" "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+check "says the read check ran because the created files could not be determined" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: the files the change creates could not be determined (no base, an unreadable base, or a diff that failed)$')"
+check "naming the undeclared read" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through "../../fixtures/data.json", outside its module mod, and no //ci:reads')"
+# Control: an engine that skips the read check when the created files are unknown; the generation
+# then writes its filters all the same.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'a diff that failed)")
+        return True' 'a diff that failed)")
+        return False'
+run_generate "$root" CI_FILTERS_BASE=0000000000000000000000000000000000000000
+check "with the unknown created files skipped the generate mode writes its filters all the same" "$(is "$status" 0)"
 
 # Rule 22: a gate that reads a harness under .github/scripts reads every script that harness links
 # into its fixtures (through every `for linked in ...` loop of the harness, not the last one only),
