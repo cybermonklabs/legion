@@ -56,7 +56,7 @@ Each step records one document of the root issue:
 | `criteria` | the Verification document (`verification.md`) |
 | `spec` | the primary document |
 
-Approve, register, use or report a result, plan or spec only after its version passes `skill://legion-worker/references/results.md`; refuse unexplained gaps. Report only faults that change a decision, plan or delivery. Review only if not author and on another family; else use fresh `task` with explicit other-family `model`. Only on service failure or unavailability, use another model of the author's family. Post verdict verbatim on the issue; name any refusal or substitute model and why.
+Before approval, registration, use or report, get a pass on that result, plan or spec version. Per `skill://legion-worker/references/results.md`, refuse specs or checks that permit `unknown` without saying why it stays open. Review another family's work yourself; else give it and the rule to fresh `task` with explicit other-family `model`. Only on outage or unavailability use another model of the author's family. Post verdict verbatim on the issue; name any refusal or substitute and why.
 Under `none`, `register_gate` the spec at its current version with no `step`, and request nothing.
 
 ## The armed gate

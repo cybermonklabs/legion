@@ -15,7 +15,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell every reader you dispatch to do the same.
 
-- Gap review before use.
+- [Gap review](references/design-gate.md). Report only faults that change a decision, plan or delivery.
 
 - Before you end a turn that waits on a person, make sure their question is open: a decision block, a `dispatch ask` or `dispatch request-approval`.
   A root's questions go on the root: one on a child starts no wait, and the tree stands still.
@@ -37,7 +37,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 2. Where you doubt that a design is the right thing to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist at all, what the smallest thing that gives the person what they asked for is, and what to delete.
 
-3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says, since a new version closes the gate, except two kinds it names.
+3. A root: use the gate guide. Spec edits close its gate, with two exceptions.
    A child: as `skill://legion-architect/references/decomposition.md`, "Creating children", says.
 
 4. Decompose, adopt, split across repositories or record a wait on other work as `skill://legion-architect/references/decomposition.md` says.
