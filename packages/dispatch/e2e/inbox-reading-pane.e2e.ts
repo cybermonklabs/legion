@@ -262,6 +262,7 @@ test("a withdrawn question the reader was answering keeps its text in the column
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const pane = inboxPane(page);
+    const listedRow = inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`);
     await page.goto(inboxAt(seed.anchoredAskId));
     const card = pane.getByTestId(`ask-${seed.anchoredAskId}`);
     await expect(card).toContainText(ANCHORED_QUESTION);
@@ -281,21 +282,20 @@ test("a withdrawn question the reader was answering keeps its text in the column
     await expect(card.locator("[data-ask-answer]")).toHaveCount(0);
     await expect.poll(() => paneHoldsText(page, typed)).toBe(true);
 
-    // The list lets this row go once the Inbox read the retraction started has answered, while
-    // the column keeps the question. A step taken while that read is still out gives the focus to
-    // this row first, and a row under the reader's focus is held in the list.
-    await expect(inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`)).toHaveCount(
-      0
-    );
+    // The list lets this row go once the Inbox read the retraction started has answered; the
+    // column still keeps the question and the reader's text. A step taken while that read is
+    // still out gives the focus to this row first, and a row under the reader's focus is held in
+    // the list.
+    await expect(listedRow).toHaveCount(0);
+    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
+    await expect.poll(() => paneHoldsText(page, typed)).toBe(true);
 
     // The column keeps the question until the reader selects another row, which shows that row's
     // question and nothing of this one: the question is gone from the Inbox and its row with it.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
     await expect(pane.getByTestId(`ask-${seed.anchoredAskId}`)).toHaveCount(0);
-    await expect(inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`)).toHaveCount(
-      0
-    );
+    await expect(listedRow).toHaveCount(0);
   } finally {
     await alice.close();
   }
