@@ -378,9 +378,9 @@ func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error
 
 // renderTreeWithLayout is renderTreeWithOffsets recording the rendering's pmdoc.Layout as well,
 // from the same render: for a write that hands the operation it writes through the rendering it
-// made of the tree it wrote, which a warm operation offers the room's update observer, whose
-// replica splices later updates into the layout beside the markdown (writtenRendering,
-// renderedReplica.keep).
+// made of the tree it wrote, which a warm operation offers the room's commit note, which may keep
+// it and splice later commits into the layout beside the markdown (writtenRendering,
+// renderedReplica.note).
 func renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
 	countDocumentRender(markdown)
@@ -416,8 +416,8 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 }
 
 // documentRenderingWithLayout is documentMarkdownWithOffsets that records the rendering's
-// pmdoc.Layout as well, from the same render, for a rendering the room's replica may keep and
-// splice a changed block into later (renderedReplica.updateChangesMarkdown).
+// pmdoc.Layout as well, from the same render, for a rendering the room may keep and splice a
+// changed block into later (renderedReplica.note).
 func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
 	countDocumentRender(markdown)
@@ -431,7 +431,7 @@ func replicaRenderingOf(tree *pmdoc.Node) (*replicaRendering, error) {
 	if err != nil {
 		return nil, err
 	}
-	return wholeReplicaRendering(markdown, offsets, layout), nil
+	return replicaRenderingWith(markdown, offsets, layout), nil
 }
 
 // documentRenderingValidWithLayout is documentRenderingWithLayout of a tree readForkTree already
@@ -466,8 +466,7 @@ func renderDocument(doc *crdt.Doc) (string, error) {
 }
 
 // readFragmentForRendering is the tree fragment holds, read without pmdoc.Read's deep copy
-// (pmdoc.ReadForRendering), for the two renders that read a room's live fragment:
-// renderDocumentForUpdate and renderFragmentMarkdown. A nil fragment is a document that is not
+// (pmdoc.ReadForRendering), for renderFragmentMarkdown. A nil fragment is a document that is not
 // loaded, and a tree the reader refuses is that document's schema error (documentSchemaError).
 func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
 	if fragment == nil {
@@ -480,26 +479,11 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 	return tree, nil
 }
 
-// renderDocumentForUpdate reads and renders the replica's fragment without copying its values.
-// The result carries the markdown, block offsets and layout of one render. The caller holds the
-// replica lock until it is done with the tree, including any walk to find the update's asks.
-func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (*pmdoc.Node, *replicaRendering, error) {
-	tree, err := readFragmentForRendering(fragment)
-	if err != nil {
-		return nil, nil, err
-	}
-	rendered, err := replicaRenderingOf(tree)
-	if err != nil {
-		return tree, nil, err
-	}
-	return tree, rendered, nil
-}
-
-// renderFragmentMarkdown is renderDocumentForUpdate's read and render without its layout and
-// without its tree: what fragment renders now, for the measures that compare one rendering with
-// another and keep neither's blocks - a live write's shadow (roomShadow.renderLocked) and the
-// fold of a document's stored updates (renderStoredFold) - which pmdoc.RenderWithLayout would
-// hand a pmdoc.Layout each has nothing to do with.
+// renderFragmentMarkdown is what fragment renders now, read without pmdoc.Read's copy and with
+// neither its layout nor its tree, for the measures that compare one rendering with another and
+// keep neither's blocks - a live write's shadow (roomShadow.renderLocked) and the fold of a
+// document's stored updates (renderStoredFold) - which pmdoc.RenderWithLayout would hand a
+// pmdoc.Layout each has nothing to do with.
 func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {

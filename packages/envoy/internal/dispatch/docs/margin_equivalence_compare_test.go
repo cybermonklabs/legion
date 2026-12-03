@@ -289,25 +289,15 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	side.classes.mu.Lock()
 	recorded := slices.Clone(side.classes.classes[classesFrom:])
 	side.classes.mu.Unlock()
-	tagged := 0
 	for _, class := range recorded {
-		if class.marginOnly {
-			tagged++
-		}
 		observed.Classes = append(observed.Classes, fmt.Sprintf("%s: recorded=%t contentChanged=%t durable=%t credited=%t",
 			class.origin, class.found, class.contentChanged, class.durable, class.credited))
-	}
-	switch {
-	case side.margin && flowErr == nil && tagged != r.marginWrites:
-		t.Errorf("the room was published %d margin writes tagged margin-only, want the %d this transaction made on a fork warm-built from it", tagged, r.marginWrites)
-	case !side.margin && tagged != 0:
-		t.Errorf("the room was published %d updates tagged margin-only by the whole-document write, which tags none", tagged)
 	}
 
 	if resident {
 		kept, fresh := keptAndFreshRendering(t, side.service, ids.artifact)
 		if kept != fresh {
-			t.Errorf("the room's replica keeps a rendering of %s, not the room's own %s", document.shown(kept), document.shown(fresh))
+			t.Errorf("the room keeps a rendering of %s, not the room's own %s", document.shown(kept), document.shown(fresh))
 		}
 		observed.Replica = kept
 	}

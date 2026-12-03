@@ -9,19 +9,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A read of a room whose replica holds no document copies the room and hands the copy to the
-// replica to start from (holdLive, startFromRead), so a room that is read and not written is
-// copied once rather than once a read. The copy stands for the room only while the room has
-// committed nothing the replica has yet to take, and the replica's own state is what says so:
-// no document and an empty log.
+// A read of a room whose read copy holds no document copies the room and hands the copy to the
+// room to start its read copy from (holdLive, startFromRead), so a room that is read and not
+// written is copied once rather than once a read. The copy stands for the room only while the
+// room has delivered every commit the copy holds and none it lacks, and the room's own state is
+// what says so: no document, an empty log, and no entry missed since the read took its copy
+// (renderedReplica.epoch).
 //
-// A recover leaves exactly that state and does not mean it. Here a commit lands between the
-// copy and the hand-over, the replica cannot place it, and recover empties the log and drops
-// the document (renderedReplica.recover): installed then, the copy is the room without that
-// commit, and every later read of the room answers from it - the room's next commit records a
-// fresh base the observer passes over, since the replica holds a document again, and the
-// updates built on the lost commit sit in the copy's pending set for as long as the room
-// stands. The replica must refuse a copy taken before a recover it did not see.
+// A read copy that could not take an entry leaves exactly that state and does not mean it. Here
+// a commit lands between the copy and the hand-over while the room's read copy holds no
+// document: its drain delivers it, and the read copy misses it. Installed then, the copy is the
+// room without that commit, and every later read of the room answers from it. The room must
+// refuse a copy taken before an entry its read copy missed.
 func TestAReadStartsNoReplicaBehindACommitARecoverTookAway(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -59,15 +58,14 @@ func TestAReadStartsNoReplicaBehindACommitARecoverTookAway(t *testing.T) {
 		}
 		once.Do(func() {
 			epochAtCopy = replica.epoch.Load()
-			// What a replica that cannot place the room's next commit holds: an apply that
-			// failed leaves no document (start, observe).
-			replica.mu.Lock()
+			// What a read copy that cannot take the room's next commit holds: an apply that
+			// failed leaves no document (renderedReplica.takeLocked).
+			replica.deliver.Lock()
 			replica.doc = nil
-			replica.mu.Unlock()
-			// The commit the copy was taken before. Its observer drains the log, finds no
-			// document to apply it to and recovers: the log is reset and the replica starts
-			// again at a fresh epoch, which leaves it holding no document and no pending
-			// update - the state the copy is taken for.
+			replica.deliver.Unlock()
+			// The commit the copy was taken before. Its observer drains the log and delivers it,
+			// finding no document to apply it to, which moves the epoch: the read copy holds no
+			// document and no pending update - the state the copy is taken for.
 			editAsPeer(t, service, artifactID, appendBlocks(t, lost+"\n"))
 			epochAfterLog = replica.epoch.Load()
 		})
@@ -79,10 +77,10 @@ func TestAReadStartsNoReplicaBehindACommitARecoverTookAway(t *testing.T) {
 	}
 	service.afterReadCopy = nil
 	if epochAfterLog == epochAtCopy {
-		t.Fatalf("the replica never recovered under the read (epoch %d throughout), so nothing here is tested", epochAtCopy)
+		t.Fatalf("the read copy missed no entry under the read (epoch %d throughout), so nothing here is tested", epochAtCopy)
 	}
 	if replica.log.Pending() != 0 {
-		t.Fatal("the recover left updates in the log, so the read's copy was refused for the log alone and nothing here is tested")
+		t.Fatal("the drain left updates in the log, so the read's copy was refused for the log alone and nothing here is tested")
 	}
 	release()
 

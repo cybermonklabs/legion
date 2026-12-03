@@ -27,11 +27,12 @@ import (
 
 // admissionRendering is what a document socket's admission check made of the state it read: the
 // tree it read from that state, and the rendering it made of that tree (replicaRendering: the
-// markdown and its pmdoc.Layout). The two travel together from the check to the room's load, which
-// takes them in place of reading and rendering the room again (onLoadDocument), so they are one
-// value at every hop between (preloadedDocument, roomLoad, takePreload, offerPreload). A room's
-// load renders the room itself unless it has both: a check that read no tree, and one whose render
-// failed for a reason other than the schema, each leave one of them nil.
+// markdown, its block offsets and its pmdoc.Layout). The two travel together from the check to the
+// room's load, which takes them in place of reading and rendering the room again
+// (onLoadDocument), so they are one value at every hop between (preloadedDocument, roomLoad,
+// takePreload, offerPreload). A room's load renders the room itself unless it has both: a check
+// that read no tree, and one whose render failed for a reason other than the schema, each leave
+// one of them nil.
 type admissionRendering struct {
 	tree      *pmdoc.Node
 	rendering *replicaRendering
@@ -41,8 +42,8 @@ type admissionRendering struct {
 // load ygo makes of the room next (servicePersistenceAdapter.LoadDoc), so a cold connection reads
 // and decodes the history once, and what that check made of that state (admissionRendering), which
 // the room's load takes in place of reading and rendering the room again (onLoadDocument) and
-// hands its replica as the rendering of the state the replica starts from (keepReplica), so a cold
-// connection renders the document once too. The map holds the first socket's offer of a room
+// keeps as the room's first rendering (keepReplica), so a cold connection renders the document
+// once too. The map holds the first socket's offer of a room
 // (offerPreload): a socket whose offer loses keeps no reference to its own, and an entry ends at
 // the room's load whether or not that load took it - the load takes it (takePreload) or, for one
 // offered while it ran, sweeps it (onLoadDocument), and an offer made once the room is loaded here
@@ -213,7 +214,7 @@ func socketRoom(r *http.Request) string {
 // SIGNIN_UNAVAILABLE as every other route refuses them (identity.WriteError). A socket's admission
 // resolves the caller and reads the document's issue once each, here, and hands both to ygo's
 // authorization of the same request (authorize) on the connection's state; a warm room's schema
-// verdict is the one its update observer recorded (residentVerdict), so admitting a socket to a
+// verdict is the one its commit note recorded (residentVerdict), so admitting a socket to a
 // warm room walks no rooms and renders nothing, and a cold one renders its document once
 // (admitDocument).
 //
@@ -422,11 +423,11 @@ func (c *processHeaderConn) Write(p []byte) (int, error) {
 // `/text` answers with (readDocument), so a socket is refused exactly when that read is
 // ErrDocOutsideSchema or ErrDocNewerContent.
 //
-// A resident room's update observer has rendered the room after every update it took, as that
+// A resident room's commit note has classified every commit, under the document's lock, as that
 // read renders it, and recorded the verdict (residentVerdict), which is taken as it stands: a
 // room it found inside the schema renders nothing here, and one it found outside is refused
-// without a read. Only a room with no verdict - not resident, or with a replica that lost the
-// room's state - is rendered here. The tree is read either way, since the document's since is
+// without a read. Only a room with no verdict - not resident, or one whose note failed - is
+// rendered here. The tree is read either way, since the document's since is
 // read off it and no rendering records it; for a resident room that read holds the room's own
 // document and makes no query of the stored history (heldTree). A cold socket offers the state it
 // read, and what it rendered of it, to the room's load (offerPreload), and withdraw is what the

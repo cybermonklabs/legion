@@ -25,7 +25,7 @@ import (
 //
 //  1. Classes. An update's content_changed is measured against the state its stored prefix folds
 //     to: true when either side does not render, otherwise whether the rendered markdown differs
-//     (the measure updateChangesMarkdown applies to a live update).
+//     (the measure the room's commit note applies to a live update, renderedReplica.note).
 //  2. Versions. A version's markdown is the render of the fold through its doc_update_version. A
 //     version another renderer version wrote, or none stamped (renderer_version), holds that
 //     render where its markdown reads as it (readsAs): a renderer change leaves every

@@ -82,7 +82,8 @@ func TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes
 	}
 	log := live.OpenUpdateLog()
 	defer log.Close()
-	replica := service.keepReplica(live, log, nil)
+	replica := service.keepReplica("room", live, log, nil, nil, nil)
+	replica.arm(live)
 	// The log records its base as of just before this commit, so the replica starts from the
 	// room and takes the crafted element: the tree read walks a replica, not a copy of the room.
 	// The fragment is taken before the transaction, which holds the document's lock.
@@ -90,7 +91,7 @@ func TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes
 	live.Transact(func(txn *crdt.Transaction) {
 		fragment.InsertElement(txn, 0, crdt.NewYXmlElement("callout"))
 	})
-	replica.observe("room")
+	replica.observe()
 	if replica.doc == nil {
 		t.Fatal("the replica holds no state, so the tree read took its copy from the room instead of walking it")
 	}

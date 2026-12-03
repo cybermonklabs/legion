@@ -17,8 +17,8 @@ import (
 // returns nil: a document with none still returns an empty map, which askBlockSources.author
 // reads as "no block is unindexed" rather than as an unknown baseline
 // (askBlockSources.observed). A nil map therefore comes from no walk of a tree, only from a
-// caller that could not read the document it meant to walk
-// (renderedReplica.spliceTouched, observeAskBlocksForUpdate).
+// caller that knows no ask blocks of the document it meant to walk (a commit note whose state
+// does not render, observeAskBlocksForUpdate).
 func askBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	addAskBlockIDs(ids, tree)
@@ -27,7 +27,7 @@ func askBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 
 // addAskBlockIDs adds to ids the id of every ask block tree holds, skipping an ask block carrying
 // none: what askBlockIDs collects for a whole document, for a caller that collects the ask blocks
-// of several trees into one set (renderedReplica.spliceTouched).
+// of several trees into one set.
 func addAskBlockIDs(ids map[string]struct{}, tree *pmdoc.Node) {
 	pmdoc.WalkAskBlocks(tree, func(id string) {
 		if id != "" {

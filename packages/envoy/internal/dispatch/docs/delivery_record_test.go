@@ -4,13 +4,14 @@ package docs
 
 // The class recorder of the commit classification tests (commit_classification_test.go) has two
 // bodies with one API: this file, the default, and delivery_record_base_test.go, which a run of the
-// head's tests on the base tree takes with -tags infra7452base. Both hold the base's recorder
-// today: it wraps the room's drainClassifier, so the tests build and run on a tree that has no
-// commit note of its own. The commit that hands each delivery to a test hook of the head's rewrites
-// this file alone, and gives a replay no position (replayTakesAPosition).
+// head's tests on the base tree takes with -tags infra7452base. This one is the head's: it records
+// each delivery from the hook every drain hands each entry to (commitHooks.afterClassDelivered),
+// with the entry's commit note, and the class each delivery queued from the hook queueUpdateClass
+// runs (OnClassQueuedForTest). A replay takes no position here (replayTakesAPosition).
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sync"
 	"testing"
@@ -21,9 +22,10 @@ import (
 )
 
 // replayTakesAPosition says whether this tree gives a replay - an entry of the room's log that
-// commits nothing of the document's state (streamEntry.replay) - a commit position. The base's
-// replica moves its seq for every entry it takes, a replay included (renderedReplica.takeLocked).
-const replayTakesAPosition = true
+// commits nothing of the document's state (streamEntry.replay) - a commit position. The head's
+// commit note counts noted commits, and ygo notes no replay, so a replay is delivered at position
+// 0 (renderedReplica.takeLocked).
+const replayTakesAPosition = false
 
 // queuedClassFlags is the class one delivery queued, as the head's queue hook reports it
 // (OnClassQueuedForTest): whether it changed the content, and whether it was queued already stored.
@@ -39,12 +41,11 @@ type deliveredClass struct {
 	// logged is the delivered entry: Update, Parked and Origin copied (the byte slices cloned), and
 	// Note as the log held it.
 	logged crdt.LoggedUpdate
-	// contentChanged is the queued class's where the head queued one, and otherwise the
-	// classifier's argument; at the base always the classifier's argument.
+	// contentChanged is the queued class's where the delivery queued one, and otherwise its commit
+	// note's.
 	contentChanged bool
-	// asks are the sorted ask block ids of the state the commit left. At the base they are the
-	// classifier's asks when the commit changed the markdown, and otherwise askBlockIDs over the
-	// replica's own document, read under the replica's lock.
+	// asks are the sorted ask block ids of the state the commit left, as its commit note read them
+	// under the document's lock; empty for a replay.
 	asks []string
 	// verdict is the commit's schema verdict: "inside", "outside" or "unknown".
 	verdict string
@@ -78,9 +79,10 @@ type deliveryRecord struct {
 
 // recordDeliveries records every delivery of artifactID's rooms on service from now on, and each of
 // their loads, by wrapping service.srv.OnLoadDocument as recordClasses does
-// (room_behind_head_test.go). It must be called before the room loads, and before any other room
-// of service loads while the wrapper is set, since ygo reads the hook as it loads a room. Each
-// recorded load's stream is closed when the test ends.
+// (room_behind_head_test.go), and the class each delivery queued. It must be called before the
+// room loads, and before any other room of service loads while the wrapper is set, since ygo reads
+// the hook as it loads a room. Each recorded load's stream is closed, and the hooks cleared, when
+// the test ends.
 func recordDeliveries(t testing.TB, service *Service, artifactID string) *deliveryRecord {
 	t.Helper()
 	if service.srv.GetDoc(artifactID) != nil {
@@ -112,43 +114,38 @@ func recordDeliveries(t testing.TB, service *Service, artifactID string) *delive
 		record.mu.Lock()
 		record.loaded = append(record.loaded, loaded)
 		record.mu.Unlock()
-		replica := service.replicaOf(doc)
-		if replica == nil {
-			return nil
-		}
-		// The load set the classifier before ygo hands the room to anyone, and nothing has
-		// drained the room's log yet, so the swap is the first thing any drain sees.
-		replica.mu.Lock()
-		defer replica.mu.Unlock()
-		classify := replica.classify
-		replica.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks func() map[string]struct{}) (bool, bool, bool) {
-			// Called by the drain under the replica's lock, where the replica holds the state this
-			// commit left and the verdict its rendering recorded (renderedReplica.takeLocked).
-			var ids map[string]struct{}
-			switch {
-			case contentChanged && asks != nil:
-				ids = asks()
-			case !contentChanged && replica.doc != nil:
-				if valid, err := treeOfUnshared(replica.doc); err == nil {
-					ids = askBlockIDs(valid.Node())
-				}
-			}
-			record.deliver(deliveredClass{
-				instance:       cursor,
-				seq:            seq,
-				logged:         cloneLoggedUpdate(logged),
-				contentChanged: contentChanged,
-				asks:           sortedIDs(ids),
-				verdict:        verdictName(schemaVerdict(replica.verdict.Load())),
-			})
-			if classify == nil {
-				return false, false, false
-			}
-			return classify(logged, seq, contentChanged, asks)
-		}
 		return nil
 	}
+	// Called under the room's deliver, for each entry a drain hands over, before the room's
+	// classifier queues its class: what it records is the note's, the class the commit got under
+	// the document's lock, and the queue hook below fills in the class the delivery queued.
+	delivered := func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote) {
+		if room != artifactID {
+			return
+		}
+		delivery := deliveredClass{instance: cursor, seq: seq, logged: cloneLoggedUpdate(logged), asks: []string{}}
+		if note != nil {
+			delivery.contentChanged = note.contentChanged
+			delivery.asks = sortedIDs(note.asks)
+			delivery.verdict = note.verdict.String()
+			raw, err := json.Marshal(note)
+			if err != nil {
+				t.Errorf("encode the commit note of the delivery at position %d: %v", seq, err)
+			}
+			delivery.note = raw
+		}
+		record.deliver(delivery)
+	}
+	service.commitHooks.afterClassDelivered.Store(&delivered)
+	service.OnClassQueuedForTest(func(room string, cursor any, seq uint64, contentChanged, stored bool) {
+		if room != artifactID {
+			return
+		}
+		record.queued(cursor, seq, queuedClassFlags{contentChanged: contentChanged, stored: stored})
+	})
 	testcleanup.Add(t, func() {
+		service.commitHooks.afterClassDelivered.Store(nil)
+		service.OnClassQueuedForTest(nil)
 		for _, loaded := range record.loads() {
 			loaded.stream.Close()
 		}
@@ -161,6 +158,22 @@ func (r *deliveryRecord) deliver(delivered deliveredClass) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.delivered = append(r.delivered, delivered)
+}
+
+// queued records the class a delivery queued, on the latest delivery of its room instance at its
+// position: the delivery hook ran before the classifier queued it. Its contentChanged is then the
+// queued class's.
+func (r *deliveryRecord) queued(instance any, seq uint64, flags queuedClassFlags) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for index := len(r.delivered) - 1; index >= 0; index-- {
+		delivery := &r.delivered[index]
+		if delivery.instance == instance && delivery.seq == seq && seq != 0 {
+			delivery.queued = &flags
+			delivery.contentChanged = flags.contentChanged
+			return
+		}
+	}
 }
 
 // deliveries is a copy of every delivery recorded so far, in delivery order.

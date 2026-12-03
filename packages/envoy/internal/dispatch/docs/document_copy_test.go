@@ -391,8 +391,8 @@ func TestTheRoomsRenderedReplicaHoldsWhatACommitParked(t *testing.T) {
 	if got, err := renderDocument(room); err != nil || got != want {
 		t.Fatalf("the room renders %q (%v), want the browser's %q", got, err, want)
 	}
-	replica.mu.Lock()
-	defer replica.mu.Unlock()
+	replica.deliver.Lock()
+	defer replica.deliver.Unlock()
 	if replica.doc == nil {
 		t.Fatal("the replica holds no document")
 	}
@@ -425,12 +425,12 @@ func peerAppend(t *testing.T, peer *crdt.Doc, markdown string) {
 	})
 }
 
-// replicaState is the replica's whole state, parked structs and deletions included, taken under
-// the lock its update observer holds, as a read served from the replica takes it.
+// replicaState is the room's read copy's whole state, parked structs and deletions included, taken
+// holding the room's deliver, as a read served from the copy takes it.
 func replicaState(t *testing.T, replica *renderedReplica) []byte {
 	t.Helper()
-	replica.mu.Lock()
-	defer replica.mu.Unlock()
+	replica.deliver.Lock()
+	defer replica.deliver.Unlock()
 	if replica.doc == nil {
 		t.Fatal("the replica holds no document")
 	}

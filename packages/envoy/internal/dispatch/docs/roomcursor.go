@@ -102,7 +102,7 @@ type roomLoad struct {
 	// once it loads (onLoadDocument). rendered is what a document socket's admission made of the
 	// state the load took (takePreload, admissionRendering): the tree it read from it and what it
 	// rendered of that tree, which the room's load takes rather than reading and rendering the
-	// room again (takeLoaded) and hands the room's replica (keepReplica); zero when the load read
+	// room again (takeLoaded) and keeps as its first rendering (keepReplica); zero when the load read
 	// the store itself.
 	size     int
 	rendered admissionRendering

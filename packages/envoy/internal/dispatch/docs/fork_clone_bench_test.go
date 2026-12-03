@@ -35,7 +35,7 @@ func BenchmarkWriteFork(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				var state []byte
-				replica.atPoint("bench", live, func(_ uint64, doc *crdt.Doc) {
+				replica.atPoint(live, func(_ uint64, doc *crdt.Doc) {
 					state = crdt.EncodeStateAsUpdateV1(doc, nil)
 				})
 				if _, err := buildFork(forkWriteClient, state); err != nil {
@@ -48,7 +48,7 @@ func BenchmarkWriteFork(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				var fork *crdt.Doc
-				replica.atPoint("bench", live, func(_ uint64, doc *crdt.Doc) { fork = doc.Clone(options...) })
+				replica.atPoint(live, func(_ uint64, doc *crdt.Doc) { fork = doc.Clone(options...) })
 				if fork == nil {
 					b.Fatal("the replica has nothing to clone")
 				}
@@ -63,7 +63,7 @@ func BenchmarkWriteFork(b *testing.B) {
 					b.Fatal("the replica has nothing to read")
 				}
 				crdt.EncodeStateAsUpdateV1(doc, nil)
-				replica.mu.Unlock()
+				replica.deliver.Unlock()
 			}
 		})
 		b.Run(name+"/lock/clone", func(b *testing.B) {
@@ -75,7 +75,7 @@ func BenchmarkWriteFork(b *testing.B) {
 					b.Fatal("the replica has nothing to read")
 				}
 				doc.Clone(options...)
-				replica.mu.Unlock()
+				replica.deliver.Unlock()
 			}
 		})
 	}

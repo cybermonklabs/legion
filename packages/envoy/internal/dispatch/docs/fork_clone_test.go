@@ -211,12 +211,13 @@ func TestAClonedForkAndItsReplicaAreIndependent(t *testing.T) {
 	}
 	log := live.OpenUpdateLog()
 	defer log.Close()
-	replica := service.keepReplica(live, log, nil)
+	replica := service.keepReplica("room", live, log, nil, nil, nil)
+	replica.arm(live)
 	// A commit of its own gives the replica the room's state to follow before the fork is read,
 	// so the fork clones the replica the update observer keeps rather than the copy a first read
 	// of a replica holding none starts it from (renderedReplica.atPoint).
 	typeIntoLastParagraph(t, live, "first ")
-	replica.observe("room")
+	replica.observe()
 	if replica.doc == nil {
 		t.Fatal("the replica holds no state after the room's commit, so the fork below is no clone of it")
 	}
@@ -245,7 +246,7 @@ func TestAClonedForkAndItsReplicaAreIndependent(t *testing.T) {
 	}
 
 	typeIntoLastParagraph(t, live, "second ")
-	replica.observe("room")
+	replica.observe()
 	if after := replicaEncoding(t, replica); bytes.Equal(after, replicaState) {
 		t.Fatal("the room's commit left the replica encoding as it did before")
 	}
@@ -285,12 +286,13 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	}
 	log := live.OpenUpdateLog()
 	defer log.Close()
-	replica := service.keepReplica(live, log, nil)
+	replica := service.keepReplica("room", live, log, nil, nil, nil)
+	replica.arm(live)
 	// A commit of its own gives the replica the room's state to follow before the fork is read,
 	// so the fork clones the replica the update observer keeps rather than the copy a first read
 	// of a replica holding none starts it from (renderedReplica.atPoint).
 	typeIntoLastParagraph(t, live, "first ")
-	replica.observe("room")
+	replica.observe()
 	if replica.doc == nil {
 		t.Fatal("the replica holds no state after the room's commit, so the fork below is no clone of it")
 	}
@@ -330,14 +332,14 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	}
 }
 
-// replicaEncoding is the replica's document encoded, taken under the replica's lock as every
-// read of it is.
+// replicaEncoding is the room's read copy encoded, taken holding the room's deliver as every read
+// of it is.
 func replicaEncoding(t *testing.T, replica *renderedReplica) []byte {
 	t.Helper()
 	doc := replica.hold()
 	if doc == nil {
 		t.Fatal("the replica holds no document to encode")
 	}
-	defer replica.mu.Unlock()
+	defer replica.deliver.Unlock()
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }

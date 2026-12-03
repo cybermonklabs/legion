@@ -45,9 +45,9 @@ func TestAPeerApplyErrorStillStoresWhatTheRoomParked(t *testing.T) {
 			service.rooms.Store("r", state)
 			room := newDocumentCopy()
 			room.Transact(typeParagraph(room, "seed"))
-			replica := service.keepReplica(room, room.OpenUpdateLog(), nil)
+			replica := service.keepReplica("r", room, room.OpenUpdateLog(), nil, nil, nil)
 			instance := &roomInstance{}
-			replica.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks func() map[string]struct{}) (bool, bool, bool) {
+			replica.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks map[string]struct{}) (bool, bool, bool) {
 				return service.classifyDrained("r", instance, logged, seq, changed, asks)
 			}
 			room.OnAfterTransaction(func(txn *crdt.Transaction) {
@@ -55,6 +55,7 @@ func TestAPeerApplyErrorStillStoresWhatTheRoomParked(t *testing.T) {
 					service.observeRoomUpdates("r", replica)
 				}
 			})
+			replica.arm(room)
 			err := service.onPeerUpdate(websocket.PeerUpdateInfo{Room: "r", Doc: room}, func() error {
 				return crdt.ApplyUpdateV1(room, update, nil)
 			})

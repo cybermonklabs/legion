@@ -280,8 +280,8 @@ func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc
 	waitForLandedAppends(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
 	replica := service.replicaOf(live)
-	if replica == nil || replica.doc == nil || replica.foreign.Load() != 1 {
-		t.Fatal("the warm-up edit left no replica standing at one foreign update")
+	if replica == nil || replica.doc == nil || commitPositionOf(live, replica) != 1 {
+		t.Fatal("the warm-up edit left no rendering state at the room's one commit")
 	}
 	sh.check(t)
 	return service, artifactID, sh, live, replica

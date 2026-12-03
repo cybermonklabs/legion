@@ -319,9 +319,9 @@ type Service struct {
 	// through the update's wake.
 	afterMarkMiss func(room string)
 	// afterReadCopy runs once a read of a room has copied the room's document (holdLive) and
-	// before that copy is offered to the room's replica (startFromRead). Nil outside tests;
-	// tests use it to commit into the room, and to leave the room's replica recovered, in the
-	// one window where the copy no longer stands for the room.
+	// before that copy is offered to the room's read copy (startFromRead). Nil outside tests;
+	// tests use it to commit into the room in the one window where the copy no longer stands for
+	// the room.
 	afterReadCopy func(room string)
 	// afterCaptureAuthorsTake runs after a room-backed version capture has bounded the in-flight
 	// credits it lists and before it reads the room. Nil outside tests; tests use it to edit the
@@ -399,16 +399,16 @@ type Service struct {
 	beforeSettleCommit func(room string)
 	// beforeObserveUpdate runs in a room's update observer, which ygo runs once the update's
 	// transaction has released the document, before the observer drains the room's update log -
-	// classifying and crediting its own update and every other committed before it that no
-	// observer has reached yet. A repair's observer does not run it. Nil outside tests; tests use
-	// it to hold an observer before it classifies anything: the held update stays unclassified
-	// unless another transaction's observer, or an exact read (readPoint), reaches the log first,
-	// which classifies it in commit order (renderedReplica).
+	// delivering its own update and every other committed before it that no drainer has reached
+	// yet. A repair's observer does not run it. Nil outside tests; tests use it to hold an
+	// observer before it delivers anything: the held update stays undelivered unless another
+	// transaction's observer, or an exact read (readPoint), reaches the log first, which delivers
+	// it in commit order (renderedReplica).
 	beforeObserveUpdate func(room string)
 	// afterCreditUpdate runs in a room's update observer once its drain of the update log has
-	// classified a content change, credited its authors and recorded each update's class, outside
-	// the replica's lock, and before it arms the room's settlement. Nil outside tests; tests use it
-	// to hold that window, in which the observer's own update is credited and pending
+	// delivered a content change, credited its authors and recorded each update's class, outside
+	// the room's deliver, and before it arms the room's settlement. Nil outside tests; tests use
+	// it to hold that window, in which the observer's own update is credited and pending
 	// (queueUpdateClass) but not handed to persistence, whose observer runs after this one.
 	afterCreditUpdate func(room string)
 	// afterLiveCommit runs once a transaction's writes to a document have committed and the
@@ -572,13 +572,16 @@ type Service struct {
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
 	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
-	// replicas holds, for each resident room document, a weak pointer to the replica its update
-	// observer keeps (weak.Pointer[renderedReplica]), which the document's reads walk (readLive),
-	// keyed by a weak pointer to that document (keepReplica).
+	// replicas holds, for each resident room document, a weak pointer to the rendering state its
+	// room keeps (weak.Pointer[renderedReplica]), which classifies its commits and which the
+	// document's reads walk (readLive), keyed by a weak pointer to that document (keepReplica).
 	replicas sync.Map
-	// renderPaths counts how the renderings the rooms' update observers and the document writes
-	// need were had (renderPathCounts); every replica counts on it (keepReplica).
+	// renderPaths counts how the renderings the rooms' commit notes and the document writes need
+	// were had (renderPathCounts); every room counts on it (keepReplica).
 	renderPaths renderPathCounts
+	// commitHooks are the test hooks of the rooms' commit notes, deliveries and queued classes
+	// (commitHooks); every room reads them (keepReplica).
+	commitHooks commitHooks
 	// forkTrees counts the trees read off write transactions' forks and the reads that taking the
 	// write's rendering in their place avoided (forkTreeCounts).
 	forkTrees forkTreeCounts

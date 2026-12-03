@@ -280,7 +280,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if replayed == nil {
 		t.Fatal("the rendered replica did not drain the room's log")
 	}
-	defer replica.mu.Unlock()
+	defer replica.deliver.Unlock()
 	live, err := snapshotDocument(room)
 	if err != nil {
 		t.Fatalf("copy the live room: %v", err)

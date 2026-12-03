@@ -57,7 +57,8 @@ func driveCorpusRooms(t *testing.T, compare func(at corpusRoom)) (comparisons, d
 			t.Fatalf("load %s into a room: %v", name, err)
 		}
 		log := live.OpenUpdateLog()
-		replica := service.keepReplica(live, log, nil)
+		replica := service.keepReplica(name, live, log, nil, nil, nil)
+		replica.arm(live)
 
 		compare(corpusRoom{service, replica, name, live, name + ": a room with no transaction"})
 		comparisons++
@@ -80,7 +81,7 @@ func driveCorpusRooms(t *testing.T, compare func(at corpusRoom)) (comparisons, d
 		} {
 			edit.edit()
 			if index%2 == 0 {
-				replica.observe(name)
+				replica.observe()
 			}
 			compare(corpusRoom{service, replica, name, live, name + ": " + edit.what})
 			comparisons++

@@ -63,10 +63,10 @@ var stormMarks = []string{"strong", "emphasis", "inlineCode", "strike_through", 
 // TestRenderReuseARandomisedEditStorm drives a live room with randomised browser edits - typing,
 // deleting, marking, inserting, deleting, moving and replacing top-level blocks, several blocks in
 // one transaction, attribute changes, margin writes, and two peers editing one state concurrently
-// - and holds the replica's rendering and every update's class to the shadow's independent whole
-// render after every commit. The touched blocks each update's splice is given come from
-// noteChangedTypes, the replica's own record of what its document's transactions changed, not
-// from the test, which is what the pmdoc differential cannot reach.
+// - and holds the room's rendering and every update's class to the shadow's independent whole
+// render after every commit. The changed, inserted and deleted blocks each commit's splice is
+// given come from the room's commit note, its own record of what each commit changed, not from the
+// test, which is what the pmdoc differential cannot reach.
 func TestRenderReuseARandomisedEditStorm(t *testing.T) {
 	t.Parallel()
 	seeds, edits := []uint64{1, 2, 3, 4, 5, 6, 7, 8}, 320
@@ -115,7 +115,6 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 	}
 
 	kinds := map[string]int{}
-	recovered := 0
 	for edit := range edits {
 		p := bob
 		if rng.IntN(4) == 0 {
@@ -265,26 +264,13 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 			alice.flush()
 			kinds["concurrent"] += 2
 		}
-		if edit%73 == 72 {
-			// A forced recover: the replica cannot place the next update, so it starts again
-			// from a base the room's load never rendered. The next update is a keystroke, so
-			// recover's own class for an update it could not place - a content change with no
-			// ask blocks, which main answers too - is what the document did.
-			forceRecover(service.replicaOf(service.srv.GetDoc(artifactID)))
-			bob.sync()
-			if text := pickText(bob); text != nil {
-				typeInto(bob, text)
-				recovered++
-			}
-		}
 	}
 
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
 	paths := m.since()
-	t.Logf("seed %d: edits %v, recovers %d; paths incremental %d, whole %d, untouched %d, reused %d, marginOnly %d, catchUpFromLoad %d, catchUpRendered %d",
-		seed, kinds, recovered, paths.observerIncremental, paths.observerRendered, paths.observerUntouched,
-		paths.observerReused, paths.observerMarginOnly, paths.catchUpFromLoad, paths.catchUpRendered)
+	t.Logf("seed %d: edits %v; paths incremental %d, whole %d, untouched %d, reused %d",
+		seed, kinds, paths.observerIncremental, paths.observerRendered, paths.observerUntouched, paths.noteReused)
 	if paths.observerIncremental == 0 {
 		t.Errorf("seed %d spliced no update: the storm proved nothing about the incremental path", seed)
 	}

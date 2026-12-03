@@ -269,7 +269,7 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 
 // measure applies class's update to the shadow, after the repairs before it, and reports whether
 // it changed the rendered markdown: true when either side does not render, the measure the room's
-// replica uses (updateChangesMarkdown). A class is measured once: a flush that rolled back leaves
+// commit note uses (renderedReplica.note). A class is measured once: a flush that rolled back leaves
 // its measure for the next, since the shadow holds the update already.
 //
 // A shadow released since the flush copied the room's window (release) has no document left to

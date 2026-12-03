@@ -65,7 +65,7 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 						b.Fatal("the replica has nothing to read")
 					}
 					_, readErr := read.read(doc)
-					replica.mu.Unlock()
+					replica.deliver.Unlock()
 					if readErr != nil {
 						b.Fatal(readErr)
 					}
@@ -84,11 +84,11 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 // browsers while reads of the room run beside it: none, one every 250 ms, or one after another,
 // each through a copy (snapshotDocument, as main read) or through readLive. ygo broadcasts a
 // peer's update only once the room's update observer has returned, so a keystroke's latency here
-// is its transaction on the live document and the observer's whole turn with the replica
-// (renderedReplica.observe): the drain of the room's update log, the update applied to the
-// replica, and the render (renderDocumentForUpdate), which skips pmdoc.Read's copy since the tree
-// it renders never outlives the call. 120 keystrokes 20 ms apart on a 200 KiB document; each run
-// reports the latencies' percentiles in milliseconds.
+// is its transaction on the live document, under whose lock the room's commit note classifies it
+// (renderedReplica.note: a splice of the block it changed), and the observer's whole turn with
+// the room's log (renderedReplica.observe): the drain, the update applied to the room's read copy,
+// and its delivery. 120 keystrokes 20 ms apart on a 200 KiB document; each run reports the
+// latencies' percentiles in milliseconds.
 func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	live := benchmarkLiveDocument(b, 200<<10)
 	texts := paragraphTexts(live)
@@ -153,7 +153,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 						time.Sleep(20 * time.Millisecond)
 						start := time.Now()
 						live.Transact(func(txn *crdt.Transaction) { texts[0].Insert(txn, 0, "y", nil) })
-						replica.observe("bench")
+						replica.observe()
 						latencies = append(latencies, time.Since(start))
 					}
 					close(stop)
@@ -169,20 +169,22 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	}
 }
 
-// benchmarkReplica is live's replica as a room's update observer keeps it (keepReplica), holding
-// every update live has committed: an empty transaction gives its update log the base it starts
-// from. The log is closed when the benchmark ends, so live does not go on logging for it.
+// benchmarkReplica is live's rendering state as a room keeps it (keepReplica), its note armed,
+// holding every update live has committed: an empty transaction gives its update log the base its
+// read copy starts from. The log is closed when the benchmark ends, so live does not go on
+// logging for it.
 func benchmarkReplica(b *testing.B, service *Service, live *crdt.Doc) *renderedReplica {
 	b.Helper()
 	log := live.OpenUpdateLog()
 	testcleanup.Add(b, log.Close)
-	replica := service.keepReplica(live, log, nil)
+	replica := service.keepReplica("bench", live, log, nil, nil, nil)
+	replica.arm(live)
 	live.Transact(func(*crdt.Transaction) {})
-	replica.observe("bench")
+	replica.observe()
 	if replica.hold() == nil {
 		b.Fatal("the replica holds no document after its first drain")
 	}
-	replica.mu.Unlock()
+	replica.deliver.Unlock()
 	return replica
 }
 

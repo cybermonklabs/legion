@@ -649,12 +649,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// The room is still loading: ygo hands its document to no peer or caller until this hook
 	// returns (sjawhar/ygo v1.55.1-sami.2, provider/websocket/server.go:1903-1994: loadRoom closes
 	// the room's ready barrier after it), so nothing writes the tree while this walks it. Its
-	// rendering, with the layout recorded with it, goes to the room's replica (keepReplica, below),
-	// whose first run takes it as its base's: nothing from here to OpenUpdateLog hands the document
-	// to anything, so the state rendered here is the one the log opens on
-	// (renderedReplica.start). This load holds it only until it hands it over. A load that took a
-	// cold socket's preload takes the tree and the rendering that socket's admission made of the
-	// same state, found inside the schema (roomLoad.takeLoaded), so the document is rendered once.
+	// rendering, with the layout and block offsets recorded with it, is the room's rendering state's
+	// first (keepReplica, below), which the room holds from here on and its first commit is
+	// classified against. A load that took a cold socket's preload takes the tree and the
+	// rendering that socket's admission made of the same state, found inside the schema
+	// (roomLoad.takeLoaded), so the document is rendered once.
 	var size int
 	var rendered admissionRendering
 	if value, ok := s.roomLoads.Load(room); ok {
@@ -752,13 +751,14 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		s.scheduleSettleLocked(room, state)
 	}
 	s.unlockState(room, state)
-	// Before ygo hands out the room, open its commit log and install the note that advances
-	// the fragment generation (keepReplica). The load's rendering belongs to generation
-	// zero. The replica starts with its schema verdict and moves it on as it renders updates.
-	replica := s.keepReplica(doc, doc.OpenUpdateLog(), rendered.rendering)
-	replica.recordVerdict(renderErr)
+	// Before ygo hands out the room, open its commit log and make its rendering state: the load's
+	// rendering, held strongly, the blocks the room loaded with and its schema verdict, at
+	// generation zero of its resident read (keepReplica). The note that classifies each commit is
+	// armed last, below, once everything a commit reaches is in place.
+	replica := s.keepReplica(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
 	instance := s.keepInstance(room, doc, counted, retired)
-	replica.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks func() map[string]struct{}) (bool, bool, bool) {
+	replica.cursor = &instance.cursor
+	replica.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
 	doc.OnUpdate(func(update []byte, origin any) {
@@ -786,8 +786,8 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			s.beforeObserveUpdate(room)
 		}
 		// Every observer drains the room's update log, a repair's too, and each committed update
-		// is classified once, by whichever drainer reaches it first - an observer, or an exact
-		// read (readPoint) - against the room as the commit before it left it
+		// is delivered once, by whichever drainer reaches it first - an observer, or an exact read
+		// (readPoint) - with the class its commit note gave it under the document's lock
 		// (renderedReplica). This observer's own update is in the log - ygo appended it under the
 		// document's lock at its commit - so its class is recorded, in the drain and in commit
 		// order, before ygo's persistence observer, which runs after this one on this goroutine,
@@ -798,17 +798,21 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// room has not received, so it only parked - has no update observer (ygo calls OnUpdate only
 	// for a transaction that changes the document, reearth/ygo#350), but ygo logs it, with what it
 	// parked (crdt.LoggedUpdate.Parked). ygo calls OnAfterTransaction for every committed
-	// transaction, outside the document's lock and before OnUpdate, so the replica is drained here
-	// for a transaction that changed no shared type while the log holds something: the replica
-	// takes the commit, and what it parked is queued for the store (classifyDrained), whichever
-	// path the update reached the room by - a peer's connection, or a published write whose
-	// update waits on an item a cold fork read from the store. A transaction that changed a
-	// shared type is drained by the update observer above, after the steps it takes first.
+	// transaction, outside the document's lock and before OnUpdate, so the log is drained here
+	// for a transaction that changed no shared type while the log holds something: the commit is
+	// delivered, and what it parked is queued for the store (classifyDrained), whichever path the
+	// update reached the room by - a peer's connection, or a published write whose update waits on
+	// an item a cold fork read from the store. A transaction that changed a shared type is
+	// drained by the update observer above, after the steps it takes first.
 	doc.OnAfterTransaction(func(txn *crdt.Transaction) {
 		if replica.log.Pending() > 0 && len(txn.ChangedTypes()) == 0 {
 			s.observeRoomUpdates(room, replica)
 		}
 	})
+	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
+	// lock): every commit from here on - and nothing ygo hands out commits before this hook
+	// returns - is classified under the document's lock, against the state above.
+	replica.arm(doc)
 	resident = true
 	return nil
 }
@@ -870,29 +874,29 @@ func refuseClosedSocket(ctx context.Context) error {
 	return &websocket.PeerClose{Code: code, Reason: reason}
 }
 
-// observeRoomUpdates drains replica's log and arms the settlement the drained updates owe. It runs
-// from the room's update observer for every commit that changed the document, and from its
-// after-transaction drain for one that changed nothing (onLoadDocument). The caller holds no
-// replica lock.
+// observeRoomUpdates delivers what replica's log holds and arms the settlement the delivered
+// updates owe. It runs from the room's update observer for every commit that changed the document,
+// and from its after-transaction drain for one that changed nothing (onLoadDocument). The caller
+// holds no lock of the room's.
 func (s *Service) observeRoomUpdates(room string, replica *renderedReplica) {
-	settles, changed, local := replica.observe(room)
+	settles, changed, local := replica.observe()
 	if changed && s.afterCreditUpdate != nil {
 		s.afterCreditUpdate(room)
 	}
 	s.armDrainedSettle(room, settles, changed, local)
 }
 
-// observeRoomDoc drains live's update log for a caller that is not one of its observers, so every
+// observeRoomDoc delivers live's update log for a caller that is not one of its observers, so every
 // update committed to the room by now is classified (classifyDrained), and arms the settlement
-// what it classified asks for, as the observer it stood in for would have. A document this
-// process lists no replica for - one no room of its loaded, or whose room's document has been
-// collected - has nothing to drain. It runs no room observer's test hook: it is no observer.
+// what it delivered asks for, as the observer it stood in for would have. A document this
+// process lists no rendering state for - one no room of its loaded, or whose room's document has
+// been collected - has nothing to drain. It runs no room observer's test hook: it is no observer.
 func (s *Service) observeRoomDoc(room string, live *crdt.Doc) {
 	replica := s.replicaOf(live)
 	if replica == nil {
 		return
 	}
-	settles, changed, local := replica.observe(room)
+	settles, changed, local := replica.observe()
 	s.armDrainedSettle(room, settles, changed, local)
 }
 
@@ -949,18 +953,19 @@ func (s *Service) storeParked(room string) {
 }
 
 // classifyDrained records the class of logged, the update room's log handed over at commit
-// position seq in instance, given whether it changed the room's rendered markdown and the ask
-// blocks it left when it did (renderedReplica). It is the room's drainClassifier, which runs
-// holding the replica's lock. It reports whether a settlement follows the update, which is every
-// update but a repair's, whether it changed the content, and whether this process made it - a
-// peer's update or a published live write's, rather than another process's append a catch-up
-// applied.
+// position seq in instance, given whether it changed the room's rendered markdown and, when it
+// did, the ask blocks it left: the drain's own copy of its commit note's set, nil where the note
+// knows none (renderedReplica.takeLocked). It is the room's drainClassifier, which runs under the
+// room's deliver. It reports whether a settlement follows the update, which is every update but a
+// repair's, whether it changed the content, and whether this process made it - a peer's update or
+// a published live write's, rather than another process's append a catch-up applied. A replay,
+// which takes no position (seq 0), only queues its parked bytes.
 //
 // A commit can park bytes - structs or deletions that wait for an edit the room has not received -
 // and ygo logs them in Parked, beside an Update that carries only what the commit integrated, the
 // bytes OnUpdate hands the room's persistence. So the room's persistence never stores parked bytes,
 // and they are queued on the room's record for storeParked to store on their own, outside the
-// replica's lock - a drain runs under a settlement's document lock too (readPoint), and the store
+// room's deliver - a drain runs under a settlement's document lock too (readPoint), and the store
 // takes that lock. Parked bytes a published live write left are already durable, stored by the
 // transaction that wrote it, and a catch-up's are the stored rows themselves, so only another
 // origin's bytes are queued. A commit that only parked
@@ -974,7 +979,7 @@ func (s *Service) storeParked(room string) {
 // (queueUpdateClass). An update only the room holds is listed on the instance as unstored
 // (roomInstance.unstored) as it is classified, so a room query of another process can answer with
 // it (unstoredShare).
-func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks func() map[string]struct{}) (settles, changed, local bool) {
+func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
 	origin, published := logged.Origin.(*liveWriteOrigin)
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	if len(logged.Parked) > 0 && !published && !remote {
@@ -1004,15 +1009,15 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	}
 	var attributed map[string]model.Actor
 	if asks != nil {
-		attributed = s.observeAskBlocksForUpdate(room, asks(), logged.Origin)
+		attributed = s.observeAskBlocksForUpdate(room, asks, logged.Origin)
 	}
 	class.durable = true
 	if contentChanged {
-		// The authors of the ask blocks this render first showed go with the credit to the
-		// update's append, which records them durably (recordAskAuthors): a tree is rendered
-		// only for a content change, so a browser's update that names an author always carries
-		// a credit. A published live write carries none; its commit recorded its blocks'
-		// authors (Ledger.recordSettlementCredit).
+		// The authors of the ask blocks this commit's state first showed go with the credit to
+		// the update's append, which records them durably (recordAskAuthors): a commit's ask
+		// blocks are handed over only for a content change, so a browser's update that names an
+		// author always carries a credit. A published live write carries none; its commit
+		// recorded its blocks' authors (Ledger.recordSettlementCredit).
 		class.credit = s.creditContentChange(room, logged.Origin, &instance.hold, attributed)
 	} else {
 		class.roomCredit = s.unchangedCredit(room, logged.Origin, &instance.hold)
@@ -1054,15 +1059,15 @@ func soleConnectedActor(connected map[uint64]model.Actor) (sole *model.Actor, am
 
 // observeAskBlocksForUpdate records askBlocks, the ask blocks an update left in room's document,
 // and attributes each one not already recorded (observeAskBlocks), in the same critical section
-// the update observer classifies the update in (renderedReplica.observe): the observer classifies
-// each update in the order the replica took them, so the room's record of its ask blocks moves
-// forward only. The walk that lists those ask blocks is the asks function the replica's measure
-// of the update answers with (changedBy), which takeLocked hands the replica's drainClassifier,
-// classifyDrained, the caller here: that measure answers one only for an update it found to be a
-// real change, so the no-op path, the common one, pays for neither. A nil askBlocks is that
-// walk's answer when it could not read the document, never a document holding no ask block
-// (askBlockIDs): the room's record is left as it is. It returns the authors it named for the
-// blocks no write registered, which the update's append records.
+// the update is delivered in (renderedReplica.takeLocked): each update is delivered in commit
+// order, so the room's record of its ask blocks moves forward only. askBlocks is the drain's own
+// copy of the set the update's commit note read under the document's lock (commitNote.asks), which
+// the room's state keeps and a settlement's stamp writes into, so it is never a note's own; the
+// drain hands one over only for an update that changed the markdown, so the no-op path, the
+// common one, pays for none. A nil askBlocks is a note that knows no set - its state does not
+// render, or the note failed - never a document holding no ask block: the room's record is left
+// as it is. It returns the authors it named for the blocks no write registered, which the
+// update's append records.
 //
 // An update another process stored, which a catch-up applied (origin is a remoteUpdateOrigin),
 // introduced its blocks on that process: none of this room's connected peers wrote them, so the
@@ -1070,10 +1075,8 @@ func soleConnectedActor(connected map[uint64]model.Actor) (sole *model.Actor, am
 // finds the author that process recorded (askBlockSources.author).
 func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]struct{}, origin any) map[string]model.Actor {
 	if askBlocks == nil {
-		// The walk could not read the document it had to walk, and logged that
-		// (renderedReplica.spliceTouched): the room keeps the ask blocks and the authors it
-		// recorded, as it does for an update whose own render failed, which is handed no asks
-		// at all.
+		// The note knew no ask blocks of the update's state: the room keeps the ask blocks and the
+		// authors it recorded.
 		return nil
 	}
 	state := s.lockState(room)
@@ -1106,9 +1109,9 @@ func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]st
 // that goes on to open the update log and register this observer, so no observer ever sees it. A
 // nil origin here can therefore only be ygo's own cleanup transaction, which a document commits
 // for itself after a remote delete leaves a text's formatting markers covering no text
-// (reearth/ygo #284): nobody typed it, so neither credit path may name anyone for it. On the
-// replica's recover path, where every update it could not place counts as a content change,
-// crediting it would hand every connected browser an edit none of them made (INFRA-644); on the
+// (reearth/ygo #284): nobody typed it, so neither credit path may name anyone for it. Where its
+// commit note failed, so it counts as a content change, crediting it would hand every connected
+// browser an edit none of them made (INFRA-644); on the
 // shadow path, a cleanup the room measured as no change is stored as a change wherever an open
 // write's shadow measures one (storedClasses), which would store those browsers as its authors.
 func (s *Service) originCreditsNoOne(origin any) bool {

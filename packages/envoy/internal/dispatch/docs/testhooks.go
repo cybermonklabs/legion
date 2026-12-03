@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -306,6 +307,65 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 // including builds that reuse a rendering or refuse the tree.
 func (s *Service) ResidentReadBuildsForTest() int64 {
 	return int64(s.renderPaths.residentReadBuilds.Load())
+}
+
+// OnCommitNoteForTest sets the hook every room's commit note runs once the note is complete,
+// still under the document's write lock, with the note's JSON (commitNote.MarshalJSON). While a
+// hook is set every note of every room is also recorded for CommitNotesForTest, a room's list
+// starting at its load. It is set before the room loads; nil clears it.
+func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
+	if hook == nil {
+		s.commitHooks.afterCommitNote.Store(nil)
+		return
+	}
+	s.commitHooks.afterCommitNote.Store(&hook)
+}
+
+// CommitNotesForTest is the JSON array of the notes recorded for artifactID's resident room
+// since its load, in commit order, read inside one read of the room's document: those its commit
+// note made while OnCommitNoteForTest had a hook. It is [] where none is recorded or no room is
+// resident.
+func (s *Service) CommitNotesForTest(artifactID string) []byte {
+	var notes [][]byte
+	if live := s.srv.GetDoc(artifactID); live != nil {
+		if replica := s.replicaOf(live); replica != nil {
+			live.View(func(*crdt.ApplyView) { notes = slices.Clone(replica.notes) })
+		}
+	}
+	return append(append([]byte{'['}, bytes.Join(notes, []byte{','})...), ']')
+}
+
+// CommitPositionForTest is the commit position of artifactID's resident room (renderedReplica.seq),
+// read inside one read of the room's document, or an error where no room is resident.
+func (s *Service) CommitPositionForTest(artifactID string) (uint64, error) {
+	live := s.srv.GetDoc(artifactID)
+	if live == nil {
+		return 0, fmt.Errorf("%s: no room is resident", artifactID)
+	}
+	replica := s.replicaOf(live)
+	if replica == nil {
+		return 0, fmt.Errorf("%s: the resident room keeps no rendering state", artifactID)
+	}
+	var seq uint64
+	live.View(func(*crdt.ApplyView) { seq = replica.seq })
+	return seq, nil
+}
+
+// OnClassQueuedForTest sets the hook queueUpdateClass runs, under the room state's lock, with the
+// class it queues: its room instance's *roomCursor as cursor, its commit position, whether it
+// changed the content and whether it was queued stored. nil clears it.
+func (s *Service) OnClassQueuedForTest(hook func(room string, cursor any, seq uint64, contentChanged, stored bool)) {
+	if hook == nil {
+		s.commitHooks.afterClassQueued.Store(nil)
+		return
+	}
+	s.commitHooks.afterClassQueued.Store(&hook)
+}
+
+// NoteReusedForTest is the service-wide count of commits whose note took its write's published
+// rendering (renderPathCounts.noteReused).
+func (s *Service) NoteReusedForTest() int64 {
+	return int64(s.renderPaths.noteReused.Load())
 }
 
 // documentRenders is the record a test installs over every rendering of a document tree this

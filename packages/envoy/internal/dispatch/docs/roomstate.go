@@ -87,7 +87,7 @@ type roomState struct {
 	idle wakeSignal
 	// parked are the parked bytes of commits that parked something and changed nothing, which no
 	// OnUpdate hands to the room's persistence (classifyDrained). They wait here, with the cursor
-	// of the room instance that parked them, until a drainer that holds no replica lock and no
+	// of the room instance that parked them, until a drainer that holds no room's deliver and no
 	// document lock stores them (storeParked): a drain can run under a settlement's document lock,
 	// and the store takes that lock.
 	parked []parkedBytes
@@ -434,7 +434,8 @@ type parkedBytes struct {
 // has nothing more to wait for. Every update the room commits is recorded here once, so this is
 // also where the bytes it took count as resident, against the token of the load whose instance
 // committed it (residentLoad, countResidentBytes), which an unload of the name ends. A class
-// carrying no token - one a test built by hand - counts no bytes.
+// carrying no token - one a test built by hand - counts no bytes. A test's queue hook
+// (commitHooks.afterClassQueued) is handed the class here, under the room state's lock.
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
@@ -442,6 +443,9 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	queued := &queuedClass{documentUpdateClass: class}
 	queued.stored.Store(stored)
 	state.updateClasses = append(state.updateClasses, queued)
+	if hook := s.commitHooks.afterClassQueued.Load(); hook != nil {
+		(*hook)(room, class.cursor, class.seq, class.contentChanged, stored)
+	}
 	if class.durable {
 		state.pendingUpdates++
 		state.durableAppends.Add(1)

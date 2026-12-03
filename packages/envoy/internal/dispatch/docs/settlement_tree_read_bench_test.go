@@ -37,7 +37,7 @@ func BenchmarkSettlementTreeRead(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				var state []byte
-				replica.atPoint("bench", live, func(_ uint64, doc *crdt.Doc) {
+				replica.atPoint(live, func(_ uint64, doc *crdt.Doc) {
 					state = crdt.EncodeStateAsUpdateV1(doc, nil)
 				})
 				if _, err := stateTree(state); err != nil {
@@ -50,7 +50,7 @@ func BenchmarkSettlementTreeRead(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				var err error
-				replica.atPoint("bench", live, func(_ uint64, doc *crdt.Doc) { _, err = treeOfUnshared(doc) })
+				replica.atPoint(live, func(_ uint64, doc *crdt.Doc) { _, err = treeOfUnshared(doc) })
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -65,7 +65,7 @@ func BenchmarkSettlementTreeRead(b *testing.B) {
 					b.Fatal("the replica has nothing to read")
 				}
 				crdt.EncodeStateAsUpdateV1(doc, nil)
-				replica.mu.Unlock()
+				replica.deliver.Unlock()
 			}
 		})
 		b.Run(name+"/lock/tree", func(b *testing.B) {
@@ -77,7 +77,7 @@ func BenchmarkSettlementTreeRead(b *testing.B) {
 					b.Fatal("the replica has nothing to read")
 				}
 				_, err := treeOfUnshared(doc)
-				replica.mu.Unlock()
+				replica.deliver.Unlock()
 				if err != nil {
 					b.Fatal(err)
 				}

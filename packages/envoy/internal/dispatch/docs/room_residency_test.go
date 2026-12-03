@@ -600,7 +600,7 @@ func listedReplica(t *testing.T, service *Service, artifactID string) (weak.Poin
 		if resident.hold() == nil {
 			return false
 		}
-		resident.mu.Unlock()
+		resident.deliver.Unlock()
 		return true
 	})
 	return key, replica
