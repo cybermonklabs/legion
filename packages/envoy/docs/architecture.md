@@ -107,7 +107,7 @@ requires a bearer checks no `Host`.
 | `/v1/legion/projects/{legion_project}` | PUT | A Legion project's answering record, `{"answering":<bool>,"updated_at":"<RFC 3339 UTC>"}`, stored as `project.<legion_project>` in the `legion_agents` bucket and answered as stored. While the flag the record last stated is true, whatever the record's age, the listener hands the messages of the project's stopped agents to `notifications.legion.<legion_project>.agents.<session>` (`handOffToLegion`). No Legion daemon writes the record yet, so until one does the listener hands nothing off. A secrets-broker access token is refused `403 {"error":"this access token acts as session <id>, and a secrets-broker access token may not write the Legion agent registry"}`, as on the two PUTs above, since such a token always names a session. A credential that names no session, such as the shared token or an identity token, is not refused. A path that is no Legion project token, a body without `answering` and an `updated_at` that is no RFC 3339 UTC time are a 400, a method other than PUT a 405, and no refusal writes anything |
 | `/v1/messages/send` | POST | Send a direct agent-to-agent message. The listener reads the session store, then the known-session store (sessions that registered in the last 30 days). `200` with `state` `connected`, `no_receiver` or `stopped` stores the message. `409` refuses a stopped target when the request sets `connected_only`. `404` means neither store knows the session. A failed store read or unacknowledged publish returns `503` with `Retry-After: 1` (see “Send and publish answers”). Only `ENVOY_DISPATCH_PRINCIPAL` may send the optional `role` field. Other callers get `403` naming the field. If the role moves before the send, the listener can keep the message for its new live holder (`202` with `kept` and `kept_until`). With no live holder, it may hand the send to the Legion daemon and return `200` with its `recipient`, without reporting a wake. Otherwise it keeps a copy only when the send names a `source_session`. A send without one returns `404 role_not_kept` and raises the role's wake. The corresponding publish refusal has no code. Dispatch leaves a refused message or comment mention pending and retries the same attempt. If the listener still refuses after the hour, Dispatch records the attempt as failed with the listener's reason. |
 | `/v1/messages/publish` | POST | Publish an event. Required `message` becomes the human `payload_summary`; optional `payload` is distinct machine data in `payload`. A topic the stream captures is answered once JetStream stored it, bounded to five seconds; `notifications.team.<name>` is such a topic, and each session that follows it reads the stored copy from its own consumer. That answer carries `recipients`, the sessions other than the sender whose interest row or known-session record follows the topic through a topic the filter built from its stored row holds ("Session consumers" above), and `recipients_connected`, how many of those are live; a topic no session follows that way answers `recipients` 0. Counting a controller notice lane reads that role's claim record from the role bucket stream's leader, within 500 ms, and a read that did not answer leaves both counts out. A role topic is forwarded to its live holder's agent subject and answered once the stream stored that forward, or with a 504 after four seconds (see "Role delivery and exceptions"). Any other `notifications.` topic that neither the deployed stream nor this build captures is refused `400` by name, since no session would receive it. A topic this build stores that the deployed stream does not capture, as during a hub move's quiesce, is sent nowhere and answered the 503 below that says the message was not sent, with `Retry-After: 1` (`bus.ErrSubjectNotDeployed`): the caller may send it again later. A topic under `notifications.dispatch.` or `notifications.github.` is refused `400` with an error that names the lane, and nothing is published; an edge listener refuses every topic but its projects' role subjects before that, with `403` `topic_not_published` (`edgePublishRefusal`), so a session at the edge gets that answer for these lanes: Dispatch and the listener that receives GitHub's webhook publish those lanes straight to NATS, and no grant refuses a caller of this route on the listener whose own user holds the lane. An agent topic (`notifications.agent.`) is refused `400` too, since a direct message goes through `/v1/messages/send`; so are `notifications.legion.wake`, which only the listener publishes, and the listener's own lanes (`notifications.envoy.kept.`, `notifications.envoy.resume.` and `notifications.envoy.takeover.`), each by name. A publish of a captured topic the bus did not serve, and a role-holder read at a role send's first resolution that did not answer, are both the 503 below rather than a 500. |
-| `/healthz` | GET | Health check (always available, even during startup); its bus checks answer within 3 s, except that the reads after its flush (`SubOK`, `Connected` and `CoreSubOK`) can wait out a reconnect's handshake that begins after the flush, and a rebuild of the KV watches that has not succeeded for a minute after a reconnect is `200 degraded` naming the `KV watch rebuild` - not a refusal, which would take the probes' only listener out and replace it with one that rebuilds into the same failure on empty caches, so the state pages through the `<N>-reconnect-hooks-stalled` alarm instead - while a rebuild that fails and is run again under that minute leaves the answer it had (see “Webhook and health check bounds” below). The healthy answer, and every degraded one that keeps its fields, carries `role_claim_repair`: `completed_at` (RFC 3339, UTC) and `age_seconds` of the role claim watcher's last whole read of the role bucket, both `null` before one completes, `bound_seconds` (120, `store.RoleClaimRepairBound`), and `put_back` and `took_out`, the claims that read put back into the copy and took out of it. A read older than the bound is `200 degraded` naming `role claim repair unavailable`, never `503`, and `GET /v1/sessions` still answers `200` from the copy then |
+| `/healthz` | GET | Health check (always available, even during startup); its bus checks answer within 3 s, except that `SubOK`, read after its flush, can wait out a handshake of the listener's connection that begins after the flush, and `CoreSubOK`, read on the role lane's own connection, which no flush precedes, can wait out a handshake of that connection while the lane still reads connected, including one that began before the flush, while `Connected` reads the flag the connection's events keep and answers at once, and a rebuild of the KV watches that has not succeeded for a minute after a reconnect is `200 degraded` naming the `KV watch rebuild` - not a refusal, which would take the probes' only listener out and replace it with one that rebuilds into the same failure on empty caches, so the state pages through the `<N>-reconnect-hooks-stalled` alarm instead - while a rebuild that fails and is run again under that minute leaves the answer it had (see “Webhook and health check bounds” below). The healthy answer, and every degraded one that keeps its fields, carries `role_claim_repair`: `completed_at` (RFC 3339, UTC) and `age_seconds` of the role claim watcher's last whole read of the role bucket, both `null` before one completes, `bound_seconds` (120, `store.RoleClaimRepairBound`), and `put_back` and `took_out`, the claims that read put back into the copy and took out of it. A read older than the bound is `200 degraded` naming `role claim repair unavailable`, never `503`, and `GET /v1/sessions` still answers `200` from the copy then |
 
 ## Session state
 
@@ -372,28 +372,46 @@ subject has no duplicate window, and the client retries every 5xx
 (`packages/envoy-client/src/transport.ts`), so a message emitted behind a failure answer would
 reach its subscriber twice.
 
-Each inbound send and publish is recorded in one line, INFO when accepted and WARN when refused:
-`listener send` (`target_session`) and `listener publish` (`topic`), both carrying `event_id`,
-`source`, `source_session`, `payload_summary`, `outcome` and `status`, and `holder` as well when a
-role topic resolved one. The `event_id` of an accepted repeat is the stored copy's, whatever its
-answer carries. `outcome` is one of `accepted`, `invalid_request`, `too_large`,
+Each answered send or publish has one caller record, at INFO when accepted and WARN when refused.
+The `listener send` record names its `target_session`.
+The `listener publish` record names its `topic`.
+Both record a request ID, the route, the credential class, the verified principal, the peer address, the source and source session, and the answer's outcome and status.
+A send that names a role also records that role.
+The principal is the broker session, Kubernetes service-account subject, or Google service-account address that authentication verified.
+There is no verified principal for a shared token or an unauthenticated request.
+The peer is the socket peer, except on `ENVOY_PROXY_PORT`, where the required PROXY header supplies the peer.
+The record contains no credential or message content.
+The `event_id` of an accepted repeat is the stored copy's, whatever its answer carries.
+The `holder` field names a holder where the role topic resolved one.
+The `outcome` for a handler response is one of `accepted`, `invalid_request`, `too_large`,
 `bus_unavailable`, `stream_full`, `stored_copy_unreadable`, `earlier_attempt_in_process`,
 `subject_not_deployed` and `sender_rate_limited`, plus `no_live_session` for send,
 `session_stopped` for a
 `connected_only` send whose target is stopped, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
 and `role_unclaimed`, `role_lapsed`, `role_claim_unreadable`, `forward_unsettled`,
-`forward_key_conflict` and `delivery_failed` for publish. `role_no_source_session` applies to
-publish and to a send Dispatch marks with its role. An unconfirmed forward whose window ends
-while it is still in process is `earlier_attempt_in_process`. A role
-send whose message the listener kept is `accepted`, because its 202 is an answer and not a
-refusal, so `role_unclaimed` and `role_lapsed` name a send that kept nothing, and
-`role_no_source_session` a send that named no source session and so was kept for nobody. Two
-refusals carry no such line, because neither reaches a handler: the 401 the API auth wrapper
-writes, and a request the starting gate turns away while the routes are still opening, which logs
-`request refused while starting` itself. The line of a message the sender limit refused, and of
-each message that cost its sender one, also carries `sender`, the session the limit counted. No
-other line of the listener carries that field.
+`forward_key_conflict` and `delivery_failed` for publish.
+An unconfirmed forward whose window ends while it is still in process is `earlier_attempt_in_process`.
+A kept role message records `accepted` because the listener answers 202.
+`role_unclaimed` and `role_lapsed` name sends that the listener could not keep or deliver.
+`role_no_source_session` names a publish or role-marked send that named no source session and was not kept.
+
+Only requests for the send and publish routes get caller records. The record uses the canonical
+route when a request escapes a byte within a path segment. An escaped slash is not a separator.
+
+Responses before the message handler name no admitting credential or verified principal:
+
+| Outcome | Response before the handler |
+| --- | --- |
+| `invalid_request` | 400 for invalid edge forwarding, 415 for missing or invalid JSON content type, or 421 for a Host the listener does not serve |
+| `auth_refused` | 401 or 403 when authentication does not admit the caller |
+| `auth_unavailable` | 503 when the listener cannot complete credential verification |
+| `auth_rate_limited` | 429 when the broker token check reaches its rate limit |
+| `starting` | 503 from the closed startup gate, which also logs the refusal separately |
+| `pre_handler_response` | Any other status before the handler, recorded without assigning an authentication failure |
+
+The line of a message the sender limit refused, and of each message that cost its sender one, also carries `sender`, the session the limit counted.
+No other line of the listener carries that field.
 
 `envoy_messages_delivered_total` counts one delivery attempt per recipient, labelled
 `delivery_status`:
@@ -416,10 +434,11 @@ other line of the listener carries that field.
 `DELETE /v1/interests/{session_id}` and `DELETE /v1/sessions/{session_id}` do every store read and
 write inside the same 3.5 s budget taken from the request's own context, where a silent bus held
 each for the 10 s JetStream wait: nats.go's KV reads, writes and deletes take no context, so each
-bucket call waits through `bus.Bounded` (`internal/bus/kv.go`), which stops waiting when the
-context ends. While NATS reconnects, `bus.Bounded` first waits for the bucket's connection within
-the same context, since with the reconnect buffer off nats.go refuses every send at once then.
-Store work that did not answer, whatever it names, is
+bucket call waits through `bus.BoundedOn` (`internal/bus/kv.go`), which stops waiting when the
+context ends, and ends the call at the reconnect of the connection it went out on, with
+`bus.ErrRequestLostWithConnection`. While NATS reconnects, `bus.BoundedOn` first waits for the
+bucket's connection within the same context, since with the reconnect buffer off nats.go refuses
+every send at once then. Store work that did not answer, whatever it names, is
 `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1`
 (`writeStoreError`, `cmd/listener/api.go`). The reason of a call whose context ended in that
 wait, or had ended before the call started while NATS reconnects, or that the connection dropped

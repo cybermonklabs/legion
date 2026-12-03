@@ -133,7 +133,7 @@ func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
 // A task whose row holds no branch is a task of the release before this one, or an issue with no
 // plan rows, and it works on the issue's own branch.
 func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
-	task := PlanTask{Issue: "ACME-1", Task: "default"} // Branch "" as the release before wrote it
+	task := PlanTask{Issue: "ACME-1", Task: "default"}
 	if got := task.BranchOf("ACME-1"); got != "legion/ACME-1" {
 		t.Fatalf("BranchOf = %q", got)
 	}
@@ -175,15 +175,15 @@ func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testing.T) {
 	type start struct{ task, branch, why string }
 	type later struct {
-		gives  []string // the tasks a later version of the plan gives; nil where the plan stays as it is
-		starts []start  // each task that then starts, in order, and the branch it takes
+		gives  []string
+		starts []start
 	}
 	for _, tc := range []struct {
 		name string
 		// plan is a store whose plan of planIssue at generation 1 holds task a at version 1, which
 		// works on legion/LEGION-208.
 		plan  func(t *testing.T) *store.Store
-		after []later // what follows the removal of task a, in order
+		after []later
 	}{
 		{
 			name: "a task of this release, beside b",
