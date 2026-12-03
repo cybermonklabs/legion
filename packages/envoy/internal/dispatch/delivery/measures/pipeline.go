@@ -583,10 +583,11 @@ func leadTimeByDay(parts []DayPart, days []string) LeadTimeTiming {
 }
 
 // LeadTimes is the two lead-time cards (pipeline.ts:31-58), each PR on its UTC merge day:
-// mergeToProduction, the DORA lead time, over the PRs that deployed (one still waiting has none
-// yet), and openedToMerge over every PR, deployed or not; each shown day's PRs built into that
-// day's parts (MergeToProductionDay, OpenToMergeDay) and folded by FoldLeadTime. A PR merged on no
-// shown day adds nothing.
+// mergeToProduction, the DORA lead time, over the PRs that deployed and are lead-timed
+// (PR.LeadTimed: one still waiting has none yet, and one merged before its repository's first
+// deploy has none), and openedToMerge over every PR, deployed or not; each shown day's PRs built
+// into that day's parts (MergeToProductionDay, OpenToMergeDay) and folded by FoldLeadTime. A PR
+// merged on no shown day adds nothing.
 func LeadTimes(prs []PR, days []string) (mergeToProduction, openedToMerge LeadTimeTiming) {
 	midnights, byDay := onShownDays(prs, func(pr PR) time.Time { return pr.MergedAt }, days)
 	var merged, opened []DayPart

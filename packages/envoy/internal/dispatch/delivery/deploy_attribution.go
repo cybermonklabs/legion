@@ -18,8 +18,9 @@ import (
 // under its name in lower case, a route's or a delivery run's. The answer is stored once in
 // pull_request_deploys and never changed, so a rollback, whose commit no longer holds a merge an
 // earlier deploy held, ships nothing again; and it holds for a pull request of any repository that
-// has deploys, whatever the times of the merge and the deploys. Every reader of a pull request's
-// deploy reads the stored row (pullRequestShipJoin), and none decides by time.
+// has deploys. The candidates are the deploys recorded and deployed at or after the merge: an
+// earlier deploy cannot hold the merge commit, so that bound changes no attribution. Every reader
+// of a pull request's deploy reads the stored row (pullRequestShipJoin), and none decides by time.
 
 // PullRequestDeploy is the deploy that shipped a merged pull request, as pull_request_deploys
 // attributes it.
@@ -29,6 +30,12 @@ type PullRequestDeploy struct {
 	// route recorded.
 	RunID      *int64
 	DeployedAt time.Time
+	// LeadTimed is whether the pull request merged at or after the deployed_at of its repository's
+	// first deploy (any source). One merged before it is attributed to the first deploy whose
+	// commit holds its merge and reads deployed all the same, but Dispatch has no record of the
+	// deploy that shipped it first, so the measures count no lead time to production for it
+	// (measures.PR.LeadTimed).
+	LeadTimed bool
 }
 
 // attributionPassPullRequests is how many pull requests one pass of the attribution step reads:
@@ -375,8 +382,20 @@ func pullRequestShipJoin(alias string) string {
 }
 
 // pullRequestShipColumns are the columns pullRequestShipJoin attaches, in the order
-// scanShippedPullRequest reads them.
-const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at`
+// scanShippedPullRequest reads them, then ship_lead_timed, PullRequestDeploy.LeadTimed: whether
+// the pull request merged (merged_at, a column of PullRequestColumns) at or after the deployed_at
+// of the first deploy of its repository in lower case, null where none is attributed. That
+// repository is the attributed deploy's, since the attribution step's candidates are deploys of
+// the pull request's repository, so the column reads the pull request through ship.ship_deploy
+// alone, and a statement whose ship is a from item of its own (earlierPullRequests) reads it as
+// well: one read of deploys by its key and one of deploys_repository_deployed, whose first entry
+// for the repository is the minimum. A statement that selects these columns from a subquery names
+// all four.
+const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
+	merged_at >= (
+		select min(earliest.deployed_at) from deploys earliest
+		where lower(earliest.repo) = (select lower(shipping.repo) from deploys shipping where shipping.id = ship.ship_deploy)
+	) as ship_lead_timed`
 
 // scanShippedPullRequest decodes one row of PullRequestColumns, then pullRequestShipColumns, then
 // extra, into a DeliveryPullRequest with its Deploy.
@@ -384,12 +403,14 @@ func scanShippedPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, err
 	var deployID *int64
 	var deploy PullRequestDeploy
 	var deployedAt *time.Time
-	pr, err := scanPullRequest(row, append([]any{&deployID, &deploy.RunID, &deployedAt}, extra...)...)
+	var leadTimed *bool
+	pr, err := scanPullRequest(row, append([]any{&deployID, &deploy.RunID, &deployedAt, &leadTimed}, extra...)...)
 	if err != nil {
 		return DeliveryPullRequest{}, err
 	}
 	if deployID != nil && deployedAt != nil {
 		deploy.DeployID, deploy.DeployedAt = *deployID, deployedAt.UTC()
+		deploy.LeadTimed = leadTimed != nil && *leadTimed
 		pr.Deploy = &deploy
 	}
 	return pr, nil

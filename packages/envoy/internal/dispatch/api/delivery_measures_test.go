@@ -300,8 +300,10 @@ func TestGetDeliveryTimelineCarriesTheMeasuresOfItsWindow(t *testing.T) {
 // back. The expected numbers are the stored path's: the prototype's own computeDora over the PRs
 // with each deploy derived by the prototype's own containment from the fixture's runs
 // (`bun /tmp/plan567s23/dump-dora-stored.ts` from the prototype's web/), which is what Dispatch
-// derives from the stored rows; measures_test.go's TestComputeOnStoredContainment holds the same
-// set.
+// derives from the stored rows, but for the three lead times to production: acme/widgets#101,
+// merged at 12:00 on 2026-09-05, before the repository's first deploy (run 501's, at 13:00), is
+// shipped by that deploy and counts no lead time, so each of the three is over the other eleven
+// deployed PRs. measures_test.go's TestComputeOnStoredContainment holds the same set.
 func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -314,9 +316,9 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	}
 	assertMeasuresFloat(t, "deploy_frequency.per_day", result.DeployFrequency.PerDay, 0.17341040462427745)
 	assertMeasuresFloat(t, "deploy_frequency.with_prs_per_day", result.DeployFrequency.WithPRsPerDay, 0.17341040462427745)
-	assertMeasuresSpread(t, "merge_to_production", result.LeadTime.MergeToProduction, 510, 2736, 3840)
-	assertMeasuresSpread(t, "first_commit_to_production", result.LeadTime.FirstCommitToProduction, 1380, 2988, 4380)
-	assertMeasuresSpread(t, "opened_to_production", result.LeadTime.OpenedToProduction, 1260, 2874, 4320)
+	assertMeasuresSpread(t, "merge_to_production", result.LeadTime.MergeToProduction, 960, 2760, 3840)
+	assertMeasuresSpread(t, "first_commit_to_production", result.LeadTime.FirstCommitToProduction, 1440, 3000, 4380)
+	assertMeasuresSpread(t, "opened_to_production", result.LeadTime.OpenedToProduction, 1380, 2880, 4320)
 	assertMeasuresSpread(t, "opened_to_merge", result.LeadTime.OpenedToMerge, 330, 462, 1080)
 	assertMeasuresFloat(t, "rework_share", result.ReworkShare, 4.0/14)
 	if s := result.DeployRunSuccess; s.Concluded != 7 || s.ReachedProduction != 5 || s.Cancelled != 1 || s.Rate == nil {

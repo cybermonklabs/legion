@@ -636,7 +636,7 @@ func listPullRequestsInWindows(ctx context.Context, q Querier, from, to []time.T
 		return listed, refused, nil
 	}
 	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, p.ship_deploy, p.ship_run, p.ship_at, d.i
+		select `+PullRequestColumns+`, p.ship_deploy, p.ship_run, p.ship_at, p.ship_lead_timed, d.i
 		from unnest($1::timestamptz[], $2::timestamptz[]) with ordinality as d(from_at, to_at, i)
 		cross join lateral (
 			select `+PullRequestColumns+`, `+pullRequestShipColumns+`
@@ -947,7 +947,7 @@ func listEarlierPullRequests(ctx context.Context, q Querier, repo string, before
 		}
 	}
 	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, p.ship_deploy, p.ship_run, p.ship_at, d.i
+		select `+PullRequestColumns+`, p.ship_deploy, p.ship_run, p.ship_at, p.ship_lead_timed, d.i
 		from unnest($2::timestamptz[]) with ordinality as d(before_at, i)
 		cross join lateral (
 			select `+PullRequestColumns+`, `+pullRequestShipColumns+`

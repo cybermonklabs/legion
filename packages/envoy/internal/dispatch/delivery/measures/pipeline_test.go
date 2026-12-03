@@ -531,7 +531,7 @@ func ts(t *testing.T, value string) time.Time {
 // production over deployed PRs and open to merge over every PR, each by its UTC merge day.
 func TestLeadTimesBucketByMergeDay(t *testing.T) {
 	deployed := func(merged, deployedAt string) PR {
-		return PR{CreatedAt: ts(t, merged), MergedAt: ts(t, merged), DeployedAt: new(ts(t, deployedAt))}
+		return PR{CreatedAt: ts(t, merged), MergedAt: ts(t, merged), DeployedAt: new(ts(t, deployedAt)), LeadTimed: true}
 	}
 	waiting := func(merged string) PR {
 		return PR{CreatedAt: ts(t, merged), MergedAt: ts(t, merged)}

@@ -358,7 +358,9 @@ func waitingEqual(got, want []delivery.DeliveryWaitingPRView) bool {
 // first to hold #1's merge, so the attribution step stores #1 as shipped by run 700's deploy
 // (deliverytest.ShipAsALinearHistory stands for it here), which the view and the lead time read.
 // The window starts after run 700's head commit and before its creation, so the run read must
-// select by creation to hold the run that shipped #1 at all.
+// select by creation to hold the run that shipped #1 at all. A deploy from the route an hour
+// before the merge (recordDeployBefore) is the repository's first, since run 699's production job
+// ends after the merge, so #1 counts its lead time.
 func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -402,6 +404,7 @@ func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *
 		}
 	}
 	deliverytest.ShipAsALinearHistory(t, pool)
+	recordDeployBefore(t, pool, "acme/widgets", merged.Add(-time.Hour))
 
 	window := "from=" + merged.Add(-10*time.Minute).Format(time.RFC3339) + "&to=" + merged.Add(24*time.Hour).Format(time.RFC3339)
 	body := getDeliveryTimeline(t, handler, window)

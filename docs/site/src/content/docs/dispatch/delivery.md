@@ -86,12 +86,14 @@ newest day first; a day the window only partly covers is marked partial.
   too, so a run that stood down without applying is no deploy. A run counts on the day it started.
   Runs on other branches count in no figure.
 - **Deploys a day**: deploys in the window divided by the window's length in days.
-- **Lead time**: from a pull request's merge to the first deploy of its repository whose commit
-  holds the merge commit, whatever the times of the merge and the deploys. Dispatch asks GitHub
-  once for each pair of a deploy and a merge, and keeps the answer, so a pull request merged just
-  before a deploy can read as waiting for up to a few reconcile passes. A rollback deploys no pull
-  request again. The cards show the median and the longest; the fold adds the 90th percentile and
-  the time from the first commit and from opening the pull request.
+- **Lead time**: from a pull request's merge to the first deploy of its repository, recorded and
+  deployed at or after the merge, whose commit holds the merge commit. Dispatch asks GitHub once
+  for each pair of a deploy and a merge, and keeps the answer, so a pull request merged just before
+  a deploy can read as waiting for up to a few reconcile passes. A rollback deploys no pull request
+  again. A pull request merged before its repository's first recorded deploy reads deployed but
+  counts no lead time, since Dispatch has no record of the deploy that shipped it first. The cards
+  show the median and the longest; the fold adds the 90th percentile and the time from the first
+  commit and from opening the pull request.
 - **Pull request open → merge**: the median and 90th percentile, over every pull request merged in
   the window.
 - **Change failure rate**: confirmed failed changes over deploys (and, in the fold, over pull
@@ -294,8 +296,9 @@ clock; a step's median and 90th percentile are rounded to a tenth of a minute.
   branch, is not counted. The first two are optional settings; a pipeline that names neither has no
   such card.
 - **Merge to production**: the delivery lead time, by the day each pull request merged. A pull
-  request still waiting has none yet. It is judged on the seven days' longest change: the target
-  is under 45 minutes for every change.
+  request still waiting has none yet, and one merged before its repository's first recorded deploy
+  has none. It is judged on the seven days' longest change: the target is under 45 minutes for
+  every change.
 - **PR open to merge**: every merged pull request, deployed or not, by the day it merged. It is
   judged on the seven days' median: the target is a median under 60 minutes.
 
