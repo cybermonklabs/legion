@@ -5,7 +5,7 @@
 
 package api
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go `module_source_test.go#scanModuleSources` parses every non-test Go file under packages/envoy; `TestNoAdvisoryLockOutsideTheRegistry` inspects the parsed Dispatch server files.
+//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` parses every non-test Go file under packages/envoy; `TestNoAdvisoryLockOutsideTheRegistry` inspects the parsed Dispatch server files.
 
 import (
 	"fmt"
