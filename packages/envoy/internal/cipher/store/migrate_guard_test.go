@@ -185,8 +185,8 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 //   - on a table an earlier runner created, the ALTER TABLE that adds the identity columns, in the
 //     runner's first transaction, under ACCESS EXCLUSIVE. That transaction is tried again on a
 //     timeout (Locking.RetryVersionTableLockTimeouts), so a holder that stays fails the boot
-//     after LockTimeoutAttempts waits, and one that ends after the first, as a pg_dump does, lets
-//     the boot go on and apply its migration;
+//     once the Locking's RetryBudget has run out, here after LockTimeoutAttempts waits, and one
+//     that ends after the first, as a pg_dump does, lets the boot go on and apply its migration;
 //   - on a table this runner created, the read of every recorded row, in its second transaction,
 //     under ACCESS SHARE, which is not tried again: that transaction applies every migration.
 //
@@ -195,9 +195,13 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 //
 // Each row's Store migrates under a Locking of its own. Its Timeout is a lock_timeout that
 // Postgres counts as it counts production's 5 s: 100 ms, and 500 ms for this runner's table, whose
-// wait the row must read in pg_stat_activity while it lasts. Its Clock is a fake, on which the
-// runner pauses between attempts: the test moves the fake past each pause once the runner has
-// armed it LockTimeoutRetryPause << (n-1) past the fake's moment, so no row waits out a real pause.
+// wait the row must read in pg_stat_activity while it lasts. Its RetryBudget is a nanosecond, the
+// shortest, which any pause outlasts, so the runner makes LockTimeoutAttempts attempts, its fewest,
+// where production's LockTimeoutRetryBudget would hold some thirty. Its Clock is a fake, on which
+// the runner pauses between attempts and reads the time elapsed since its first: the test moves the
+// fake past each pause once the runner has armed it LockTimeoutRetryPause << (n-1) past the fake's
+// moment, so no row waits out a real pause, and each attempt's WARN names the elapsed time the
+// test's moves add up to, 0s, 2s and then 6s, and the budget.
 // TestTheBrokersMigrationsRunUnderProductionsLockTimeout holds production's lock_timeout.
 //
 // Control: remove the Pin call from lockAndPin, and nothing bounds the wait, so each row fails
@@ -229,7 +233,7 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 			ctx := context.Background()
 			s := emptySchemaStore(t)
 			fake := clocktest.New(time.Unix(0, 0).UTC())
-			s.locking = pgmigrate.Locking{Timeout: tc.timeout, Clock: fake}
+			s.locking = pgmigrate.Locking{Timeout: tc.timeout, RetryBudget: time.Nanosecond, Clock: fake}
 			// pinned is how the runner's WARN for a lock attempt that timed out names the
 			// lock_timeout it set for that attempt, as Pin sets it from the Store's Locking: the
 			// runner's own record of the bound it waited under.
@@ -336,8 +340,9 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 				t.Fatalf("migrate returned %v; want a lock-timeout error (SQLSTATE 55P03), Postgres cancelling it at the %s lock_timeout Pin sets", err, s.locking.Timeout)
 			}
 			// And the bound is the Store's Locking's Timeout, for every attempt the runner makes:
-			// each attempt's WARN names it, the last says the runner fails, and the ones before it
-			// name their pause.
+			// each attempt's WARN names it, the time elapsed on the fake since the first attempt
+			// began (the pauses before it: 0s, 2s, then 6s) and the Locking's RetryBudget, the last
+			// says the runner fails, and the ones before it name their pause.
 			var warned []string
 			for line := range strings.Lines(logs.String()) {
 				if strings.Contains(line, "gave up waiting for a lock") {
@@ -349,11 +354,13 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 			}
 			for i, line := range warned {
 				attempt := " attempt=" + strconv.Itoa(i+1) + " "
+				elapsed := " elapsed=" + (pgmigrate.LockTimeoutRetryPause<<i - pgmigrate.LockTimeoutRetryPause).String() + " "
+				budget := " budget=" + s.locking.RetryBudget.String() + " "
 				last := i == len(warned)-1
 				pause := pgmigrate.LockTimeoutRetryPause << i
-				if !strings.Contains(line, attempt) || !strings.Contains(line, pinned) || last != strings.Contains(line, "on its last attempt") ||
-					!last && !strings.Contains(line, " pause="+pause.String()+" ") {
-					t.Errorf("the runner's WARN %d is %q; want%sand%s%s", i+1, line, attempt, pinned, map[bool]string{true: ", saying the runner fails", false: ", naming its pause " + pause.String()}[last])
+				if !strings.Contains(line, attempt) || !strings.Contains(line, pinned) || !strings.Contains(line, elapsed) || !strings.Contains(line, budget) ||
+					last != strings.Contains(line, "on its last attempt") || !last && !strings.Contains(line, " pause="+pause.String()+" ") {
+					t.Errorf("the runner's WARN %d is %q; want%s,%s,%sand%s%s", i+1, line, attempt, elapsed, budget, pinned, map[bool]string{true: ", saying the runner fails", false: ", naming its pause " + pause.String()}[last])
 				}
 			}
 			if tc.attempts == 0 {

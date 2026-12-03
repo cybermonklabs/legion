@@ -43,11 +43,13 @@ type Store struct {
 	Pool *pgxpool.Pool
 
 	// locking is the lock discipline migrate applies the broker's migrations under
-	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, and the clock its
-	// pause between attempts and its lock watch run on. Its zero value is production's,
-	// pgmigrate.LockTimeout on clock.Real(), and Open leaves it zero. A test of this package sets
-	// it on the Store it opened: a shorter Timeout, which Postgres counts as it counts
-	// production's, and a fake clock it moves past each pause.
+	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, how long it goes on
+	// trying its step on the version table after a lock timeout, and the clock its pause between
+	// attempts and its lock watch run on. Its zero value is production's, pgmigrate.LockTimeout
+	// retried within pgmigrate.LockTimeoutRetryBudget on clock.Real(), and Open leaves it zero. A
+	// test of this package sets it on the Store it opened: a shorter Timeout, which Postgres counts
+	// as it counts production's, a shorter RetryBudget, so a holder that stays fails the boot within
+	// the test, and a fake clock it moves past each pause.
 	locking pgmigrate.Locking
 
 	// mu guards listen, the one-connection pool Listener opens on first use, so two callers
@@ -258,7 +260,8 @@ const versionTable = "broker_schema_migrations"
 // Deployment rolls, and its rows record no name. A lock wait that outlasts its bound rolls that
 // transaction back and tries it again after a pause on the Locking's Clock, as a migration is
 // tried (Locking.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump holds the
-// table waits it out rather than fail on its first wait.
+// table waits it out, within the Locking's RetryBudget (pgmigrate.LockTimeoutRetryBudget, five
+// minutes, in production), rather than fail on its first wait.
 //
 // The second creates the table with those columns where there is none, judges every row before it
 // applies anything (pgmigrate.ReconcileRecorded, whose rule pgmigrate.Reconcile states: a refusal

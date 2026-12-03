@@ -109,19 +109,28 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
-// runnerGivesUpAfter is how long the runner takes to give up on a lock no attempt gets:
-// pgmigrate.LockTimeoutAttempts (3) waits of pgmigrate.LockTimeout (5 s), with the doubling
-// pauses from pgmigrate.LockTimeoutRetryPause between them (2 s, then 4 s), 21 s in all.
+// threeAttempts is the Locking a test of the runner's give-up sets on its Store: production's
+// bounds on the wall clock with a RetryBudget of a nanosecond, the shortest, which any pause
+// outlasts, so the runner gives up on a lock no attempt gets after pgmigrate.LockTimeoutAttempts
+// attempts, its fewest. Under production's pgmigrate.LockTimeoutRetryBudget it would go on trying
+// for five minutes.
+var threeAttempts = pgmigrate.Locking{RetryBudget: time.Nanosecond}
+
+// runnerGivesUpAfter is how long the runner takes to give up on a lock no attempt gets under
+// threeAttempts: pgmigrate.LockTimeoutAttempts (3) waits of pgmigrate.LockTimeout (5 s), with the
+// doubling pauses from pgmigrate.LockTimeoutRetryPause between them (2 s, then 4 s), 21 s in all.
 const runnerGivesUpAfter = pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + ((1<<(pgmigrate.LockTimeoutAttempts-1))-1)*pgmigrate.LockTimeoutRetryPause
 
 // A migration whose lock another transaction holds gives up once the runner's lock timeout runs
 // out on every one of its attempts, naming itself, the lock it wanted and the session that held
 // it, and applies nothing. Unbounded, it waits for as long as the holder lives, and every read and
-// write of the table queues behind its request for that long.
+// write of the table queues behind its request for that long. The Store retries under
+// threeAttempts, so it gives up after runnerGivesUpAfter.
 func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	lockTimeout := pgmigrate.LockTimeout
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
+	store.locking = threeAttempts
 	if _, err := store.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
 	}

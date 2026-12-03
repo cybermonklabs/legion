@@ -14,11 +14,14 @@ import (
 // 0056-0060 and commits each, gives up on 0061 at pgmigrate.LockTimeout, and meanwhile a read of
 // `issues` - whose lock a single-file migration would still be holding - answers at once. Once the
 // holder ends, the runner finishes. This is what dispatch_rollout_rehearsal.sh, which holds one
-// table at a time, cannot see across tables.
+// table at a time, cannot see across tables. The Store retries under threeAttempts, so the runner
+// gives up on 0061 after about 21 s rather than production's five minutes
+// (pgmigrate.LockTimeoutRetryBudget).
 func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 55)
+	store.locking = threeAttempts
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin holder: %v", err)

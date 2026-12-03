@@ -32,13 +32,14 @@ var lockTimeoutSetting = Locking{}.timeoutSetting()
 // The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
 // seconds, which Pin, PinSession and Census set as 5000ms, the first lock's timeout at
 // FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
-// IndexBuildLockTimeout, five minutes (300000ms), the runner's timers on the wall clock, and the
-// lock watch reading every 200 ms, a 25th of LockTimeout, and every 12 s on a build, a 25th of
-// IndexBuildLockTimeout, a ratio a Locking of its own keeps (20 ms at 500 ms). A Locking's own
-// Timeout leaves the build's bound at IndexBuildLockTimeout, and its own IndexBuildTimeout
-// leaves its Timeout. The attempts and the base pause between them are the same for every
-// Locking: three attempts, pausing 2 s after the first and 4 s after the second
-// (LockTimeoutRetryPause << (n-1)).
+// IndexBuildLockTimeout, five minutes (300000ms), the retries' budget at LockTimeoutRetryBudget,
+// five minutes, the runner's timers on the wall clock, and the lock watch reading every 200 ms, a
+// 25th of LockTimeout, and every 12 s on a build, a 25th of IndexBuildLockTimeout, a ratio a
+// Locking of its own keeps (20 ms at 500 ms). A Locking's own Timeout leaves the build's bound at
+// IndexBuildLockTimeout and its budget at LockTimeoutRetryBudget, its own IndexBuildTimeout leaves
+// its Timeout, and its own RetryBudget is the budget it retries within. The fewest attempts and the
+// pauses between them are the same for every Locking: at least three attempts, pausing 2 s after
+// the first and doubling up to 10 s.
 func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	t.Parallel()
 	var zero Locking
@@ -95,8 +96,14 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if got := own.clock(); got != clock.Clock(fake) {
 		t.Errorf("a Locking's clock is %#v, want the Clock it was given", got)
 	}
-	if LockTimeoutAttempts != 3 || LockTimeoutRetryPause != 2*time.Second {
-		t.Errorf("LockTimeoutAttempts is %d and LockTimeoutRetryPause %v, want 3 and 2s", LockTimeoutAttempts, LockTimeoutRetryPause)
+	if got := zero.retryBudget(); got != LockTimeoutRetryBudget || LockTimeoutRetryBudget != 5*time.Minute || own.retryBudget() != LockTimeoutRetryBudget {
+		t.Errorf("the zero Locking's and a Locking of 500ms's retry budgets are %v and %v, and LockTimeoutRetryBudget is %v, want all 5m0s", got, own.retryBudget(), LockTimeoutRetryBudget)
+	}
+	if got := (Locking{RetryBudget: 30 * time.Second}).retryBudget(); got != 30*time.Second {
+		t.Errorf("a Locking of RetryBudget 30s has the retry budget %v, want 30s", got)
+	}
+	if LockTimeoutAttempts != 3 || LockTimeoutRetryPause != 2*time.Second || LockTimeoutRetryPauseMax != 10*time.Second {
+		t.Errorf("LockTimeoutAttempts is %d, LockTimeoutRetryPause %v and LockTimeoutRetryPauseMax %v, want 3, 2s and 10s", LockTimeoutAttempts, LockTimeoutRetryPause, LockTimeoutRetryPauseMax)
 	}
 }
 
@@ -293,13 +300,22 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 }
 
 // RetryLockTimeouts and RetryVersionTableLockTimeouts pause on their Locking's Clock between
-// attempts, doubling from LockTimeoutRetryPause (2 s after the first attempt, 4 s after the
-// second: LockTimeoutRetryPause << (n-1)): after each timed-out attempt but the last, the fake
-// holds a pause armed for that doubling span past its moment, and the next attempt runs only once
-// the test moves the fake past it. An attempt that always times out runs LockTimeoutAttempts
-// times, and the error that comes back says so and still holds the attempt's timeout. The version
-// table's retry also takes Postgres's own SQLSTATE 55P03, which a runner's step on that table
-// meets outside Exec.
+// attempts, doubling from LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s,
+// then 10 s), and go on trying until the next attempt would start more than the Locking's
+// RetryBudget after the first began, as that clock reads it, once they have made
+// LockTimeoutAttempts attempts: after each timed-out attempt but the last, the fake holds a pause
+// armed for its span past the moment the attempt ended, and the next attempt runs only once the
+// test moves the fake past it. The error that comes back names the attempts made and still holds
+// the attempt's timeout. The version table's retry also takes Postgres's own SQLSTATE 55P03, which
+// a runner's step on that table meets outside Exec.
+//
+// The rows read the budget four ways. Production's, five minutes, holds 32 attempts that each
+// return at once: the pauses before them add up to 294 s, and a 33rd would start at 304 s. A
+// budget of 24 s holds the fifth attempt, which starts exactly at 24 s, and not a sixth, due at
+// 34 s. A budget shorter than the first pause still gets LockTimeoutAttempts attempts. So do
+// attempts that each spend a concurrent build's wait of IndexBuildLockTimeout on the clock, under
+// production's budget, which the first one spends whole: the time an attempt takes counts, as the
+// time the pauses take does.
 func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	t.Parallel()
 	lockTimeout := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable}}
@@ -312,7 +328,9 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 		var pgErr *pgconn.PgError
 		return errors.As(err, &pgErr) && pgErr == pgTimeout
 	}
-	for _, row := range []struct {
+	firstThree := []time.Duration{2 * time.Second, 4 * time.Second}
+	production := append([]time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}, slices.Repeat([]time.Duration{10 * time.Second}, 28)...)
+	for _, retry := range []struct {
 		name  string
 		retry func(Locking, context.Context, string, func(context.Context) error) error
 		// timedOut is what every attempt fails with, and found says whether an error holds it.
@@ -323,34 +341,88 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 		{"RetryVersionTableLockTimeouts of a *LockTimeoutError", Locking.RetryVersionTableLockTimeouts, lockTimeout, isLockTimeout},
 		{"RetryVersionTableLockTimeouts of SQLSTATE 55P03", Locking.RetryVersionTableLockTimeouts, pgTimeout, isPgTimeout},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			fake := clocktest.New(time.Unix(0, 0).UTC())
-			var attempts atomic.Int32
-			done := make(chan error, 1)
-			go func() {
-				done <- row.retry(Locking{Clock: fake}, context.Background(), "held", func(context.Context) error {
-					attempts.Add(1)
-					return row.timedOut
-				})
-			}()
-			for n := int32(1); n < LockTimeoutAttempts; n++ {
-				pause := LockTimeoutRetryPause << (n - 1)
-				awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(pause))
-				if got := attempts.Load(); got != n {
-					t.Fatalf("%d attempts ran before pause %d, want %d", got, n, n)
+		for _, budget := range []struct {
+			name   string
+			budget time.Duration
+			// span is how far each attempt moves the fake before it fails, the time it takes on
+			// the Locking's Clock.
+			span time.Duration
+			// pauses are the pauses the retry arms, in order: one fewer than its attempts.
+			pauses []time.Duration
+		}{
+			{"production's budget", 0, 0, production},
+			{"a budget the fifth attempt's start reaches exactly", 24 * time.Second, 0, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}},
+			{"a budget shorter than the first pause", time.Second, 0, firstThree},
+			{"attempts that each wait a concurrent build's bound", 0, IndexBuildLockTimeout, firstThree},
+		} {
+			t.Run(retry.name+", "+budget.name, func(t *testing.T) {
+				t.Parallel()
+				start := time.Unix(0, 0).UTC()
+				fake := clocktest.New(start)
+				var attempts atomic.Int32
+				done := make(chan error, 1)
+				go func() {
+					done <- retry.retry(Locking{RetryBudget: budget.budget, Clock: fake}, context.Background(), "held", func(context.Context) error {
+						attempts.Add(1)
+						if budget.span > 0 {
+							fake.Advance(budget.span)
+						}
+						return retry.timedOut
+					})
+				}()
+				// at is the fake's moment as the test has moved it, and as each attempt moves it.
+				at := start
+				for i, pause := range budget.pauses {
+					n := int32(i + 1)
+					at = at.Add(budget.span)
+					due := at.Add(pause)
+					awaitRetryPause(t, fake, done, fmt.Sprintf("the pause of %v after attempt %d", pause, n), due)
+					if got := attempts.Load(); got != n {
+						t.Fatalf("%d attempts ran before pause %d, want %d", got, n, n)
+					}
+					fake.Set(due)
+					at = due
 				}
-				fake.Advance(pause)
-			}
-			err := testwait.Receive(t, "the retry to give up after its last attempt", done)
-			if got := attempts.Load(); got != LockTimeoutAttempts {
-				t.Errorf("%d attempts ran, want %d", got, LockTimeoutAttempts)
-			}
-			if want := fmt.Sprintf("after %d attempts: ", LockTimeoutAttempts); err == nil || !strings.HasPrefix(err.Error(), want) {
-				t.Errorf("the retry returned %v, want an error starting %q", err, want)
-			}
-			if !row.found(err) {
-				t.Errorf("the retry returned %v, in which errors.As does not find the attempts' timeout %v", err, row.timedOut)
+				err := testwait.Receive(t, "the retry to give up after its last attempt", done)
+				want := int32(len(budget.pauses) + 1)
+				if got := attempts.Load(); got != want {
+					t.Errorf("%d attempts ran, want %d", got, want)
+				}
+				if prefix := fmt.Sprintf("after %d attempts: ", want); err == nil || !strings.HasPrefix(err.Error(), prefix) {
+					t.Errorf("the retry returned %v, want an error starting %q", err, prefix)
+				}
+				if !retry.found(err) {
+					t.Errorf("the retry returned %v, in which errors.As does not find the attempts' timeout %v", err, retry.timedOut)
+				}
+			})
+		}
+	}
+}
+
+// A Locking whose RetryBudget is negative is refused by RetryLockTimeouts and
+// RetryVersionTableLockTimeouts before the first attempt, rather than read as a budget already
+// spent. The control is the same retry under a RetryBudget of a nanosecond, the shortest a Locking
+// takes, which runs the attempt.
+func TestALockingRefusesANegativeRetryBudget(t *testing.T) {
+	t.Parallel()
+	for name, retry := range map[string]func(Locking, context.Context, string, func(context.Context) error) error{
+		"RetryLockTimeouts":             Locking.RetryLockTimeouts,
+		"RetryVersionTableLockTimeouts": Locking.RetryVersionTableLockTimeouts,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, budget := range []time.Duration{-time.Nanosecond, time.Nanosecond} {
+				attempts := 0
+				err := retry(Locking{RetryBudget: budget, Clock: clocktest.New(time.Unix(0, 0).UTC())}, context.Background(), "held", func(context.Context) error {
+					attempts++
+					return nil
+				})
+				switch refused := errors.Is(err, errNegativeRetryBudget); {
+				case budget < 0 && (!refused || attempts != 0):
+					t.Errorf("under a RetryBudget of %v the retry returned %v after %d attempts, want errNegativeRetryBudget before any", budget, err, attempts)
+				case budget > 0 && (err != nil || attempts != 1):
+					t.Errorf("under a RetryBudget of %v the retry returned %v after %d attempts, want nil after the one attempt, which succeeds", budget, err, attempts)
+				}
 			}
 		})
 	}
@@ -1148,10 +1220,17 @@ create trigger %[1]s_noop_trg after insert on %[1]s for each statement execute f
 	}
 }
 
+// fewestAttempts is the shortest RetryBudget a Locking takes, a nanosecond, which any pause
+// outlasts: a retry under it makes LockTimeoutAttempts attempts and no more, the three that a test
+// stepping through every attempt and pause on a fake clock expects. Under production's
+// LockTimeoutRetryBudget such a test would move its fake through some thirty pauses.
+const fewestAttempts = time.Nanosecond
+
 // retryExec applies migration on runner through locking's RetryLockTimeouts on a goroutine, each
 // attempt in a transaction of its own. done carries what RetryLockTimeouts returns, and
 // attemptEnded receives once for each attempt that failed, once that attempt has returned, its
-// lock watch's stop and its holders' diagnoses included.
+// lock watch's stop and its holders' diagnoses included. attemptEnded's buffer holds
+// LockTimeoutAttempts, the attempts a Locking whose RetryBudget is fewestAttempts makes.
 func retryExec(ctx context.Context, locking Locking, runner *pgx.Conn, migration Migration) (done <-chan error, attemptEnded <-chan struct{}) {
 	returned := make(chan error, 1)
 	failed := make(chan struct{}, LockTimeoutAttempts)
@@ -1172,11 +1251,12 @@ func retryExec(ctx context.Context, locking Locking, runner *pgx.Conn, migration
 // An autovacuum-like holder (SHARE UPDATE EXCLUSIVE, the lock a routine autovacuum takes) on a
 // table a migration touches that releases within the runner's first-lock retry budget is
 // outwaited even when the migration sets its own 500 ms lock_timeout for its statements. With the
-// retry pauses advanced immediately on a fake clock, three 500 ms waits (the behaviour without a
-// first lock) end about 1.5 s of real time after the start, whereas three 2 s first-lock waits run
-// about 6 s. Holding the autovacuum-like lock for 3 s therefore outlasts every attempt without a
-// first lock (all three 500 ms attempts time out) and is outwaited by the first lock during the
-// second attempt, so the migration applies its trigger and commits.
+// retry pauses advanced immediately on a fake clock, under a RetryBudget of fewestAttempts, three
+// 500 ms waits (the behaviour without a first lock) end about 1.5 s of real time after the start,
+// whereas three 2 s first-lock waits run about 6 s. Holding the autovacuum-like lock for 3 s
+// therefore outlasts every attempt without a first lock (all three 500 ms attempts time out) and is
+// outwaited by the first lock during the second attempt, so the migration applies its trigger and
+// commits.
 func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1199,7 +1279,7 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	done, attemptEnded := retryExec(ctx, Locking{Clock: fake}, runner, triggerMigration("held"))
+	done, attemptEnded := retryExec(ctx, Locking{RetryBudget: fewestAttempts, Clock: fake}, runner, triggerMigration("held"))
 	// Release the autovacuum-like holder after 3 s of real time: past three 500 ms waits (~1.5 s)
 	// and well inside three 2 s first-lock waits (~6 s).
 	go func() {
@@ -1238,10 +1318,10 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 }
 
 // An autovacuum-like holder (SHARE UPDATE EXCLUSIVE) that outlasts every attempt fails
-// RetryLockTimeouts with a *LockTimeoutError after LockTimeoutAttempts attempts, pausing with
-// doubling pauses on the Locking's Clock, and its error names the table the first lock waited for,
-// the holder (pid and session metadata, with its diagnosis) and the first lock's timeout (2 s, not
-// the runner's 5 s LockTimeout).
+// RetryLockTimeouts with a *LockTimeoutError after LockTimeoutAttempts attempts, under a
+// RetryBudget of fewestAttempts, pausing with doubling pauses on the Locking's Clock, and its error
+// names the table the first lock waited for, the holder (pid and session metadata, with its
+// diagnosis) and the first lock's timeout (2 s, not the runner's 5 s LockTimeout).
 func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1271,7 +1351,7 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 	}
 	migration := triggerMigration("held")
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	done, attemptEnded := retryExec(ctx, Locking{Clock: fake}, runner, migration)
+	done, attemptEnded := retryExec(ctx, Locking{RetryBudget: fewestAttempts, Clock: fake}, runner, migration)
 	runnerPID := runner.PgConn().PID()
 	tick := watchInterval(FirstLockTimeout)
 	for n := 1; n <= LockTimeoutAttempts; n++ {
