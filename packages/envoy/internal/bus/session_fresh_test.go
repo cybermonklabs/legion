@@ -796,3 +796,93 @@ func TestARefusedKeyLeavesTheSelectionHealthAsItWas(t *testing.T) {
 		}
 	}
 }
+
+// A session whose consumer the server removed (an outside delete, its inactivity removal) and
+// that comes back with a resume point on the stream's identity is created again at the sequence
+// after that point, as the fixed mode creates a missing consumer at the caller's start (create): it
+// is handed no message at or below the resume point, though the record's safe start, the sequence
+// after the last floor its relay recorded, is below it. The control is the same session with no
+// resume point, created again at that safe start.
+func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *testing.T) {
+	t.Parallel()
+	// removed stores five messages for session, creates its consumer, acks the first and records
+	// that floor as the relay does (RecordLastFloor), then has the server remove the consumer, with
+	// no call of the listener's, so no resume record is written. It answers the session's
+	// SessionConsumers, its filters, the messages' stream sequences and the removed consumer's name.
+	removed := func(t *testing.T, session string) (*SessionConsumers, []string, []uint64, string) {
+		t.Helper()
+		owner, consumers, store := freshSessionConsumersOnStream(t)
+		ctx := context.Background()
+		agent := contracts.LegacyAgentSubject(session)
+		filters := []string{agent}
+		var seqs []uint64
+		for _, body := range []string{"one", "two", "three", "four", "five"} {
+			seqs = append(seqs, publishStored(t, owner, agent, body))
+		}
+		current, err := consumers.Ensure(ctx, session, filters, 0)
+		if err != nil || !current.Created {
+			t.Fatalf("Ensure = %+v, %v; want the first consumer created", current, err)
+		}
+		pull := pullSessionNamed(t, consumers, session, current.Name)
+		msg := next(t, pull)
+		if msg.StreamSeq != seqs[0] {
+			t.Fatalf("the first consumer first delivered %d, want %d", msg.StreamSeq, seqs[0])
+		}
+		if err := msg.Ack(); err != nil {
+			t.Fatal(err)
+		}
+		pull.Stop()
+		waitForAckFloor(t, consumers, session, seqs[0])
+		if err := consumers.RecordLastFloor(ctx, session, current.Name, seqs[0], streamIDOf(t, consumers)); err != nil {
+			t.Fatalf("record the last floor: %v", err)
+		}
+		if floor := selectionRecord(t, store, session).LastFloor; floor == nil || floor.Name != current.Name || floor.Floor != seqs[0] {
+			t.Fatalf("the record's last floor is %+v, want %d read from %s", floor, seqs[0], current.Name)
+		}
+		if err := owner.JS().DeleteConsumer(Stream, current.Name); err != nil {
+			t.Fatalf("the server's removal of %s: %v", current.Name, err)
+		}
+		return consumers, filters, seqs, current.Name
+	}
+
+	t.Run("a resume point above the last floor", func(t *testing.T) {
+		t.Parallel()
+		const session = "ses_fresh_resume_above"
+		consumers, filters, seqs, gone := removed(t, session)
+		resume := seqs[2]
+		back, err := consumers.Ensure(context.Background(), session, filters, resume+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !back.Created || back.Name == gone || back.StartSeq != resume+1 {
+			t.Fatalf("Ensure with the resume point %d = %+v, want a fresh name created at %d, not at the safe start %d", resume, back, resume+1, seqs[0]+1)
+		}
+		pull := pullSessionNamed(t, consumers, session, back.Name)
+		for _, want := range seqs[3:] {
+			msg := next(t, pull)
+			if msg.StreamSeq != want {
+				t.Fatalf("the consumer created again delivered %d, want %d: nothing at or below the resume point %d", msg.StreamSeq, want, resume)
+			}
+			if err := msg.Ack(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+
+	t.Run("no resume point", func(t *testing.T) {
+		t.Parallel()
+		const session = "ses_fresh_resume_none"
+		consumers, filters, seqs, gone := removed(t, session)
+		back, err := consumers.Ensure(context.Background(), session, filters, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !back.Created || back.Name == gone || back.StartSeq != seqs[0]+1 {
+			t.Fatalf("Ensure with no resume point = %+v, want a fresh name created at the safe start %d", back, seqs[0]+1)
+		}
+		pull := pullSessionNamed(t, consumers, session, back.Name)
+		if msg := next(t, pull); msg.StreamSeq != seqs[1] {
+			t.Fatalf("the consumer created again first delivered %d, want %d", msg.StreamSeq, seqs[1])
+		}
+	})
+}
