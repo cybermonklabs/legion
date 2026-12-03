@@ -16,6 +16,8 @@ import (
 
 const taskNumbersVersion = 20261202105859
 
+const taskNumbersRelease = "the release that adds task numbers"
+
 // Store and reopen each claim and delivery field, including the window's watermark.
 func TestTaskNumberSurvivesAStoreRestartWithEveryColumn(t *testing.T) {
 	t.Parallel()
@@ -121,7 +123,7 @@ func TestMigrationTaskNumbersWayBackLetsTheReleaseBeforeReadAndReArmsTheFill(t *
 	execTaskNumbersSQL(t, st, `update claims set pending_cause = 'never_reconnected' where token = 'launching'`)
 	execTaskNumbersSQL(t, st, `update pending_task_deliveries set number = 7, turn_started = false, origin = 'wake'`)
 	execTaskNumbersSQL(t, st, `update outbox set origin = 'phase-start' where kind = 'supervise'`)
-	back := wayBackOf(t, taskNumbersVersion, "the release that adds task numbers")
+	back := wayBackOf(t, taskNumbersVersion, taskNumbersRelease)
 	for range 2 {
 		if _, err := st.pool.Exec(ctx, back, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the task numbers way back: %v", err)
