@@ -283,7 +283,10 @@ describe("a content filter Oh My Pi left where it is", () => {
     pane.runner.turnSettled(REFUSED, pane.ctx);
 
     pane.runner.runStarted();
-    pane.runner.turnSettled({ messages: [...REFUSED.messages, retryable], willContinue: true }, pane.ctx);
+    pane.runner.turnSettled(
+      { messages: [...REFUSED.messages, retryable], willContinue: true },
+      pane.ctx
+    );
     pane.runner.runStarted();
     pane.runner.turnSettled(
       { messages: [...REFUSED.messages], willContinue: true, awaitingAsyncWork: true },
@@ -354,7 +357,9 @@ describe("OpenAI's cyber_policy refusal", () => {
     const pane = fixture(SOL);
 
     pane.runner.turnSettled(
-      { messages: [{ role: "assistant", stopReason: "error", errorMessage: CYBER_POLICY_REFUSAL }] },
+      {
+        messages: [{ role: "assistant", stopReason: "error", errorMessage: CYBER_POLICY_REFUSAL }],
+      },
       pane.ctx
     );
 
@@ -393,7 +398,9 @@ describe("the runner makes no switch and keeps no cooldown", () => {
     const pane = fixture(SOL);
 
     pane.runner.turnSettled(
-      { messages: [{ role: "assistant", stopReason: "error", errorMessage: CYBER_POLICY_REFUSAL }] },
+      {
+        messages: [{ role: "assistant", stopReason: "error", errorMessage: CYBER_POLICY_REFUSAL }],
+      },
       pane.ctx
     );
     // The router serves the next run on Opus 5.5; Opus 5.5 refuses after text.

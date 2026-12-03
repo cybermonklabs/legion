@@ -9243,38 +9243,27 @@ describe("the model fallback", () => {
     expect(claimed.models.failures).toEqual([failureOf(OPUS)]);
   });
 
-  // A controller registers its claim from a command, not at `session_start`; its refusals are
-  // recorded with Oh My Pi as any role's are, and nothing moves its model.
-  test("a controller's refusal is recorded with Oh My Pi after either claim command, and no model is set", async () => {
-    for (const command of ["legion-controller-start", "legion-claim-controller"]) {
-      const sessionId = `ses_controller_${command}`;
-      const controller = await launchedController({ sessionId });
-      const base = controller.context(sessionId);
-      const session: SessionContext = {
-        ...base,
-        sessionManager: { ...base.sessionManager, getBranch: () => earlierFallback },
-        models: routerModels(controller.models),
-      };
-      controller.models.current = SONNET;
-      await controller.handlers.get("session_start")?.({}, session);
+  // A controller registers its claim from its start command, not at `session_start`; its
+  // refusals are recorded with Oh My Pi as any role's are, and nothing moves its model.
+  test("a controller's refusal is recorded with Oh My Pi once its start command claims it, and no model is set", async () => {
+    const sessionId = "ses_controller_fallback";
+    const controller = await launchedController({ sessionId });
+    const base = controller.context(sessionId);
+    const session: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getBranch: () => earlierFallback },
+      models: routerModels(controller.models),
+    };
+    controller.models.current = SONNET;
+    await controller.handlers.get("session_start")?.({}, session);
 
-      if (command === "legion-controller-start") {
-        expect(await runStartCommand(controller, session)).toEqual([]);
-      } else {
-        const claimCommand = controller.commands.find((each) => each.name === command);
-        if (claimCommand === undefined) throw new Error(`${command} was not registered`);
-        await claimCommand.handler("", commandContext(session));
-      }
-      await runHooks(controller, session);
-      await hook(controller.handlers, "agent_end")(refused(), session);
+    expect(await runStartCommand(controller, session)).toEqual([]);
+    await runHooks(controller, session);
+    await hook(controller.handlers, "agent_end")(refused(), session);
 
-      expect({
-        command,
-        failures: controller.models.failures,
-        records: records(controller),
-        set: controller.models.set,
-      }).toEqual({ command, failures: [failureOf(SONNET)], records: [], set: [] });
-    }
+    expect(controller.models.failures).toEqual([failureOf(SONNET)]);
+    expect(records(controller)).toEqual([]);
+    expect(controller.models.set).toEqual([]);
   });
 });
 
