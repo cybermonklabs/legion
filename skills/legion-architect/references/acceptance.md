@@ -77,8 +77,11 @@ When the merger reports:
 - a required approving review that no reviewer step gave: open a `dispatch ask` naming the base rule.
   Do not wait for a reviewer phase the task does not have;
 
-- a pull request whose base is not the default branch: it merges nothing until the base's change is on the default branch and the pull request targets it.
-  You start nothing for it.
+- the base is another Legion issue's recorded pull-request branch in the same project and repository:
+  the merger waits, whatever that pull request's state.
+  It waits for the base's change to reach the default branch and for this pull request to target it.
+  Start nothing.
+  Other bases merge as usual.
 
 ## A conflicting head
 
