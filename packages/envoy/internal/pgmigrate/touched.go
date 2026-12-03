@@ -339,43 +339,39 @@ func censusTables(ctx context.Context, q Querier, text migrationText, matches []
 	}
 	writes := map[string]rowWrite{}
 	named := map[string]TouchedTable{}
-	add := func(name, identity string, offset int, renamed bool) {
-		table, found := named[identity]
-		conditional := text.conditionalAt(offset) && (!found || table.Conditional)
-		if !found || renamed && !table.renamed {
-			table = TouchedTable{Name: name, renamed: renamed, identity: identity}
+	add := func(table TouchedTable) {
+		if kept, found := named[table.identity]; found {
+			table = keepCensusTouch(kept, table)
 		}
-		table.Conditional = conditional
-		named[identity] = table
+		named[table.identity] = table
 	}
 	for _, touch := range matches {
 		renamed := renames[touch.lookup]
 		key := cmp.Or(identities[touch.lookup], renamed.key, touch.lookup)
 		writes[key] |= touch.writes
-		add(touch.name, cmp.Or(renamed.source, key), touch.offset, renamed.source != "")
+		add(TouchedTable{Name: touch.name, identity: cmp.Or(renamed.source, key), renamed: renamed.source != "", Conditional: text.conditionalAt(touch.offset)})
 	}
 	indexed, err := indexedTableTouches(ctx, q, text.code)
 	if err != nil {
 		return nil, err
 	}
 	for _, table := range indexed {
-		add(table.name, table.lookup, table.offset, false)
+		add(TouchedTable{Name: table.name, identity: table.lookup, Conditional: text.conditionalAt(table.offset)})
 	}
 	for name, through := range reachedByForeignKeys(writes, keys) {
 		renamed := renames[name]
 		identity := cmp.Or(renamed.source, name)
-		if previous, ok := named[identity]; ok && (previous.Through == "" || previous.Name < name) {
-			continue
-		}
-		// Prefer the written name of a direct touch. A cascading key may instead be
-		// reached from another indirect touch, which has only a catalog name.
-		if direct, ok := named[cmp.Or(renames[through].source, through)]; ok && direct.Through == "" {
-			through = direct.Name
-		}
-		named[identity] = TouchedTable{Name: name, Through: through, identity: identity, renamed: renamed.source != ""}
+		add(TouchedTable{Name: name, Through: through, identity: identity, renamed: renamed.source != ""})
 	}
 	tables := make([]TouchedTable, 0, len(named))
 	for _, table := range named {
+		// A direct touch can supply the spelling the migration used for the source of a
+		// foreign key. A cascading touch from another indirect row keeps its catalog name.
+		if through := table.Through; through != "" {
+			if direct, ok := named[cmp.Or(renames[through].source, through)]; ok && direct.Through == "" {
+				table.Through = direct.Name
+			}
+		}
 		tables = append(tables, table)
 	}
 	slices.SortFunc(tables, func(a, b TouchedTable) int { return strings.Compare(a.Name, b.Name) })
@@ -413,8 +409,27 @@ func resolveRelationKeys(ctx context.Context, q Querier, names map[string]string
 	return nil
 }
 
-// mergeCensusTouches combines both phases by catalog identity. A direct touch wins over
-// one through a foreign key. When both names are direct, the new name of a rename is reported.
+// keepCensusTouch chooses between two rows of one table. A direct touch wins over a
+// foreign-key touch. For two direct touches, prefer a pending new name and mark the
+// table conditional only if both touches are conditional. For two foreign-key touches,
+// keep the smallest name, leaving the first row in place on a tie.
+func keepCensusTouch(kept, next TouchedTable) TouchedTable {
+	switch {
+	case kept.Through != "":
+		if next.Through == "" || next.Name < kept.Name {
+			return next
+		}
+	case next.Through == "":
+		conditional := kept.Conditional && next.Conditional
+		if next.renamed && !kept.renamed {
+			kept = next
+		}
+		kept.Conditional = conditional
+	}
+	return kept
+}
+
+// mergeCensusTouches combines both phases by catalog identity.
 func mergeCensusTouches(before, after []TouchedTable) []TouchedTable {
 	indices := make(map[string]int, len(before)+len(after))
 	merged := before[:0]
@@ -425,18 +440,7 @@ func mergeCensusTouches(before, after []TouchedTable) []TouchedTable {
 			merged = append(merged, table)
 			return
 		}
-		last := &merged[i]
-		if table.Through != "" {
-			return
-		}
-		if last.Through == "" {
-			table.Conditional = table.Conditional && last.Conditional
-		}
-		if last.Through != "" || table.renamed && !last.renamed {
-			*last = table
-		} else {
-			last.Conditional = table.Conditional
-		}
+		merged[i] = keepCensusTouch(merged[i], table)
 	}
 	for _, table := range before {
 		add(table)

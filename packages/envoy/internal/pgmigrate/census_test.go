@@ -766,6 +766,18 @@ func TestCensusReportsEachTableAndRefusalOnce(t *testing.T) {
 	}
 }
 
+func TestCensusKeepsTheSmallestNameForTwoForeignKeyTouches(t *testing.T) {
+	t.Parallel()
+	original := TouchedTable{Name: "original", Through: "first", identity: "original"}
+	renamed := TouchedTable{Name: "alias", Through: "second", identity: "original", renamed: true}
+	for _, pair := range [][2]TouchedTable{{original, renamed}, {renamed, original}} {
+		got := mergeCensusTouches([]TouchedTable{pair[0]}, []TouchedTable{pair[1]})
+		if !slices.Equal(got, []TouchedTable{renamed}) {
+			t.Errorf("merge of %s then %s = %+v, want %+v", pair[0].Name, pair[1].Name, got, renamed)
+		}
+	}
+}
+
 // The runner first-locks the renamed table before dropping it, but not before inserting into
 // it. The same routine autovacuum is admitted against FirstLockTimeout and refused against
 // the insert's 500 ms bound.
