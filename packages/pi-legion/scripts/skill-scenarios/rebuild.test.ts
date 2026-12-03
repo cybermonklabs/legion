@@ -125,26 +125,37 @@ test("rebuild refuses a case of another repository", async () => {
 
 test("rebuild reads Dispatch as of the case's time", async () => {
   const { dir, deps, objects, fetches } = fixture();
-  const requests: { method: string; route: string; asOf: string | null }[] = [];
+  const requests: { method: string; route: string }[] = [];
+  const trades: URLSearchParams[] = [];
   const noCutPath = `${commentsPath}?limit=10`;
   const access = "fixture-access";
+  const broker = listen(async (request) => {
+    const trade = new URLSearchParams(await request.text());
+    trades.push(trade);
+    return Response.json({
+      access_token: access,
+      token_type: "DPoP",
+      expires_in: 60,
+      scope: trade.get("scope"),
+      issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+    });
+  });
   const dispatch = listen((request) => {
     const url = new URL(request.url);
-    const asOf = url.searchParams.get("as_of");
-    url.searchParams.delete("as_of");
     const route = `${url.pathname}${url.search}`;
-    requests.push({ method: request.method, route, asOf });
-    if (request.headers.get("Authorization") !== `Bearer ${access}`) {
+    requests.push({ method: request.method, route });
+    if (request.headers.get("Authorization") !== `DPoP ${access}`) {
       return new Response(null, { status: 401 });
     }
     if (route === noCutPath) return Response.json([before, later]);
-    // Hold the header fixed separately from the filter so the missing-query control
-    // exposes the later comment, and the no-cut route exercises the header check alone.
+    // Keep the header independent of the trade's cut so dropping the cut admits the later
+    // comment, and the no-cut route exercises the header check alone.
     const headers = { [DISPATCH_AS_OF_HEADER]: "2026-01-01T00:00:00.000000Z" };
     if (route === issuePath) return Response.json(issue, { headers });
     if (url.pathname === commentsPath) {
+      const asOf = trades.at(-1)?.get("as_of");
       return Response.json(
-        [before, later].filter((row) => asOf === null || row.created_at <= asOf),
+        [before, later].filter((row) => !asOf || row.created_at <= asOf),
         {
           headers,
         }
@@ -152,9 +163,17 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     }
     return new Response(null, { status: 404 });
   });
-  const tokenFile = path.join(dir, "dispatch-token");
-  await writeFile(tokenFile, `${access}\n`, { mode: 0o600 });
-  const env = { HOME: dir, DISPATCH_URL: dispatch, DISPATCH_TOKEN_FILE: tokenFile };
+  const projected = path.join(dir, "machine-token");
+  await writeFile(projected, "stand-in-machine-token\n", { mode: 0o600 });
+  const env = {
+    HOME: dir,
+    DISPATCH_URL: dispatch,
+    DISPATCH_TOKEN: "not-the-read-trade",
+    DISPATCH_SESSION_ID: "demo-rebuild",
+    AGENT_SECRETS_URL: broker,
+    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+    AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+  };
   // Keep an unmodified comments read alongside the overridden one to exercise the cut.
   const overridePath = `${commentsPath}?limit=20`;
   const overrideBody = JSON.stringify([{ id: "replacement", created_at: kase.at }]);
@@ -210,7 +229,7 @@ test("rebuild reads Dispatch as of the case's time", async () => {
       );
     },
   });
-  expect(stagedComments).not.toContainEqual(later);
+  expect(comments).not.toContainEqual(later);
   expect(stagedComments).toEqual([before]);
   expect(overriddenComments).toBe(overrideBody);
   expect(stagedOverrides).toEqual([
@@ -219,13 +238,18 @@ test("rebuild reads Dispatch as of the case's time", async () => {
   expect(fetches).toEqual([[kase.commit, kase.world.pull.baseCommit]]);
   expect(comments).toEqual([before]);
   expect(requests.map(({ method }) => method)).toEqual(["GET", "GET", "GET"]);
-  expect(requests.splice(0).map(({ route, asOf }) => ({ route, asOf }))).toEqual(
-    [issuePath, commentsPath, overridePath].map((route) => ({ route, asOf: kase.at }))
-  );
+  expect(requests.splice(0).map(({ route }) => route)).toEqual([
+    issuePath,
+    commentsPath,
+    overridePath,
+  ]);
+  expect(
+    trades.map((trade) => [trade.get("scope"), trade.get("as_of"), trade.get("session")])
+  ).toEqual([["read", kase.at, env.DISPATCH_SESSION_ID]]);
 
   const refused = fixture();
   const noCut = { ...kase, dispatchReads: [noCutPath] };
-  const missingHeader = `${noCutPath} was asked as of ${kase.at}, and its answer has no ${DISPATCH_AS_OF_HEADER} header`;
+  const missingHeader = `GET ${noCutPath}: no ${DISPATCH_AS_OF_HEADER} header for the cut at ${kase.at}`;
   await expect(
     rebuild(noCut, refused.dir, env, { ...refused.deps, dispatch: captureDispatch })
   ).rejects.toThrow(missingHeader);
@@ -239,7 +263,7 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     },
   ]);
   expect(requests).toEqual(
-    [issuePath, commentsPath, noCutPath].map((route) => ({ method: "GET", route, asOf: kase.at }))
+    [issuePath, commentsPath, noCutPath].map((route) => ({ method: "GET", route }))
   );
 });
 

@@ -7,7 +7,6 @@ import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { outage } from "@legion/contracts/http-status";
 import { credentialDeadline } from "@legion/envoy-client/bearer";
 import type { DispatchEnvironment } from "@legion/envoy-client/dispatch-config";
-import { AsOfNotAnswered } from "@legion/envoy-client/dispatch-http";
 import type { Server } from "bun";
 import { z } from "zod";
 import { parseInstant, resolveDispatch } from "./production-dispatch";
@@ -248,7 +247,15 @@ export async function rebuild(
     let dispatch: RecordedRead[];
     try {
       dispatch = await deps.dispatch(
-        env,
+        {
+          ...env,
+          AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
+          DISPATCH_BROKER_TOKEN_FILE: undefined,
+          DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
+          DISPATCH_TOKEN_BROKER_READ: "1",
+          DISPATCH_TOKEN_BROKER_AS_OF: input.at,
+          PERSON_SIGNIN_TRADE: "off",
+        },
         [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
         input.at
       );
@@ -358,9 +365,7 @@ export async function captureDispatch(
   const { url, credential } = await resolveDispatch(env, process.cwd());
   const answers: RecordedRead[] = [];
   for (const route of paths) {
-    const target = new URL(`${url}${route}`);
-    target.searchParams.set("as_of", at);
-    const address = target.href;
+    const address = `${url}${route}`;
     const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const response = await fetch(address, {
       method: "GET",
@@ -381,7 +386,9 @@ export async function captureDispatch(
       throw new Error(`Dispatch GET ${route} answered ${response.status}`);
     }
     const answeredAt = response.headers.get(DISPATCH_AS_OF_HEADER);
-    if (answeredAt === null) throw new AsOfNotAnswered(`GET ${route}`, at);
+    if (answeredAt === null) {
+      throw new Error(`GET ${route}: no ${DISPATCH_AS_OF_HEADER} header for the cut at ${at}`);
+    }
     if (parseInstant(answeredAt) !== cut) {
       throw new Error(`GET ${route}: ${DISPATCH_AS_OF_HEADER} does not name the cut at ${at}`);
     }

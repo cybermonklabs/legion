@@ -6,8 +6,8 @@
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
-Set `DISPATCH_URL` and the session's Dispatch credential as for `dispatch`.
-The tool sends only `GET` requests with `as_of` set to the case's time and refuses the case if an answer does not prove that cut with `Dispatch-As-Of`.
+Set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`.
+The tool trades a read-only Dispatch token cut at the case's time, sends only `GET` requests, and refuses the case if an answer does not name that cut in `Dispatch-As-Of`.
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
 The repository contains no defaults for those inputs.
@@ -41,7 +41,7 @@ Keep the case JSON outside the checkout:
 
 `session.entry` is the ID of the user or custom message that supplied the task, not the ID of a later assistant turn.
 The `dispatchReads` list is optional; the issue and its comments are captured by default.
-List any other Dispatch GET paths the scenario needs, including their exact queries but without `as_of`, which the tool sets itself.
+List any other Dispatch GET paths the scenario needs, including their exact queries but without `as_of`, since the token sets the cut.
 A Job does not contact production Dispatch; requests for uncaptured paths return a local error instead of current data.
 The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle but does not pass the world object itself to the agent.
 The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
