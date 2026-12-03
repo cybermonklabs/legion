@@ -270,3 +270,30 @@ func TestTransformedBaseCarryJJWorkspace(t *testing.T) {
 		})
 	}
 }
+
+// A normal Git conflict keeps the repository path unchanged in Result and in the work tree, while
+// the report displays it as an ASCII-only literal.
+func TestCarryReportsConflictedPathsAsASCIILiterals(t *testing.T) {
+	testrepo.Isolate(t)
+	const conflicted = "conflicts/name with café.txt"
+	dir := testrepo.Init(t, map[string]string{conflicted: "base\n"})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	testrepo.Commit(t, dir, map[string]string{conflicted: "target\n"}, nil, "target")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, dir, map[string]string{conflicted: "branch\n"}, nil, "branch")
+
+	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+	if o.err != nil || o.code != 2 {
+		t.Fatalf("carry = %s, want an unresolved conflict", o)
+	}
+	if !slices.Equal(o.result.Conflicted, []string{conflicted}) {
+		t.Fatalf("Conflicted = %q, want the repository path %q", o.result.Conflicted, conflicted)
+	}
+	if content := testrepo.Read(t, dir, conflicted); !strings.Contains(content, "<<<<<<< ") {
+		t.Fatalf("the repository path holds no conflict markers:\n%s", content)
+	}
+	const want = "  \"conflicts/name with caf\\u00e9.txt\"\n"
+	if !strings.Contains(o.stdout, want) || strings.Contains(o.stdout, conflicted) {
+		t.Fatalf("the conflict report did not display the path as %s:\n%s", want, o.stdout)
+	}
+}

@@ -12,11 +12,12 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { ApprovalChip } from "./ApprovalChip";
+import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -42,13 +43,23 @@ function artifact(approval: ArtifactApproval | undefined): Artifact {
   };
 }
 
-function renderChip(target: Artifact, variant?: "header" | "list", onReviewed?: () => void) {
+function renderChip(
+  target: Artifact,
+  variant?: "header" | "list",
+  {
+    page = false,
+    ...options
+  }: Pick<ApprovalChipProps, "onReviewed"> & {
+    page?: boolean;
+  } = {}
+) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  const chip = <ApprovalChip artifact={target} variant={variant} {...options} />;
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip artifact={target} onReviewed={onReviewed} variant={variant} />
+      {page ? <NoTooltips>{chip}</NoTooltips> : chip}
     </QueryClientProvider>
   );
 }
@@ -142,6 +153,20 @@ test("the longest awaiting label is the chip's whole text, with no title standin
     const chip = screen.getByRole("button", { name: label });
     expect(chip.textContent).toBe(label);
     expect(chip.title).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the issue page names the latest version in a stale chip's label without a title", () => {
+  const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
+    page: true,
+  });
+  try {
+    const label = "Approved v3 · latest v4";
+    const chip = screen.getByRole("button", { name: label });
+    expect(chip.textContent).toBe(label);
+    expect(chip).not.toHaveAttribute("title");
   } finally {
     view.unmount();
   }
@@ -332,11 +357,11 @@ test("Request changes requires a reason before it can submit, then posts it", as
     await user.click(screen.getByRole("button", { name: "Request changes" }));
     const dialog = screen.getByRole("dialog", { name: "Request changes" });
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
-    expect(submit.hasAttribute("disabled")).toBe(true);
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
 
     await user.click(within(dialog).getByLabelText("Reason"));
     await user.paste("Needs another pass");
-    expect(submit).not.toHaveAttribute("disabled");
+    expect(submit).not.toHaveAttribute("aria-disabled");
 
     await user.click(submit);
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
@@ -348,6 +373,41 @@ test("Request changes requires a reason before it can submit, then posts it", as
       },
       keyedAttempt
     );
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// An empty reason refuses the submit rather than greying it out: it stays in the tab order,
+// sends nothing, and the line under it - which is also its description - says what is missing.
+test("Request changes refused by an empty reason keeps focus, sends nothing and says why", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockResolvedValue({
+    actor: { id: "alice", kind: "user" },
+    artifact_id: "artifact-1",
+    ask_id: null,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: "2026-09-11T00:00:00Z",
+    id: "review-1",
+    kind: "person",
+    reason: "Needs another pass",
+    state: "changes_requested",
+    version: 3,
+  });
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    const submit = within(dialog).getByRole("button", { name: "Request changes" });
+    act(() => submit.focus());
+    await user.click(submit);
+
+    expect(createArtifactReview).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(submit);
+    const describedBy = submit.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(describedBy)?.textContent).toBe("Say what needs to change.");
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
@@ -784,8 +844,10 @@ test("a review the server records tells the host, once, that the document was re
     version: 3,
   });
   let reviewed = 0;
-  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", () => {
-    reviewed += 1;
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", {
+    onReviewed: () => {
+      reviewed += 1;
+    },
   });
   try {
     expect(reviewed).toBe(0);

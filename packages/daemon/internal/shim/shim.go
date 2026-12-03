@@ -119,9 +119,12 @@ type Config struct {
 	// Argv is the wrapped OMP invocation.
 	Argv []string
 	// Env is the shim's own environment (os.Environ()). OMP and the adoption command inherit it,
-	// and the adoption rewrites the workspace its LEGION_WORKSPACE names.
+	// OMP's with the preload a microVM pod's launcher names added (shimwire.PreloadedAgentEnv), and
+	// the adoption rewrites the workspace its LEGION_WORKSPACE names.
 	Env []string
-	// ProviderEnv is NAME=value pairs for OMP's environment only (--provider-env-dir).
+	// ProviderEnv is NAME=value pairs for OMP's environment only (--provider-env-dir), over Env, but
+	// for the agent preload's two names, which only the launcher and the shim set
+	// (shimwire.PreloadedAgentEnv).
 	ProviderEnv []string
 	// AgentSecrets is the pod's enrollment with the secrets broker (cipher.go); nil on a
 	// tmux pane, which is never enrolled.
@@ -572,14 +575,17 @@ func (s *shim) spawnOnce() bool {
 		return false
 	}
 	if check != "" {
-		s.log.Printf("[worker-shim] the shared public leak check %s the pod's launcher installed is at %s", envValue(s.cfg.Env, leakguard.TagVariable), check)
-		if envValue(s.cfg.Env, leakguard.CheckVar) == "" {
+		s.log.Printf("[worker-shim] the shared public leak check %s the pod's launcher installed is at %s", shimwire.EnvValue(s.cfg.Env, leakguard.TagVariable), check)
+		if shimwire.EnvValue(s.cfg.Env, leakguard.CheckVar) == "" {
 			s.log.Printf("[worker-shim] %s is unset, so the installed check %s is what this role's writes are checked against", leakguard.CheckVar, check)
 			s.cfg.Env = append(slices.Clone(s.cfg.Env), leakguard.CheckVar+"="+check)
 		}
 	}
 	cmd := exec.Command(s.cfg.Argv[0], s.cfg.Argv[1:]...)
-	cmd.Env = append(slices.Clone(s.cfg.Env), s.cfg.ProviderEnv...)
+	// The agent's exec alone loads the preload a microVM pod's launcher names in the shim's own
+	// environment, which makes the agent not dumpable (shimwire.PreloadedAgentEnv); the shim's other
+	// children start from s.cfg.Env, whose BUN_OPTIONS no preload is added to.
+	cmd.Env = shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid())
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -654,8 +660,8 @@ func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
 	}
 }
 
-// harnessFrames is the pump's join of the harness's rpc_chunk sequences. It keeps the sequence in
-// hand, and its chunk lines read so far, which the pump holds until the sequence is whole.
+// harnessFrames keeps the reassembler and the raw lines of the one sequence it is building.
+// The pump never keeps lines of a sequence the reassembler is skipping.
 type harnessFrames struct {
 	chunks shimwire.Reassembler
 	held   [][]byte
@@ -668,9 +674,8 @@ func (h *harnessFrames) take() [][]byte {
 	return held
 }
 
-// harnessLine takes one line of the harness's stdout. A sequence the harness broke or abandoned
-// goes on as it came, as every line did before the pump joined them. The daemon's reader drops it
-// too.
+// harnessLine forwards abandoned chunk lines before a new sequence or a plain frame. It holds
+// a new sequence until it completes and sends skipped chunks as they arrive.
 func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
@@ -685,26 +690,29 @@ func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 		return
 	}
 	chunk, isChunk := frame.(shimwire.RPCChunk)
+	if (!isChunk || chunk.Index == 0) && len(h.held) != 0 {
+		s.out.send(h.take())
+	}
 	if !isChunk {
-		if h.chunks.Interrupt() != nil {
-			s.out.send(h.take())
-		}
+		_ = h.chunks.Interrupt()
 		s.harnessFrame(frame, [][]byte{line}, len(line))
 		return
 	}
-	h.held = append(h.held, line)
-	whole, err := h.chunks.Push(chunk)
-	switch {
-	case err != nil:
-		s.out.send(h.take())
-	case whole != nil:
-		joined, err := shimwire.Decode(whole)
-		if err != nil {
-			s.out.send(h.take())
+	// Push can report an abandoned sequence and still be building the new one. Building, not
+	// the error, tells the pump whether to hold this line. The daemon's reader logs the errors.
+	whole, _ := h.chunks.Push(chunk)
+	if h.chunks.Building() {
+		h.held = append(h.held, line)
+		return
+	}
+	lines := append(h.take(), line)
+	if whole != nil {
+		if joined, err := shimwire.Decode(whole); err == nil {
+			s.harnessFrame(joined, lines, len(whole))
 			return
 		}
-		s.harnessFrame(joined, h.take(), len(whole))
 	}
+	s.out.send(lines)
 }
 
 // harnessFrame takes one whole frame of the harness, of size bytes, and the lines that carried
@@ -770,7 +778,7 @@ func (s *shim) warmCodegraph() {
 	if s.cfg.WarmCodegraph == nil {
 		return
 	}
-	dir := envValue(s.cfg.Env, "LEGION_WORKSPACE")
+	dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE")
 	if dir == "" {
 		s.log.Printf("[worker-shim] no CodeGraph warm-up: LEGION_WORKSPACE is unset")
 		return
@@ -896,17 +904,6 @@ func (s *shim) finish(code int, err error) {
 		s.code, s.err = code, err
 		s.stop()
 	})
-}
-
-// envValue is name's value in env, the last assignment winning as it does for a process started
-// with env; empty when env assigns none.
-func envValue(env []string, name string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if value, ok := strings.CutPrefix(env[i], name+"="); ok {
-			return value
-		}
-	}
-	return ""
 }
 
 // summarize is the one line the pane shows for a frame worth a human's glance, or nothing

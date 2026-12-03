@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
+	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
@@ -29,7 +32,7 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 		return err
 	}
 	r := co.Repo()
-	m, err := manifest.Read(ctx, r, head, id)
+	loaded, err := manifest.Read(ctx, r, head, id)
 	if err != nil {
 		return err
 	}
@@ -39,7 +42,21 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 			return err
 		}
 	}
-	tree, err := transform.Apply(ctx, r, target+"^{tree}", m)
+	if target != head {
+		if err := check.CheckRegenerates(ctx, r, head, target, loaded); err != nil {
+			var mismatch *check.RegenerationMismatch
+			if !errors.As(err, &mismatch) {
+				return err
+			}
+			return &refuse.Refusal{
+				Kind:    "unverified-move-head",
+				Subject: id,
+				Reason:  mismatch.Error(),
+				Next:    "make sure the branch contains only the move and its map before applying it onto a new base",
+			}
+		}
+	}
+	tree, err := transform.Apply(ctx, r, target+"^{tree}", loaded.Manifest)
 	if err != nil {
 		return err
 	}
@@ -50,7 +67,7 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 		_, _ = fmt.Fprintf(stdout, "legion-carry: APPLIED: map %s to %s, left uncommitted\nNext: %s\n", id, gitx.Short(head), co.Next(vcs.Applied, vcs.Merge{}))
 		return nil
 	}
-	if tree, err = withRegistryDir(ctx, r, tree, head, id); err != nil {
+	if tree, err = withRegistryDir(ctx, r, tree, head, loaded.Dir); err != nil {
 		return err
 	}
 	merge := vcs.Merge{Tree: tree, Head: head, Upstream: target, Target: onto}
@@ -62,9 +79,9 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 	return nil
 }
 
-// withRegistryDir is tree with the map id's registry directory exactly as head holds it.
-func withRegistryDir(ctx context.Context, r *gitx.Repo, tree, head, id string) (string, error) {
-	dir := manifest.RegistryDir + "/" + id + "/"
+// withRegistryDir is tree with dir exactly as head holds it.
+func withRegistryDir(ctx context.Context, r *gitx.Repo, tree, head, dir string) (string, error) {
+	dir += "/"
 	headEntries, err := r.LsTree(ctx, head+"^{tree}")
 	if err != nil {
 		return "", err

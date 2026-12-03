@@ -101,15 +101,10 @@ def constraint_lines(path: Path) -> list:
 
 
 def constraint_names(path: Path) -> set:
-    """The names a Go file's build constraint lines use, `//go:build` and `// +build` alike, read
-    through constraint_lines so every caller has the same header parser."""
     return {name for line in constraint_lines(path) for name in NAME.findall(line)}
 
 
 def is_tag(name: str, known: tuple) -> bool:
-    """Whether a constraint name is a tag a vet chooses, given (every GOOS, every GOARCH): no
-    platform name, no architecture feature name (`<GOARCH>.<feature>`, as amd64.v1), none of
-    NOT_TAGS, and no release (go1.N) or GOEXPERIMENT name."""
     oses, arches = known
     return not (name in oses or name in arches or name in NOT_TAGS or NOT_TAG_PATTERN.fullmatch(name)
                 or ("." in name and name.split(".", 1)[0] in arches))
@@ -169,8 +164,6 @@ def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, **env
 
 
 def tag_sets(module: Path, goos: str, goarch: str) -> list:
-    """The tag sets, as sorted lists, under which vets of every package of the module for
-    goos/goarch compile between them each file that platform builds under some choice of tags."""
     if not (module / "go.mod").is_file():
         raise SystemExit(f"go_build_tags.py: {module} holds no go.mod, so it is no Go module")
     known = platforms(module)

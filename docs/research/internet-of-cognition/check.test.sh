@@ -249,7 +249,7 @@ fresh() {
 
 # not_landed_plant <dir> <line>; commits the fixture's one step of sources.json's landed list,
 # the page 'An execution record under the gen_ai. names', as not landed, for the condition
-# "needs a decision of the owner's" and two records, NOT_LANDED_RECORD, the owner's ruling,
+# "needs a decision of the owner's" and two records, NOT_LANDED_RECORD
 # and cybermonklabs/legion#4544, and writes <line> on that page in place of its Landed and
 # Proven by lines. It returns non-zero when either could not be planted.
 NOT_LANDED_RECORD='dispatch://INFRA-1484/ask/b426938b-404d-4044-8231-49e7147aba8f'

@@ -7,18 +7,42 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+// Path returns path as an ASCII-only Go string literal for diagnostics. It is never for a Git or
+// Jujutsu argument: callers keep the original path there.
+func Path(path string) string { return strconv.QuoteToASCII(path) }
+
+// Paths returns paths as comma-separated ASCII-only Go string literals for diagnostics.
+func Paths(paths []string) string {
+	var listed strings.Builder
+	for i, path := range paths {
+		if i > 0 {
+			listed.WriteString(", ")
+		}
+		listed.WriteString(Path(path))
+	}
+	return listed.String()
+}
 
 // Refusal is a checkout, a history or a tree the carry will not touch, found before anything is
 // written: Kind names the case (dirty-tree, multiple-merge-bases, occupied-destination, ...),
-// Subject the path, symbol or commit it is about, Reason why, and Next the exact command or edit
-// that lets the author go on.
+// Subject is Path-formatted where it is a repository path, or names a symbol or commit; Reason
+// says why, and Next the exact command or edit that lets the author go on.
 type Refusal struct {
 	Kind, Subject, Reason, Next string
 }
 
 func (r *Refusal) Error() string {
-	return fmt.Sprintf("REFUSED [%s]: %s: %s", r.Kind, r.Subject, r.Reason)
+	subject := r.Subject
+	if !utf8.ValidString(subject) || strings.ContainsFunc(subject, func(c rune) bool { return !unicode.IsPrint(c) }) {
+		subject = strconv.Quote(subject)
+	}
+	return fmt.Sprintf("REFUSED [%s]: %s: %s", r.Kind, subject, r.Reason)
 }
 
 // Failure is an error after writing began: What was being done, the cause, and Next, the

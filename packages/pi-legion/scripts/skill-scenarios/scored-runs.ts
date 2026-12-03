@@ -43,6 +43,7 @@ import {
   stageOf,
 } from "./owner-walk";
 import { parseInstant } from "./production-dispatch";
+import { SCORED_SCENARIOS } from "./run-names";
 import {
   Captured,
   CellLine,
@@ -64,9 +65,6 @@ import {
   wholeKeys,
 } from "./scored-runs-contracts";
 import { parsedSession, type SessionEntry, session, sessionId } from "./transcript";
-
-/** The scenarios whose runs score.ts scores through this module. */
-export const SCORED_SCENARIOS: readonly string[] = ["owner-walk"];
 
 function readJson(dir: string, file: string): unknown {
   const full = path.join(dir, file);
@@ -184,11 +182,16 @@ export function transcriptModels(entries: SessionEntry[]): string[] {
   return [...models];
 }
 
-/** Why a scored run's model does not count, or undefined when it does: its label's `model` line in
- * the built-from rig.sh copied into the run (`model <provider>/<model>`) must be the one model its
- * transcript names. A label with no such line is no model the run can be held to. */
+/** Why a scored run's model does not count, or undefined when it does: its label's `model` line
+ * (`model <provider>/<model>`) must be the one model its transcript names. The line is in the
+ * label's built-from as the run started, which rig.sh keeps for the run in the map, beside the
+ * runs: for the run's directory `dir`, <maps>/runs/<run>, the file <maps>/built-from/<run>
+ * (rig.sh's header, "the map"). It is never in the run's own directory: the built-from names the
+ * label's checkout, and the run's agent sees its own directory. A label with no such line is no
+ * model the run can be held to. */
 export function modelProblem(dir: string, entries: SessionEntry[]): string | undefined {
-  const file = path.join(dir, "built-from");
+  const named = path.resolve(dir);
+  const file = path.join(path.dirname(path.dirname(named)), "built-from", path.basename(named));
   if (!existsSync(file)) return "it has no built-from, so its label's model line cannot be read";
   const lines = readFileSync(file, "utf8")
     .split("\n")

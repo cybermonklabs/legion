@@ -1,7 +1,8 @@
 import type { MouseEvent, ReactNode } from "react";
 
 import type { MyReplyRow } from "../../api/types";
-import { textMutedOnCanvas, textPrimaryOnCanvas, unreadDotBg } from "../../theme/classes";
+import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
@@ -103,11 +104,12 @@ export function ThreadTitle({
   const text = `${className} ${
     thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas
   }`;
-  // Below 1280 px every link is an `inline-flex` touch target (styles.css), which makes the
-  // Subject inside the title's link a flex item that draws in lines of its own: there it cuts
-  // its own line, with its own ellipsis (`truncate`), the preview and the deleted line alike - a
-  // deleting actor's name has no cap. Drawn inline, as the host's text, the host's ellipsis cuts
-  // it and `truncate` does nothing.
+  // Below 1280 px, where a pointer of the device is coarse, every link is an `inline-flex` touch
+  // target (styles.css's 44 px floor), which makes the Subject inside the title's link a flex
+  // item that draws in lines of its own: there it cuts its own line, with its own ellipsis
+  // (`truncate`), the preview and the deleted line alike - a deleting actor's name has no cap.
+  // Drawn inline, as the host's text, with a mouse and from 1280 px, the host's ellipsis cuts it
+  // and `truncate` does nothing.
   const line =
     deletedWords === undefined ? (
       <MarkdownPreview

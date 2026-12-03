@@ -1,4 +1,4 @@
-import { dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -11,8 +11,8 @@ import type {
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  badgeHigh,
   borderDefault,
   card,
   dangerText,
@@ -20,15 +20,14 @@ import {
   linkText,
   secondaryButtonCompact,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { type IssueComponentsWrite, useIssueComponents } from "../issue/useIssueComponents";
 import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { referenceTriggerProps } from "../refs/RefPreview";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
 import { ComponentPicker } from "./ComponentPicker";
 
 export type AttachmentView = "unassigned" | "none" | "retired";
@@ -232,8 +231,9 @@ function useListWrite<Row extends ArchitectureTreeIssueRef>(
 function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
   return (
     <div className="flex min-w-0 flex-1 basis-full items-center gap-x-3 sm:basis-0">
-      {/* Phone styles.css makes every `a` inline-flex, so `truncate` must sit on an inner
-          span: a flex container cannot ellipsize its own nowrap text. */}
+      {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the link
+          inline-flex. `truncate` must sit on an inner span: a flex container cannot ellipsize
+          its own nowrap text. */}
       <Link
         className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
         to={buildIssuePath({ key: issue.key, kind: "issue" })}

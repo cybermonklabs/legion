@@ -3,16 +3,16 @@
 // /v1/messages/publish, POST /v1/interests/unsubscribe, the PUT routes of /v1/legion/agents and PUT
 // /v1/legion/projects/<legion_project>, the answers of those and of GET /v1/sessions, GET
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
-// /v1/legion/agents and DELETE /v1/sessions/<session_id>, the hand-off the listener publishes for a
-// stopped Legion agent's daemon (LegionHandoff) and the subject it publishes it on
-// (LegionHandoffSubject), and the envelope and the states they carry. The
+// /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
+// listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
+// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
 // listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
 // broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
 // harness's listener client (loadtest/listenerclient), the refill rig
 // (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
 // registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus, and the daemon's hand-off reader
-// (internal/intake) decodes it.
+// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
+// no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -203,8 +203,9 @@ type MessageBody struct {
 	ExpiresAt    *int64          `json:"expires_at,omitempty"`
 	// Handoff false keeps the message from being handed to a stopped Legion agent's daemon (the
 	// listener's handOffToLegion): the daemon's own notices carry it, so a notice to a stopped
-	// agent is refused or kept as it would be with no hand-off. Absent and true are alike, so it is
-	// written only by a client that sets it.
+	// agent is refused or kept as it would be with no hand-off. Absent normally has the same
+	// behavior as true. A listener in old-daemon compatibility mode does not hand off an
+	// otherwise keepable role publish without a source session unless it explicitly sets true.
 	Handoff *bool `json:"handoff,omitempty"`
 }
 
@@ -231,13 +232,14 @@ type SendRequest struct {
 	Role string `json:"role,omitempty"`
 }
 
-// PublishRequest is the body of POST /v1/messages/publish: a message for a topic, a role's among
-// them. Keep false asks the listener to refuse a role nobody holds with its 404 rather than keep
-// the message for the role's next holder, which is what it does when Keep is absent. A role
-// message whose MessageBody names no SourceSession is refused with that 404 whatever Keep says,
-// since the dead letter of a kept copy that expires goes to the source session alone - unless it
-// is Dispatch's delivery of a post (DispatchPost), whose kept copy ends with a notice to Dispatch
-// instead.
+// PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
+// successful handoff, Keep false asks the listener to return 404 without keeping the message.
+// Keep defaults to true. With no live holder or successful handoff, an otherwise eligible
+// keep with no SourceSession and no DispatchPost returns 404 by default: no session can receive
+// a dead letter if the copy expires. With ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1, the listener
+// can keep that publish and return 202.
+// DispatchPost can already be kept without a source session because Dispatch receives the expiry
+// notice.
 type PublishRequest struct {
 	MessageBody
 	Topic string `json:"topic,omitempty"`
@@ -575,12 +577,22 @@ type SessionSuccessors struct {
 
 // Interest is one session's persisted Envoy topic subscriptions, as the listener's interest bucket
 // stores it (internal/store) and its interest routes answer it (InterestRow).
+// A row is the session's subscriptions for the session's life, not for one of its processes.
 type Interest struct {
-	SessionID string   `json:"session_id"`
+	SessionID string `json:"session_id"`
+	// MachineID is the listener the session last registered through, which fans its topics out
+	// and owns its delivery. A stopped row names none, so no listener routes its topics and every
+	// listener answers for its inbox, as for a session with no row at all.
 	MachineID string   `json:"machine_id"`
 	Dir       string   `json:"dir"`
 	Topics    []string `json:"topics"`
 	UpdatedAt int64    `json:"updated_at"`
+	// Stopped says the row's session was gone when the interest reaper found the row past its
+	// grace. The row keeps the session's subscriptions for its next registration, which clears
+	// the mark, and its UpdatedAt is still the session's last write, which its life is counted
+	// from. A partial unsubscribe does not move that time. Left out of a row that is not
+	// stopped, so a live row encodes as it always has.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // InterestRow is one persisted interest as GET /v1/interests/ and GET /v1/interests/<session_id>
@@ -836,7 +848,7 @@ type LegionAgentEntry struct {
 	LegionProject string `json:"legion_project"`
 	// Issue is the Dispatch issue key the session works, upper case.
 	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionagents.Roles) or a role the deployment defines
+	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
 	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
 	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
@@ -937,8 +949,9 @@ type LegionProject struct {
 // place: the topic the message was for (the agent's own, or its role's), the agent session it is
 // for (the session addressed, or the role's newest), that session's role token and Legion project
 // token, and the envelope exactly as it would have been delivered to the agent. It is
-// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which the daemon's
-// hand-off reader decodes (intake.Handoff in packages/daemon).
+// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which a daemon's hand-off
+// reader is to decode; no daemon reads it yet, and the daemon's own notices opt out of the
+// hand-off (MessageBody.Handoff), so they wait for a live holder instead.
 type LegionHandoff struct {
 	OriginalTopic string   `json:"original_topic"`
 	TargetSession string   `json:"target_session"`
@@ -949,10 +962,95 @@ type LegionHandoff struct {
 
 // LegionHandoffSubject is the subject the listener publishes a LegionHandoff for session on,
 // notifications.legion.<project>.agents.<session>, project being the Legion project token role
-// tokens carry (not the Dispatch project key). The notification stream retains it, and the
-// project's daemon reads every hand-off through one durable consumer filtered to
-// LegionHandoffSubject(project, ">") (intake.OpenHandoffs in packages/daemon). It is
-// legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
+// tokens carry (not the Dispatch project key). The notification stream retains it, for a
+// project's daemon to read through one durable consumer filtered to LegionHandoffSubject(project,
+// ">"); that consumer is not built yet.
+// It is legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
+}
+
+// The values of Health.Status.
+const (
+	// HealthStarting: the pod does not serve yet.
+	HealthStarting = "starting"
+	// HealthHealthy (200): every dependency answers.
+	HealthHealthy = "healthy"
+	// HealthDegraded (200): the pod serves, and Error names what it reports.
+	HealthDegraded = "degraded"
+	// HealthUnhealthy (503): a fault the pod does not repair by serving, named in Error.
+	HealthUnhealthy = "unhealthy"
+)
+
+// Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
+// report and never decide its status. A starting answer carries Status beside them alone, and an
+// answer about one failed dependency Status and Error beside them alone; every other answer
+// carries the fields below that apply to it. The fields are declared in the alphabetical order of
+// their JSON names; a new field keeps that order. A group of fields some answers carry at their
+// zero values is an embedded pointer, set on every answer that carries the group.
+type Health struct {
+	// CICache is not_applicable on a listener that mounts no GitHub webhook route, which keeps no
+	// CI cache.
+	CICache string `json:"ci_cache,omitempty"`
+	// Error names what made the answer degraded or unhealthy, each report a degraded answer
+	// carries after the one before it.
+	Error string `json:"error,omitempty"`
+	// Google is whether the listener has read the discovery document of Google's issuer, which its
+	// Google identity tokens are checked against: false until it has, when it answers each of them
+	// 503, true after, and null on a listener that takes no Google identity token.
+	Google *bool `json:"google"`
+	// DurableLag is the durable consumer's lag, on the healthy answer and every degraded one that
+	// keeps its fields.
+	*DurableLag
+	// OIDC is the same for the issuer of the ENVOY_OIDC_ISSUER pair, which the listener's projected
+	// service-account tokens are checked against: null on a listener that takes none.
+	OIDC *bool `json:"oidc"`
+	// RoleClaimRepair is the role claim copy's last whole read, on the healthy answer and every
+	// degraded one that keeps its fields.
+	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
+	// SessionCache is the session cache's state, on the healthy answer and every degraded one that
+	// keeps its fields.
+	*SessionCache
+	// Status is one of the Health constants.
+	Status string `json:"status"`
+}
+
+// DurableLag is the durable consumer as its last info read gave it: the messages it has not
+// delivered and those it delivered and waits on an acknowledgement for.
+type DurableLag struct {
+	NumAckPending int    `json:"num_ack_pending"`
+	NumPending    uint64 `json:"num_pending"`
+}
+
+// SessionCache is the session cache as GET /healthz reports it, read in memory with no bucket call.
+type SessionCache struct {
+	SessionCacheReady bool `json:"session_cache_ready"`
+	SessionCacheSize  int  `json:"session_cache_size"`
+	// SessionGoneHorizon is the gone horizon the registry judges a record by, beside the maximum
+	// age, so an operator can see whether a record stands long enough for the horizon to be
+	// reached. The listener warns at its start when the age is at or below the horizon.
+	SessionGoneHorizon string `json:"session_gone_horizon"`
+	// SessionMaxAge is the maximum age the session bucket carries, which the registry reads back
+	// after it writes the deployment's own: with the setting unset it is the age the bucket
+	// already had, or session.BucketMaxAge for a bucket this listener created.
+	SessionMaxAge string `json:"session_max_age"`
+	// SessionWatchError is the session watcher's error, empty while it watches.
+	SessionWatchError string `json:"session_watch_error"`
+}
+
+// RoleClaimRepair is the role_claim_repair field of a GET /healthz answer: the role claim
+// watcher's last whole read of the role bucket that completed, which repairs the copy every claim
+// view answers from, beside the bound its age is held to. The two fields that name that read are
+// null until one has completed, so a reader never takes the zero time for a read; the counts are 0
+// then, as they are for the first read of an epoch, which fills the copy rather than repairing it.
+type RoleClaimRepair struct {
+	// CompletedAt is when the read completed, RFC 3339 in UTC.
+	CompletedAt *string `json:"completed_at"`
+	// AgeSeconds is how long before the answer the read completed, on the listener's clock.
+	AgeSeconds *float64 `json:"age_seconds"`
+	// BoundSeconds is the age past which the answer is degraded.
+	BoundSeconds float64 `json:"bound_seconds"`
+	// PutBack and TookOut are the claims the read put back into the copy and took out of it.
+	PutBack int `json:"put_back"`
+	TookOut int `json:"took_out"`
 }

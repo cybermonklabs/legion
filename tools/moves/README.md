@@ -25,7 +25,8 @@ git worktree remove "$src"
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
-It writes the result into your checkout and commits it with your own configuration (`git status`, `git read-tree`, `git commit`, or jj's commands): your identity, signing, hooks and filters apply there.
+In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
+In a jj workspace, it uses the name and email from jj for the merge commit. It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
 ## The map
@@ -107,6 +108,9 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI's text-checks job runs it with the rest of the tools module: it applies each map the head adds to the head's merge base with `origin/main` and requires the head to be exactly that tree, the map's own directory aside.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
+In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
+For a manual CI run on `main`, the supplied base must be on the tested commit's first-parent history.
+The registry test checks each commit on that line that changes the registry against its first parent.
 A map `main` has merged is never edited: fix one with a new move.
 
 ## Take `main` forward in a move
@@ -119,6 +123,8 @@ git fetch origin
 legion-carry apply <id> origin/main     # jj: legion-carry apply <id> main@origin
 git commit --no-edit                    # the merge of main into the move: parents the move, then main
 ```
+
+Before applying the map onto a new target, the command checks that the current head is exactly the map applied to its merge base with that target, except for the map's own directory.
 
 The map test then holds the new head to the map applied to its merge base with `main`, which is `main`'s commit.
 
@@ -182,6 +188,8 @@ With no map in B..U it makes an ordinary merge, so it serves every forward merge
 
 Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then `Next: <command or edit>`: a dirty tree, a merge, rebase, cherry-pick or revert in progress (checked before any jj command in a colocated jj workspace), a criss-cross history with several merge bases, a `--base` the branch adds no commit past (`base-holds-branch`), maps whose order history does not give (`unordered-move-map`), and a branch that already holds a file where the move puts one (`occupied-destination`) among them.
 A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.
+Checkout discovery and Git-store command errors quote paths, arguments and command output with ASCII escapes, for example `caf\u00e9`.
+The commands in `Next:` keep the original path characters so that you can paste them into your shell.
 A `go_decl_extract` refuses before writing, listing every offending line in one refusal: a moved declaration that uses one the map leaves (`unmoved-dependency`), an unexported method or field of a moved type that the old package still uses (`private-method`), a test file of the old package that declares a method on a moved type (`test-method`), a moved name in a grouped `type (...)` or `const (...)` block beside one that stays (`grouped-declaration`), a moved declaration in a file with a build constraint (`build-constrained`) or in a cgo file, and a destination file or package that already holds other content or one of the moved names (`occupied-destination`).
 
 Under jj the carry makes its commits with `git commit-tree` and shows them to jj through refs under `refs/heads/legion-carry/`, which it removes again (as jj bookmarks, then `jj git export`) on every way out.

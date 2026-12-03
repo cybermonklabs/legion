@@ -19,18 +19,16 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { inlineWarningText, successText, surfaceMutedHoverBg } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  inlineWarningText,
   linkText,
-  successText,
   surfaceBg,
   surfaceMutedBg,
-  surfaceMutedHoverBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useKeymapScope } from "../shell/keymap";
 import { type ColorFacet, colorKeyFor, PLACEHOLDER_COLOR } from "./lib/colorScale";
 import {
@@ -626,10 +624,10 @@ export function PRList({
   );
 }
 
-/** Each cell's box: the 36 px row the list has always drawn (`ROW_HEIGHT_PX`), less the 1 px
- *  rule under it, at every width. A row is as tall as its tallest cell, and under 1280 px a link
- *  or a button is 44 px tall (`styles.css`): in a box of the row's own height it overflows the
- *  cell, as it overflowed the row before the shared table, rather than make the row taller. */
+/** Each cell's box: the list's 36 px row (`ROW_HEIGHT_PX`), less the 1 px rule under it, at
+ *  every width. A row is as tall as its tallest cell. Below 1280 px, where a pointer of the
+ *  device is coarse, `styles.css` gives links and buttons a 44 px floor. In a box of the row's
+ *  own height, the control overflows the cell rather than make the row taller. */
 const CELL_BOX = { height: ROW_HEIGHT_PX - 1 } as const;
 
 /** One pull request's row: its cells, the press that opens its details, and the two keys the

@@ -1,6 +1,6 @@
-import { dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import {
   api,
@@ -8,39 +8,42 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
+import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  card,
-  dangerText,
   focusBorder,
-  focusVisibleRing,
   growingField,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
+  pagePaperBg,
+  primaryButtonDisabled,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  card,
+  dangerText,
+  focusVisibleRing,
   pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
+  secondaryButton,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -51,24 +54,25 @@ import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
-  approvalRefusalKey,
+  approvalRefusalRead,
   type FormRefusalPress,
   focusIsFreeFor,
   pressOn,
-  requestVersions,
   setFormRefusal,
   takeFormRefusalFocus,
   useFormRefusal,
   useRefusalSurface,
 } from "./form-refusals";
+import { reviewReadKeys } from "./review-reads";
 
 /**
  * Each colour the chip, its two actions and its two dialogs draw inside `NoTooltips`, the new
  * issue page's, by the role `main`'s colour has: a dialog is the page's paper inside its hairline
  * rule over the icon rail's dark, the one page colour dark in both schemes; its heading and a
- * review are the ink, the reviewer's reason and a label the muted grey, Close and a pending read
- * the quiet grey, a refusal the failed red; Approve and the
- * dialog's Request changes are filled with the ink, as the header's one filled control is, and
+ * review are the ink, the reviewer's reason the muted grey, Close, a pending read and
+ * the reason the dialog's Request changes refuses the quiet grey, a refusal the failed red;
+ * Approve is filled with the ink, as the header's one filled control is (the dialog's Request
+ * changes is `RefusableButton`'s primary, filled the same), and
  * the other actions are the header's control. The reason box keeps `main`'s focus rule, the
  * application's one focus indicator.
  *
@@ -86,10 +90,10 @@ const ON_PAGE = {
   failure: pageFailedText,
   filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   heading: pageInkText,
-  label: pageMutedText,
   pending: pageQuietText,
   reason: pageMutedText,
   reasonBox: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
+  refusal: pageQuietText,
   review: pageInkText,
 } as const;
 
@@ -135,16 +139,6 @@ function approvalScope(approval: ArtifactApproval): string {
   }
   const named = documents.map((document) => `${document.name} v${document.version}`);
   return ` of ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
-}
-
-/** The versions an Approve of `artifact` judges: each document of its open request at the version
- *  the request names, or the document's latest version when the request names it alone
- *  (`requestVersions`), as each card of the request writes them. */
-function approvalVersionsOf(artifact: Artifact): string | undefined {
-  return requestVersions(artifact.approval?.documents, {
-    artifact_id: artifact.id,
-    version: artifact.approval?.latest_version,
-  });
 }
 
 function ReviewsDialog({
@@ -269,6 +263,10 @@ function RequestChangesDialog({
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: textareaRef, onClose, open: true });
   const page = usePageWords();
   const trimmed = reason.trim();
+  const refusalId = useId();
+  // An empty reason refuses the submit; the save already out is its `busy`, and nothing else
+  // holds it.
+  const refusal = trimmed === "" ? "Say what needs to change." : null;
 
   return (
     <>
@@ -290,12 +288,12 @@ function RequestChangesDialog({
           >
             Request changes
           </h2>
-          {/* Inside `NoTooltips`, while the write is out, the text box is read-only and the
-              submit `aria-disabled`, a press of it doing nothing: `disabled` drops the focus to
-              the body in a browser, and Tab would then leave the dialog. Outside both are
-              `disabled` while the write is out, as on `main`. It grows with its text up to half
-              the window (`growingField`), so the reason that Dispatch wrote after a form refusal
-              shows whole, not in two lines. */}
+          {/* While the write is out the submit is held on both surfaces (`RefusableButton`'s
+              `busy`): `aria-disabled`, a press of it doing nothing, so it keeps the focus that
+              `disabled` would drop to the body, and Tab stays in the dialog. The text box is
+              read-only inside `NoTooltips` and `disabled` outside, as on `main`. It grows with its
+              text up to half the window (`growingField`), so the reason that Dispatch wrote after a
+              form refusal shows whole, not in two lines. */}
           <MentionField
             className={`text-sm ${growingField}`}
             body={reason}
@@ -306,14 +304,11 @@ function RequestChangesDialog({
             }}
             issueKey={issueKey}
             label="Reason"
-            labelClassName={
-              page === null ? undefined : `block text-sm font-medium ${ON_PAGE.label}`
-            }
             onChange={(change) => setReason(change.body)}
             onKeyDown={(event) =>
               submitOnModifiedEnter(event, {
                 onFormlessSubmit: () => {
-                  if (trimmed !== "" && !saving) {
+                  if (refusal === null && !saving) {
                     onSubmit(trimmed);
                   }
                 },
@@ -337,6 +332,14 @@ function RequestChangesDialog({
                   : "Could not request changes. Try again."}
             </p>
           )}
+          {refusal === null ? null : (
+            <p
+              className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
+              id={refusalId}
+            >
+              {refusal}
+            </p>
+          )}
           <div className="flex items-center justify-end gap-2">
             <button
               // Inside `NoTooltips`, while the write is out, this button reads Close and closes the
@@ -350,20 +353,14 @@ function RequestChangesDialog({
             >
               {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
             </button>
-            <button
-              aria-disabled={(page !== null && saving) || undefined}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`}
-              disabled={trimmed === "" || (page === null && saving)}
-              onClick={() => {
-                if (saving) {
-                  return;
-                }
-                onSubmit(trimmed);
-              }}
-              type="button"
+            <RefusableButton
+              busy={saving ? "Submitting…" : undefined}
+              onPress={() => onSubmit(trimmed)}
+              refusal={refusal}
+              refusalShownBy={refusalId}
             >
-              {saving ? "Submitting…" : "Request changes"}
-            </button>
+              Request changes
+            </RefusableButton>
           </div>
         </div>
       </div>
@@ -397,6 +394,11 @@ export interface ApprovalChipProps {
    *  everywhere outside `NoTooltips`, where no caller passes it today and the words to join them
    *  are not loaded, each action is named by its words alone, as on `main`. */
   actionsDocument?: string;
+  /** Whether the actions hold Approve. The Inbox's reading column draws its approval request's
+   *  own Approve beside the chip, which answers the request for every document it covers
+   *  (`inbox/ApprovalRequestReview.tsx`), so its chip passes false and keeps Request changes
+   *  alone. Every other host draws both, the default. */
+  approve?: boolean;
   artifact: Artifact;
   /** `header`: shown on the document header, with an approval-state chip.
    * `list` (default): shown in a compact list row. */
@@ -426,6 +428,7 @@ export interface ApprovalChipProps {
 interface DocumentReview {
   readonly artifact: Artifact;
   readonly input: CreateArtifactReviewInput;
+  readonly refusalKey: string;
   readonly at?: FormRefusalPress;
 }
 
@@ -439,6 +442,7 @@ interface DocumentReview {
  */
 export function ApprovalChip({
   actionsDocument,
+  approve = true,
   artifact,
   keepActionsTogether = false,
   layout = "inline",
@@ -458,8 +462,8 @@ export function ApprovalChip({
   // versions of the request's documents that Approve judged. With no request open it is kept for
   // the document alone (`approvalRefusalKey`). It holds the press (`DocumentReview.at`), so the
   // focus goes back to the place where the person pressed.
-  const formRefusalKey = approvalRefusalKey(approval, artifact.id);
-  const formRefusal = useFormRefusal(formRefusalKey, approvalVersionsOf(artifact));
+  const { key: formRefusalKey, versions: formRefusalVersions } = approvalRefusalRead(artifact);
+  const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersions);
   const refusalSurface = useRefusalSurface();
   const chipRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
@@ -481,16 +485,16 @@ export function ApprovalChip({
     method: "POST",
     write: ({ artifact: reviewed, input }, bounds) =>
       api.createArtifactReview(reviewed.id, input, bounds),
-    onError: (error, { artifact: reviewed, at, input }) => {
+    onError: (error, { at, input, refusalKey }) => {
       if (input.state === "approved" && isSpecFormRefusal(error) && at !== undefined) {
-        setFormRefusal(approvalRefusalKey(reviewed.approval, reviewed.id), {
+        setFormRefusal(refusalKey, {
           error,
           press: at,
         });
       }
     },
-    onSuccess: (_result, { artifact: reviewed }) => {
-      setFormRefusal(approvalRefusalKey(reviewed.approval, reviewed.id), undefined);
+    onSuccess: (_result, { artifact: reviewed, refusalKey }) => {
+      setFormRefusal(refusalKey, undefined);
       // Outside `NoTooltips` the dialog closes as the write lands and the reads the write makes
       // stale go on after it, as on `main`. Inside, `onSuccess` returns those reads, which
       // TanStack Query awaits before the write stops pending: Approve, Request changes and the
@@ -500,25 +504,9 @@ export function ApprovalChip({
       // press.
       if (page === null) setRequestChangesOpen(false);
       onReviewed?.();
-      const rereads = [
-        queryClient.invalidateQueries({ queryKey: ["artifact-reviews", reviewed.id] }),
-        queryClient.invalidateQueries({ queryKey: ["artifact", reviewed.id] }),
-        queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey }),
-        ...(reviewed.issue_key === null
-          ? [
-              queryClient.invalidateQueries({
-                queryKey: ["project", reviewed.project, "artifacts"],
-              }),
-              queryClient.invalidateQueries({
-                queryKey: ["artifact-ref", `${reviewed.project}/${reviewed.slug}`],
-              }),
-            ]
-          : [
-              queryClient.invalidateQueries({ queryKey: ["issue", reviewed.issue_key] }),
-              queryClient.invalidateQueries({ queryKey: ["artifacts", reviewed.issue_key] }),
-              queryClient.invalidateQueries({ queryKey: ["asks", reviewed.issue_key] }),
-            ]),
-      ];
+      const rereads = reviewReadKeys(reviewed).map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey })
+      );
       if (page === null) return;
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
@@ -605,7 +593,7 @@ export function ApprovalChip({
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>
-          {approval.state === "approved" ? null : (
+          {!approve || approval.state === "approved" ? null : (
             // One filled button per surface: approving is the action the header wants, and
             // two outline buttons made a reader choose before reading either. At the new issue
             // page header's size it is filled with that page's ink, not the application's blue.
@@ -631,8 +619,9 @@ export function ApprovalChip({
                   if (page !== null) setSentReview("approved");
                   review.mutate({
                     artifact,
-                    at: pressOn(refusalSurface, approvalVersionsOf(artifact)),
+                    at: pressOn(refusalSurface, formRefusalVersions),
                     input: { state: "approved" },
+                    refusalKey: formRefusalKey,
                   });
                 });
               }}
@@ -647,13 +636,13 @@ export function ApprovalChip({
             // press of it does nothing: the dialog it opens gives the focus back to it once a
             // change request lands and its new approval is read, and a `disabled` button takes no
             // focus, which then falls to the body. Outside it is `disabled` while the write is
-            // out, as on `main`.
+            // out, in the header's second action's look (`secondaryButton`).
             aria-disabled={(page !== null && review.isPending) || undefined}
             aria-label={actionNames?.requestChanges}
             className={
               size === "compact"
                 ? pageHeaderControl
-                : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : ON_PAGE.action}`
+                : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
             }
             disabled={page === null && review.isPending}
             onClick={() => {
@@ -713,7 +702,11 @@ export function ApprovalChip({
           onSubmit={(reason) =>
             submitGuard.guard(() => {
               if (page !== null) setSentReview("changes_requested");
-              review.mutate({ artifact, input: { reason, state: "changes_requested" } });
+              review.mutate({
+                artifact,
+                input: { reason, state: "changes_requested" },
+                refusalKey: formRefusalKey,
+              });
             })
           }
           project={artifact.project}
