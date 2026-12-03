@@ -32,6 +32,11 @@ import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { textSourceOf } from "../refs/text-references";
 import { useThreadOrder } from "../threads/thread-order";
+import {
+  RequestAwaits,
+  requestDocumentsApproved,
+  useRequestDocuments,
+} from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { askSubscribersQuery } from "./AskRecipients";
 import { AskThread, askUploadOwner } from "./AskThread";
@@ -325,6 +330,7 @@ function ApprovalBody({
   });
 
   const artifact = artifactQuery.data;
+  const documents = useRequestDocuments(approval, artifact !== undefined);
   // The baseline the version is marked against, as the answer carried it: Go's reading where it
   // sent one, and the stored text itself where it did not - a pod of the build before this one,
   // or a version whose text is empty, for which the server builds no tree. The marks are drawn
@@ -494,8 +500,12 @@ function ApprovalBody({
           ) : (
             <>
               {onPhone ? (
-                <div className="mb-3 flex flex-wrap">
-                  <ApprovalChip artifact={artifact} size="compact" />
+                <div className="mb-3 flex flex-wrap empty:hidden">
+                  {documents.length === 1 || requestDocumentsApproved(documents) ? (
+                    <ApprovalChip artifact={artifact} size="compact" />
+                  ) : (
+                    <RequestAwaits documents={documents} />
+                  )}
                 </div>
               ) : null}
               <VersionView
