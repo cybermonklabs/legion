@@ -725,9 +725,10 @@ type window struct {
 }
 
 // scannedProcess is one process a scan of every process read (scanLargest): the process by its pid
-// and start time, the classifier's class of it, its size as the scan counts it (sizeEvery), and its
-// name as every line gives it (processName), so the loop that writes the scan's line and takes its
-// result reads nothing of the table the scan read.
+// and start time, the classifier's class of it, its size as the scan counts it (sizeEvery; the
+// guest watch's, its RssAnon plus its RssShmem, Guest.sizeAll), and its name as every line gives it
+// (processName), so the loop that writes the scan's line and takes its result reads nothing of the
+// table the scan read.
 type scannedProcess struct {
 	key        procKey
 	class      Class
@@ -4300,9 +4301,7 @@ func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	for i, c := range read {
 		found.processes[i] = scannedProcess{key: procKey{pid: c.PID, start: c.StartTime}, class: classes[c.PID], size: c.size, executable: processName(c.Process)}
 	}
-	slices.SortFunc(found.processes, func(x, y scannedProcess) int {
-		return cmp.Or(cmp.Compare(y.size, x.size), cmp.Compare(x.key.pid, y.key.pid))
-	})
+	rankScanned(found.processes)
 }
 
 // sizeEvery is the size of every process of t as a scan of every process counts it (INFRA-7466 R2):

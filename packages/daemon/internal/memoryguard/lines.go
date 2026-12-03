@@ -1,8 +1,10 @@
 package memoryguard
 
 import (
+	"cmp"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,6 +107,9 @@ import (
 // back as they are. An hourLine's processesLine is the last processesLine before it with its window
 // and trigger hour, whose first process is the hourLine's largest; where no hour scan of that hour
 // finished, it is the one after it, which names no process and gives the hour's high as its reading.
+// The fields after limit are processesTail, which the guest watch's guestProcessesLine (INFRA-7466
+// R4) writes after its own prefix and its own trigger, window, at, reading and limit, from the same
+// fields of its processes (processesFieldsOf), so a reader reads either line by one rule.
 const (
 	linePrefix     = "launcher: memory guard: "
 	startedLine    = linePrefix + "started act_percent=%d floor_percent=%d wait=%s interval=%s limit=%d reading=%d"
@@ -118,8 +123,8 @@ const (
 	offLine        = linePrefix + "off reason=%s"
 	unreadLine     = linePrefix + "unread pid=%d reason=%v"
 	killFailedLine = linePrefix + "kill failed pid=%d reason=%v"
-	processesLine  = linePrefix + "processes trigger=%s window=%s at=%s reading=%d limit=%d named=%d rest_count=%d rest_bytes=%d" +
-		" unread=%d left_out=%d no_role=%s roles=%s processes=%s"
+	processesLine  = linePrefix + "processes trigger=%s window=%s at=%s reading=%d limit=%d" + processesTail
+	processesTail  = " named=%d rest_count=%d rest_bytes=%d unread=%d left_out=%d no_role=%s roles=%s processes=%s"
 )
 
 // The processesLine's trigger, what started its scan (INFRA-7466 R2): triggerHour, a new high of
@@ -127,7 +132,9 @@ const (
 // no hour scan finished (closeWindow); triggerBand, the first reading of a stay at or above the
 // band's start and then one in each bandScanEvery while the stay lasts (startScans); triggerKill,
 // the first kill of a rise that was sent, once its lines are written (decide); triggerStopped, a
-// stopped line the guard wrote, after its reads (stopRise).
+// stopped line the guard wrote, after its reads (stopRise). The guest watch's guestProcessesLine
+// (INFRA-7466 R4) has two of them: triggerHour beside each of its hour lines (Guest.closeWindow),
+// and triggerKill after each process the guest kernel killed, named or not (Guest.writeOwed).
 const (
 	triggerHour    = "hour"
 	triggerBand    = "band"
@@ -169,11 +176,11 @@ type processesFields struct {
 	noRole, roles, list string
 }
 
-// processesFieldsOf is the processesLine's fields of ps, the processes one scan read, the largest
-// first and of equal sizes the lower pid first (scanLargest): it names the first whatever its size,
-// then each other of processesFloor or more, processesMost in all at most, counts every other in
-// the rest, and sums each role over every process of ps, named or not, the processes of no role
-// apart. A scan that read none gives none named, an empty list and empty roles.
+// processesFieldsOf is the processesLine's fields of ps, the processes one scan read, in the order
+// rankScanned leaves them (scanLargest, and the guest watch's Guest.sizeAll): it names the first
+// whatever its size, then each other of processesFloor or more, processesMost in all at most, counts
+// every other in the rest, and sums each role over every process of ps, named or not, the processes
+// of no role apart. A scan that read none gives none named, an empty list and empty roles.
 func processesFieldsOf(ps []scannedProcess) processesFields {
 	var f processesFields
 	for f.named < len(ps) && f.named < processesMost && (f.named == 0 || ps[f.named].size >= processesFloor) {
@@ -206,6 +213,14 @@ func processesFieldsOf(ps []scannedProcess) processesFields {
 	}
 	f.noRole, f.roles, f.list = jsonField(noRole), jsonField(roles), jsonField(list)
 	return f
+}
+
+// rankScanned puts ps in the order a processes line lists them (processesFieldsOf): the largest
+// first and of equal sizes the lower pid first, so the first is the scan's largest.
+func rankScanned(ps []scannedProcess) {
+	slices.SortFunc(ps, func(x, y scannedProcess) int {
+		return cmp.Or(cmp.Compare(y.size, x.size), cmp.Compare(x.key.pid, y.key.pid))
+	})
 }
 
 // jsonField is v as one of a line's JSON fields: compact, with no HTML character escaped, so a `<`
@@ -313,6 +328,22 @@ const (
 // kills, the counter's total, and the pod's memory at the burst's first rise, the fields an
 // endedLine gives it (reading, counter, shmem and limit). A process whose score write failed has
 // its guestScoreFailedLine once, with the score the write would have set.
+//
+// The guestProcessesLine (INFRA-7466 R4) is the guard's processesLine with the watch's prefix, its
+// fields in the same order (processesTail, processesFieldsOf), each from one read of every process
+// the pod shows, made as it is written (Guest.writeProcesses). One comes right after each
+// guestHourLine, trigger hour, and one after each process the guest kernel killed, trigger kill:
+// after the kill's endedLine where the watch named it, and after the guestKilledUnnamedLine where
+// it did not, one for each kill that line counts, all in the order of the kills. The watch's scan
+// writes those once its own work is done, the scan whose pass wrote the kill or the first scan
+// after the wake that did (Guest.writeOwed). window is the start of the hour the line is written
+// for, the hour its hour line closes or the hour its kill's line is written in; at is the time of
+// its read, and reading and limit are the cgroup's usage and limit read then, before the
+// processes, each `-` where it does not read, as the hour line writes them. Each process's size is
+// its RssAnon plus its RssShmem, its resident anonymous and shared memory (statusSize); unread
+// counts the processes whose status did not read or lacks those lines, and the pids whose stat the
+// read could not read; left_out is 0, since each line's read is made as it is written and none is
+// left out. A watch that reads no /proc writes each line with no process.
 const (
 	guestPrefix            = "launcher: guest memory: "
 	guestStartLine         = guestPrefix + "start cgroup=%s dir=%s oom_group=%s score=%s"
@@ -324,6 +355,7 @@ const (
 	guestHourLine          = guestPrefix + "hour start=%s end=%s current=%s current_high=%s current_high_at=%s" +
 		" working_set=%s working_set_high=%s working_set_high_at=%s anon=%s file=%s inactive_file=%s shmem=%s limit=%s" +
 		" oom_kills=%s unnamed=%s raised=%s unraised=%s"
+	guestProcessesLine = guestPrefix + "processes trigger=%s window=%s at=%s reading=%s limit=%s" + processesTail
 )
 
 // roleName is a class's role as a line names it: `none` outside every role.
