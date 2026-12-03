@@ -11,9 +11,10 @@ import {
 import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { inboxReadsBack } from "../../api/inbox-read-back";
-import { agentMessagesQuery, inboxQuery, myRepliesKey } from "../../api/queries";
+import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { holdReadThrough, readInboxAfterSend } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
@@ -63,6 +64,8 @@ export interface ComposerSend {
   readonly mutationKey: readonly string[];
   readonly request: SentRequest;
   readonly draft: HeldDraft;
+  /** The focus hand-off of this press, in memory only. */
+  readonly focus?: WritePress;
   /** The request a send the reader stopped went out as, while they have carried its draft to
    *  another address (`HeldSends.carry`): `request` is then the draft's at that address, under a
    *  key nothing has gone out under, and this one waits for the draft to come back, where the
@@ -108,6 +111,7 @@ export type HeldSend = {
   readonly mutationKey: readonly string[];
   readonly request: SentRequest;
   readonly draft: HeldDraft;
+  readonly focus?: WritePress;
   /** When Send or Retry was pressed for it, which a reload keeps: a send kept for longer than
    *  `KEPT_SEND_RESUME_MS` is not made again on its own. */
   readonly pressedAt: number;
@@ -139,15 +143,16 @@ export interface HeldSendOutcome {
  * caches it is named by its own request. An Inbox reply shares the completion with its host. */
 function refreshAfter(
   client: QueryClient,
-  { detail: { mutationKey, request }, pressedAt }: Write<ComposerSend>
+  { detail: { focus, mutationKey, request } }: Write<ComposerSend>
 ): Promise<void> | void {
   const { anchor, owner } = request;
-  const inboxReply = inboxThreadSentBy(mutationKey) !== undefined;
-  const keys: QueryKey[] = inboxReply ? [myRepliesKey] : [];
+  const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
+  const keys: QueryKey[] = [];
   if (owner.kind === "session") {
     keys.push(agentMessagesQuery(owner.sessionId).queryKey);
   } else {
-    keys.push(commentListKey(owner), inboxQuery().queryKey);
+    keys.push(commentListKey(owner));
+    if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
       // The Conversation lists the issue's messages itself, and comments in the read above.
@@ -160,8 +165,11 @@ function refreshAfter(
       keys.push(["artifact", owner.artifactId], ["project", owner.project, "artifacts"]);
     }
   }
-  if (inboxReply) return inboxReadsBack(client, pressedAt, keys);
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
+  if (inInbox) {
+    const read = readInboxAfterSend(client, owner.kind !== "session");
+    return holdReadThrough(client, mutationKey, read, focus ?? null);
+  }
 }
 
 /** An ask's fields (`SentRequest.ask`). This shape and the draft's, the anchor's, the kind's, the
@@ -486,6 +494,7 @@ function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
   if (held !== undefined) return held;
   const base = {
     draft: write.detail.draft,
+    focus: write.detail.focus,
     id: write.id,
     mutationKey: write.detail.mutationKey,
     pressedAt: write.pressedAt,
@@ -655,6 +664,7 @@ export class HeldSends {
       .run({
         detail: {
           draft: { ask: request.ask, draft: request.draft },
+          focus: inboxThreadSentBy(mutationKey) === undefined ? undefined : pressOfWrite(),
           mutationKey: sendName(mutationKey),
           request,
         },

@@ -63,8 +63,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
     data: TData | null,
     variables: TVariables,
     result: TContext,
-    context: MutationFunctionContext,
-    pressedAt: number
+    context: MutationFunctionContext
   ) => unknown;
   /** `false` for a write that goes under no key whatever its method (`WriteSpec.keyed`). */
   readonly keyed?: false;
@@ -136,7 +135,6 @@ export interface KeyedPress<TVariables> {
 /** A press as the hook makes it and holds it. */
 interface Press<TVariables> extends KeyedPress<TVariables> {
   readonly key: string;
-  pressedAt: number;
 }
 
 /** `useMutation`'s result, with the one "made, but Dispatch lost its answer" state every create
@@ -441,8 +439,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         onSettled(data, error, press.variables, result, context)),
     onSuccess:
       onSuccess &&
-      ((data, press, result, context) =>
-        onSuccess(data, press.variables, result, context, press.pressedAt)),
+      ((data, press, result, context) => onSuccess(data, press.variables, result, context)),
     ...(holds === undefined
       ? {}
       : {
@@ -457,7 +454,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
             context: MutationFunctionContext
           ) => {
             try {
-              return onSuccess?.(data, press.variables, result, context, press.pressedAt);
+              return onSuccess?.(data, press.variables, result, context);
             } finally {
               endHold(context);
             }
@@ -485,7 +482,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     ) => {
       const press = {
         key: newSendKey(),
-        pressedAt: Date.now(),
         variables: variables as TVariables,
       };
       newestMade.current = press;
@@ -501,7 +497,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     ) => {
       const press = {
         key: newSendKey(),
-        pressedAt: Date.now(),
         variables: variables as TVariables,
       };
       newestMade.current = press;
@@ -521,7 +516,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         return false;
       }
       held.current = held.current.filter((each) => each !== made);
-      made.pressedAt = Date.now();
       newestMade.current = made;
       makePress(made);
       return true;

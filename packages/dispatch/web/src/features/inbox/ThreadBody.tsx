@@ -390,7 +390,6 @@ function CommentThreadBody({
             box="inbox-thread-reply"
             closed={issue.data !== undefined && issue.data.closed_at !== null}
             frame="mt-2"
-            heldSend
             inline
             kind="comment"
             key={`composer:${thread.thread_id}`}
@@ -490,7 +489,6 @@ function MessageThreadBody({
             box="inbox-thread-reply"
             closed={issue.data !== undefined && issue.data.closed_at !== null}
             frame="mt-2"
-            heldSend
             inline
             key={`composer:${thread.thread_id}`}
             mutationKey={threadSendKey(thread.thread_id)}
@@ -646,7 +644,6 @@ function AgentThreadBody({
               <AgentMessageComposer
                 agent={agent}
                 hold={hold}
-                inboxReply
                 key={`composer:${thread.thread_id}`}
                 onCancelReply={noReturn}
                 onClose={noReturn}

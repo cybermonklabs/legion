@@ -5,7 +5,6 @@ import {
   type ReactNode,
   type SetStateAction,
   useCallback,
-  useContext,
   useEffect,
   useRef,
   useState,
@@ -18,9 +17,9 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
-import { inboxReadsBack } from "../../api/inbox-read-back";
-import { myRepliesKey, whoAmIQuery } from "../../api/queries";
+import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { readInboxAfterSend, useReadBound } from "../../api/read-bound";
 import type {
   AnswerAskInput,
   Ask,
@@ -32,7 +31,7 @@ import type {
   Comment,
   CreateCommentInput,
 } from "../../api/types";
-import { useHeldThroughAnswer, useHeldUntilRead } from "../../components/held-press";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
@@ -56,7 +55,7 @@ import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
-import { InboxOwnSendContext, isInboxSendForm } from "./own-send-landing";
+import { askSendReadKey, useInboxAskForm } from "./own-send-landing";
 import { invalidateOwnerReads, ownerReadKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
@@ -161,6 +160,8 @@ export interface AskAnswerForm {
    *  Read from the form as a refusal found it while the form refuses
    *  (`refusedWhileOut`). */
   readonly answerRefusal: string | null;
+  /** Whether the server write itself is out, not the read after it. */
+  readonly answerWriting: boolean;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
   readonly changing: boolean;
@@ -218,6 +219,7 @@ export interface AskAnswerForm {
   readonly takeFormRefusalFocus: (root: Element | null) => boolean;
   readonly toggleOther: () => void;
   readonly threadQuery: UseQueryResult<AskRead, Error>;
+  readonly unsettled: string | undefined;
   readonly unsentAnswer: string;
   /** The files pasted or dropped into the answer box, each uploaded and its text added to the
    *  answer of the ask it was pasted under. */
@@ -302,14 +304,9 @@ export function useAskAnswerForm({
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
-  const inboxHost = useContext(InboxOwnSendContext);
-  const [inInbox, setInInbox] = useState(false);
-  const onFormAttached = (form: HTMLFormElement) =>
-    setInInbox((inboxHost !== null || onAnswered !== undefined) && isInboxSendForm(form));
-  const landedAnswer = useRef<{ press: AnswerPress; readBack: Promise<void> } | undefined>(
-    undefined
-  );
-  const [answerReadBack, setAnswerReadBack] = useState<typeof landedAnswer.current>();
+  const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
+  const [unsettled, holdThrough] = useReadBound(askSendReadKey("answer", ask.id));
+  const landedAnswer = useRef<AnswerPress | undefined>(undefined);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
@@ -403,14 +400,11 @@ export function useAskAnswerForm({
     refreshesUnanswered: (press) => press.inboxSend,
     onPress: (press) => {
       if (!press.inboxSend) return;
-      if (drawnFor(press)) {
-        landedAnswer.current = undefined;
-        setAnswerReadBack(undefined);
-      }
-      if (!changesAnswer(press)) inboxHost?.onAskSendStart?.(press.ask.id, press);
+      if (drawnFor(press)) landedAnswer.current = undefined;
+      if (!changesAnswer(press)) inboxHost?.onAskSendStart(press);
     },
     onError: (error, press) => {
-      if (press.inboxSend) inboxHost?.onAskSendRefused?.(press.ask.id, press);
+      if (press.inboxSend) inboxHost?.onAskSendRefused(press);
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         if (drawnFor(press)) {
           setAskChanged(true);
@@ -448,10 +442,11 @@ export function useAskAnswerForm({
     onSettled: () => {
       submitGuard.release();
     },
-    onSuccess: (updatedAsk, press, pressedAt) => {
+    onSuccess: (updatedAsk, press, focus) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
+        if (press.inboxSend) landedAnswer.current = press;
         replacing.current = undefined;
         setChanging(false);
         // Answered either way; with no answer to give, the card reads the ask afresh instead of
@@ -487,7 +482,6 @@ export function useAskAnswerForm({
         return;
       }
       const keys = ownerReadKeys(press.ask);
-      keys.push(myRepliesKey);
       // An answer on an issue document can also change the decision block's stored content.
       const blockDocument = press.ask.block_artifact?.id;
       if (press.ask.issue_key !== null && blockDocument !== undefined) {
@@ -496,16 +490,19 @@ export function useAskAnswerForm({
       if (changed || updatedAsk === null) {
         keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
       }
-      const readBack = inboxReadsBack(queryClient, pressedAt, keys);
-      if (drawnFor(press)) {
-        const landing = { press, readBack };
-        landedAnswer.current = landing;
-        setAnswerReadBack(landing);
+      for (const queryKey of keys) {
+        if (queryKey[0] !== "inbox") void queryClient.invalidateQueries({ queryKey });
       }
+      const readBack = holdThrough(
+        readInboxAfterSend(queryClient),
+        focus,
+        askSendReadKey("answer", press.ask.id)
+      );
       if (!changed) {
         if (inboxHost === null) onAnswered?.(press.ask.id);
-        else inboxHost.onAskSendLanded(press.ask.id, press, readBack);
+        else inboxHost.onAskSendLanded(press, readBack);
       }
+      return readBack;
     },
   });
   // A question back carries its ask as an answer does, for the same reason.
@@ -595,15 +592,10 @@ export function useAskAnswerForm({
   });
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
-  const ownAnswer = inInbox && mutation.variables?.ask.id === ask.id;
-  const answerReadHeld = useHeldUntilRead(
-    ownAnswer && !mutation.isError && answerReadBack?.press === mutation.variables
-      ? answerReadBack?.readBack
-      : undefined
-  );
-  const inboxAnswerHeld = ownAnswer && (mutation.isPending || answerReadHeld);
-  useHeldThroughAnswer(inboxAnswerHeld);
+  const inboxAnswerHeld = inInbox && mutation.variables?.ask.id === ask.id && mutation.isPending;
+  useHeldThroughAnswer(inboxAnswerHeld, mutation.context?.focus ?? null);
   const answerPending = inInbox ? inboxAnswerHeld : mutation.isPending;
+  const answerWriting = answerPending && (!inInbox || landedAnswer.current !== mutation.variables);
   const isSubmitting = answerPending || clarification.isPending;
   const trimmedAnswer = answerText.trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
@@ -801,6 +793,7 @@ export function useAskAnswerForm({
     answerRefusal: shown.answerRefusal,
     answers,
     answerText,
+    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -821,7 +814,7 @@ export function useAskAnswerForm({
     ownSendLanded: () =>
       inInbox &&
       landedAnswer.current !== undefined &&
-      landedAnswer.current.press === mutation.variables &&
+      landedAnswer.current === mutation.variables &&
       !mutation.isError,
     questionReads: question.reads,
     reasonFieldShownBefore,
@@ -842,6 +835,7 @@ export function useAskAnswerForm({
     takeFormRefusalFocus: takeRefusalFocus,
     toggleOther,
     threadQuery,
+    unsettled: inInbox ? unsettled : undefined,
     unsentAnswer,
     upload,
   };

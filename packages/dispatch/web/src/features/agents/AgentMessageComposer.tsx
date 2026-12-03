@@ -18,6 +18,7 @@ import { useHeldSends } from "../conversation/held-sends";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { focusOnDocument } from "../shell/roving";
 import {
   AGENT_ROW_SELECTOR,
@@ -53,7 +54,6 @@ export function agentSendKey(sessionID: string): MutationKey {
 export function AgentMessageComposer({
   agent,
   hold,
-  inboxReply = false,
   listed,
   onCancelReply,
   onClose,
@@ -68,8 +68,6 @@ export function AgentMessageComposer({
    *  addressed, so the picker holds until it lands, from Send's own task on. The send's request is
    *  frozen at Send either way. */
   hold: Sending;
-  /** The Inbox thread's Send stays held until its legacy Inbox reads are back. */
-  inboxReply?: boolean;
   /** The messages of the session's conversation the row lists (`MentionComposer`'s `listed`),
    *  or none where its host has not read them, or where the box answers only its own thread's
    *  newest message (`standing`), which leaves the page with the box. */
@@ -281,7 +279,6 @@ export function AgentMessageComposer({
         // The channel decides which mention the message needs - an issue comment reaches this
         // agent by mentioning it, a direct message does not. The composer takes a changed seed
         // into its live draft in place, so one instance holds the draft across every pick.
-        heldSend={inboxReply}
         seedMentions={
           useDirectChannel
             ? undefined
@@ -306,7 +303,7 @@ export function AgentMessageComposer({
               queryKey: agentMessagesQuery(agent.session_id).queryKey,
             });
           }
-          if (!inboxReply) refocusComposer();
+          if (inboxThreadSentBy(sendKey) === undefined) refocusComposer();
         }}
         owner={composerOwner}
         ownMoves={commits}

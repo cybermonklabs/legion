@@ -1,11 +1,10 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
-import { inboxReadsBack } from "../../api/inbox-read-back";
-import { inboxQuery, myRepliesKey } from "../../api/queries";
+import { INBOX_NOT_REFRESHED, readInboxAfterSend, useReadBound } from "../../api/read-bound";
 import type {
   Ask,
   AskRead,
@@ -14,8 +13,8 @@ import type {
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
-import { ARM_ON_PRESS } from "../../components/focus-place";
-import { useHeldThroughAnswer, useHeldUntilRead } from "../../components/held-press";
+import { ARM_ON_PRESS, pressOfWrite, type WritePress } from "../../components/focus-place";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -49,7 +48,7 @@ import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
 import type { AskPress } from "./outstanding-answers";
-import { InboxOwnSendContext, isInboxSendForm, useSendFormRef } from "./own-send-landing";
+import { askSendReadKey, useInboxAskForm, useSendFormRef } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
@@ -273,13 +272,12 @@ export function AskReplyComposer({
   uploadOwner?: ArtifactOwner;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const inboxHost = useContext(InboxOwnSendContext);
-  const [inInbox, setInInbox] = useState(false);
-  const [readBack, setReadBack] = useState<{ press: ReplyPress; read: Promise<void> }>();
+  const { host: inboxHost, inInbox, onAttach } = useInboxAskForm();
+  const [unsettled, holdThrough, readHeld] = useReadBound(askSendReadKey("reply", ask.id));
   const landedReply = useRef<ReplyPress | undefined>(undefined);
   const [, trackForm] = useSendFormRef({
     landed: () => inInbox && landedReply.current?.ask.id === ask.id,
-    onAttach: (form) => setInInbox(inboxHost !== null && isInboxSendForm(form)),
+    onAttach,
   });
   const tooltips = useTooltips();
   const settled = takesReply(ask);
@@ -306,7 +304,7 @@ export function AskReplyComposer({
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
   // host draws this composer for by then.
-  const submit = useKeyedWrite({
+  const submit = useKeyedWrite<Comment, ReplyPress, WritePress>({
     method: "POST",
     write: (press: ReplyPress, bounds) => postAskComment(press.ask, press.text, bounds, reply),
     inline: true,
@@ -318,41 +316,34 @@ export function AskReplyComposer({
     mutationKey,
     refreshesUnanswered: (press) => press.inboxSend,
     onMutate: (press) => {
-      if (!press.inboxSend) return;
-      landedReply.current = undefined;
-      setReadBack(undefined);
-      inboxHost?.onAskSendStart?.(press.ask.id, press);
+      if (!press.inboxSend) return null;
+      const focus = pressOfWrite();
+      if (press.ask.id === ask.id) landedReply.current = undefined;
+      inboxHost?.onAskSendStart(press);
+      return focus;
     },
     onError: (_error, press) => {
-      if (press.inboxSend) inboxHost?.onAskSendRefused?.(press.ask.id, press);
+      if (press.inboxSend) inboxHost?.onAskSendRefused(press);
     },
-    onSuccess: (_comment, press, _result, _context, pressedAt) => {
+    onSuccess: (_comment, press, focus) => {
       clearReplyDraft(press.ask.id, press.text);
       const threadKey = ["ask-thread", press.ask.id];
-      if (!press.inboxSend) {
-        void queryClient.invalidateQueries({ queryKey: threadKey });
-        return;
-      }
-      const read = inboxReadsBack(queryClient, pressedAt, [
-        threadKey,
-        inboxQuery().queryKey,
-        myRepliesKey,
-      ]);
-      if (press.ask.id === ask.id) {
-        landedReply.current = press;
-        setReadBack({ press, read });
-      }
-      inboxHost?.onAskSendLanded(press.ask.id, press, read);
+      void queryClient.invalidateQueries({ queryKey: threadKey });
+      if (!press.inboxSend) return;
+      if (press.ask.id === ask.id) landedReply.current = press;
+      const readBack = holdThrough(
+        readInboxAfterSend(queryClient),
+        focus,
+        askSendReadKey("reply", press.ask.id)
+      );
+      inboxHost?.onAskSendLanded(press, readBack);
+      return readBack;
     },
   });
   const ownReply = submit.variables?.ask.id === ask.id;
-  const replyReadHeld = useHeldUntilRead(
-    inInbox && ownReply && !submit.isError && readBack?.press === submit.variables
-      ? readBack?.read
-      : undefined
-  );
-  const held = sending || (ownReply && submit.isPending) || replyReadHeld;
-  useHeldThroughAnswer(inInbox && held);
+  const held = sending || (ownReply && submit.isPending);
+  const replying = sending && (!inInbox || !readHeld);
+  useHeldThroughAnswer(inInbox && ownReply && submit.isPending, submit.context ?? null);
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
 
@@ -385,7 +376,7 @@ export function AskReplyComposer({
       <AskAnswerArea
         actions={({ reasonId, refusedPress }) => (
           <RefusableButton
-            busy={sending && held ? "Replying…" : uploading ? "Reply" : undefined}
+            busy={replying ? "Replying…" : uploading ? "Reply" : undefined}
             className="self-start"
             held={held}
             look="secondary-compact"
@@ -419,6 +410,9 @@ export function AskReplyComposer({
         uploadDraft={{ askId: ask.id, settled }}
         uploadOwner={uploadOwner}
       />
+      {inInbox && unsettled !== undefined ? (
+        <QueryError message={`${INBOX_NOT_REFRESHED} ${unsettled}.`} />
+      ) : null}
       {submit.isError ? (
         <QueryError
           message={stoppedNote(submit, "your reply", "posted") ?? "Could not post your reply."}

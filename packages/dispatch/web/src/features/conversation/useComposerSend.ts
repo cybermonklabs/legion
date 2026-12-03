@@ -1,6 +1,8 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef } from "react";
 
+import { useReadBound } from "../../api/read-bound";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentRequest } from "./send-request";
 
@@ -8,6 +10,10 @@ import type { Address, CarriedAddress, SentRequest } from "./send-request";
 export interface ComposerSend {
   /** The send its target holds - out, or refused - which a composer mounting now shows. */
   readonly held: HeldSend | undefined;
+  readonly inboxThreadId: string | undefined;
+  /** The Inbox Send control alone stays held through its bounded read after success. */
+  readonly readHeld: boolean;
+  readonly unsettled: string | undefined;
   /** Builds the request and sends it, unless a send under the composer's name is out, or the
    *  refusal it holds lives at another address than the request's (`HeldSends.send`); `build`
    *  runs only when no send is out, handed the refused send it replaces, if any - its request and
@@ -43,13 +49,15 @@ export function useComposerSend(
     landed,
     refused,
   }: {
-    readonly landed: (sent: HeldSend, readBack: Promise<void> | undefined) => void;
+    readonly landed: (sent: HeldSend) => void;
     /** A refusal hands back exactly the draft the request turned down, not a later edit. */
     readonly refused: (held: HeldSend) => void;
   }
 ): ComposerSend {
   const mount = useId();
   const key = useMemo<MutationKey>(() => mutationKey ?? ["composer", mount], [mount, mutationKey]);
+  const inboxThreadId = inboxThreadSentBy(key);
+  const [unsettled, , readHeld] = useReadBound(key);
   const store = useHeldSends();
   const held = useHeldSend(key);
   const outcomes = useRef({ landed, refused });
@@ -57,9 +65,9 @@ export function useComposerSend(
   const id = useMemo(() => hashKey(key), [key]);
   useEffect(
     () =>
-      store.onOutcome(({ kind, readBack, send }) => {
+      store.onOutcome(({ kind, send }) => {
         if (hashKey(send.mutationKey) !== id) return;
-        if (kind === "landed") outcomes.current.landed(send, readBack);
+        if (kind === "landed") outcomes.current.landed(send);
         if (kind === "refused") outcomes.current.refused(send);
       }),
     [id, store]
@@ -68,7 +76,9 @@ export function useComposerSend(
     carry: (from, to) => store.carry(key, from, to),
     discard: () => store.discard(key),
     held,
+    inboxThreadId,
     keep: (draft) => store.keep(key, draft),
+    readHeld,
     refusal: held?.status === "refused" ? held.refusal : undefined,
     send: (build) => {
       if (store.sendingNow(key)) return;
@@ -78,5 +88,6 @@ export function useComposerSend(
     sending: held !== undefined && held.status !== "refused",
     sendingNow: () => store.sendingNow(key),
     stop: () => store.stop(key),
+    unsettled,
   };
 }

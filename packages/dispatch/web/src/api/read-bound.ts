@@ -1,6 +1,7 @@
 import {
   hashKey,
   onlineManager,
+  partialMatchKey,
   type QueryClient,
   type QueryKey,
   useQueryClient,
@@ -9,6 +10,8 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import { holdHandOff, type WritePress } from "../components/focus-place";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
+import { inboxQuery, inboxThreadsKey, myRepliesKey } from "./queries";
+import { invalidateWaitingForPaused } from "./query-client";
 
 /**
  * Why a read has not settled once a bound of `deadlineMs` ended the wait for it, in the words of
@@ -153,6 +156,45 @@ function boundHoldsOf(client: QueryClient): BoundHolds {
   return store;
 }
 
+export const INBOX_NOT_REFRESHED = "The Inbox has not refreshed.";
+
+/** Refresh the existing Inbox reads once, and keep the other Replies invalidations without
+ *  waiting on them. Direct Agent replies cannot change the open-ask read. */
+export async function readInboxAfterSend(client: QueryClient, refreshAsks = true): Promise<void> {
+  void client.invalidateQueries({
+    queryKey: myRepliesKey,
+    predicate: ({ queryKey }) => !partialMatchKey(queryKey, inboxThreadsKey),
+  });
+  const threads = invalidateWaitingForPaused(client, inboxThreadsKey);
+  if (!refreshAsks) return threads;
+  await Promise.all([invalidateWaitingForPaused(client, inboxQuery().queryKey), threads]);
+}
+
+async function holdRead(
+  holds: BoundHolds,
+  hash: string,
+  row: string | undefined,
+  read: Promise<unknown>,
+  press: WritePress
+): Promise<void> {
+  const answered = holdHandOff(press);
+  try {
+    await holds.wait(hash, row, read);
+  } finally {
+    answered();
+  }
+}
+
+/** Start the same hold from a store that can receive a write's answer without a mounted control. */
+export function holdReadThrough(
+  client: QueryClient,
+  readKey: QueryKey,
+  read: Promise<unknown>,
+  press: WritePress
+): Promise<void> {
+  return holdRead(boundHoldsOf(client), hashKey(readKey), undefined, read, press);
+}
+
 /**
  * The latest hold through the read `readKey` names, the query key of the read its caller holds
  * through (`BoundHold`), and the hold that caller takes (`holdThrough`). Every caller of one read,
@@ -174,7 +216,8 @@ function useUnsettledRead(
   holdThrough: (
     row: string | undefined,
     read: Promise<unknown>,
-    press: WritePress
+    press: WritePress,
+    pressReadKey?: QueryKey
   ) => Promise<void>,
 ] {
   const holds = boundHoldsOf(useQueryClient());
@@ -185,11 +228,8 @@ function useUnsettledRead(
   );
   const latest = useSyncExternalStore(subscribe, () => holds.latest(hash));
   const holdThrough = useCallback(
-    async (row: string | undefined, read: Promise<unknown>, press: WritePress) => {
-      const answered = holdHandOff(press);
-      await holds.wait(hash, row, read);
-      answered();
-    },
+    (row: string | undefined, read: Promise<unknown>, press: WritePress, pressReadKey?: QueryKey) =>
+      holdRead(holds, pressReadKey === undefined ? hash : hashKey(pressReadKey), row, read, press),
     [hash, holds]
   );
   return [latest, holdThrough];
@@ -208,19 +248,28 @@ function useUnsettledRead(
  * control's hold and reason are those of every control drawn over the same read. This hook's are
  * the holds no row made: a row's hold of the same read (`useListReadBound`) forgets this one's
  * reason as it begins, and is said only on its row.
+ * Callers that refresh shared queries can use a key for their own control's read. A write whose
+ * control moved before it answered passes its original key to `holdThrough`.
  */
 export function useReadBound(
   readKey: QueryKey
 ): readonly [
   unsettled: string | undefined,
-  holdThrough: (read: Promise<unknown>, press: WritePress) => Promise<void>,
+  holdThrough: (
+    read: Promise<unknown>,
+    press: WritePress,
+    pressReadKey?: QueryKey
+  ) => Promise<void>,
+  holding: boolean,
 ] {
   const [latest, holdRowThrough] = useUnsettledRead(readKey);
   const holdThrough = useCallback(
-    (read: Promise<unknown>, press: WritePress) => holdRowThrough(undefined, read, press),
+    (read: Promise<unknown>, press: WritePress, pressReadKey?: QueryKey) =>
+      holdRowThrough(undefined, read, press, pressReadKey),
     [holdRowThrough]
   );
-  return [latest?.row === undefined ? latest?.unsettled : undefined, holdThrough];
+  const own = latest?.row === undefined ? latest : undefined;
+  return [own?.unsettled, holdThrough, own?.holding ?? false];
 }
 
 /** A list's hold through its re-read, as each of its rows takes it (`useListReadBound`): it holds

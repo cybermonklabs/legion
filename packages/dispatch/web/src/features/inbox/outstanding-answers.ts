@@ -5,6 +5,7 @@ import type { WriteBounds, WriteMethod } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { type KeyedWriteResult, livePress, useKeyedWrite } from "../writes/useKeyedWrite";
 
 /**
@@ -38,6 +39,11 @@ export function resetOutstandingAnswers(): void {
  *  for the server read and has nothing to restore. */
 type InboxRowsBefore = { readonly rows: InboxRow[] | undefined } | undefined;
 
+interface AnswerAttempt {
+  readonly before: InboxRowsBefore;
+  readonly focus: WritePress;
+}
+
 /** What every press of an answer or a decline carries: the ask it is of. `retry()` runs the
  *  newest render's `write` and callbacks with the press's own values (`useKeyedWrite`), and a
  *  host may draw one card for one ask after another, so the ask a write is sent to, the row it
@@ -60,7 +66,11 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
   readonly onSettled?: () => void;
-  readonly onSuccess?: (data: TData | null, variables: TVariables, pressedAt: number) => void;
+  readonly onSuccess?: (
+    data: TData | null,
+    variables: TVariables,
+    focus: WritePress
+  ) => void | Promise<void>;
 }
 
 /**
@@ -85,10 +95,10 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
 }: OutstandingAnswerWriteOptions<TData, TVariables>): KeyedWriteResult<
   TData,
   TVariables,
-  InboxRowsBefore
+  AnswerAttempt
 > {
   const queryClient = useQueryClient();
-  const mutation = useKeyedWrite<TData, TVariables, InboxRowsBefore>({
+  const mutation = useKeyedWrite<TData, TVariables, AnswerAttempt>({
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
       keys: removal(press) === "optimistic" ? [inboxQuery().queryKey] : [],
@@ -99,17 +109,19 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
     refreshesUnanswered,
     write,
     onMutate: async (press) => {
+      const focus = pressOfWrite();
       outstanding.set(press.ask.id, press);
       onPress?.(press);
-      if (removal(press) !== "optimistic") return undefined;
+      if (removal(press) !== "optimistic") return { before: undefined, focus };
       await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
       const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
       queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
         current?.filter((row) => row.id !== press.ask.id)
       );
-      return { rows };
+      return { before: { rows }, focus };
     },
-    onError: (error, variables, before) => {
+    onError: (error, variables, attempt) => {
+      const before = attempt?.before;
       if (before !== undefined) {
         queryClient.setQueryData(inboxQuery().queryKey, before.rows);
         void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
@@ -117,7 +129,7 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
       onError?.(error, variables, before);
     },
     onSettled,
-    onSuccess: (data, press, _before, _context, pressedAt) => onSuccess?.(data, press, pressedAt),
+    onSuccess: (data, press, attempt) => onSuccess?.(data, press, attempt.focus),
   });
   const live = livePress(mutation);
   useEffect(() => {

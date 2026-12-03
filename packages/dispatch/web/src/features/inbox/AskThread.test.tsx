@@ -16,7 +16,7 @@ import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import {
   askThreadQuery,
@@ -37,7 +37,6 @@ import type {
   MyRepliesResponse,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
 import { InboxOwnSendContext } from "./own-send-landing";
 
@@ -417,7 +416,15 @@ function renderInboxReply(createReply: CreateReply) {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <InboxOwnSendContext value={{ onAskSendLanded: (id) => replied.push(id) }}>
+        <InboxOwnSendContext
+          value={{
+            canLand: () => true,
+            column: undefined,
+            onAskSendLanded: (press) => replied.push(press.ask.id),
+            onAskSendRefused: () => {},
+            onAskSendStart: () => {},
+          }}
+        >
           <div data-testid="inbox-pane">
             <InboxReads />
             <AskThread ask={answeredAsk} createReply={createReply} order="oldest" thread={thread} />
@@ -488,7 +495,8 @@ test("an answered ask's Reply in an Inbox is held no longer at the write deadlin
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const landing = Promise.withResolvers<Comment>();
-  const { reads, view } = renderInboxReply(() => landing.promise);
+  const { askRead, reads, threadRead, view } = renderInboxReply(() => landing.promise);
+  const reason = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;
   try {
     await tick(20);
     expect(reads()).toEqual([1, 1]);
@@ -499,16 +507,25 @@ test("an answered ask's Reply in an Inbox is held no longer at the write deadlin
     await user.click(send);
     await tick(20);
     expect(heldNotDisabled(send, "Reply")).toBe(true);
+    await jump(5_000);
     await act(async () => landing.resolve(reply));
     await tick(500);
     expect(reads()).toEqual([2, 2]);
     expect(field.readOnly).toBe(true);
     expect(send).toHaveFocus();
 
-    await jump(SEND_DEADLINE_MS - 1_000);
+    await jump(REQUEST_DEADLINE_MS - 1_000);
     expect(field.readOnly).toBe(true);
+    expect(view.queryByText(reason)).not.toBeInTheDocument();
     await jump(1_000);
     expect(field.readOnly).toBe(false);
+    expect(view.getByText(reason)).toBeVisible();
+    await act(async () => askRead.resolve([]));
+    await tick(20);
+    expect(view.getByText(reason)).toBeVisible();
+    await act(async () => threadRead.resolve(emptyReplies));
+    await tick(20);
+    expect(view.queryByText(reason)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     realClock();

@@ -206,6 +206,7 @@ export function AskBody({
     answerRefusal,
     answers,
     answerText,
+    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -328,7 +329,7 @@ export function AskBody({
   /** What Answer says while it is busy: this body's own send, or an upload the draft is waiting
    *  on, which keeps the label while the picture lands. */
   const answerBusy =
-    refusing && mutation.isPending
+    refusing && answerWriting
       ? changing
         ? ASK_FORM_WORDS.saving
         : ASK_FORM_WORDS.answering
@@ -367,7 +368,7 @@ export function AskBody({
         </button>
         <RefusableButton
           busy={
-            refusing && mutation.isPending
+            refusing && answerWriting
               ? ASK_FORM_WORDS.answering
               : uploading
                 ? ASK_FORM_WORDS.answer_anyway

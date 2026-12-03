@@ -39,12 +39,16 @@ Which writes hold, by the exact keys they hold, and until when. A write holds on
   A snooze or an un-snooze holds it until the viewer's `user_state.updated` naming `snoozed`, and a bulk snooze holds it until one of those events for each ask.
   The Inbox lists the asks other people open.
 - The Inbox's threads (`["me", "replies", "inbox", "inbox"]`), the Dismissed pages (`["me", "replies", "inbox", "dismissed"]`, a dismiss or a restore only) and the unread count (`["me", "replies", "count"]`): Mark all read, a dismiss and a restore, until the viewer's `user_thread_state.updated` naming no thread. The threads gain other people's replies.
-- A pending answer or reply from the Inbox keeps only its own form and selected pane if a live read drops its row before the write's response.
-  After success, the form and the Inbox wait on the same refresh promises, including reads that are offline or queued behind another fetch, until the write deadline. This wait sends no query of its own.
-  A direct Agent reply refreshes its conversation and Replies, not open asks.
-  A write still trying at its deadline keeps its controls held and offers Stop trying. The deadline ends only the extra wait after success.
-  If an own send removes the focused row, focus goes to a visible control at its former ordinal or the nearest one before it.
-  In the reading column, focus goes to the replacement pane's own scroll area. Neither scroller moves for this focus change, and focus the reader placed elsewhere stays there.
+- A pending Inbox answer or reply keeps its own form and selected pane if a live read removes its row before the write responds.
+  When the write succeeds, `useReadBound` holds the control through the existing Inbox and Dismissed thread reads.
+  A direct Agent reply cannot change open asks. Other sends wait for the open-ask read too.
+  The 30-second bound starts when those reads start, even if the browser is offline or a read is queued.
+  At the bound the control stops waiting and shows why its read is still out. The reason clears when that read settles.
+  The hold uses the ask and action or the composer's thread key, so another control does not show its reason.
+  Stored composer sends refresh those reads even if the composer unmounts, without holding the next write in the queue.
+  A write that is still trying at its own deadline keeps its controls held and offers Stop trying.
+  When an own send removes the focused row, focus goes to a visible control at its former position or the nearest one before it.
+  In the reading column, focus goes to the replacement pane's scroll area. Neither scroller moves, and focus already placed elsewhere stays there.
 - The owner's comments (`["comments", KEY]`, or `["artifact", id, "comments"]` on a document): a resolve, a reopen, an accept or a reject in the margin, until its `comment.resolved`, `comment.reopened`, `suggestion.accepted` or `suggestion.rejected` for the comment by the viewer (`useMarginItems.ts`). The same actions in the Conversation tab or on the issue page's focused node show no value before Dispatch answers, and hold nothing.
 - `["issue", KEY]` and `["architecture", project]`: a components save, until the viewer's `issue.updated` of the issue naming `components`. The issue's coverage, results and steps under `["issue", KEY, …]` are not held.
 - Nothing: a project's Legion daemon (`["legion-daemon", project]`), which no event names, and a project's default repository (`["projects"]`), whose Settings page shows a default another browser sets while its own pick is out (`e2e/settings.e2e.ts`). The Legion daemon's save and its removal cancel the reads out at the press in the same synchronous step as their value, and read their query again once they settle (`features/settings/LegionDaemonsSection.tsx`). The default repository's save cancels the reads out at the press, but puts no value in `["projects"]` then: the cell shows the pick from the save itself (`write.shown` in `features/settings/ProjectsSection.tsx`), and the save's answer, where it gets one, goes into the query when it lands. It reads its query again once it settles, unless a newer pick superseded it and it sent nothing.

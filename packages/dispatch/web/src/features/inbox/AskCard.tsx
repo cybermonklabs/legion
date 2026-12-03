@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode, useContext, useId, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import { INBOX_NOT_REFRESHED } from "../../api/read-bound";
 import type {
   AnswerAskInput,
   Ask,
@@ -12,6 +13,7 @@ import type {
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
 import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -333,6 +335,10 @@ export function AskCard({
       urgencyWord={false}
     />
   );
+  const readNotice =
+    form.unsettled === undefined ? null : (
+      <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
+    );
 
   // A settled ask's record, then its references and its thread under it.
   if (completed !== null) {
@@ -340,6 +346,7 @@ export function AskCard({
       <>
         {questionReads}
         {body}
+        {readNotice}
         {referencedByNode}
         {threadNode}
       </>
@@ -352,6 +359,7 @@ export function AskCard({
   const answerBlock = (
     <Fragment key="answer">
       {body}
+      {readNotice}
       {handlesNode}
       <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
       {referencedByNode}

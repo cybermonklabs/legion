@@ -17,7 +17,7 @@ import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import { askThreadQuery, inboxQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -33,7 +33,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
 import {
@@ -1486,7 +1485,6 @@ async function answerWithEnter(
         ask={open}
         getAskThread={async () => thread(open)}
         initialThread={thread(open)}
-        onAnswered={() => {}}
       />
     </div>,
     new DispatchQueryClient({
@@ -1580,6 +1578,7 @@ test("the answer's read hold, after the write lands, ends at the write deadline"
   const out = Promise.withResolvers<Ask>();
   const read = Promise.withResolvers<InboxRow[]>();
   let reads = 0;
+  const reason = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;
   const { send, view } = await answerWithEnter(
     () => out.promise,
     userOnFakeClock(),
@@ -1588,15 +1587,21 @@ test("the answer's read hold, after the write lands, ends at the write deadline"
   try {
     await tick(20);
     expect(heldNotDisabled(send, "Answer")).toBe(true);
+    await jump(5_000);
     await act(async () => out.resolve(null as unknown as Ask));
     await tick(20);
     expect(reads).toBe(2);
     expect(heldNotDisabled(send, "Answer")).toBe(true);
-    await jump(SEND_DEADLINE_MS - 1_000);
+    await jump(REQUEST_DEADLINE_MS - 1_000);
     expect(heldNotDisabled(send, "Answer")).toBe(true);
+    expect(view.queryByText(reason)).not.toBeInTheDocument();
     await jump(1_000);
     expect(heldNotDisabled(send, "Answer")).toBe(false);
     expect(send).toHaveFocus();
+    expect(view.getByText(reason)).toBeVisible();
+    await act(async () => read.resolve([]));
+    await tick(20);
+    expect(view.queryByText(reason)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     realClock();

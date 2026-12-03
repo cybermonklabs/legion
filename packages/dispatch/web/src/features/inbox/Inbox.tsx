@@ -18,7 +18,6 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { focusLost, focusOwnStop } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
@@ -37,7 +36,6 @@ import {
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issuePriority } from "../issue/issue-priority";
@@ -88,13 +86,7 @@ import { ALL_GROUP_KEY, group, inFieldFilter, LATER_GROUP_KEY, sortRows } from "
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } from "./InboxBar";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import {
-  INBOX_THREAD_SEND,
-  inboxThreadSentBy,
-  LIST_ATTRIBUTE,
-  ROW_ATTRIBUTE,
-  ROW_SELECTOR,
-} from "./inbox-row";
+import { LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type InboxListRow,
@@ -109,8 +101,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { type AskPress, outstandingAnswerPress } from "./outstanding-answers";
-import { InboxOwnSendContext } from "./own-send-landing";
+import { InboxOwnSendContext, useInboxOwnSend } from "./own-send-landing";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
@@ -806,7 +797,10 @@ export function Inbox({
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);
-  const sendPaneLanding = useRef<string | undefined>(undefined);
+  /** The column's scroller, the focus stop `l` moves the reader into, or null where no column
+   *  is rendered. */
+  const paneScroller = () =>
+    paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
   /** The grid the list, the divider and the reading column share, whose width a drag of the
    *  divider is measured against. */
   const columnsRef = useRef<HTMLDivElement>(null);
@@ -1019,30 +1013,8 @@ export function Inbox({
   // afresh without it and takes its new place then.
   const viewport = useRef<ViewportAnchor>(null);
   const anchor = viewport.current?.interacted() ?? null;
-  /** Presses and landings of this list's own sends, by the row they can remove. */
-  const pendingAsks = useRef(new Map<string, object>());
-  const sentHere = useRef(
-    new Map<string, { askId?: string; answerPress?: AskPress; settledAt: number | undefined }>()
-  );
-  const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const [, setReleased] = useState(0);
   const release = () => setReleased((count) => count + 1);
-  const markSent = (id: string, readBack?: PromiseLike<unknown>, askId?: string) => {
-    const mark = {
-      answerPress: askId === undefined ? undefined : outstandingAnswerPress(askId),
-      askId,
-      settledAt: readBack === undefined ? renders.current : undefined,
-    };
-    sentHere.current.set(id, mark);
-    if (readBack !== undefined) {
-      const settled = () => {
-        if (sentHere.current.get(id) !== mark) return;
-        mark.settledAt = renders.current;
-        release();
-      };
-      void readBack.then(settled, settled);
-    }
-  };
   const openFoldedBand = useCallback(
     (key: string) => {
       if (folded.has(key)) toggleFold(key);
@@ -1071,32 +1043,6 @@ export function Inbox({
   // The thread side of this list, in one hook: the reader's Inbox or what they dismissed out of
   // it, the read mark a write over that list carries, and the page behind **Show more**.
   const threads = useInboxThreadRows({ asksOnly, listRef, show });
-  const activeComposer = (id: string) =>
-    composerSends.find((send) => {
-      const thread = inboxThreadSentBy(send.mutationKey);
-      return thread !== undefined && (id === `reply:${thread}` || id === `agent:${thread}`);
-    });
-  const ownSendLanded = (id: string): boolean => {
-    const mark = sentHere.current.get(id);
-    if (mark?.settledAt === undefined || activeComposer(id) !== undefined) return false;
-    const outstanding = mark.askId === undefined ? undefined : outstandingAnswerPress(mark.askId);
-    return outstanding === undefined || outstanding === mark.answerPress;
-  };
-  const ownSendHeld = (row: InboxListRow): boolean => {
-    const id = rowId(row);
-    const askId =
-      row.kind === "ask"
-        ? row.ask.id
-        : row.thread.kind === "ask"
-          ? row.thread.thread_id
-          : undefined;
-    if (askId !== undefined && pendingAsks.current.has(askId)) return true;
-    const send =
-      row.kind === "thread" && row.thread.kind !== "ask" ? activeComposer(id) : undefined;
-    if (send !== undefined) return send.status !== "refused";
-    const mark = sentHere.current.get(id);
-    return mark !== undefined && mark.settledAt === undefined;
-  };
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -1195,6 +1141,18 @@ export function Inbox({
   });
   const dismissedRowIndex = (id: string) =>
     presented.current.findIndex(({ row }) => rowId(row) === id);
+  const retainedSelection = useRef<() => InboxListRow | undefined>(undefined);
+  const ownSend = useInboxOwnSend({
+    columns,
+    inInbox,
+    paneScroller,
+    presented,
+    readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
+    release,
+    renders,
+    retained: () => retainedSelection.current?.(),
+    threads: threads.rows,
+  });
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
@@ -1213,7 +1171,7 @@ export function Inbox({
       bulkSnoozing > 0 ||
       dismissedHere(id) ||
       dismissWrite.pending.has(id) ||
-      ownSendLanded(id),
+      ownSend.landed(id),
     listRef,
     // The status line is for a row gone from the reader's Inbox, not one that only left this
     // list's filter or section - a priority changed elsewhere, say - which is still there.
@@ -1221,58 +1179,14 @@ export function Inbox({
       if (!inInbox(id)) setRowLeft(true);
     },
     openFoldedBand: useCallback(() => openFoldedBand(LATER_GROUP_KEY), [openFoldedBand]),
-    ownSendLanded,
-    ownSendHeld,
+    ownSendLanded: ownSend.landed,
+    ownSendHeld: ownSend.held,
     pane,
     presented,
     rowsReady: threads.ready,
     snoozing,
   });
-  const askSendIds = (id: string) => {
-    const retained = paneSelection.retained();
-    const ids: string[] = [];
-    const askThread = (row: InboxListRow | undefined) =>
-      row?.kind === "thread" && row.thread.kind === "ask" && row.thread.thread_id === id;
-    if (
-      (retained?.kind === "ask" && retained.ask.id === id) ||
-      presented.current.some(({ row }) => rowId(row) === id)
-    ) {
-      ids.push(id);
-    }
-    if (askThread(retained) || threads.rows.some(askThread)) ids.push(`reply:${id}`);
-    return ids;
-  };
-  const startAskSend = (id: string, press: object) => {
-    const ids = askSendIds(id);
-    if (ids.length === 0) return;
-    pendingAsks.current.set(id, press);
-    for (const row of ids) sentHere.current.delete(row);
-  };
-  const refuseAskSend = (id: string, press: object) => {
-    if (pendingAsks.current.get(id) !== press) return;
-    pendingAsks.current.delete(id);
-    release();
-  };
-  const markAskSent = (id: string, press: object, readBack: Promise<void>) => {
-    if (pendingAsks.current.get(id) !== press) return;
-    pendingAsks.current.delete(id);
-    for (const row of askSendIds(id)) markSent(row, readBack, id);
-    release();
-  };
-  useHeldSendOutcomes(({ kind, readBack, send }) => {
-    if (kind !== "landed" || readBack === undefined) return;
-    const id = inboxThreadSentBy(send.mutationKey);
-    if (id === undefined) return;
-    const retained = paneSelection.retained();
-    const matches = (row: InboxListRow | undefined) =>
-      row?.kind === "thread" && row.thread.kind !== "ask" && row.thread.thread_id === id;
-    const row = matches(retained)
-      ? retained
-      : (threads.rows.find(matches) ?? presented.current.find(({ row }) => matches(row))?.row);
-    if (row === undefined) return;
-    markSent(rowId(row), readBack);
-    release();
-  });
+  retainedSelection.current = paneSelection.retained;
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
   // write that had ended before this render was made has had its one render to take its row
   // out of the list as the reader's own move: its mark goes.
@@ -1280,35 +1194,7 @@ export function Inbox({
     for (const [askId, ended] of writtenHere.current) {
       if (ended !== null && ended < thisRender) writtenHere.current.delete(askId);
     }
-    for (const [id, mark] of sentHere.current) {
-      if (
-        mark.settledAt !== undefined &&
-        mark.settledAt < thisRender &&
-        (!inInbox(id) || (adoptedInbox === inbox.data && !threads.adopting))
-      ) {
-        sentHere.current.delete(id);
-      }
-    }
-  });
-  // The selection above still settles in its normal effect. An own Send may leave a commit
-  // with no pane: keep the landing until the next pane has its own scroller.
-  useEffect(() => {
-    const from = sendPaneLanding.current;
-    if (from === undefined) return;
-    if (!columns || !focusLost()) {
-      sendPaneLanding.current = undefined;
-      return;
-    }
-    const stop = paneScroller();
-    if (paneSelection.id !== from && stop !== null) {
-      sendPaneLanding.current = undefined;
-      focusOwnStop(stop);
-    } else if (
-      presented.current.length === 0 ||
-      (paneSelection.id === from && stop !== null && inInbox(from) && !ownSendLanded(from))
-    ) {
-      sendPaneLanding.current = undefined;
-    }
+    ownSend.afterSelection(paneSelection.id);
   });
   /**
    * How this Inbox reads its rows, chosen once here for every binding and the layout below:
@@ -1362,11 +1248,10 @@ export function Inbox({
   // Send waits for the server read; the normal selection effect advances when the row goes.
   // Decline and reviews from the pane head keep their existing hand-off at the write's answer.
   const recordAnswered: AskAnswered = (id) => {
-    markSent(id, undefined, id);
+    ownSend.markOtherAnswer(id);
     if (keysOnShownRow && paneSelection.selectedNow.current === id) {
       paneSelection.select(paneSelection.nextAfterSelected());
     }
-    release();
   };
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
   const step = (delta: 1 | -1) => {
@@ -1579,10 +1464,6 @@ export function Inbox({
   /** The control `selector` names in whichever of the two that is, or null for none: every
    *  `when` below tests this against `null`, so the accessor never answers `undefined`. */
   const inHand = (selector: string) => hand()?.querySelector<HTMLElement>(selector) ?? null;
-  /** The column's scroller, the focus stop `l` moves the reader into, or null where no column
-   *  is rendered. */
-  const paneScroller = () =>
-    paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
   /** Where the answer keys - Enter and 1-9 - act: the selected question's own card, not the
    *  whole column. The column of a question written as a decision block draws the whole live
    *  document, and `ProofDocument` hosts an answerable card for every open block of it
@@ -2003,7 +1884,7 @@ export function Inbox({
   const heldUnderWords =
     heldBefore !== undefined && heldBefore.id === handId && heldBefore.words === typed;
   const seen =
-    handId === undefined || ownSendLanded(handId) || dismissedHere(handId)
+    handId === undefined || ownSend.landed(handId) || dismissedHere(handId)
       ? undefined
       : presented.current.find(
           (placed) =>
@@ -2356,29 +2237,7 @@ export function Inbox({
         </RowDismissContext>
       </AskHandOnLiveContext>
     );
-    return (
-      <InboxOwnSendContext
-        value={{
-          canLand: (form) => {
-            const id =
-              form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ??
-              (subject === undefined ? undefined : rowId(subject));
-            return id !== undefined && ownSendLanded(id);
-          },
-          onAskSendStart: startAskSend,
-          onAskSendRefused: refuseAskSend,
-          onAskSendLanded: markAskSent,
-          landInColumn:
-            columns && subject !== undefined
-              ? () => {
-                  sendPaneLanding.current = rowId(subject);
-                }
-              : undefined,
-        }}
-      >
-        {content}
-      </InboxOwnSendContext>
-    );
+    return <InboxOwnSendContext value={ownSend.contextFor(subject)}>{content}</InboxOwnSendContext>;
   };
 
   if (shown.length === 0 && held === undefined) {

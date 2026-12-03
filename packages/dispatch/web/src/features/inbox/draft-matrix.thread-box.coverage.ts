@@ -467,17 +467,10 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers("usePaneSelection | - | form | (kept) ? …", { reason: REASONS[13] }),
-  ...answers("Inbox | - | form | if (!columns || !focusLost()) return …", {
+  ...answers("useInboxOwnSend | - | form | if (!columns || !focusLost()) return …", {
     reason: REASONS[16],
   }),
-  ...answers("Inbox | - | form | if (paneSelection.id !== from && stop !== null)", {
-    reason: REASONS[16],
-  }),
-  ...answers(
-    "Inbox | - | form | if (presented.current.length === 0 || (paneSelection.id === from && stop !== null && inInbox(from) && !ownSendLanded(from)))",
-    { reason: REASONS[16] }
-  ),
-  ...answers("Inbox | - | form | (columns && subject !== undefined) ? …", {
+  ...answers("useInboxOwnSend | - | form | (columns && paneId !== undefined) ? …", {
     reason: REASONS[16],
   }),
   ...answers("DismissedWindow | ThreadCardRow | form | (props.box === undefined) ? …", {

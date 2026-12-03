@@ -29,7 +29,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type {
   Agent,
@@ -43,7 +43,7 @@ import type {
   Message,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
-import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
+import { threadSendKey } from "../inbox/ThreadBody";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -148,7 +148,6 @@ interface ComposerOptions {
   box?: DispatchWritingBox;
   closed?: boolean;
   edit?: { body: string; id: string };
-  heldSend?: boolean;
   kind?: "ask" | "comment" | "suggestion";
   seedMentions?: readonly { target: string; title: string }[];
   /** The send's name, under which the composer keeps a draft for the address it was written at
@@ -192,7 +191,6 @@ function renderComposer(options: ComposerOptions = {}) {
           box={props.box ?? boxFor(props)}
           closed={props.closed}
           edit={props.edit}
-          heldSend={props.heldSend}
           kind={props.kind}
           seedMentions={props.seedMentions}
           mutationKey={props.mutationKey}
@@ -3729,8 +3727,7 @@ test.each([false, true])(
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const { view } = renderComposer({
-      heldSend: inbox,
-      mutationKey: inbox ? [INBOX_THREAD_SEND, "agent-thread"] : undefined,
+      mutationKey: inbox ? threadSendKey("agent-thread") : undefined,
       owner: { kind: "session", sessionId: "A" },
     });
 
@@ -4792,8 +4789,7 @@ test("a held Send comes back enabled with its error", async () => {
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
   const user = userEvent.setup();
   const { view } = renderComposer({
-    heldSend: true,
-    mutationKey: [INBOX_THREAD_SEND, "comment-thread"],
+    mutationKey: threadSendKey("comment-thread"),
   });
 
   try {
@@ -4826,12 +4822,12 @@ test("a held Send comes back enabled with its error", async () => {
 test("an already-landed Inbox Send releases its read hold at the write deadline", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(landing.promise);
   const read = Promise.withResolvers<InboxRow[]>();
-  const { queryClient, view } = renderComposer({
-    heldSend: true,
-    mutationKey: [INBOX_THREAD_SEND, "comment-thread"],
-  });
+  const mutationKey = threadSendKey("comment-thread");
+  const { queryClient, rerender, view } = renderComposer({ mutationKey });
+  const reason = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;
   const asks = new QueryObserver(queryClient, {
     queryKey: inboxQuery().queryKey,
     initialData: [],
@@ -4847,6 +4843,10 @@ test("an already-landed Inbox Send releases its read hold at the write deadline"
     const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
     await user.click(send);
     await tick(20);
+    expect(heldNotDisabled(send, "Send")).toBe(true);
+    await jump(5_000);
+    await act(async () => landing.resolve(createdComment));
+    await tick(20);
     expect(createComment).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Your message is sent.")).toBeInTheDocument();
     expect(field).toHaveValue("");
@@ -4857,16 +4857,23 @@ test("an already-landed Inbox Send releases its read hold at the write deadline"
     await user.click(send);
     expect(createComment).toHaveBeenCalledTimes(1);
 
-    await jump(SEND_DEADLINE_MS - 1_000);
+    await jump(REQUEST_DEADLINE_MS - 1_000);
     expect(field.readOnly).toBe(true);
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
     await jump(1_000);
     expect(field.readOnly).toBe(false);
+    expect(screen.getByText(reason)).toBeVisible();
+    rerender({ mutationKey: threadSendKey("another-thread") });
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    rerender({ mutationKey });
+    expect(screen.getByText(reason)).toBeVisible();
     await user.click(field);
     await user.paste("A second message");
     expect(heldNotDisabled(send, "Send")).toBe(false);
     expect(screen.queryByText("Your message is sent.")).not.toBeInTheDocument();
     await act(async () => read.resolve([]));
     await tick(20);
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
     expect(field).toHaveValue("A second message");
     expect(heldNotDisabled(send, "Send")).toBe(false);
     expect(createComment).toHaveBeenCalledTimes(1);

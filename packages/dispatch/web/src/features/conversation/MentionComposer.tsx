@@ -28,10 +28,11 @@ import {
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
+import { INBOX_NOT_REFRESHED } from "../../api/read-bound";
 import type { Agent, AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { ARM_ON_PRESS } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer, useHeldUntilRead } from "../../components/held-press";
+import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -81,6 +82,7 @@ import {
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText } from "../refs/AgentName";
@@ -732,8 +734,6 @@ interface MentionComposerProps {
    *  into the live draft whenever they change (`seededDraft`). */
   readonly seedMentions?: readonly { readonly target: string; readonly title: string }[];
   readonly inline?: boolean;
-  /** In the Inbox, keep Send held while the read started by the write is still out. */
-  readonly heldSend?: boolean;
   readonly kind?: ComposerKind;
   /** Which replies the host lists now, and whether each one's author deleted it
    *  (`ListedReplies`): a draft the composer keeps for another reply is said to be kept with that
@@ -850,7 +850,6 @@ export function MentionComposer({
   finishing = false,
   frame,
   edit,
-  heldSend = false,
   seedMentions = [],
   inline = false,
   intake,
@@ -876,13 +875,13 @@ export function MentionComposer({
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
   // `landed` and `replaceDraft` are declared below, and run only once a send settles.
   const outgoing = useComposerSend(mutationKey, {
-    landed: (sent, readBack) => landed(sent, readBack),
+    landed: (sent) => landed(sent),
     refused: (held) => {
-      sendLanded.current = false;
-      setReadBack(undefined);
+      landedSend.current = undefined;
       replaceDraft(held.draft.draft);
     },
   });
+  const inInbox = outgoing.inboxThreadId !== undefined;
   const registerComposer = useComposerRegistry();
   /** This composer's send by name, which is what the margin looks it up by. */
   const composerName = mutationKey === undefined ? undefined : composerNameOf(mutationKey);
@@ -910,9 +909,14 @@ export function MentionComposer({
    *  handle it hands back: the text as the reader left it, and the focus. */
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
-  const sendLanded = useRef(false);
-  const [formRef, trackForm] = useSendFormRef({ landed: () => heldSend && sendLanded.current });
-  const [readBack, setReadBack] = useState<Promise<void>>();
+  const landedSend = useRef<HeldSend | undefined>(undefined);
+  const landedHere = () => {
+    const sent = landedSend.current;
+    return sent !== undefined && inboxThreadSentBy(sent.mutationKey) === outgoing.inboxThreadId
+      ? sent
+      : undefined;
+  };
+  const [formRef, trackForm] = useSendFormRef({ landed: () => landedHere() !== undefined });
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -1110,19 +1114,16 @@ export function MentionComposer({
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now
    *  seeds. The issue page's line stays where it is, and its host moves the focus to what was
    *  sent, so it is not closed. */
-  const landed = (sent: HeldSend, read: Promise<void> | undefined) => {
-    sendLanded.current = heldSend;
+  const landed = (sent: HeldSend) => {
+    if (inInbox) landedSend.current = sent;
     clearDraft();
     onSent?.(sent);
-    if (heldSend) setReadBack(read);
     if (!inline && sent.request.edit === undefined && !outlined) onClose();
   };
   const { refusal } = outgoing;
-  const inboxSendHeld = useHeldUntilRead(
-    heldSend && outgoing.held === undefined ? readBack : undefined
-  );
-  const sending = outgoing.sending || inboxSendHeld;
-  useHeldThroughAnswer(heldSend && sending);
+  const inboxReadHeld = inInbox && outgoing.readHeld;
+  const sending = outgoing.sending || inboxReadHeld;
+  useHeldThroughAnswer(inInbox && sending, (outgoing.held ?? landedHere())?.focus ?? null);
   // The kind a closed issue refuses: a suggestion or an ask. Its composer only finishes a send of
   // its own.
   const refusedKind = closed && kind !== "comment";
@@ -1495,8 +1496,7 @@ export function MentionComposer({
    *  unsent copy under the send name goes. */
   const send = () =>
     outgoing.send((refused) => {
-      sendLanded.current = false;
-      if (heldSend) setReadBack(undefined);
+      landedSend.current = undefined;
       setConfirmingDiscard(false);
       field.current?.closePicker();
       forgetUnsent();
@@ -1832,10 +1832,13 @@ export function MentionComposer({
     <>
       {uploadStatus}
       {notice}
-      {heldSend && sending && !outgoing.sending ? (
+      {inboxReadHeld && !outgoing.sending ? (
         <p className={`text-sm ${quietTone}`} role="status">
           Your message is sent.
         </p>
+      ) : null}
+      {inInbox && outgoing.unsettled !== undefined ? (
+        <QueryError message={`${INBOX_NOT_REFRESHED} ${outgoing.unsettled}.`} />
       ) : null}
       {/* A draft kept for another reply, or for none, while the composer answers this one: the
           line says whose it is and the way back, so the host's move takes nothing with no word.
@@ -2342,7 +2345,7 @@ export function MentionComposer({
       : `space-y-3 rounded-xl border p-3 ${calloutInfoBorder} ${calloutInfoBg}`;
   const form = (
     <form
-      {...(heldSend ? ARM_ON_PRESS : undefined)}
+      {...(inInbox ? ARM_ON_PRESS : undefined)}
       aria-label={outline?.names?.form ?? "Comment composer"}
       className={outlined ? pageComposer.box : composerFormClass}
       data-issue-composer={outlined ? "" : undefined}
