@@ -60,6 +60,7 @@ describe("apply-patches.sh's header check", () => {
         "0001-openat2-declaration.patch",
         "0002-tests-delete06-strerror.patch",
         "0003-tests-extrac31-strerror.patch",
+        "0004-openat2-eagain-retry.patch",
       ])
     );
     for (const name of names) {

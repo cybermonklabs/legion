@@ -4657,7 +4657,8 @@ Each failure is printed as its message, then as the annotation `::error title=ta
 A step that fails before the verdict, such as an `apt-get update` that fails, prints its own message and annotation the same way.
 
 The pin moves in one commit: paste the three lines a failed run prints over the three `ARG TAR_` lines of `worker.Dockerfile`, and a run of this proof at that branch then passes.
-The tar stage's `sha256sum --check --strict` fails a commit that moves one line without the others.
+The same commit sets `ARG UBUNTU_SNAPSHOT` to that commit's UTC time, the Snapshot ID at which the tar stage's second address fetches the two files of the new version.
+The tar stage's `sha256sum --check --strict` fails a commit that moves one of the three `ARG TAR_` lines without the other two.
 `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` reads the pocket again at any time.
 
 `lib/tar-pin-verdict.test.ts` holds the verdict to each of those rows, and holds `tar_pin_parse` to the real `worker.Dockerfile` and to the three lines a newer version prints, on fixtures of the script's reads under `lib/testdata/tar-pin/`, each with a header line that says how it was made;

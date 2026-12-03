@@ -9,11 +9,13 @@
 # resolves sub/sym/, which walks sub/dotdot, a link to `..`, so renames that run meanwhile make
 # that race likely, and a tar whose openat2 returns EAGAIN at once refuses the member with
 # `Resource temporarily unavailable` where extrac31 expects `Invalid cross-device link`. Where
-# openat2 answers ENOSYS (under gVisor, or under `openat2-enosys run`), gnulib walks the path
-# itself, the kernel's race cannot happen, and a run proves nothing. So the script first runs
-# "$OPENAT2_ENOSYS" probe, the probe of openat2-enosys.c, whose path it takes from the
-# environment, and prints the answer. Unless the answer ends `= a file descriptor`, the kernel's
-# path, it exits 3 before it sets anything up.
+# openat2 answers ENOSYS (as a gVisor without openat2 does, or under `openat2-enosys run`), gnulib
+# walks the path itself, the kernel's race cannot happen, and a run proves nothing. So the script
+# first runs "$OPENAT2_ENOSYS" probe, the probe of openat2-enosys.c, whose path it takes from the
+# environment, and prints the answer. It reads the answer with the same two patterns as
+# tar-check.sh, which match the two printf lines of openat2-enosys.c's probe, so a change to that
+# text changes both scripts. Unless the answer ends `= a file descriptor`, the kernel's path, it
+# exits 3 before it sets anything up.
 #
 # It works in a new folder, mktemp -d "${TMPDIR:-/tmp}/tar-stress.XXXXXX", and there makes
 # extrac31's layout:

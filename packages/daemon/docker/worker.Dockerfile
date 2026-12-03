@@ -295,11 +295,12 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # it fetches the file from the second address, Ubuntu's snapshot service at UBUNTU_SNAPSHOT below,
 # and when that fails too, from the third, the archive's pool. It checks each file against its
 # SHA-256 here, whichever address served it, before anything reads it. The three lines move
-# together, in one commit, pasting the three that scripts/e2e/tar-pin.sh prints, which it reads
-# through the archive's signed Sources index: its proof in e2e.yaml's nightly fails and prints them
-# once resolute-security holds a newer tar, and `gh workflow run e2e.yaml --repo
-# cybermonklabs/legion --ref main -f script=tar-pin` prints them at any time. A commit that moves
-# one line without the others fails the tar stage's `sha256sum --check --strict`.
+# together, in one commit that also moves ARG UBUNTU_SNAPSHOT below, pasting the three that
+# scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed Sources index: its
+# proof in e2e.yaml's nightly fails and prints them once resolute-security holds a newer tar, and
+# `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` prints them
+# at any time. A commit that moves one of the three lines without the other two fails the tar
+# stage's `sha256sum --check --strict`.
 ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
 ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
@@ -992,10 +993,12 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
 # tar-check.sh's kernel run). It fails the build on any "Resource temporarily unavailable", any
 # member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer or
-# no rename ran. The number of runs is the one at which the tar of main showed the race: in the
-# stage's Alpine image on a GitHub-hosted runner, main's tar printed "Resource temporarily
-# unavailable" 55 times in 2000 runs with 2 renamers (e2e.yaml run 47200091044), in about 9
-# seconds.
+# no rename ran. The number of runs is the one at which the worker image's tar before patch
+# 0004-openat2-eagain-retry.patch showed the race: in the stage's Alpine image on a GitHub-hosted
+# runner, the tar of
+# ghcr.io/cybermonklabs/legion-worker@sha256:c5691ac2f0e3b54df1deecc2c182a82b6b490b5a65b12504f36101ab6d2157aa
+# printed "Resource temporarily unavailable" 55 times in 2000 runs with 2 renamers (e2e.yaml run
+# 47200091044), in about 9 seconds.
 # A file a RUN binds is in the cache key of that RUN and the layers after it in its stage, not
 # of any layer before it. A change to openat2-enosys.c, tar-check.sh or tar-stress.sh leaves the
 # build's key unchanged. Because this stage never binds tar-options.sh, a change to that script
@@ -1023,7 +1026,7 @@ RUN set -eu; \
     branch="$(cut -d. -f1-2 /etc/alpine-release)"; \
     bad() { echo "tar: the first two fields of /etc/alpine-release are '$branch', which is no <digits>.<digits> Alpine branch, so no address is fetched" >&2; exit 1; }; \
     case "$branch" in [0-9]*.[0-9]*) ;; *) bad ;; esac; \
-    case "$branch" in *[!0-9.]* | *.*.*) bad ;; esac; \
+    case "$branch" in *[!0-9.]*) bad ;; esac; \
     scratch="$(mktemp -d)"; \
     fetch() { \
       dest=$1; name=$2; shift 2; \
