@@ -92,6 +92,23 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
+    // The ask `dispatch answer` reads first, and its answer, recorded as the route records it.
+    if (request.method === "GET" && pathname === ASK) {
+      return Response.json({
+        ask: askRow(null),
+        replies: [],
+        edits: [],
+        answers: [],
+        followers: [],
+      });
+    }
+    if (request.method === "POST" && pathname === `${ASK}/answer`) {
+      const sent: { selected: string[]; text: string | null } = await request.json();
+      record(sent);
+      return Response.json(
+        askRow({ user: "alice@example.com", selected: sent.selected, text: sent.text, at: AT })
+      );
+    }
     // A refusal, so a write this stub has no route for is answered once and never asked again.
     record();
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 400 });
@@ -102,6 +119,22 @@ afterAll(() => server.stop(true));
 const MESSAGES = "/api/v1/issues/DSP-1/messages";
 const COMMENTS = "/api/v1/issues/DSP-1/comments";
 const ARTIFACTS = "/api/v1/issues/DSP-1/artifacts";
+const ASK_ID = "eeeeeeee-0000-4000-8000-000000000050";
+const ASK = `/api/v1/asks/${ASK_ID}`;
+const AT = "2026-12-03T00:00:00Z";
+/** An open question on DSP-1 nobody edited, or the same one answered with `answer`. */
+const askRow = (answer: unknown) => ({
+  id: ASK_ID,
+  issue_key: "DSP-1",
+  artifact_id: null,
+  kind: "question",
+  question: "Ship now?",
+  options: [{ label: "Ship" }, { label: "Hold" }],
+  multiple: false,
+  state: answer === null ? "open" : "answered",
+  answer,
+  edited_at: null,
+});
 const postsTo = (route: string) => posts.filter((p) => p.method === "POST" && p.path === route);
 const messagePosts = () => postsTo(MESSAGES);
 
@@ -695,6 +728,29 @@ describe("AskGate at the dispatch CLI", () => {
       expect(stdout).toStartWith(`dispatch ${command} was not called: AskGate is on`);
     }
     expect(posts).toHaveLength(0);
+  });
+
+  // An answer records a person's answer in their name, so the CLI asks for a marker for it, as it
+  // does for a comment: a call with none is refused before any request, the ask's read included.
+  test("an answer is gated: refused before any request with no marker, and posted once with one", async () => {
+    writeRecord();
+    const argv = ["answer", "--ask", ASK_ID, "--option", "Ship", "--edited-at", "null"];
+    const refused = await run(argv);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toStartWith("dispatch answer was not called: AskGate is on");
+    expect(posts).toHaveLength(0);
+    const marker = mint(argv, await dryArgs(argv));
+    const { code, stdout } = await run(argv);
+    expect(code, stdout).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(postsTo(`${ASK}/answer`).map((p) => p.sent)).toEqual([
+      {
+        selected: ["Ship"],
+        text: null,
+        expected_edited_at: null,
+        actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+      },
+    ]);
   });
 
   test("a record that cannot be read, or that names a missing store, is a refusal naming the cause", async () => {

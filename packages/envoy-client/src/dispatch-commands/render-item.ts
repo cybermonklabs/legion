@@ -72,6 +72,9 @@ export function askSummary(
     ...anchorLines(ask),
     ...optionLines,
     `State: ${ask.state}`,
+    // The wording's revision, which `dispatch answer --edited-at` names: an answer is refused for
+    // any other one. An ask nobody edited prints none, and is answered with `null`.
+    ...(ask.edited_at == null ? [] : [`Edited: ${ask.edited_at}`]),
     // A read can name the ask by its block's id; the writes to it take this one.
     `Ask id: ${ask.id}`,
     "Answer:",

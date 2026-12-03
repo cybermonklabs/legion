@@ -84,6 +84,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   putSpecSource: (client) => client.putSpecSource("DSP", "acme/app", "main", actor),
   deleteSpecSource: (client) => client.deleteSpecSource("DSP", "acme/app"),
   resolveAsk: (client) => client.resolveAsk("ask-1", { answer: "This one.", actor } as never),
+  answerAsk: (client) =>
+    client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
   requestApproval: (client) => client.requestApproval("artifact-1", { actor, summary: "Spec" }),
   planApprove: (client) => client.planApprove("artifact-1", { actor, version: 2 }),
   reviewArtifact: (client) => client.reviewArtifact("artifact-1", 2, { state: "approved" }),

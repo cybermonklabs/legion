@@ -95,6 +95,7 @@ type goingToolRoute struct {
 // and no prose copy is left behind.
 var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
+	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
 	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
 	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
 }
