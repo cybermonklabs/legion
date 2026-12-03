@@ -16,9 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// A deployed launcher is PID 1 in its role's private PID namespace. kill(-1) there includes
-// setsid/daemonized descendants but cannot reach another role. Standalone host invocations keep
-// their existing process-group scope; they must never signal the host's whole process population.
+// A gVisor pod's role-init is PID 1 in its role's private PID namespace. kill(-1) there includes
+// setsid/daemonized descendants but cannot reach another role. A microVM pod's role-init has no
+// PID namespace of its own and signals its descendants one by one instead (signalDescendants).
+// Standalone host invocations keep their existing process-group scope; they must never signal the
+// host's whole process population.
 func signalGeneration(pid int, sig syscall.Signal) error {
 	target := -pid
 	if os.Getpid() == 1 {
@@ -90,7 +92,7 @@ func listNamespace(root string, held []int) (namespaceProcesses, error) {
 	}
 	parent := make(map[int]int, len(pids))
 	for _, pid := range pids {
-		ppid, pgid, ok := statParentAndGroup(root, pid)
+		_, ppid, pgid, ok := statStateParentAndGroup(root, pid)
 		if !ok {
 			continue
 		}
@@ -115,25 +117,25 @@ func listNamespace(root string, held []int) (namespaceProcesses, error) {
 	return listed, nil
 }
 
-// statParentAndGroup is pid's parent and process group, as /proc/<pid>/stat holds them after the
-// command name, which may itself hold spaces and parentheses, so the fields are read from after
-// its last `)`: state, ppid, pgrp.
-func statParentAndGroup(root string, pid int) (ppid, pgid int, ok bool) {
+// statStateParentAndGroup is pid's state, parent and process group, as /proc/<pid>/stat holds them
+// after the command name, which may itself hold spaces and parentheses, so the fields are read from
+// after its last `)`: state, ppid, pgrp.
+func statStateParentAndGroup(root string, pid int) (state string, ppid, pgid int, ok bool) {
 	stat, err := os.ReadFile(root + "/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return 0, 0, false
+		return "", 0, 0, false
 	}
 	end := strings.LastIndexByte(string(stat), ')')
 	if end < 0 {
-		return 0, 0, false
+		return "", 0, 0, false
 	}
 	fields := strings.Fields(string(stat[end+1:]))
 	if len(fields) < 3 {
-		return 0, 0, false
+		return "", 0, 0, false
 	}
 	ppid, errParent := strconv.Atoi(fields[1])
 	pgid, errGroup := strconv.Atoi(fields[2])
-	return ppid, pgid, errParent == nil && errGroup == nil
+	return fields[0], ppid, pgid, errParent == nil && errGroup == nil
 }
 
 // pidGuard holds the pids of the launcher's own children that are no generation's, so a reap of
@@ -299,10 +301,12 @@ func reapListed(pids, skip []int, uncounted map[int]bool) (bool, error) {
 // its child's, so the reaper never waits on a process it has not seen yet. In the controller's pod
 // a pass that fails leaves the role's namespace unobservable, so the launcher fails its container
 // loudly. In an issue pod's container the container's /proc still lists every role's processes,
-// since a role's PID namespace is nested in it, but none is the launcher's child except each
-// role's role-init and the launcher's own held children, which the pass skips: the rest are their
-// role-init's to reap, and Wait4 on them answers ECHILD. So a failed pass costs no role anything,
-// and it is logged and the next pass tries again.
+// since a gVisor role's PID namespace is nested in it and a microVM role has none of its own, but
+// none is the launcher's child except each role's role-init and the launcher's own held children,
+// which the pass skips: the rest are their role-init's to reap, and Wait4 on them answers ECHILD,
+// until a microVM role-init ends before its role's processes do, which then come to PID 1 and are
+// reaped here once the launcher's sweep has killed them (sweepUserNamespace). So a failed pass
+// costs no role anything, and it is logged and the next pass tries again.
 func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*manager, guard *pidGuard) {
 	for {
 		select {
@@ -332,10 +336,10 @@ func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*mana
 }
 
 // namespaceReapPoll is how often a wait for a role's processes to go asks again: the span between
-// two passes of reapNamespace, here and in role-init's own drain (roleNamespaceDrain,
-// roleinit_linux.go). Ten milliseconds, because what either wait is there for is a git or a jj
-// that leaves on its SIGTERM in milliseconds, and a pass costs one read of /proc and one Wait4
-// per process: short enough that a teardown is not held past what its processes need, cheap
+// two passes of cleanExitedGeneration, of runRoleShim's drain, of killDescendants and of
+// sweepUserNamespace. Ten milliseconds, because what each wait is there for is a git or a jj that
+// leaves on its SIGTERM in milliseconds. A pass is a read of /proc and what it reads of each
+// process, short enough that a teardown is not held past what its processes need, and cheap
 // enough to run for the whole of a deadline nothing answers inside.
 const namespaceReapPoll = 10 * time.Millisecond
 
@@ -378,10 +382,12 @@ func (m *manager) cleanExitedGeneration() {
 
 // signalChild reaches one generation. In the controller's pod the generation is a process group
 // of the container's own namespace, so the signal goes to the group. In an issue pod the
-// generation is the init of the role's own namespaces: the signal goes to it alone, through its
-// own process handle, which forwards a stop to every process of the role and, killed, takes the
-// whole namespace with it. A generation its wait has already reaped is done: the handle reaches
-// nothing then, where its pid could name another role's role-init by now.
+// generation is role-init, the first process of the role's own namespaces: the signal goes to it
+// alone, through its own process handle, and it forwards a stop to every process of the role. A
+// gVisor pod's role-init, killed, takes the whole PID namespace with it; a microVM pod's has none,
+// and the launcher's kill of a microVM role is its sweep instead (endGeneration). A generation its
+// wait has already reaped is done: the handle reaches nothing then, where its pid could name
+// another role's role-init by now.
 func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	if !m.namespaced {
 		return signalGeneration(active.pid, sig)
@@ -392,8 +398,13 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	return nil
 }
 
-// endGeneration stops active's child: SIGTERM, then SIGKILL once grace is over. The first stop's
+// endGeneration stops active's child: SIGTERM, then a kill once grace is over. The first stop's
 // end of grace is recorded (child.stopBy), which bounds a Claude Code keeper's last save (wait).
+// The kill is first the sweep of the role's user namespace, role-init included (child.sweep),
+// which is what kills a microVM pod's role, whose role-init has no PID namespace to take the
+// role's processes with it, and does nothing where the launcher holds no namespace to sweep; then
+// SIGKILL to the generation (signalChild). A sweep that fails still has the generation killed and
+// waited for, and its failure is the answer.
 func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	m.mu.Lock()
 	if active.stopBy.IsZero() {
@@ -405,11 +416,16 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	}
 	select {
 	case <-active.done:
+		return nil
 	case <-time.After(grace):
-		if err := m.signalChild(active, syscall.SIGKILL); err != nil {
-			return err
-		}
-		<-active.done
 	}
-	return nil
+	var swept error
+	if err := active.sweep(); err != nil {
+		swept = fmt.Errorf("end role %s: %w", m.role, err)
+	}
+	if err := m.signalChild(active, syscall.SIGKILL); err != nil {
+		return errors.Join(swept, err)
+	}
+	<-active.done
+	return swept
 }

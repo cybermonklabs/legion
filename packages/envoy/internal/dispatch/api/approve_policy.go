@@ -239,6 +239,30 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 	}
 }
 
+// gateCredentialCreationStates holds a confirmed box sign-in to the states that do not
+// create or approve credentials. The decoder runs first, and the keyed layer runs after it.
+func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	if len(route.CreatesCredentialStates) == 0 {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if signInApproveRequest(r) {
+			decoded, ok := decodedV2(r)
+			if !ok || !decoded.bodyRead {
+				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", route.Method, route.Pattern))
+				return
+			}
+			if slices.ContainsFunc(route.CreatesCredentialStates, func(state string) bool {
+				return authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}.holdsFor(decoded)
+			}) {
+				writeCredentialNeedsBrowser(w, r)
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
 // stateOutside is the first value of the body's `state` that none of allowed names, and true, or
 // "" and true for a body that sends no `state` at all; false when every `state` it sends is one of
 // allowed. It reads the body as holdsFor reads a rule on a member, every member that matches
