@@ -8,7 +8,9 @@ body: |-
   the path of a field the notice holds, under a tag of its own; a notice whose keys break that shows
   its fields with no block. A block names its author, its time and that more follows only where the
   object that holds its field does not, so a catch-up's kept decision whose words were cut says
-  `more` once, in its row. A Dispatch card keeps its reply command, and the `envoy_send`
+  `more` once, in its row. The reason of a Dispatch review of a document (`artifact.approved`,
+  `artifact.changes_requested`) and of a retracted check result (`result.retracted`) comes in a
+  block of its own too, by its author. A Dispatch card keeps its reply command, and the `envoy_send`
   description says how to reply to any other card. Each plugin notice states only the fields of
   its kind, and the gap notice tells its cause by them (`retention_hours` or `previous_stream`).
   A notice field may hold a list, which the notice states as a list (`noticeText`), and the

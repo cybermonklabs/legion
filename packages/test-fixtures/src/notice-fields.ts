@@ -4,11 +4,58 @@
 // each notice states the fields of its kind, and no field holds words that are the same in every
 // notice of its kind.
 
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
 /** A notice kind as its package declares it: the key its lines sit under, its kind, its fields. */
 export interface DeclaredNotice {
   readonly root: string;
   readonly kind: string;
   readonly fields: readonly string[];
+}
+
+/** The directories of a package that hold no file of its own: what is installed, and what is
+ *  built. */
+const NOT_WRITTEN = ["node_modules", "dist"];
+
+/** Each TypeScript module under `directory` that is not a test, at any depth, passing over
+ *  `NOT_WRITTEN` and each directory whose name starts with a dot. */
+function modulesUnder(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      return entry.name.startsWith(".") || NOT_WRITTEN.includes(entry.name)
+        ? []
+        : modulesUnder(file);
+    }
+    return entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")
+      ? [file]
+      : [];
+  });
+}
+
+/**
+ * The notice kinds that the modules under `directories` declare, read from the one list of every
+ * kind declared (`DECLARED_NOTICE_KINDS` of `@legion/envoy-client/notice-text`, given as
+ * `declared`, which names the file of each kind's module). Each module under them that calls
+ * `noticeKind(` is loaded first, so a kind is in the list even where no test imports its module.
+ */
+export async function noticesDeclaredUnder(
+  declared: readonly { readonly module: string; readonly notice: DeclaredNotice }[],
+  directories: readonly URL[]
+): Promise<DeclaredNotice[]> {
+  const roots = directories.map((directory) => fileURLToPath(directory));
+  for (const file of roots.flatMap(modulesUnder)) {
+    // The modules are found by reading the package's files, so no static import can name them.
+    if (/\bnoticeKind\(/.test(readFileSync(file, "utf8"))) await import(pathToFileURL(file).href);
+  }
+  return declared
+    .filter(({ module }) => {
+      const file = module.startsWith("file:") ? fileURLToPath(module) : module;
+      return roots.some((root) => file.startsWith(root));
+    })
+    .map(({ notice }) => notice);
 }
 
 /** The longest run of characters two renderings of one field may share. */

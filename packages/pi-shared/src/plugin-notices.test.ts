@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { noticeProblems } from "@legion/test-fixtures/notice-fields";
+import { DECLARED_NOTICE_KINDS } from "@legion/envoy-client/notice-text";
+import { noticeProblems, noticesDeclaredUnder } from "@legion/test-fixtures/notice-fields";
 import { restartMessage, type StallCall, TURN_ENDED_NOTICE } from "./stall-watchdog";
 import {
   WORKSPACE_RECREATED_NOTICE,
@@ -23,8 +24,9 @@ function call(toolName: string, toolCallId: string): StallCall {
 
 // Each notice this package builds for Legion's plugins, each variant of it rendered twice from
 // different values in every field: a sentence the same in every notice of its kind is what two
-// renderings would share.
-test("every plugin notice states its fields", () => {
+// renderings would share. The kinds rendered are every kind a file of this package declares
+// (`DECLARED_NOTICE_KINDS`), so a kind declared with no rendering here fails, named.
+test("every plugin notice states its fields", async () => {
   const workspace = (issue: string) =>
     workspaceRecreatedNotice({ [WORKSPACE_RECREATED_VARIABLE]: "true" }, issue)?.content ?? "";
   const renderings = [
@@ -62,6 +64,12 @@ test("every plugin notice states its fields", () => {
       ],
     },
   ] as const;
+  expect(
+    (await noticesDeclaredUnder(DECLARED_NOTICE_KINDS, [new URL("../", import.meta.url)]))
+      .map(({ kind }) => kind)
+      .sort(),
+    "the notice kinds this package declares"
+  ).toEqual(renderings.map(({ declared }) => declared.kind).sort());
   for (const { declared, variants } of renderings) {
     expect(noticeProblems(declared, variants)).toEqual([]);
   }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { noticeProblems } from "@legion/test-fixtures/notice-fields";
+import { noticeProblems, noticesDeclaredUnder } from "@legion/test-fixtures/notice-fields";
 import { decode, encode } from "@toon-format/toon";
 import { GAP_NOTICE, gapNoticeText } from "../consumer-delivery";
 import {
@@ -13,7 +13,7 @@ import {
   inboundRestoredNoticeText,
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
-import { encodeFields } from "../notice-text";
+import { DECLARED_NOTICE_KINDS, encodeFields } from "../notice-text";
 import { refusedTopicsNoticeText, TOPICS_REFUSED_NOTICE } from "../relay-registration";
 
 /** A frame given up on, with every fact of its notice its own. */
@@ -23,7 +23,9 @@ function failure(facts: Omit<FailureNotice, "envelope">): FailureNotice {
 
 // Each notice Envoy's client builds, each variant of it rendered twice from different values in
 // every field: a sentence the same in every notice of its kind is what two renderings would share.
-test("every plugin notice states its fields", () => {
+// The kinds rendered are every kind a file of this package declares (`DECLARED_NOTICE_KINDS`), so a
+// kind declared with no rendering here fails, named.
+test("every plugin notice states its fields", async () => {
   const renderings = [
     {
       declared: GAP_NOTICE,
@@ -135,6 +137,12 @@ test("every plugin notice states its fields", () => {
       ],
     },
   ] as const;
+  expect(
+    (await noticesDeclaredUnder(DECLARED_NOTICE_KINDS, [new URL("../../", import.meta.url)]))
+      .map(({ kind }) => kind)
+      .sort(),
+    "the notice kinds this package declares"
+  ).toEqual(renderings.map(({ declared }) => declared.kind).sort());
   for (const { declared, variants } of renderings) {
     expect(noticeProblems(declared, variants)).toEqual([]);
   }

@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
+  controllerToken,
   type Envelope,
+  type EventType,
+  EXPECTS_REPLY_VALUES,
   isLegionRole,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
@@ -3621,6 +3624,45 @@ describe("what a card carries", () => {
   /** How often `part` occurs in `text`. */
   const times = (text: string, part: string) => text.split(part).length - 1;
 
+  /** A card that carries the words of another author, and what it must show of them. */
+  interface WordsCase {
+    readonly label: string;
+    readonly content: string;
+    /** The blocks the card must end with, each with what its opening tag must name. */
+    readonly words: ReadonlyArray<Omit<ReadBlock, "tag"> & { readonly tag?: string }>;
+    /** The author and the times of the act, each of which the card names exactly once. */
+    readonly once: readonly string[];
+  }
+
+  /** The event types of the contract's `DispatchEvent` union, read from its source as the outbox's
+   *  Go test reads them (`dispatchEventTypes`,
+   *  packages/envoy/internal/dispatch/outbox/expects_reply_never_false_test.go): the one module of
+   *  `packages/contracts/src/dispatch-api*.ts` (its tests left out) that declares the union, and
+   *  each `readonly type: "<type>"` from that line to the next top-level declaration. A type added
+   *  to the union is read here with no edit. */
+  function dispatchEventTypes(): readonly string[] {
+    const contract = new URL("../../../contracts/src/", import.meta.url);
+    const unions = readdirSync(contract)
+      .filter(
+        (name) =>
+          name.startsWith("dispatch-api") && name.endsWith(".ts") && !name.endsWith(".test.ts")
+      )
+      .flatMap((name) => {
+        const lines = readFileSync(new URL(name, contract), "utf8").split("\n");
+        const opens = lines.findIndex((line) => line.startsWith("export type DispatchEvent ="));
+        return opens < 0 ? [] : [lines.slice(opens + 1)];
+      });
+    expect(unions, "the modules of the contract that declare the DispatchEvent union").toHaveLength(
+      1
+    );
+    const lines = unions[0] ?? [];
+    const closes = lines.findIndex((line) => line.startsWith("export "));
+    const types = (closes < 0 ? lines : lines.slice(0, closes)).flatMap((line) =>
+      Array.from(line.matchAll(/readonly type: "([a-z_.]+)"/g), ([, type]) => type ?? "")
+    );
+    return [...new Set(types)];
+  }
+
   test("a card from another session carries no reply command", () => {
     const title = "Legion architect · INFRA-3231";
     const readerRole = "legion-infra-infra-3686-implementer";
@@ -3631,7 +3673,8 @@ describe("what a card carries", () => {
       ["legion-infra-infra-3231-architect", "legion-controller"],
     ];
     for (const roles of sendersRoles) {
-      for (const expectsReply of [undefined, false, "optional", "required"] as const) {
+      // Each reply preference the contract's envelope carries (`EXPECTS_REPLY_VALUES`), and none.
+      for (const expectsReply of [undefined, ...EXPECTS_REPLY_VALUES]) {
         for (const topic of [`notifications.agent.${reader}`, `notifications.role.${readerRole}`]) {
           // A session a broker token proved sends with no source_session in its body: the
           // listener's sender stamp alone names it, and only the daemon's own publish has neither.
@@ -3684,14 +3727,7 @@ describe("what a card carries", () => {
       .slice(0, 4000);
     expect(new TextEncoder().encode(short)).toHaveLength(104);
     expect(new TextEncoder().encode(long)).toHaveLength(4000);
-    const cases: ReadonlyArray<{
-      readonly label: string;
-      readonly content: string;
-      /** The blocks the card must end with, each with what its opening tag must name. */
-      readonly words: ReadonlyArray<Omit<ReadBlock, "tag"> & { readonly tag?: string }>;
-      /** The author and the times of the act, each of which the card names exactly once. */
-      readonly once: readonly string[];
-    }> = [
+    const cases: WordsCase[] = [
       {
         label: "a session's message of 104 bytes",
         content: renderInbound(JSON.stringify(sessionMessage(short)), reader).content,
@@ -3720,180 +3756,6 @@ describe("what a card carries", () => {
           },
         ],
         once: [sender, "2026-11-14T21:05:01Z"],
-      },
-      {
-        label: "a person's comment",
-        content: renderInbound(
-          dispatchEvent(
-            "comment.created",
-            {
-              ...comment,
-              id: "comment-7",
-              author: person,
-              body: 'First line.\nSecond line: "quoted", and a colon.',
-              created_at: "2026-11-14T20:01:00Z",
-            },
-            person,
-            { createdAt: "2026-11-14T20:01:00Z" }
-          ),
-          reader
-        ).content,
-        words: [{ name: "body", text: 'First line.\nSecond line: "quoted", and a colon.' }],
-        once: [person.id, "2026-11-14T20:01:00Z"],
-      },
-      {
-        label: "a person's edit of a comment",
-        content: renderInbound(
-          dispatchEvent(
-            "comment.edited",
-            {
-              ...comment,
-              id: "comment-7",
-              author: person,
-              body: "Edited:\nthe new words.",
-              created_at: "2026-11-14T20:01:00Z",
-              edited_at: "2026-11-14T20:02:00Z",
-            },
-            person,
-            { createdAt: "2026-11-14T20:02:00Z" }
-          ),
-          reader
-        ).content,
-        words: [{ name: "body", text: "Edited:\nthe new words." }],
-        once: [person.id, "2026-11-14T20:02:00Z"],
-      },
-      {
-        label: "an ask's answer with its options and its previous answer",
-        content: renderInbound(
-          dispatchEvent(
-            "ask.answered",
-            {
-              ...openAsk,
-              state: "answered",
-              answer: {
-                user: person.id,
-                selected: ["JSON API"],
-                text: "Use JSON.\nKeep the MCP shim for a release.",
-                at: "2026-11-14T20:03:00Z",
-              },
-              previous_answer: {
-                user: person.id,
-                selected: ["MCP API"],
-                text: "Use MCP.",
-                at: "2026-11-14T19:03:00Z",
-              },
-            },
-            person,
-            { createdAt: "2026-11-14T20:03:00Z" }
-          ),
-          reader
-        ).content,
-        words: [
-          {
-            name: "answer",
-            text: "Use JSON.\nKeep the MCP shim for a release.",
-            at: "2026-11-14T20:03:00Z",
-          },
-          { name: "previous_answer", text: "Use MCP.", at: "2026-11-14T19:03:00Z" },
-        ],
-        once: [person.id, "2026-11-14T20:03:00Z", "2026-11-14T19:03:00Z"],
-      },
-      {
-        label: "a reply in an ask's thread",
-        content: renderInbound(
-          dispatchEvent(
-            "comment.created",
-            {
-              ...comment,
-              id: "comment-8",
-              author: person,
-              body: "Which version?\nThe spec says v6.",
-              created_at: "2026-11-14T20:04:00Z",
-              ask_id: "ask-1",
-              ask_question: apiQuestion,
-              ask_state: "open",
-            },
-            person,
-            { createdAt: "2026-11-14T20:04:00Z" }
-          ),
-          reader
-        ).content,
-        words: [
-          { name: "reply", text: "Which version?\nThe spec says v6.", at: "2026-11-14T20:04:00Z" },
-        ],
-        once: [person.id, "2026-11-14T20:04:00Z"],
-      },
-      {
-        label: "an ask's resolution with its reason",
-        content: renderInbound(
-          dispatchEvent(
-            "ask.resolved",
-            {
-              ...openAsk,
-              state: "resolved",
-              resolution: {
-                actor: person,
-                at: "2026-11-14T20:05:00Z",
-                kind: "declined",
-                reason: "Not this week.\nAsk again after the release.",
-                dispatch_words: DECLINE_DISPATCH_WORDS,
-              },
-            },
-            person,
-            { createdAt: "2026-11-14T20:05:00Z" }
-          ),
-          reader
-        ).content,
-        words: [
-          {
-            name: "reason",
-            text: "Not this week.\nAsk again after the release.",
-            at: "2026-11-14T20:05:00Z",
-          },
-        ],
-        once: [person.id, "2026-11-14T20:05:00Z"],
-      },
-      {
-        label: "a message",
-        content: renderInbound(
-          dispatchEvent(
-            "message.created",
-            { id: "message-7", author: person, body: "Can this ship?\nThe tests are green." },
-            person,
-            { createdAt: "2026-11-14T20:06:00Z" }
-          ),
-          reader
-        ).content,
-        words: [
-          {
-            name: "body",
-            text: "Can this ship?\nThe tests are green.",
-            at: "2026-11-14T20:06:00Z",
-          },
-        ],
-        once: [person.id, "2026-11-14T20:06:00Z"],
-      },
-      {
-        label: "an answer to a message",
-        content: renderInbound(
-          dispatchEvent(
-            "message.answered",
-            {
-              id: "message-8",
-              author: person,
-              body: "Yes, ship it.\nI read the logs.",
-              in_reply_to: "message-7",
-              reply_body: "Can this ship?",
-            },
-            person,
-            { createdAt: "2026-11-14T20:07:00Z" }
-          ),
-          reader
-        ).content,
-        words: [
-          { name: "body", text: "Yes, ship it.\nI read the logs.", at: "2026-11-14T20:07:00Z" },
-        ],
-        once: [person.id, "2026-11-14T20:07:00Z"],
       },
       {
         label: "a phase-finished with a worker's summary of two lines",
@@ -3987,6 +3849,484 @@ describe("what a card carries", () => {
         once: [reviewer, "2026-11-14T21:03:00Z"],
       },
     ];
+
+    // Each event type of the contract's DispatchEvent union, keyed by the type: the cards of its
+    // events that carry the words of another author (a body, a reply, an answer, a reason), or why
+    // its event carries none. No field of the payload types tells which: every `ask.*` payload is
+    // the ask's row, its answer and its resolution among its fields whatever the event did; a
+    // `comment.deleted` carries the fields of a comment whose body is cleared; a `reason` is a
+    // person's words on a review and a word of Dispatch's list on a claim. So each type has its
+    // row, and a type the union gains fails below until it has one.
+    const dispatchCard = (
+      type: EventType,
+      payload: object,
+      at: string,
+      eventActor: Readonly<Record<string, unknown>> = person
+    ) => renderInbound(dispatchEvent(type, payload, eventActor, { createdAt: at }), reader).content;
+    const dispatchCards: {
+      readonly [Type in EventType]: string | readonly [WordsCase, ...WordsCase[]];
+    } = {
+      "project.created": "the project's row: its key, its name and its settings",
+      "project.updated": "the project's row: its key, its name and its settings",
+      "settings.repo_project.updated": "a setting's stored row",
+      "settings.project_default_assignee.updated": "a setting's stored row",
+      "settings.architecture_source.updated": "a setting's stored row",
+      "settings.spec_source.updated": "a setting's stored row",
+      "architecture.synced": "the source, the commit and the count of an import",
+      "architecture.sync_failed": "the source of an import and the importer's error",
+      "user_state.updated": "a viewer's own marks",
+      "user_agent_state.updated": "that a viewer's marks changed",
+      "user_thread_state.updated": "that a viewer's marks changed",
+      "decision.kept": "the ids of a kept decision and the version of its text",
+      "priority.updated": "a priority's id and the change",
+      "project.access_changed": "which of a project's settings changed",
+      "project.controller_changed": "the controller's sessions",
+      "issue.created": "the issue's row, its title naming it, and the fields its write moved",
+      "issue.updated": "the issue's row, its title naming it, and the fields its write moved",
+      "issue.closed": "the issue's row, its title naming it, and the fields its write moved",
+      "issue.claimed": "the claims, and a reason from Dispatch's closed list",
+      "issue.released": "the claims, and a reason from Dispatch's closed list",
+      "issue.role_holders_changed": "the role holders of the issue",
+      "issue.deployed": "the pull request and the run that shipped it",
+      "deploy.recorded": "a recorded build",
+      "handoff.recorded": "the handoff's id and version, never its body",
+      "artifact.created": "the document's row: its name and its versions",
+      "artifact.renamed": "the document's row: its name and its versions",
+      "artifact.removed": "the document's row: its name and its versions",
+      "artifact.version": "the version's number and the summary that names it, and the diff",
+      "artifact.human_edited":
+        "the versions and the editors, and the diff as a fenced block after the card",
+      "artifact.approved": [
+        {
+          label: "a person's approval of a document with its reason",
+          content: dispatchCard(
+            "artifact.approved",
+            {
+              artifact_id: "artifact-1",
+              name: "spec.md",
+              version: 14,
+              actor: person,
+              reason: "Reads clean.\nThe rollout names its owner.",
+              ask_id: "ask-1",
+              kind: "person",
+            },
+            "2026-11-14T20:15:00Z"
+          ),
+          words: [
+            {
+              name: "reason",
+              text: "Reads clean.\nThe rollout names its owner.",
+              at: "2026-11-14T20:15:00Z",
+            },
+          ],
+          once: [person.id, "2026-11-14T20:15:00Z"],
+        },
+      ],
+      "artifact.changes_requested": [
+        {
+          label: "a person's request for changes, sent through a session, with its reason",
+          content: dispatchCard(
+            "artifact.changes_requested",
+            {
+              artifact_id: "artifact-1",
+              name: "spec.md",
+              version: 13,
+              actor: person,
+              reason: "Name the rollback path.\nSay who runs the migrations.",
+              ask_id: null,
+              kind: "person",
+            },
+            "2026-11-14T20:16:00Z",
+            { kind: "session", id: sender }
+          ),
+          words: [
+            {
+              name: "reason",
+              text: "Name the rollback path.\nSay who runs the migrations.",
+              by: `user:${person.id}`,
+              at: "2026-11-14T20:16:00Z",
+            },
+          ],
+          once: [person.id, "2026-11-14T20:16:00Z"],
+        },
+      ],
+      "ask.opened": "the ask, named by the head of its question, with no answer or reason",
+      "ask.anchor_refreshed":
+        "the ask, named by the head of its question, with no answer or reason",
+      "ask.edited": "the ask, named by the head of its question, with no answer or reason",
+      "ask.handed_back": "the ask, named by the head of its question, with no answer or reason",
+      "ask.asked_of": "the ask, named by the head of its question, with no answer or reason",
+      "ask.answered": [
+        {
+          label: "an ask's answer with its options and its previous answer",
+          content: dispatchCard(
+            "ask.answered",
+            {
+              ...openAsk,
+              state: "answered",
+              answer: {
+                user: person.id,
+                selected: ["JSON API"],
+                text: "Use JSON.\nKeep the MCP shim for a release.",
+                at: "2026-11-14T20:03:00Z",
+              },
+              previous_answer: {
+                user: person.id,
+                selected: ["MCP API"],
+                text: "Use MCP.",
+                at: "2026-11-14T19:03:00Z",
+              },
+            },
+            "2026-11-14T20:03:00Z"
+          ),
+          words: [
+            {
+              name: "answer",
+              text: "Use JSON.\nKeep the MCP shim for a release.",
+              at: "2026-11-14T20:03:00Z",
+            },
+            { name: "previous_answer", text: "Use MCP.", at: "2026-11-14T19:03:00Z" },
+          ],
+          once: [person.id, "2026-11-14T20:03:00Z", "2026-11-14T19:03:00Z"],
+        },
+      ],
+      "ask.resolved": [
+        {
+          label: "an ask's resolution with its reason",
+          content: dispatchCard(
+            "ask.resolved",
+            {
+              ...openAsk,
+              state: "resolved",
+              resolution: {
+                actor: person,
+                at: "2026-11-14T20:05:00Z",
+                kind: "declined",
+                reason: "Not this week.\nAsk again after the release.",
+                dispatch_words: DECLINE_DISPATCH_WORDS,
+              },
+            },
+            "2026-11-14T20:05:00Z"
+          ),
+          words: [
+            {
+              name: "reason",
+              text: "Not this week.\nAsk again after the release.",
+              at: "2026-11-14T20:05:00Z",
+            },
+          ],
+          once: [person.id, "2026-11-14T20:05:00Z"],
+        },
+      ],
+      "block.repaired": "the block, its version and who disturbed it",
+      "block.invalid": "the block, and the rule it broke in Dispatch's words",
+      "result.recorded": "a check's verdict, its commit and its role",
+      "result.retracted": [
+        {
+          label: "a retraction of a check's result with its reason",
+          content: dispatchCard(
+            "result.retracted",
+            {
+              result_id: "7d1e0c52-5b8a-4f3e-9c61-2a4b8d0e6f13",
+              issue: "DSP-1",
+              check_issue: "DSP-1",
+              check_block_id: "b-check-1",
+              commit_sha: "5c2b01d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3",
+              reason: "The run read the old build.\nRecord it again at the new head.",
+            },
+            "2026-11-14T20:17:00Z"
+          ),
+          words: [
+            {
+              name: "reason",
+              text: "The run read the old build.\nRecord it again at the new head.",
+              at: "2026-11-14T20:17:00Z",
+            },
+          ],
+          once: [person.id, "2026-11-14T20:17:00Z"],
+        },
+      ],
+      "issue.pull_request_attribution_changed": "the pull request and the issues it moved between",
+      "comment.created": [
+        {
+          label: "a person's comment",
+          content: dispatchCard(
+            "comment.created",
+            {
+              ...comment,
+              id: "comment-7",
+              author: person,
+              body: 'First line.\nSecond line: "quoted", and a colon.',
+              created_at: "2026-11-14T20:01:00Z",
+            },
+            "2026-11-14T20:01:00Z"
+          ),
+          words: [{ name: "body", text: 'First line.\nSecond line: "quoted", and a colon.' }],
+          once: [person.id, "2026-11-14T20:01:00Z"],
+        },
+        {
+          label: "a reply in an ask's thread",
+          content: dispatchCard(
+            "comment.created",
+            {
+              ...comment,
+              id: "comment-8",
+              author: person,
+              body: "Which version?\nThe spec says v6.",
+              created_at: "2026-11-14T20:04:00Z",
+              ask_id: "ask-1",
+              ask_question: apiQuestion,
+              ask_state: "open",
+            },
+            "2026-11-14T20:04:00Z"
+          ),
+          words: [
+            {
+              name: "reply",
+              text: "Which version?\nThe spec says v6.",
+              at: "2026-11-14T20:04:00Z",
+            },
+          ],
+          once: [person.id, "2026-11-14T20:04:00Z"],
+        },
+      ],
+      "comment.anchor_refreshed": [
+        {
+          label: "a person's comment whose anchor moved",
+          content: dispatchCard(
+            "comment.anchor_refreshed",
+            {
+              ...comment,
+              id: "comment-9",
+              author: person,
+              body: "Keep this line.\nIt names the owner.",
+              created_at: "2026-11-14T20:08:00Z",
+              anchor: { ...comment.anchor, quote: "the moved line" },
+            },
+            "2026-11-14T20:08:30Z"
+          ),
+          words: [{ name: "body", text: "Keep this line.\nIt names the owner." }],
+          once: [person.id, "2026-11-14T20:08:00Z"],
+        },
+      ],
+      "comment.delivery": "a delivery receipt",
+      "comment.answered": [
+        {
+          label: "a comment that answers a mention",
+          content: dispatchCard(
+            "comment.answered",
+            {
+              ...comment,
+              id: "comment-10",
+              author: person,
+              body: "Done: the branch is pushed.\nThe tests pass.",
+              created_at: "2026-11-14T20:09:00Z",
+            },
+            "2026-11-14T20:09:00Z"
+          ),
+          words: [{ name: "body", text: "Done: the branch is pushed.\nThe tests pass." }],
+          once: [person.id, "2026-11-14T20:09:00Z"],
+        },
+      ],
+      "comment.resolved": [
+        {
+          label: "another person's resolution of a person's comment",
+          content: dispatchCard(
+            "comment.resolved",
+            {
+              ...comment,
+              id: "comment-11",
+              author: person,
+              body: "Fix the heading.\nIt names the old API.",
+              created_at: "2026-11-14T20:10:00Z",
+              resolved: true,
+            },
+            "2026-11-14T20:10:30Z",
+            { kind: "user", id: "bob@example.com" }
+          ),
+          words: [
+            {
+              name: "body",
+              text: "Fix the heading.\nIt names the old API.",
+              by: `user:${person.id}`,
+            },
+          ],
+          once: [person.id, "2026-11-14T20:10:00Z"],
+        },
+      ],
+      "comment.reopened": [
+        {
+          label: "a person's comment opened again",
+          content: dispatchCard(
+            "comment.reopened",
+            {
+              ...comment,
+              id: "comment-12",
+              author: person,
+              body: "Still wrong.\nThe heading names v1.",
+              created_at: "2026-11-14T20:11:00Z",
+            },
+            "2026-11-14T20:11:30Z"
+          ),
+          words: [{ name: "body", text: "Still wrong.\nThe heading names v1." }],
+          once: [person.id, "2026-11-14T20:11:00Z"],
+        },
+      ],
+      "comment.edited": [
+        {
+          label: "a person's edit of a comment",
+          content: dispatchCard(
+            "comment.edited",
+            {
+              ...comment,
+              id: "comment-7",
+              author: person,
+              body: "Edited:\nthe new words.",
+              created_at: "2026-11-14T20:01:00Z",
+              edited_at: "2026-11-14T20:02:00Z",
+            },
+            "2026-11-14T20:02:00Z"
+          ),
+          words: [{ name: "body", text: "Edited:\nthe new words." }],
+          once: [person.id, "2026-11-14T20:02:00Z"],
+        },
+      ],
+      "comment.deleted": "the routing fields of a withdrawn comment, its body cleared",
+      "suggestion.accepted": [
+        {
+          label: "a person's suggestion, accepted",
+          content: dispatchCard(
+            "suggestion.accepted",
+            {
+              ...comment,
+              id: "comment-13",
+              author: person,
+              body: "Say JSON here.\nMCP is gone.",
+              created_at: "2026-11-14T20:12:00Z",
+              suggestion: { replace_with: "The service speaks JSON.\nOver HTTP.", accepted: true },
+            },
+            "2026-11-14T20:12:30Z"
+          ),
+          words: [
+            { name: "body", text: "Say JSON here.\nMCP is gone." },
+            { name: "replace_with", text: "The service speaks JSON.\nOver HTTP." },
+          ],
+          once: [person.id, "2026-11-14T20:12:00Z"],
+        },
+      ],
+      "suggestion.rejected": [
+        {
+          label: "a person's suggestion, rejected",
+          content: dispatchCard(
+            "suggestion.rejected",
+            {
+              ...comment,
+              id: "comment-14",
+              author: person,
+              body: "Name the owner.\nThe line names nobody.",
+              created_at: "2026-11-14T20:13:00Z",
+              suggestion: { replace_with: "The tester runs it.\nThe merger ships it." },
+            },
+            "2026-11-14T20:13:30Z"
+          ),
+          words: [
+            { name: "body", text: "Name the owner.\nThe line names nobody." },
+            { name: "replace_with", text: "The tester runs it.\nThe merger ships it." },
+          ],
+          once: [person.id, "2026-11-14T20:13:00Z"],
+        },
+      ],
+      "message.created": [
+        {
+          label: "a message",
+          content: dispatchCard(
+            "message.created",
+            { id: "message-7", author: person, body: "Can this ship?\nThe tests are green." },
+            "2026-11-14T20:06:00Z"
+          ),
+          words: [
+            {
+              name: "body",
+              text: "Can this ship?\nThe tests are green.",
+              at: "2026-11-14T20:06:00Z",
+            },
+          ],
+          once: [person.id, "2026-11-14T20:06:00Z"],
+        },
+      ],
+      "message.delivery": "a delivery receipt",
+      "message.accepted": "a delivery receipt",
+      "role.undelivered":
+        "the event whose copy for a role reached no session, and Dispatch's reason",
+      "message.answered": [
+        {
+          label: "an answer to a message",
+          content: dispatchCard(
+            "message.answered",
+            {
+              id: "message-8",
+              author: person,
+              body: "Yes, ship it.\nI read the logs.",
+              in_reply_to: "message-7",
+              reply_body: "Can this ship?",
+            },
+            "2026-11-14T20:07:00Z"
+          ),
+          words: [
+            { name: "body", text: "Yes, ship it.\nI read the logs.", at: "2026-11-14T20:07:00Z" },
+          ],
+          once: [person.id, "2026-11-14T20:07:00Z"],
+        },
+      ],
+      "message.edited": [
+        {
+          label: "a person's edit of a message",
+          content: dispatchCard(
+            "message.edited",
+            { id: "message-9", author: person, body: "Can this ship today?\nThe build is green." },
+            "2026-11-14T20:14:00Z"
+          ),
+          words: [
+            {
+              name: "body",
+              text: "Can this ship today?\nThe build is green.",
+              at: "2026-11-14T20:14:00Z",
+            },
+          ],
+          once: [person.id, "2026-11-14T20:14:00Z"],
+        },
+      ],
+      "message.deleted": "the routing fields of a withdrawn message, its body cleared",
+      "child.status": "a child's key and its two statuses",
+      "child.added": "a child's key",
+      "child.removed": "a child's key",
+      "subscription.remove_requested": "the session and the topics of a subscription",
+      "subscription.removed": "the session and the topics of a subscription",
+      "ask.follower_added": "the ask, the session that follows it and who added it",
+      "ask.follower_removed": "the ask, the session that followed it and who removed it",
+      "thread.follower_added": "the thread, the session that follows it and who added it",
+      "thread.follower_removed": "the thread, the session that followed it and who removed it",
+    };
+    const union = dispatchEventTypes();
+    expect(
+      union.filter((type) => !Object.hasOwn(dispatchCards, type)),
+      "the types of the contract's DispatchEvent union with no row here"
+    ).toEqual([]);
+    expect(
+      Object.keys(dispatchCards).filter((type) => !union.includes(type)),
+      "the rows here of no type of the DispatchEvent union"
+    ).toEqual([]);
+    for (const [type, row] of Object.entries(dispatchCards)) {
+      if (typeof row === "string") continue;
+      for (const card of row) {
+        // Each card is of its row's type, so each type that carries words has a card of its own.
+        expect(
+          cardOf<{ dispatch: { type: unknown } }>(card.content).envoy.dispatch.type,
+          card.label
+        ).toBe(type);
+        cases.push(card);
+      }
+    }
 
     for (const { label, content, words, once } of cases) {
       // The reader throws where anything but blocks follows the first block, so no field comes
@@ -4304,6 +4644,8 @@ describe("what a card carries", () => {
     ) as { readonly samples: readonly GoldenSample[] };
     const cards = new Set<string>();
     let keptDecisions = 0;
+    /** The header keys of every daemon card, sorted; an object payload adds `message`. */
+    const DAEMON_HEADER = ["at", "from", "id", "summary", "urgency"];
 
     for (const sample of golden.samples) {
       const label = `${sample.kind}/${sample.variant}/${sample.sample}`;
@@ -4337,8 +4679,11 @@ describe("what a card carries", () => {
       // The daemon publishes to its reader's topic: a role's lane, or the controller's.
       cards.add(sample.kind);
       const project = sample.issue.replace(/-\d+$/, "").toLowerCase();
+      const readerRole = isLegionRole(sample.reader)
+        ? roleToken(project, sample.issue, sample.reader)
+        : controllerToken(project);
       const topic = isLegionRole(sample.reader)
-        ? roleTopic(roleToken(project, sample.issue, sample.reader))
+        ? roleTopic(readerRole)
         : legionControllerNoticeSubject(project);
       const content = renderInbound(
         daemonMessage(topic, sample.summary ?? "", sample.payload, sample.urgency),
@@ -4352,6 +4697,39 @@ describe("what a card carries", () => {
       expect(envoy.urgency, label).toBe(sample.urgency);
       expect(envoy.summary, label).toBe(`${sample.kind} on ${sample.issue}`);
       expect(head, label).not.toMatch(ESCAPED_NEW_LINE);
+      // No reply command anywhere on the card.
+      expect(content, label).not.toContain("reply_with");
+      expect(content, label).not.toContain("reply_role");
+      // Nothing the card builder adds names the reader: neither its session nor the role the text
+      // reached, in the header (the card's fields outside `message:`) or around the blocks. A fact
+      // of the event may name the reader as one of its actors, as plan-not-taken's `given_by` names
+      // the architect that gave a plan, the reader among them: the message's fields, and the words
+      // they gave the blocks, are the event's, so they are not searched for the reader.
+      const lines = head.split("\n");
+      const opens = lines.indexOf("  message:");
+      const closes = lines.findIndex((line, index) => index > opens && !line.startsWith("    "));
+      const header =
+        opens < 0 ? lines : [...lines.slice(0, opens), ...(closes < 0 ? [] : lines.slice(closes))];
+      let added = `${header.join("\n")}${content.slice(head.length)}`;
+      for (const { text } of blocks) added = added.replace(text, "");
+      expect(added, label).not.toContain(reader);
+      expect(added, label).not.toContain(readerRole);
+      // The header holds the fields `renderInbound` gives a publish of the daemon's (its
+      // `shownFields`): who sent it, when, its id, its urgency and its summary, and the payload's
+      // fields under `message` where the payload is an object. A key beyond these, such as a field
+      // of the message said again in the header, fails. And no field of the message repeats the
+      // card's own addressing: none holds, under a key of the header, the value the header holds
+      // there. A `role` that names the reader itself is not shown at all (`shown`, below).
+      expect(Object.keys(envoy).sort(), label).toEqual(
+        typeof sample.payload === "string" ? DAEMON_HEADER : [...DAEMON_HEADER, "message"].sort()
+      );
+      const message =
+        typeof envoy.message === "object" && envoy.message !== null
+          ? (envoy.message as Readonly<Record<string, unknown>>)
+          : {};
+      for (const key of DAEMON_HEADER) {
+        expect(message[key], `${label}: message.${key}`).not.toEqual(envoy[key]);
+      }
 
       if (typeof sample.payload === "string") {
         // The hook prompt, published as its text: the `Legion hook` first line, a blank line, the
@@ -4401,9 +4779,6 @@ describe("what a card carries", () => {
         new Set(["words", ...paths, ...(readerOwn ? ["role"] : [])])
       );
       expect(envoy.message, label).toEqual(shown);
-      const lines = head.split("\n");
-      const opens = lines.indexOf("  message:");
-      const closes = lines.findIndex((line, index) => index > opens && !line.startsWith("    "));
       const fields = lines.slice(opens + 1, closes < 0 ? lines.length : closes);
       expect(notEncoderLines(fields), label).toEqual([]);
       expect(["  message:", ...fields].join("\n"), label).toBe(

@@ -1221,22 +1221,48 @@ function repeatsCardTime(time: unknown, issuedAt: number | undefined): boolean {
 }
 
 /**
+ * The event types whose payload carries in `reason` the words of whoever did its act: a review of
+ * a document (`artifact.approved`, `artifact.changes_requested`), whose `actor` names the reviewer,
+ * and the retraction of a check's result (`result.retracted`), which the event's actor wrote. The
+ * `reason` of every other type is Dispatch's own: a word of a closed list (`issue.claimed`,
+ * `role.undelivered`) or the rule a block broke (`block.invalid`).
+ */
+const REASON_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "artifact.approved",
+  "artifact.changes_requested",
+  "result.retracted",
+]);
+
+/**
  * The payload a card prints of a comment, a suggestion or a message, and the blocks of its author's
  * words: its body, and the text a suggestion proposes (`suggestion.replace_with`). Those words
  * leave the payload, and so does a suggestion that holds nothing else. The author leaves it too,
  * and each block names the author where the event's actor is someone else (`authorBy`). A block
  * gives `createdAt`, the time of the event, where neither the payload nor the card's `at` gives
- * it: a message payload carries none.
+ * it: a message payload carries none. A review's or a retraction's reason (`REASON_EVENT_TYPES`)
+ * leaves the payload for a block in the same way, and the reviewer (`actor`) with it.
  */
 function payloadWords(
   event: DispatchEvent,
   payload: unknown,
   createdAt: string | undefined
 ): { readonly payload: unknown; readonly words: readonly NamedWords[] } {
+  if (!isObject(payload) || Array.isArray(payload)) return { payload, words: [] };
+  if (REASON_EVENT_TYPES.has(event.type)) {
+    const { reason, actor: reviewer } = payload;
+    if (typeof reason !== "string" || reason === "") return { payload, words: [] };
+    const named = actorOf(reviewer) !== undefined;
+    return {
+      payload: Object.fromEntries(
+        Object.entries(payload).filter(([key]) => key !== "reason" && !(key === "actor" && named))
+      ),
+      words: said("reason", reason, reviewer, createdAt, event.actor),
+    };
+  }
   const carriesBody = ["comment.", "suggestion.", "message."].some((prefix) =>
     event.type.startsWith(prefix)
   );
-  if (!carriesBody || !isObject(payload) || Array.isArray(payload)) return { payload, words: [] };
+  if (!carriesBody) return { payload, words: [] };
   const { author, body, suggestion } = payload;
   const suggested: Readonly<Record<string, unknown>> =
     isObject(suggestion) && !Array.isArray(suggestion) ? suggestion : {};
