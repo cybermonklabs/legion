@@ -522,12 +522,13 @@ describe("the session's turn state", () => {
 
     publisher.setTurn(SUBJECT, running);
     const restored = publisher.replay("s1").frames;
+    const restoredTurn = restored.find((frame) => frame.kind === "turn");
     const restoredCommands = restored.at(-1);
-    expect(restoredCommands).toMatchObject({ commands });
-    expect(published.slice(-2)).toEqual([
-      restored.find((frame) => frame.kind === "turn"),
-      restoredCommands,
-    ]);
+    if (restoredTurn === undefined || restoredCommands?.kind !== "commands") {
+      throw new Error("The replay lost the turn or command frame");
+    }
+    expect(restoredCommands.commands).toEqual(commands);
+    expect(published.slice(-2)).toEqual([restoredTurn, restoredCommands]);
     expect(encoder.encode(JSON.stringify(restored)).length).toBeLessThanOrEqual(
       AGENT_STREAM_LIMITS.historyBytes
     );
@@ -535,7 +536,9 @@ describe("the session's turn state", () => {
     const beforeIdle = published.length;
     publisher.setTurn(SUBJECT, idle);
     const unchanged = publisher.replay("s1").frames;
-    expect(published.slice(beforeIdle)).toEqual([unchanged.find((frame) => frame.kind === "turn")]);
+    const idleTurn = unchanged.find((frame) => frame.kind === "turn");
+    if (idleTurn === undefined) throw new Error("The replay lost the idle turn frame");
+    expect(published.slice(beforeIdle)).toEqual([idleTurn]);
     expect(unchanged.at(-1)).toEqual(restoredCommands);
   });
 
