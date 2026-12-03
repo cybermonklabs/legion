@@ -1812,9 +1812,11 @@ Closing the terminal leaves the project without one, and the daemon logs
   The daemon passes over an issue that still waits on another issue.
   The daemon starts no issue from the line without a current decision.
   Each line gives the issue's key, place in the list, part and reason.
-  The block names ten issues at most and then `and <N> more`, because a busy deployment queues hundreds of them; `--json` carries the sentence of every waiting issue.
-  It reads `waiting line: none` while nothing waits.
-  It reads `waiting line: the daemon sent no reasons at this caller's contract` where the daemon served this caller no sentence at all.
+  The block names ten issues at most and then `and <N> more`, because a busy deployment
+  queues hundreds of them; `--json` carries the sentence of every waiting issue. It reads
+  `waiting line: none` while nothing waits, and
+  `waiting line: the daemon sent no reasons at this caller's contract` where the daemon served
+  this caller no sentence at all, which is what a daemon older than the sentence serves.
 
   Before deploying a release that changes the delivery rank setting, run `legion rank-readers --since <deploy-time>`.
   Give the deploy time of the reader release in RFC 3339 format.
