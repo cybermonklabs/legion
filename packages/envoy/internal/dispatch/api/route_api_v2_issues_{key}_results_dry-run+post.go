@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerIssueAncestors, store.OwnerLookupIssueLinksAtURL, store.OwnerLookupPullRequestHeadOf, store.OwnerLookupPullRequestHeadsAtCommit, store.OwnerLookupPullRequestHeadsMergedFrom, store.OwnerProjectOf, store.OwnerReferenceRows, store.OwnerSessionProject},
+		OwnerRules: []store.OwnerRule{store.OwnerIssueAncestors, store.OwnerLookupIssueLinksAtURL, store.OwnerLookupPullRequestHeadOf, store.OwnerLookupPullRequestHeadsAtCommit, store.OwnerLookupPullRequestHeadsMergedFrom, store.OwnerProjectOf, store.OwnerSessionProject},
 		Description: "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as " +
 			"the record refuses it before it writes, and otherwise " +
 			"answered 200 line, " +

@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/asks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerLookupAskAnsweredEvents, store.OwnerLookupAskEditEvents, store.OwnerLookupDocumentAnchoredAsks, store.OwnerLookupDocumentAnchoredComments, store.OwnerLookupSessionAsks, store.OwnerReferenceRows, store.OwnerSessionProject},
+		OwnerRules: []store.OwnerRule{store.OwnerLookupAskAnsweredEvents, store.OwnerLookupAskEditEvents, store.OwnerLookupDocumentAnchoredAsks, store.OwnerLookupDocumentAnchoredComments, store.OwnerLookupSessionAsks},
 		Read:       readNoHistory, // Reads ask rows, optional source mapping and caller marks.
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
 			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +

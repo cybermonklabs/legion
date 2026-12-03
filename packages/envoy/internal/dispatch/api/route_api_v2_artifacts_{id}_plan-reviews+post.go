@@ -11,7 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/plan-reviews", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerLookupOpenApprovalAsks, store.OwnerReferenceRows, store.OwnerSessionProject},
+		OwnerRules: []store.OwnerRule{store.OwnerLookupOpenApprovalAsks, store.OwnerSessionProject},
 		Description: "Record a plan review's approval of a plan version, any authenticated caller, on " +
 			"an issue's plan.md alone, and only while it is a document (409 NOT_PLAN_DOCUMENT otherwise; for a plan an " +
 			"upload stored as a file or an image, the refusal names its kind, and a Markdown upload under its name makes " +

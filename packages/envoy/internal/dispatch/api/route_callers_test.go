@@ -589,6 +589,10 @@ var ownerEdgeStops = map[string]string{
 	// answers before it would call this, so the session tie the decision writes
 	// (access.TieSession) is that layer's operation and never the handler's.
 	"api.server.brokerTokenActor": "decideBrokerToken resolves a broker token before the handler runs",
+	// A document room's settlement runs on the document service's timer (scheduleSettleAfterLocked
+	// arms it), which a read or a write only arms: settleRoom settles under context.Background(),
+	// which carries no route's owner rules, so what it makes is the server's own work.
+	"docs.Service.settleRoom": "a room's settlement runs on the document service's timer, under context.Background()",
 }
 
 // ownerEdgeWalk follows a route's handler through the copy-lock guard's call graph to the owner
@@ -640,6 +644,9 @@ type ownerEdgeWalk struct {
 	initialized  map[*types.Var][]*lockFunction
 	held         map[*types.Var][]string
 	functions    map[*types.Var][]*lockFunction
+	// namedFunctions is the functions the module hands a parameter of each named function type
+	// (handNamedFunctions), which a call through a value of that type runs.
+	namedFunctions map[*types.TypeName][]*lockFunction
 	// reached is what each set of handlers reaches, walked once: a row's /api/v1 and /api/v2
 	// mounts share their handler.
 	reached map[string][]ownerEdge
@@ -660,6 +667,8 @@ type ownerBody struct {
 	calls      []ownerCall
 	holding    []*types.Var
 	valueCalls []*types.Signature
+	// namedCalls is the named function type of each call through a value of one (namedFunctions).
+	namedCalls []*types.TypeName
 }
 
 // ownerCall is one call a body makes: the bodies of the function it names, whose parameters its
@@ -679,6 +688,7 @@ func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
 		bodies: map[*lockFunction]*ownerBody{}, initializers: map[*types.Var][]ownerHeldValue{},
 		initialized: map[*types.Var][]*lockFunction{}, held: map[*types.Var][]string{},
 		functions: map[*types.Var][]*lockFunction{}, reached: map[string][]ownerEdge{},
+		namedFunctions: map[*types.TypeName][]*lockFunction{},
 	}
 	for object, fn := range graph.declared {
 		walk.objects[fn] = object
@@ -717,7 +727,9 @@ func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
 		// field (delivery's Attributor, whose reads hold their texts in fields) is sent by
 		// whichever function reads the field, and a function a func init() stores in a registry
 		// (refs' nodeRegistry) runs where a call through a value of its slot's type runs
-		// (heldFunctions).
+		// (heldFunctions). And each function a call hands a parameter of a named function type,
+		// which the callee may keep where no assignment the walk reads holds it (docs' form gate,
+		// kept in an atomic pointer by SetFormGate).
 		ast.Inspect(source.file, func(node ast.Node) bool {
 			switch node := node.(type) {
 			case *ast.KeyValueExpr:
@@ -735,11 +747,108 @@ func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
 						walk.initializers[held] = append(walk.initializers[held], ownerHeldValue{node.Rhs[index], pkg})
 					}
 				}
+			case *ast.CallExpr:
+				walk.handNamedFunctions(node)
 			}
 			return true
 		})
 	}
 	return walk
+}
+
+// handNamedFunctions records each declared function or method a call hands a parameter of a named
+// function type that the callee keeps rather than runs or hands on. A call through a value of the
+// type runs one of them, which no call the walk reaches names: The Spec's form check
+// (SpecForm.carryBreaksForm) is handed to the document service as its docs.FormGate when the
+// server is built, SetFormGate keeps it, and each carry of an approval calls it there. A function
+// handed to a callee that runs it or hands it on is followed from the call that hands it
+// (ownerCall.passed), and a function literal from the body that makes it, so neither is recorded
+// here: a call through a value of the type runs the ones its own caller handed it, never every one.
+func (w *ownerEdgeWalk) handNamedFunctions(call *ast.CallExpr) {
+	called := calledFunction(w.graph, call)
+	if called == nil {
+		return
+	}
+	signature, ok := called.Type().(*types.Signature)
+	if !ok || signature.Params().Len() == 0 {
+		return
+	}
+	params := signature.Params()
+	for index, argument := range call.Args {
+		at := min(index, params.Len()-1)
+		parameter := params.At(at).Type()
+		if slice, ok := parameter.(*types.Slice); ok && signature.Variadic() && index >= params.Len()-1 && !call.Ellipsis.IsValid() {
+			parameter = slice.Elem()
+		}
+		named := namedFunctionType(parameter)
+		if named == nil || !w.keeps(called, at) {
+			continue
+		}
+		for _, fn := range w.graph.functionValue(argument) {
+			if w.objects[fn] != nil {
+				w.namedFunctions[named] = append(w.namedFunctions[named], fn)
+			}
+		}
+	}
+}
+
+// keeps reports whether a body of called keeps its parameter at index: a use of it that is
+// neither a call of it, nor the whole argument of a call, nor a comparison with nil, such as the
+// pointer to it SetFormGate stores. A function the module has no body of (the standard library's)
+// keeps nothing the walk could follow.
+func (w *ownerEdgeWalk) keeps(called *types.Func, index int) bool {
+	for _, fn := range w.graph.funcTargets(called) {
+		object := w.objects[fn]
+		if object == nil {
+			continue
+		}
+		signature, ok := object.Type().(*types.Signature)
+		if !ok || index >= signature.Params().Len() {
+			continue
+		}
+		parameter := signature.Params().At(index)
+		plain := map[*ast.Ident]bool{}
+		ast.Inspect(fn.body, func(node ast.Node) bool {
+			var operands []ast.Expr
+			switch node := node.(type) {
+			case *ast.CallExpr:
+				operands = append([]ast.Expr{node.Fun}, node.Args...)
+			case *ast.BinaryExpr:
+				if node.Op == token.EQL || node.Op == token.NEQ {
+					operands = []ast.Expr{node.X, node.Y}
+				}
+			}
+			for _, operand := range operands {
+				if ident, ok := ast.Unparen(operand).(*ast.Ident); ok {
+					plain[ident] = true
+				}
+			}
+			return true
+		})
+		kept := false
+		ast.Inspect(fn.body, func(node ast.Node) bool {
+			if ident, ok := node.(*ast.Ident); ok && !plain[ident] && w.graph.info.Uses[ident] == parameter {
+				kept = true
+			}
+			return !kept
+		})
+		if kept {
+			return true
+		}
+	}
+	return false
+}
+
+// namedFunctionType is the name of t where t is a named function type, and nil otherwise.
+func namedFunctionType(t types.Type) *types.TypeName {
+	named, ok := t.(*types.Named)
+	if !ok {
+		return nil
+	}
+	if _, ok := named.Underlying().(*types.Signature); !ok {
+		return nil
+	}
+	return named.Origin().Obj()
 }
 
 // heldTarget is what an assignment to target stores into, where the walk follows it: a struct
@@ -1048,9 +1157,20 @@ func (w *ownerEdgeWalk) handedLookups(root ast.Node, pkg string) []handedLookup 
 	return handed
 }
 
-// isOwnerRule is whether expression is of type store.OwnerRule.
+// isOwnerRule is whether expression names a constant or a variable of type store.OwnerRule. The
+// graph records the object each identifier and selector names, not each expression's type.
 func (w *ownerEdgeWalk) isOwnerRule(expression ast.Expr) bool {
-	named, ok := w.graph.info.TypeOf(expression).(*types.Named)
+	var object types.Object
+	switch expression := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		object = w.graph.info.Uses[expression]
+	case *ast.SelectorExpr:
+		object = w.graph.info.Uses[expression.Sel]
+	}
+	if object == nil {
+		return false
+	}
+	named, ok := object.Type().(*types.Named)
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "github.com/sjawhar/envoy/internal/dispatch/store" &&
 		named.Obj().Name() == "OwnerRule"
 }
@@ -1073,6 +1193,7 @@ func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
 	var holding []*types.Var
 	holds := map[*types.Var]bool{}
 	valueCalls := map[*types.Signature]bool{}
+	namedCalls := map[*types.TypeName]bool{}
 	var step func(fn *lockFunction, bound ownerBindings)
 	step = func(fn *lockFunction, bound ownerBindings) {
 		at := visit{fn, bound.key()}
@@ -1089,6 +1210,9 @@ func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
 		}
 		for _, signature := range read.valueCalls {
 			valueCalls[signature] = true
+		}
+		for _, named := range read.namedCalls {
+			namedCalls[named] = true
 		}
 		for _, operation := range read.operations {
 			operation.rule = bound.resolve(operation.rule)
@@ -1113,8 +1237,11 @@ func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
 	// A function a variable holds runs only through a call of the type of the slot it sits at
 	// (functionSlots), so a variable the walk read is followed once a call the walk reached is
 	// one; what its functions reach may read another such variable, or make another call through
-	// a value, so the variables are read again until no more of them is followed.
+	// a value, so the variables are read again until no more of them is followed. A function the
+	// module hands a parameter of a named function type runs once a call the walk reached goes
+	// through a value of that type (handNamedFunctions), followed the same way.
 	followed := map[*types.Var]bool{}
+	followedNamed := map[*types.TypeName]bool{}
 	for more := true; more; {
 		more = false
 		for _, variable := range holding {
@@ -1124,6 +1251,16 @@ func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
 			followed[variable] = true
 			more = true
 			for _, fn := range w.heldFunctions(variable) {
+				step(fn, nil)
+			}
+		}
+		for _, named := range slices.Collect(maps.Keys(namedCalls)) {
+			if followedNamed[named] {
+				continue
+			}
+			followedNamed[named] = true
+			more = true
+			for _, fn := range w.namedFunctions[named] {
 				step(fn, nil)
 			}
 		}
@@ -1183,6 +1320,9 @@ func (w *ownerEdgeWalk) body(fn *lockFunction) *ownerBody {
 				targets = w.graph.funcTargets(named)
 			} else if signature := w.valueCall(call); signature != nil {
 				read.valueCalls = append(read.valueCalls, signature)
+				if slot := namedFunctionType(w.valueType(call.Fun)); slot != nil {
+					read.namedCalls = append(read.namedCalls, slot)
+				}
 			}
 			passed := slices.DeleteFunc(w.graph.calleesAndPassed(call), func(callee *lockFunction) bool {
 				return slices.Contains(targets, callee)

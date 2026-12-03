@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/comments/{id}",
 	Caller:      callerRule{Kind: callerSignedIn},
-	OwnerRules:  []store.OwnerRule{store.OwnerActorFacts, store.OwnerAsOfShadows, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerLookupCommentRewriteAfter, store.OwnerLookupCommentStateAt, store.OwnerReferenceRows, store.OwnerSessionProject},
+	OwnerRules:  []store.OwnerRule{store.OwnerAsOfShadows, store.OwnerLookupCommentRewriteAfter, store.OwnerLookupCommentStateAt},
 	Description: "Read one comment with its thread.",
 	Handler:     (*server).getComment,
 	Successor:   successorIs(http.MethodGet, "/comments/{id}"),

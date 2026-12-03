@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/asks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerLookupAskAnsweredEvents, store.OwnerLookupAskEditEvents, store.OwnerLookupDocumentAnchoredAsks, store.OwnerLookupDocumentAnchoredComments, store.OwnerReferenceRows, store.OwnerSessionProject},
+		OwnerRules: []store.OwnerRule{store.OwnerLookupAskAnsweredEvents, store.OwnerLookupAskEditEvents, store.OwnerLookupDocumentAnchoredAsks, store.OwnerLookupDocumentAnchoredComments},
 		Read:       declaredRead("GET /api/v1/issues/{key}/asks"),
 		Description: "List an issue's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), " +
 			"open, answered or resolved. " + askRowText + " " + includedPageLimitText(v2AskList, issueAsksV2Query{}) +
