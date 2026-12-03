@@ -365,7 +365,7 @@ export const busSpecPattern = specFilePattern(busSpecNames);
  *  wall-clock and bus projects do, so a run that names no project holds no row of theirs, and a
  *  person names the project to run one. A list of their own, beside `busProjectNames`, because
  *  the accountings above read every spec file's rows, a tool's among them. */
-export const toolProjectNames: readonly string[] = ["picker-speed"];
+const toolProjectNames: readonly string[] = ["picker-speed"];
 
 /** The projects out of the default selection whose rows the accountings above read: the
  *  wall-clock, bus and tool projects, in that order, which is the one listing each of those
